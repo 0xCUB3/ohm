@@ -1,0 +1,100 @@
+import SwiftUI
+
+/// Borderless-safe mobile agent beads living inside iPad Topbar / Sidebar footer and iPhone bottom capsule.
+/// Renders ZERO pixels when idle (`running + blocked == 0`).
+struct OrbitMobileAgentBeadsPill: View {
+    let ohm: OhmIntelligenceHost?
+    let onOpenAsk: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isSheetPresented = false
+
+    private var ask: AskSessionStore? { ohm?.intelligence?.ask }
+
+    private var liveThreads: [BrowserAskThread] {
+        guard let ask else { return [] }
+        return ask.threads
+            .filter { !$0.isArchived && ($0.pendingApproval != nil || $0.isRunning) }
+            .sorted { lhs, rhs in
+                let lp = lhs.pendingApproval != nil ? 1 : 0
+                let rp = rhs.pendingApproval != nil ? 1 : 0
+                if lp != rp { return lp > rp }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+    }
+
+    var body: some View {
+        if !liveThreads.isEmpty {
+            Button {
+                isSheetPresented = true
+            } label: {
+                HStack(spacing: 4) {
+                    ForEach(Array(liveThreads.prefix(4))) { thread in
+                        if thread.pendingApproval != nil {
+                            ZStack {
+                                Circle()
+                                    .fill(Color(red: 0.96, green: 0.39, blue: 0.28))
+                                    .frame(width: 10, height: 10)
+                                Image(systemName: "exclamationmark")
+                                    .font(.system(size: 6.5, weight: .heavy))
+                                    .foregroundStyle(.white)
+                            }
+                        } else {
+                            Circle()
+                                .fill(Color(red: 0.96, green: 0.72, blue: 0.18))
+                                .frame(width: 7, height: 7)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 26)
+                .background(
+                    Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Active agents")
+            .sheet(isPresented: $isSheetPresented) {
+                NavigationStack {
+                    List(liveThreads) { thread in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: thread.title)
+                                .font(.headline)
+                            if let approval = thread.pendingApproval {
+                                Text(verbatim: approval.summary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    Button("Allow") {
+                                        ask?.answer(approval.id, allowed: true)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    Button("Skip") {
+                                        ask?.answer(approval.id, allowed: false)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            } else {
+                                Text(verbatim: thread.shortLiveSummary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .navigationTitle("Agents")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Open Ask") {
+                                isSheetPresented = false
+                                onOpenAsk()
+                            }
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+        }
+    }
+}

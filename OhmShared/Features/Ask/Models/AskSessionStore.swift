@@ -1,0 +1,797 @@
+import Foundation
+import Observation
+
+/// Ohm's Ask: its threads and their turns, the agents and models it can ask,
+/// and the Macs that run it. A thread runs on this Mac's agents or, over
+/// Device Link, on a paired Mac, in the project folder the thread names. The
+/// store exists only once the person opens Ask, and reads its threads from
+/// disk then.
+@Observable
+@MainActor
+final class AskSessionStore {
+    // MARK: - Static Variables
+
+    private static let fullAccessKey = "ohm.ask.fullAccess"
+
+    // MARK: - Variables
+
+    /// Every thread, most recently used first.
+    private(set) var threads: [BrowserAskThread]
+    var selectedThreadID: UUID?
+    /// Each thread's unsent prompt, under nil before a thread exists, so
+    /// every composer showing a thread edits the same words. Never saved.
+    private(set) var draftsByThreadID: [UUID?: String] = [:]
+    /// The page each thread's next prompt carries, which Open in Tab took
+    /// from the docked panel, under nil before a thread exists. Never saved.
+    private(set) var attachedPagesByThreadID: [UUID?: BrowserAskPageContext] = [:]
+    /// The agents this Mac can run, empty on a device that only asks Macs.
+    private(set) var providers: [BrowserAskProvider] = []
+    private(set) var isRefreshingProviders = false
+    /// Whether this Mac has looked for its agents since Ask opened.
+    private(set) var hasFoundProviders = false
+
+    /// The provider, model and effort a new thread starts with.
+    var defaultProviderID: String?
+    var defaultModelID: String?
+    var defaultEffortID: String?
+
+    /// Whether this Mac's agents may edit files and run commands in a
+    /// thread's project folder, rather than only browse. Kept for next launch.
+    var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
+        didSet { UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey) }
+    }
+
+    /// Whether this device runs Ask itself, which only a Mac does.
+    var runsLocally: Bool { local != nil }
+
+    /// This Mac, when it runs Ask, then the paired Macs.
+    var hosts: [BrowserAskHost] {
+        let thisMac = BrowserAskHost(
+            id: nil, name: String(localized: "This Mac"), symbol: "desktopcomputer", isReachable: true)
+        let local = runsLocally ? [thisMac] : []
+        return local
+            + deviceLink.pairedMacs.map {
+                BrowserAskHost(id: $0.id, name: $0.name, symbol: $0.symbol, isReachable: $0.isReachable)
+            }
+    }
+
+    /// Threads grouped by the Mac that runs them and their project folder,
+    /// each group's threads most recent first, groups by their latest thread.
+    var groups: [BrowserAskThreadGroup] {
+        var order: [String] = []
+        var byID: [String: BrowserAskThreadGroup] = [:]
+        for thread in threads {
+            let group = BrowserAskThreadGroup(
+                hostDeviceID: thread.hostDeviceID, workspacePath: thread.workspacePath, threads: [])
+            if byID[group.id] == nil {
+                order.append(group.id)
+                byID[group.id] = group
+            }
+            byID[group.id]?.threads.append(thread)
+        }
+        return order.compactMap { byID[$0] }
+    }
+
+    var selectedThread: BrowserAskThread? { selectedThreadID.flatMap { thread($0) } }
+
+    var archivedThreads: [BrowserAskThread] { threads.filter(\.isArchived) }
+
+    /// Active tasks awaiting review across all non-archived threads.
+    var pendingApprovalThreads: [BrowserAskThread] {
+        threads.filter { !$0.isArchived && $0.pendingApproval != nil }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    var pendingApprovalCount: Int { pendingApprovalThreads.count }
+
+    @ObservationIgnored private let local: (any BrowserAskBackend)?
+    @ObservationIgnored private let remote: any BrowserAskBackend
+    @ObservationIgnored private let deviceLink: DeviceLinkSessionStore
+    @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
+    /// The task streaming each running turn, by turn ID.
+    @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    /// Threads whose folder the person cleared since their last turn, which
+    /// the next turn tells a paired Mac.
+    @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
+    /// Who holds the page each thread's hand works on, by thread ID.
+    @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
+
+    // MARK: - Initializers
+
+    init(
+        local: (any BrowserAskBackend)?, remote: any BrowserAskBackend, deviceLink: DeviceLinkSessionStore,
+        archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json")
+    ) {
+        self.local = local
+        self.remote = remote
+        self.deviceLink = deviceLink
+        self.archive = archive
+        // A turn that was running when Ohm last quit didn't finish. Also drop
+        // any remote memory excerpts left in an older archive so forgotten
+        // Mac notes cannot linger on this device when offline.
+        var scrubbedLegacyRemoteExcerpts = false
+        threads = (archive.read() ?? []).map { loaded in
+            var thread = loaded
+            if thread.hostDeviceID != nil,
+                thread.turns.contains(where: { $0.memoryReceipts.contains(where: { $0.excerpt != nil }) })
+            {
+                thread = thread.archived
+                scrubbedLegacyRemoteExcerpts = true
+            }
+            if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
+                thread.turns[index].state = .stopped
+                thread.turns[index].approval = nil
+            }
+            return thread
+        }.sorted { $0.updatedAt > $1.updatedAt }
+        selectedThreadID = threads.first?.id
+        if scrubbedLegacyRemoteExcerpts { save() }
+    }
+
+    // MARK: - Actions - Providers
+
+    /// Asks this Mac which agents are installed and what they offer.
+    func refreshProviders() async {
+        guard let local, !isRefreshingProviders else { return }
+        isRefreshingProviders = true
+        providers = await local.providers()
+        isRefreshingProviders = false
+        hasFoundProviders = true
+        if defaultProviderID == nil || !providers.contains(where: { $0.id == defaultProviderID }) {
+            let provider = providers.first(where: \.isReady) ?? providers.first
+            defaultProviderID = provider?.id
+            defaultModelID = provider?.defaultModel?.id
+            defaultEffortID = provider?.defaultModel?.defaultEffortID
+        }
+    }
+
+    func provider(_ id: String?) -> BrowserAskProvider? {
+        id.flatMap { id in providers.first { $0.id == id } }
+    }
+
+    /// Whether this Mac's agent `providerID` can answer, or any of its agents
+    /// when the person chose none.
+    func readiness(of providerID: String? = nil) -> BrowserAskReadiness {
+        guard !providers.isEmpty else {
+            return isRefreshingProviders || !hasFoundProviders ? .checking : .noAgentsInstalled
+        }
+        if let provider = provider(providerID) { return provider.readiness }
+        return providers.contains(where: \.isReady) ? .ready : .signInRequired
+    }
+
+    // MARK: - Actions - Readiness
+
+    /// The Mac that runs `thread`, or the first Ask can use before a thread
+    /// exists.
+    func host(of thread: BrowserAskThread?) -> BrowserAskHost? {
+        hosts.first { $0.id == thread?.hostDeviceID } ?? hosts.first
+    }
+
+    /// What keeps this Mac's agents from answering in `thread`, or nil when
+    /// they can or a paired Mac answers instead.
+    func blocker(in thread: BrowserAskThread?) -> BrowserAskReadiness? {
+        guard host(of: thread)?.isLocal == true else { return nil }
+        let readiness = readiness(of: thread?.providerID ?? defaultProviderID)
+        return readiness.canSend ? nil : readiness
+    }
+
+    /// Why `thread` can't take a prompt now, or nil when it can. Send and
+    /// Retry both wait on it.
+    func sendBlocker(in thread: BrowserAskThread?) -> String? {
+        if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
+        guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Ask on this device.") }
+        return host.isReachable ? nil : String(localized: "\(host.name) is offline.")
+    }
+
+    // MARK: - Actions - Threads
+
+    func thread(_ id: UUID) -> BrowserAskThread? {
+        threads.first { $0.id == id }
+    }
+
+    /// Starts an empty thread on `hostDeviceID`, or this Mac, working in
+    /// `workspacePath`. Pass `select: false` for drawer or background tasks so
+    /// the full Ask tab's selected thread is never overwritten.
+    @discardableResult
+    func startThread(on hostDeviceID: UUID? = nil, workspacePath: String? = nil, select: Bool = true) -> BrowserAskThread {
+        let thread = BrowserAskThread(
+            id: UUID(), title: String(localized: "New Thread"),
+            hostDeviceID: runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id,
+            workspacePath: workspacePath, providerID: defaultProviderID, modelID: defaultModelID,
+            effortID: defaultEffortID)
+        threads.insert(thread, at: 0)
+        if select {
+            selectedThreadID = thread.id
+            // Words typed before any thread existed belong to the first one.
+            if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
+            if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
+        }
+        save()
+        return thread
+    }
+
+    func draft(for id: UUID?) -> String {
+        draftsByThreadID[id] ?? ""
+    }
+
+    func setDraft(_ draft: String, for id: UUID?) {
+        draftsByThreadID[id] = draft.isEmpty ? nil : draft
+    }
+
+    func attachedPage(for id: UUID?) -> BrowserAskPageContext? {
+        attachedPagesByThreadID[id]
+    }
+
+    /// Carries `page` into thread `id`'s next prompt, or stops carrying one.
+    func setAttachedPage(_ page: BrowserAskPageContext?, for id: UUID?) {
+        attachedPagesByThreadID[id] = page
+    }
+
+    func renameThread(_ id: UUID, to title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        update(id) { $0.title = title }
+    }
+
+    func deleteThread(_ id: UUID) {
+        if let turn = thread(id)?.runningTurn { stop(id, turn: turn.id) }
+        threads.removeAll { $0.id == id }
+        draftsByThreadID[id] = nil
+        attachedPagesByThreadID[id] = nil
+        if selectedThreadID == id { selectedThreadID = threads.first?.id }
+        save()
+    }
+
+    /// Points thread `id` at the project folder `path`, or at none. The next
+    /// turn tells the host, which checks the folder before the agent works in
+    /// it.
+    func setWorkspace(_ path: String?, for id: UUID) {
+        let path = path?.isEmpty == false ? path : nil
+        if path == nil, thread(id)?.workspacePath != nil { clearedWorkspaces.insert(id) }
+        if path != nil { clearedWorkspaces.remove(id) }
+        update(id) { $0.workspacePath = path }
+    }
+
+    /// Starts a task immediately from the unified Search/Ask bar or sidebar
+    /// `New task`, bound to its originating Space and tab so switching tabs
+    /// never drops the prompt.
+    @discardableResult
+    func startTask(
+        prompt: String, page: BrowserAskPageContext? = nil, tabID: UUID? = nil, spaceID: UUID? = nil,
+        hostDeviceID: UUID? = nil, select: Bool = true
+    ) -> BrowserAskThread {
+        let thread = startThread(on: hostDeviceID, select: select)
+        bindThread(thread.id, toTab: tabID, spaceID: spaceID)
+        send(prompt, in: thread.id, page: page)
+        return self.thread(thread.id) ?? thread
+    }
+
+    /// Moves thread `id` to `hostDeviceID`, or this Mac. Its session there
+    /// starts afresh and any folder path from the previous Mac is cleared.
+    func setHost(_ hostDeviceID: UUID?, for id: UUID) {
+        guard thread(id)?.isRunning == false else { return }
+        let changedHost = thread(id)?.hostDeviceID != hostDeviceID
+        if changedHost { clearedWorkspaces.remove(id) }
+        update(id) {
+            if $0.hostDeviceID != nil, $0.hostDeviceID != hostDeviceID {
+                $0 = $0.archived
+            }
+            if $0.hostDeviceID != hostDeviceID {
+                $0.workspacePath = nil
+            }
+            $0.hostDeviceID = hostDeviceID
+            $0.remoteSessionID = nil
+        }
+    }
+
+    func setModel(providerID: String?, modelID: String?, effortID: String?, for id: UUID) {
+        update(id) {
+            $0.providerID = providerID
+            $0.modelID = modelID
+            $0.effortID = effortID
+        }
+        defaultProviderID = providerID
+        defaultModelID = modelID
+        defaultEffortID = effortID
+    }
+
+    // MARK: - Actions - Turns
+
+    /// Sends `prompt` in thread `id`, about `page` when given. While a turn
+    /// runs, the prompt redirects it: the running turn stops and the new one
+    /// takes over. The page the thread carried goes with this prompt only.
+    func send(_ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil) {
+        let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, let thread = thread(id) else { return }
+        attachedPagesByThreadID[id] = nil
+        let replaced = thread.runningTurn
+        if let replaced {
+            running.removeValue(forKey: replaced.id)?.cancel()
+            setTurn(replaced.id, in: id) {
+                $0.state = .redirected
+                $0.approval = nil
+            }
+        }
+        let turn = BrowserAskTurn(id: UUID(), prompt: prompt, attachedPage: page)
+        let clearsWorkspace = clearedWorkspaces.remove(id) != nil
+        update(id) {
+            if $0.turns.isEmpty { $0.title = Self.title(for: prompt) }
+            $0.turns.append(turn)
+            // A new prompt brings the thread back and hands it the page again.
+            $0.isArchived = false
+            $0.leaseHeldByUser = false
+        }
+        beginLease(id)
+        let request = BrowserAskTurnRequest(
+            threadID: id, turnID: turn.id, prompt: page?.modelPrompt(for: prompt) ?? prompt,
+            steer: replaced != nil, providerID: thread.providerID,
+            modelID: thread.modelID, effortID: thread.effortID, workspacePath: thread.workspacePath,
+            clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
+            remoteSessionID: thread.remoteSessionID, page: page, boundTabID: thread.boundTabID,
+            spaceID: thread.spaceID)
+        let backend = backend(for: thread.hostDeviceID)
+        if let replaced, thread.hostDeviceID == nil {
+            // A local agent takes one turn at a time; the remote host steers.
+            Task { await backend.stop(threadID: id, turnID: replaced.id, remoteSessionID: nil, hostDeviceID: nil) }
+        }
+        let events = backend.run(request)
+        running[turn.id] = Task { [weak self] in
+            for await event in events {
+                guard !Task.isCancelled else { return }
+                self?.apply(event, to: turn.id, in: id)
+            }
+            self?.finish(turn.id, in: id)
+        }
+    }
+
+    /// Sends failed or stopped turn `turnID` of thread `id` again, about the
+    /// page it carried, once the thread can take a prompt.
+    func retry(_ turnID: UUID, in id: UUID) {
+        guard let thread = thread(id), sendBlocker(in: thread) == nil,
+            let turn = thread.turns.last, turn.id == turnID,
+            turn.state.failureMessage != nil || turn.state == .stopped
+        else { return }
+        send(turn.prompt, in: id, page: turn.attachedPage)
+    }
+
+    /// Stops thread `id`'s running turn, or turn `turnID` when given and
+    /// still running. A stop that arrives after a redirect never reaches the
+    /// turn that replaced it.
+    func stop(_ id: UUID, turn turnID: UUID? = nil) {
+        guard let thread = thread(id), let turn = thread.runningTurn, turnID == nil || turn.id == turnID else {
+            return
+        }
+        running.removeValue(forKey: turn.id)?.cancel()
+        setTurn(turn.id, in: id) {
+            $0.state = .stopped
+            $0.approval = nil
+        }
+        save()
+        let backend = backend(for: thread.hostDeviceID)
+        Task {
+            await backend.stop(
+                threadID: id, turnID: turn.id, remoteSessionID: thread.remoteSessionID,
+                hostDeviceID: thread.hostDeviceID)
+        }
+    }
+
+    /// Allows or denies the approval `approvalID` a turn waits on. An allow
+    /// spends one grant of the thread's lease, so a page the person took
+    /// over denies it. Browser action decisions and workspace skips record a
+    /// factual receipt correlated by `approvalID`; workspace allows wait for
+    /// the host's confirmed `.workspaceBound` event so no false or duplicate
+    /// receipt is recorded before the host validates and binds the folder.
+    func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
+        guard
+            let thread = threads.first(where: {
+                $0.turns.last?.pendingApprovals.contains { $0.id == approvalID } == true
+            }),
+            let turn = thread.turns.last,
+            let approval = turn.pendingApprovals.first(where: { $0.id == approvalID })
+        else { return }
+        var allowed = allowed
+        let isWorkspaceApproval = approval.kind != .action
+        if allowed, !isWorkspaceApproval {
+            leaseGates[thread.id]?.issueGrant()
+            allowed = leaseGates[thread.id]?.executeIrreversibleWrite() == true
+        }
+        let receipt: BrowserAskActionReceipt?
+        if isWorkspaceApproval {
+            if allowed {
+                // Wait for the host's confirmed `.workspaceBound` event to emit
+                // the authoritative receipt with the canonicalized folder path.
+                receipt = nil
+            } else {
+                receipt = BrowserAskActionReceipt(
+                    id: approvalID,
+                    outcome: .skipped,
+                    summary: String(localized: "Skipped folder access"),
+                    detail: approval.candidatePath.map(Self.abbreviateHome)
+                )
+            }
+        } else {
+            let summary =
+                allowed
+                ? String(localized: "Allowed: \(approval.summary)")
+                : String(localized: "Skipped: \(approval.summary)")
+            receipt = BrowserAskActionReceipt(
+                id: approvalID,
+                outcome: allowed ? .allowed : .skipped,
+                summary: summary,
+                detail: approval.site.isEmpty ? nil : approval.site
+            )
+        }
+        setTurn(turn.id, in: thread.id) {
+            $0.pendingApprovals.removeAll { $0.id == approvalID }
+            if let receipt, !$0.actionReceipts.contains(where: { $0.id == receipt.id }) {
+                $0.actionReceipts.append(receipt)
+            }
+        }
+        save()
+        let backend = backend(for: thread.hostDeviceID)
+        Task {
+            if isWorkspaceApproval {
+                await backend.answerWorkspace(
+                    approvalID: approvalID, allowed: allowed, chosenWorkspacePath: chosenWorkspacePath,
+                    hostDeviceID: thread.hostDeviceID)
+            } else {
+                await backend.answer(approvalID: approvalID, allowed: allowed, hostDeviceID: thread.hostDeviceID)
+            }
+        }
+    }
+
+    /// Stops every turn and lets each backend go, as the app quits.
+    func shutdown() async {
+        for id in threads.filter(\.isRunning).map(\.id) { stop(id) }
+        await local?.shutdown()
+        await remote.shutdown()
+    }
+
+    // MARK: - Actions - Memory
+
+    /// Finished turns asked in Space `spaceID` whose prompt or reply holds
+    /// words of `query`, those holding the most first, then the newest. A
+    /// turn with no Space, or another Space's, never matches.
+    func finishedTurns(in spaceID: UUID, matching query: String, limit: Int) -> [BrowserAskTurn] {
+        let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        guard !words.isEmpty, limit > 0 else { return [] }
+        let scored = threads.flatMap(\.turns).compactMap { turn -> (turn: BrowserAskTurn, score: Int)? in
+            guard turn.spaceID == spaceID, turn.state == .done else { return nil }
+            let text = (turn.prompt + " " + turn.reply).lowercased()
+            let score = words.count { text.contains($0) }
+            return score > 0 ? (turn, score) : nil
+        }
+        return scored.sorted {
+            $0.score != $1.score ? $0.score > $1.score : $0.turn.startedAt > $1.turn.startedAt
+        }.prefix(limit).map(\.turn)
+    }
+
+    /// Hides note `blockID`'s text on every turn that used it, as forgetting
+    /// the note asks; the receipt keeps that it was used.
+    func concealMemory(_ blockID: String) {
+        var changed = false
+        for thread in threads.indices {
+            for turn in threads[thread].turns.indices {
+                for receipt in threads[thread].turns[turn].memoryReceipts.indices
+                where threads[thread].turns[turn].memoryReceipts[receipt].id == blockID {
+                    threads[thread].turns[turn].memoryReceipts[receipt].excerpt = ""
+                    changed = true
+                }
+            }
+        }
+        if changed { save() }
+    }
+
+    /// Brings paired-Mac thread `id`'s memory receipts up to date with that
+    /// Mac, where forgetting a note clears its text, as the thread opens.
+    /// If the Mac can't be reached, clears any cached remote excerpts so a
+    /// note forgotten on the Mac never stays visible stale in memory.
+    func refreshMemoryReceipts(in id: UUID) async {
+        guard let thread = thread(id), let host = thread.hostDeviceID,
+            thread.turns.contains(where: { !$0.memoryReceipts.isEmpty })
+        else { return }
+        let session = thread.remoteSessionID
+        let latest: [UUID: [BrowserAskMemoryReceipt]]?
+        if let session {
+            latest = await backend(for: host).memoryReceipts(sessionID: session, hostDeviceID: host)
+        } else {
+            latest = nil
+        }
+        guard let index = threads.firstIndex(where: { $0.id == id }),
+            threads[index].hostDeviceID == host,
+            threads[index].remoteSessionID == session
+        else { return }
+        guard let latest else {
+            for turn in threads[index].turns.indices where !threads[index].turns[turn].state.isRunning {
+                for receipt in threads[index].turns[turn].memoryReceipts.indices {
+                    threads[index].turns[turn].memoryReceipts[receipt].excerpt = nil
+                }
+            }
+            return
+        }
+        for turn in threads[index].turns.indices where !threads[index].turns[turn].state.isRunning {
+            guard let message = threads[index].turns[turn].remoteMessageID, let receipts = latest[message] else {
+                continue
+            }
+            threads[index].turns[turn].memoryReceipts = receipts
+        }
+    }
+
+    // MARK: - Actions - Meniscus
+
+    /// The thread whose hand works in tab `tabID`, most recent first.
+    func thread(boundToTab tabID: UUID) -> BrowserAskThread? {
+        threads.first { $0.boundTabID == tabID }
+    }
+
+    /// Brings archived thread `id` back and selects it.
+    func resumeSession(_ id: UUID) {
+        guard thread(id) != nil else { return }
+        update(id) { $0.isArchived = false }
+        selectedThreadID = id
+    }
+
+    func archiveThread(_ id: UUID) {
+        guard mayArchive(id) else { return }
+        update(id, touch: false) { $0.isArchived = true }
+    }
+
+    /// Archives every unpinned thread that is idle, waits on nothing, and
+    /// last moved before `interval` ago.
+    func archiveStaleThreads(olderThan interval: TimeInterval = 86_400, now: Date = Date()) {
+        let cutoff = now.addingTimeInterval(-interval)
+        var changed = false
+        for index in threads.indices {
+            let thread = threads[index]
+            guard !thread.isArchived, !thread.isPinned, !thread.isRunning, thread.pendingApproval == nil,
+                thread.updatedAt < cutoff, mayArchive(thread.id)
+            else { continue }
+            threads[index].isArchived = true
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    /// The person takes the page back from thread `id`'s hand: its running
+    /// turn stops and nothing it asked to do stays allowed, as
+    /// `OhmHandLeaseGate.userTakeOver()` proves, and the backend revokes
+    /// the hand's grants before its next browser action.
+    func takeOver(_ id: UUID) {
+        guard let thread = thread(id) else { return }
+        leaseGates[id]?.userTakeOver()
+        let backend = backend(for: thread.hostDeviceID)
+        Task { await backend.revokeLease(threadID: id, tabID: thread.boundTabID) }
+        stop(id)
+        update(id) {
+            $0.leaseHeldByUser = true
+            if let last = $0.turns.indices.last { $0.turns[last].approval = nil }
+        }
+    }
+
+    /// The person hands the page back to thread `id`'s hand.
+    func handBack(_ id: UUID) {
+        guard let thread = thread(id) else { return }
+        beginLease(id)
+        update(id) { $0.leaseHeldByUser = false }
+        let backend = backend(for: thread.hostDeviceID)
+        Task { await backend.restoreLease(threadID: id, tabID: thread.boundTabID) }
+    }
+
+    /// The lease gate of thread `id`, once a turn or hand back started it.
+    func leaseGate(for id: UUID) -> OhmHandLeaseGate? {
+        leaseGates[id]
+    }
+
+    func toggleWatch(_ id: UUID) {
+        update(id, touch: false) { $0.watchEnabled.toggle() }
+    }
+
+    func togglePin(_ id: UUID) {
+        update(id, touch: false) { $0.isPinned.toggle() }
+    }
+
+    /// Binds thread `id` to tab `tabID`, or to none, and to Space `spaceID`
+    /// when given.
+    func bindThread(_ id: UUID, toTab tabID: UUID?, spaceID: UUID? = nil) {
+        update(id, touch: false) {
+            $0.boundTabID = tabID
+            if let spaceID { $0.spaceID = spaceID }
+        }
+    }
+
+    // MARK: - Actions - Hosting
+
+    /// Runs `prompt` from a paired device in this Mac's thread `sessionID`,
+    /// starting it when new. Nil when this Mac doesn't run Ask or the folder
+    /// the device named isn't one.
+    func hostTurn(
+        sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
+        page: BrowserAskPageContext?
+    ) -> BrowserAskThread? {
+        guard runsLocally else { return nil }
+        if let workspacePath, !Self.isFolder(workspacePath) { return nil }
+        let id: UUID
+        if let sessionID, thread(sessionID) != nil {
+            id = sessionID
+        } else {
+            var thread = BrowserAskThread(
+                id: sessionID ?? UUID(), title: Self.title(for: prompt), providerID: defaultProviderID,
+                modelID: defaultModelID, effortID: defaultEffortID)
+            thread.workspacePath = workspacePath
+            threads.insert(thread, at: 0)
+            id = thread.id
+        }
+        if clearWorkspace {
+            setWorkspace(nil, for: id)
+        } else if let workspacePath {
+            setWorkspace(workspacePath, for: id)
+        }
+        if !steer, let turn = thread(id)?.runningTurn { stop(id, turn: turn.id) }
+        send(prompt, in: id, page: page)
+        return thread(id)
+    }
+
+    // MARK: - Actions - Events
+
+    private func apply(_ event: BrowserAskEvent, to turnID: UUID, in id: UUID) {
+        guard thread(id)?.turns.first(where: { $0.id == turnID })?.state.isRunning == true else { return }
+        switch event {
+        case .textDelta(let text):
+            setTurn(turnID, in: id) { $0.reply += text }
+        case .reply(let text, let messageID):
+            setTurn(turnID, in: id) {
+                $0.reply = text
+                $0.remoteMessageID = messageID ?? $0.remoteMessageID
+            }
+        case .reasoningDelta(let text):
+            setTurn(turnID, in: id) { $0.reasoning += text }
+        case .modelResolved(let title):
+            setTurn(turnID, in: id) { $0.modelTitle = title }
+        case .stepStarted(let callID, let toolName):
+            setTurn(turnID, in: id) { $0.steps.append(BrowserAskStep(id: callID, toolName: toolName)) }
+        case .stepDetail(let callID, let detail):
+            setTurn(turnID, in: id) { turn in
+                if let index = turn.steps.firstIndex(where: { $0.id == callID }) { turn.steps[index].detail = detail }
+            }
+        case .stepFinished(let callID, let isError):
+            setTurn(turnID, in: id) { turn in
+                guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
+                turn.steps[index].isFinished = true
+                turn.steps[index].isError = isError
+            }
+        case .approval(let approval):
+            setTurn(turnID, in: id) { turn in
+                if !turn.pendingApprovals.contains(where: { $0.id == approval.id }) {
+                    turn.pendingApprovals.append(approval)
+                }
+            }
+        case .approvalResolved(let approvalID):
+            setTurn(turnID, in: id) { turn in
+                turn.pendingApprovals.removeAll { $0.id == approvalID }
+            }
+        case .approvalsSynced(let approvals):
+            setTurn(turnID, in: id) { $0.pendingApprovals = approvals }
+        case .actionReceiptsSynced(let receipts):
+            setTurn(turnID, in: id) { $0.actionReceipts = receipts }
+        case .workspacePathSynced(let path):
+            update(id, touch: false) { $0.workspacePath = path }
+        case .workspaceBound(let path, let created):
+            update(id, touch: false) { $0.workspacePath = path }
+            let abbreviated = Self.abbreviateHome(path)
+            let summary =
+                created
+                ? String(localized: "Created \(abbreviated)")
+                : String(localized: "Using \(abbreviated)")
+            let receipt = BrowserAskActionReceipt(
+                outcome: created ? .createdWorkspace : .boundWorkspace,
+                summary: summary,
+                folderPath: path
+            )
+            setTurn(turnID, in: id) { turn in
+                guard !turn.actionReceipts.contains(where: { $0.folderPath == path })
+                else { return }
+                turn.actionReceipts.append(receipt)
+            }
+            save()
+        case .memoryUsed(let spaceID, let receipts):
+            setTurn(turnID, in: id) {
+                $0.spaceID = spaceID
+                $0.memoryReceipts = receipts
+            }
+        case .remoteSession(let sessionID):
+            update(id) { $0.remoteSessionID = sessionID }
+        case .completed(let text):
+            setTurn(turnID, in: id) {
+                if let text, !text.isEmpty { $0.reply = text }
+                $0.state = .done
+                $0.finishedAt = Date()
+                $0.approval = nil
+            }
+        case .failed(let message):
+            setTurn(turnID, in: id) {
+                $0.state = .failed(message)
+                $0.finishedAt = Date()
+                $0.approval = nil
+            }
+        case .stopped:
+            setTurn(turnID, in: id) {
+                $0.state = .stopped
+                $0.finishedAt = Date()
+                $0.approval = nil
+            }
+        }
+    }
+
+    /// Closes a turn whose events ended without saying how it went.
+    private func finish(_ turnID: UUID, in id: UUID) {
+        running[turnID] = nil
+        setTurn(turnID, in: id) { turn in
+            guard turn.state.isRunning else { return }
+            turn.state = .done
+            turn.finishedAt = Date()
+            turn.approval = nil
+        }
+        save()
+    }
+
+    // MARK: - Actions - State
+
+    private func backend(for hostDeviceID: UUID?) -> any BrowserAskBackend {
+        hostDeviceID == nil ? local ?? remote : remote
+    }
+
+    /// Starts a run of thread `id`'s lease, handing its page to the hand.
+    private func beginLease(_ id: UUID) {
+        var gate = OhmHandLeaseGate()
+        gate.beginRun(isPrivateSpace: false, targetResolved: true)
+        gate.acquireLease()
+        leaseGates[id] = gate
+    }
+
+    /// Whether thread `id` may archive, which a Private Space's never does.
+    private func mayArchive(_ id: UUID) -> Bool {
+        leaseGates[id]?.archiveSession() ?? true
+    }
+
+    /// Changes thread `id` and saves. A touching change also makes the
+    /// thread the most recent.
+    private func update(_ id: UUID, touch: Bool = true, _ change: (inout BrowserAskThread) -> Void) {
+        guard let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        change(&threads[index])
+        if touch {
+            threads[index].updatedAt = Date()
+            if index != 0 { threads.insert(threads.remove(at: index), at: 0) }
+        }
+        save()
+    }
+
+    private func setTurn(_ turnID: UUID, in id: UUID, _ change: (inout BrowserAskTurn) -> Void) {
+        guard let index = threads.firstIndex(where: { $0.id == id }),
+            let turn = threads[index].turns.firstIndex(where: { $0.id == turnID })
+        else { return }
+        change(&threads[index].turns[turn])
+    }
+
+    private func save() {
+        archive.write(threads.map(\.archived))
+    }
+
+    private static func title(for prompt: String) -> String {
+        let line = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
+        return line.count > 60 ? String(line.prefix(59)) + "…" : line
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+    }
+
+    static func abbreviateHome(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + String(path.dropFirst(home.count))
+        }
+        return path
+    }
+}

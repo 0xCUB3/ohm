@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "shared-pin-share-picker",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "When a pinned tab shared across a Space and its Sub-Spaces asks to share a tab, as a call does, the list now offers the tabs of the Space you're looking at, in the order its sidebar shows them, instead of the tabs of the Space where the pinned tab was first opened."
+    }
+  ]
+}

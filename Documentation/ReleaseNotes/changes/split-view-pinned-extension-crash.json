@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "split-view-pinned-extension-crash",
+      "category": "fixed",
+      "message": "Fixed a crash on macOS 15 when Split View shows pinned extensions beside the address bar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-animation-callback-isolation",
+      "category": "internal",
+      "message": "Animation callbacks use values prepared before SwiftUI renders them.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

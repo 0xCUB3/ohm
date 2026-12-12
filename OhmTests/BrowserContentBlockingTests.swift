@@ -1,0 +1,714 @@
+import Foundation
+import WebKit
+import XCTest
+
+@testable import Ohm
+
+@MainActor
+final class BrowserContentBlockingTests: XCTestCase {
+    func testTurningOffOhmProtectionPreservesAnotherInstalledRuleList() async throws {
+        let ohmIdentifier = "com.pauldavis.ohm.tests.owned-rules.\(UUID().uuidString)"
+        let extensionIdentifier = "com.pauldavis.ohm.tests.extension-rules.\(UUID().uuidString)"
+        let ohmRuleList = try await BrowserContentRuleListCompiler.compile(
+            identifier: ohmIdentifier,
+            source: blockingRuleSource(matching: "ohm-script\\.js$")
+        )
+        let extensionRuleList = try await BrowserContentRuleListCompiler.compile(
+            identifier: extensionIdentifier,
+            source: blockingRuleSource(matching: "extension-script\\.js$")
+        )
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-exact-rule-removal-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        do {
+            let documentURL = directory.appendingPathComponent("index.html")
+            try Data(
+                #"""
+                <!doctype html><html><body>
+                  <script src="ohm-script.js"></script>
+                  <script src="extension-script.js"></script>
+                </body></html>
+                """#.utf8
+            ).write(to: documentURL)
+            try Data("window.ohmOwnedScriptLoaded = true;".utf8).write(
+                to: directory.appendingPathComponent("ohm-script.js")
+            )
+            try Data("window.ohmExtensionScriptLoaded = true;".utf8).write(
+                to: directory.appendingPathComponent("extension-script.js")
+            )
+
+            let space = try XCTUnwrap(SessionState.Seed.preview.spaces.first)
+            let browser = BrowserStore.hostingPages(.preview)
+            // A popup shares its opener's user content controller, so it holds
+            // rule lists Ohm did not install.
+            let opener = try XCTUnwrap(
+                browser.openWebKitPage(in: space.id, for: try XCTUnwrap(space.tabs.first).id))
+            defer { opener.core.release(keepingState: false) }
+            let configuration = BrowserPageConfiguration.make(
+                forProfile: space.profileID,
+                websiteDataStore: .nonPersistent(),
+                contentRuleList: ohmRuleList
+            )
+            configuration.userContentController.add(extensionRuleList)
+            let page = try XCTUnwrap(
+                browser.openWebKitPopup(
+                    from: opener.webKit, configuration: configuration,
+                    loading: URLRequest(url: try XCTUnwrap(URL(string: "about:blank")))
+                ).map {
+                    opened in
+                    BrowserPage(
+                        corePage: opened.core,
+                        webKitPage: opened.webKit,
+                        dialogPresenter: BrowserDialogPresenter(),
+                        downloadCenter: BrowserDownloadCenter(),
+                        permissionCenter: BrowserSitePermissionCenter(),
+                        spaceID: space.id,
+                        profileID: space.profileID,
+                        spaceName: space.settings.name,
+                        contentRuleList: ohmRuleList
+                    )
+                })
+            defer { page.release(keepingState: false) }
+
+            page.applyContentBlocking(policy: .off, balancedRuleList: ohmRuleList)
+            let startingNavigationCount = page.completedNavigationCount
+            page.webView.loadFileURL(documentURL, allowingReadAccessTo: directory)
+            try await waitForNavigation(after: startingNavigationCount, on: page)
+
+            let ohmScriptLoaded =
+                try await page.webView.evaluateJavaScript(
+                    "window.ohmOwnedScriptLoaded === true"
+                ) as? Bool
+            let extensionScriptLoaded =
+                try await page.webView.evaluateJavaScript(
+                    "window.ohmExtensionScriptLoaded === true"
+                ) as? Bool
+            XCTAssertEqual(ohmScriptLoaded, true)
+            XCTAssertEqual(extensionScriptLoaded, false)
+        } catch {
+            await BrowserContentRuleListCompiler.remove(identifier: ohmIdentifier)
+            await BrowserContentRuleListCompiler.remove(identifier: extensionIdentifier)
+            throw error
+        }
+        await BrowserContentRuleListCompiler.remove(identifier: ohmIdentifier)
+        await BrowserContentRuleListCompiler.remove(identifier: extensionIdentifier)
+    }
+
+    func testFilterListUpdateSwapsRulesWithoutReloadingResidentPages() async throws {
+        let documents = try TrackerDocuments()
+        defer { documents.remove() }
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let firstGeneration = try await BrowserContentRuleListCompiler.compile(
+            identifier: "com.pauldavis.ohm.tests.first-generation.\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "first-tracker\\.js$"),
+            store: store.store
+        )
+        let secondGeneration = try await BrowserContentRuleListCompiler.compile(
+            identifier: "com.pauldavis.ohm.tests.second-generation.\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "second-tracker\\.js$"),
+            store: store.store
+        )
+        let provider = StubContentRuleListProvider(
+            generations: [[firstGeneration], [secondGeneration]]
+        )
+        let activeTab = TabState.Seed.startPage()
+        let backgroundTab = TabState.Seed.startPage()
+        let space = contentBlockingSpace(
+            name: "Protected",
+            tabs: [activeTab, backgroundTab]
+        )
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: backgroundTab.id],
+            core: .hostingPages(contentRuleLists: provider))
+        let pool = BrowserPagePool(browser: browser, workspaceKind: .private)
+        defer {
+            for tabID in pool.retainedTabIDs {
+                pool.unloadPage(for: tabID)
+            }
+        }
+
+        await pool.prepareContentBlocking()
+        pool.select()
+        let backgroundPage = try XCTUnwrap(pool.activePage)
+        pool.present(tab: activeTab.id, in: space.id)
+        let activePage = try XCTUnwrap(pool.activePage)
+        XCTAssertFalse(activePage === backgroundPage)
+
+        for page in [activePage, backgroundPage] {
+            try await documents.load(into: page)
+            let trackers = try await documents.trackerState(in: page)
+            XCTAssertEqual(trackers, [false, true])
+            try await documents.markSentinel(in: page)
+        }
+        let activeNavigationCount = activePage.completedNavigationCount
+        let backgroundNavigationCount = backgroundPage.completedNavigationCount
+
+        await pool.reloadContentBlocking()
+
+        // The swap must reach both pages without disturbing either document.
+        try await Task.sleep(for: .milliseconds(400))
+        for (page, navigationCount) in [
+            (activePage, activeNavigationCount),
+            (backgroundPage, backgroundNavigationCount),
+        ] {
+            let keptSentinel = try await documents.hasSentinel(in: page)
+            let trackers = try await documents.trackerState(in: page)
+            XCTAssertEqual(page.completedNavigationCount, navigationCount)
+            XCTAssertFalse(page.live.isLoading)
+            XCTAssertTrue(keptSentinel)
+            XCTAssertEqual(trackers, [false, true])
+            XCTAssertEqual(page.isContentBlockingActive, true)
+        }
+
+        // The next navigation in each page is the one that answers to the new
+        // rules: the first tracker is allowed again and the second is blocked.
+        for page in [activePage, backgroundPage] {
+            try await documents.load(into: page)
+            let trackers = try await documents.trackerState(in: page)
+            XCTAssertEqual(trackers, [true, false])
+        }
+    }
+
+    func testScriptletsStayInstalledAcrossPagesOfOneSite() throws {
+        var sources = ["https://a.example/one": "a();", "https://a.example/two": "a();", "https://b.example/": "b();"]
+        let session = BrowserPageScriptletSession { sources[$0.absoluteString] ?? "" }
+        let controller = WKUserContentController()
+        let before = WKUserScript(source: "before();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        controller.addUserScript(before)
+
+        session.navigating(to: URL(string: "https://a.example/one")!, in: controller)
+        let installed = try XCTUnwrap(controller.userScripts.last)
+        XCTAssertEqual(installed.source, "a();")
+        let after = WKUserScript(source: "after();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        controller.addUserScript(after)
+
+        // The same scriptlets on another page of the site leave every script
+        // where it was: none is removed and added again.
+        session.navigating(to: URL(string: "https://a.example/two")!, in: controller)
+        XCTAssertTrue(controller.userScripts.elementsEqual([before, installed, after], by: ===))
+
+        // A script list emptied behind the session's back gets its script again.
+        controller.removeAllUserScripts()
+        session.navigating(to: URL(string: "https://a.example/one")!, in: controller)
+        XCTAssertEqual(controller.userScripts.map(\.source), ["a();"])
+        controller.addUserScript(before)
+        controller.addUserScript(after)
+
+        // Another site's scriptlets replace the script, and the others stay.
+        session.navigating(to: URL(string: "https://b.example/")!, in: controller)
+        XCTAssertEqual(controller.userScripts.map(\.source), ["before();", "after();", "b();"])
+        XCTAssertTrue(controller.userScripts.prefix(2).elementsEqual([before, after], by: ===))
+
+        // A site without scriptlets removes the script.
+        sources["https://b.example/"] = nil
+        session.navigating(to: URL(string: "https://b.example/")!, in: controller)
+        XCTAssertTrue(controller.userScripts.elementsEqual([before, after], by: ===))
+    }
+
+    func testScriptletsDifferingOnlyInUnicodeNormalizationReplaceTheScript() throws {
+        // Swift's String equality holds these the same; JavaScript does not.
+        let composed = "label('caf\u{00E9}');"
+        let decomposed = "label('cafe\u{0301}');"
+        var source = composed
+        let session = BrowserPageScriptletSession { _ in source }
+        let controller = WKUserContentController()
+        let url = URL(string: "https://a.example/")!
+
+        session.navigating(to: url, in: controller)
+        let first = try XCTUnwrap(controller.userScripts.first)
+        source = decomposed
+        session.navigating(to: url, in: controller)
+
+        let second = try XCTUnwrap(controller.userScripts.first)
+        XCTAssertEqual(controller.userScripts.count, 1)
+        XCTAssertFalse(second === first)
+        XCTAssertEqual(Array(second.source.utf8), Array(decomposed.utf8))
+    }
+
+    func testRuleListProviderSweepsOnlyItsOwnStaleLists() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let suffix = UUID().uuidString
+        let kept = "app.ohm.browser.content-filter.kept-\(suffix)"
+        let stale = [
+            "app.ohm.browser.content-filter.stale-\(suffix)",
+            "com.pauldavis.ohm.content-filter.stale-\(suffix)",
+            "com.pauldavis.ohm.content-blocking.stale-\(suffix)",
+        ]
+        let foreign = "com.example.extension.rules-\(suffix)"
+        for identifier in [kept, foreign] + stale {
+            _ = try await BrowserContentRuleListCompiler.compile(
+                identifier: identifier, source: blockingRuleSource(matching: "tracker\\.js$"), store: store.store)
+        }
+        let core = OhmKernel()
+        core.state.contentRuleLists = ContentRuleListSet(identifiers: [kept])
+        let provider = BrowserContentRuleListProvider(core: core, ruleListStore: store.store)
+
+        let lists = try await provider.balancedRuleLists()
+
+        XCTAssertEqual(lists.map(\.identifier), [kept])
+        let available = await store.availableIdentifiers()
+        XCTAssertEqual(Set(available), [kept, foreign])
+    }
+
+    func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
+        let picker = BrowserElementPicker()
+        var answered: [ObjectIdentifier] = []
+        let asked = expectation(description: "Answered every batch that asks")
+        asked.expectedFulfillmentCount = 5
+        let session = BrowserCosmeticFilterSession(
+            core: OhmKernel(), spaceID: UUID(), picker: picker,
+            siteURL: { URL(string: "https://site.example/") },
+            evaluate: { _, _, frame in
+                answered.append(ObjectIdentifier(frame.handle))
+                asked.fulfill()
+                return true
+            })
+        let url = "https://site.example/"
+        func frame(main: Bool = false) -> BrowserContentFrame {
+            BrowserContentFrame(
+                isMainFrame: main, securityProtocol: "https", host: "site.example", port: 443, handle: NSObject())
+        }
+
+        // The top document's picker reports update the bar and get no answer.
+        let top = frame(main: true)
+        session.receive(
+            ["url": url, "picker": ["active": true, "selector": "#ad", "canWiden": true, "canNarrow": false]],
+            from: top)
+        XCTAssertTrue(picker.isActive)
+        XCTAssertEqual(picker.selector, "#ad")
+        XCTAssertTrue(picker.canWiden)
+        XCTAssertFalse(picker.canNarrow)
+
+        // A number where a boolean belongs rejects the report, as JSON decoding
+        // would; a null selector reads as none.
+        session.receive(["url": url, "picker": ["active": true, "selector": "#other", "canNarrow": 1]], from: top)
+        XCTAssertEqual(picker.selector, "#ad")
+        XCTAssertFalse(picker.canNarrow)
+        session.receive(
+            ["url": url, "picker": ["active": true, "selector": NSNull(), "canWiden": false, "canNarrow": true]],
+            from: top)
+        XCTAssertTrue(picker.isActive)
+        XCTAssertNil(picker.selector)
+        XCTAssertTrue(picker.canNarrow)
+
+        // A message with a field of the wrong type gets no answer.
+        let image = ["kind": "image", "url": "https://ads.example/a.png"]
+        session.receive(["url": url, "first": 1, "classes": ["ad"]], from: frame())
+        session.receive(["url": url, "first": true, "retry": 1, "classes": ["ad"]], from: frame())
+        session.receive(["url": url, "classes": "ad"], from: frame())
+        session.receive(["url": url, "ids": ["sponsor"], "block": 123], from: frame())
+        session.receive(["url": url, "resources": [image, "https://ads.example/b.png"]], from: frame())
+        session.receive(["url": url, "resources": [["kind": 1, "url": "https://ads.example/b.png"]]], from: frame())
+
+        // A later batch that names nothing the core could hide, and a message
+        // without a document, get no answer.
+        let unknown = ["kind": "unknown", "url": "https://ads.example/a.js"]
+        session.receive(["url": url, "first": false, "classes": [], "ids": [], "resources": []], from: frame())
+        session.receive(["url": url, "resources": [unknown]], from: frame())
+        session.receive(["first": true, "classes": ["ad"]], from: frame())
+
+        // A cold-start retry from the same top document keeps the active picker
+        // while still asking; a fresh top document ends it.
+        let retryTop = frame(main: true)
+        session.receive(
+            ["url": url, "first": true, "retry": true, "classes": [], "ids": [], "resources": []], from: retryTop)
+        XCTAssertTrue(picker.isActive)
+        session.receive(["url": url, "first": true, "classes": [], "ids": [], "resources": []], from: top)
+        XCTAssertFalse(picker.isActive)
+        let classes = frame()
+        let ids = frame()
+        let resources = frame()
+        session.receive(["url": url, "classes": ["ad-banner"]], from: classes)
+        session.receive(["url": url, "ids": ["sponsor"], "block": NSNull()], from: ids)
+        session.receive(["url": url, "resources": [unknown, image]], from: resources)
+
+        await fulfillment(of: [asked], timeout: 5)
+        XCTAssertEqual(
+            Set(answered), Set([retryTop, top, classes, ids, resources].map { ObjectIdentifier($0.handle) }))
+    }
+
+    func testCosmeticSessionSendsNoAnswerWhileTheFilterCompiles() {
+        func answer(blocks: Bool = true, style: String = "", pending: Bool = false) -> CosmeticFilters {
+            CosmeticFilters(blocks: blocks, style: style, procedural: [], collapse: [], pending: pending)
+        }
+        typealias Session = BrowserCosmeticFilterSession
+
+        // A pending first ask gets no reply so its first-ask retry goes again;
+        // a pending later ask gets `pending: true` so the bridge re-surveys
+        // once the rebuilt filter is ready.
+        XCTAssertNil(Session.reply(to: answer(pending: true), first: true))
+        let pendingLater = Session.reply(to: answer(pending: true), first: false)
+        XCTAssertEqual(pendingLater?["blocks"] as? Bool, true)
+        XCTAssertEqual(pendingLater?["pending"] as? Bool, true)
+
+        // A blocking document's first answer always goes back; a later one
+        // only with something new to hide.
+        XCTAssertEqual(Session.reply(to: answer(), first: true)?["blocks"] as? Bool, true)
+        XCTAssertNil(Session.reply(to: answer(), first: false))
+        let style = ".ad{display:none!important}\n"
+        XCTAssertEqual(Session.reply(to: answer(style: style), first: false)?["style"] as? String, style)
+
+        // A page that blocks nothing hears so, which stops its bridge.
+        XCTAssertEqual(Session.reply(to: .none, first: false)?["blocks"] as? Bool, false)
+    }
+
+    func testWebKitContentRulesKeepsActiveRulesOnInvalidateAndDiscardsStaleCompilation() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let first = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.first-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "first\\.js$"),
+            store: store.store
+        )
+        let stale = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.stale-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "stale\\.js$"),
+            store: store.store
+        )
+        let current = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.current-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "current\\.js$"),
+            store: store.store
+        )
+
+        var gate: CheckedContinuation<Void, Never>?
+        var callCount = 0
+        let provider = GatedContentRuleListProvider {
+            callCount += 1
+            if callCount == 1 { return [first] }
+            if callCount == 2 {
+                await withCheckedContinuation { continuation in gate = continuation }
+                return [stale]
+            }
+            return [current]
+        }
+        let rules = WebKitContentRules(provider: provider)
+
+        await rules.prepare()
+        XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [first.identifier])
+
+        // Invalidation leaves active rules in force while the replacement compiles.
+        rules.invalidate()
+        XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [first.identifier])
+
+        let prepareTask = Task { await rules.prepare() }
+        for _ in 0..<200 where gate == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let resumeGate = try XCTUnwrap(gate, "invalidate() must trigger a replacement prepare()")
+
+        // A second invalidation mid-compile makes the in-flight result stale.
+        rules.invalidate()
+        resumeGate.resume()
+        await prepareTask.value
+
+        XCTAssertEqual(callCount, 3)
+        XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [current.identifier])
+    }
+
+    func testConcurrentPreparesCoalesceAndClearErrorsAfterRetry() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let compiled = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.coalesce-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "coalesce\\.js$"),
+            store: store.store
+        )
+
+        var released = false
+        var gates: [CheckedContinuation<Void, Never>] = []
+        var callCount = 0
+        let provider = GatedContentRuleListProvider {
+            callCount += 1
+            let currentCall = callCount
+            if !released {
+                await withCheckedContinuation { continuation in gates.append(continuation) }
+            }
+            if currentCall == 1 {
+                throw ContentBlockingTestError.unavailableRuleListStore
+            }
+            return [compiled]
+        }
+        let rules = WebKitContentRules(provider: provider)
+
+        // Two concurrent callers on the same generation share one compile.
+        let firstA = Task { await rules.prepare() }
+        let firstB = Task { await rules.prepare() }
+        for _ in 0..<200 where gates.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(gates.isEmpty, "prepare() must invoke provider")
+        // Open the gate before resuming so any late duplicate call returns
+        // immediately and fails cleanly on the call-count assertion.
+        released = true
+        for continuation in gates { continuation.resume() }
+        gates.removeAll()
+        await firstA.value
+        await firstB.value
+        XCTAssertEqual(callCount, 1)
+        XCTAssertNotNil(rules.errorDescription)
+
+        // A subsequent retry shares one compile and clears the prior error.
+        released = false
+        let retryA = Task { await rules.prepare() }
+        let retryB = Task { await rules.prepare() }
+        for _ in 0..<200 where gates.isEmpty {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(gates.isEmpty, "retry prepare() must invoke provider")
+        released = true
+        for continuation in gates { continuation.resume() }
+        gates.removeAll()
+        await retryA.value
+        await retryB.value
+        XCTAssertEqual(callCount, 2)
+        XCTAssertNil(rules.errorDescription)
+        XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [compiled.identifier])
+    }
+
+    func testOlderReconciliationCannotUndoNewerPolicy() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let compiled = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.reconcile-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "reconcile\\.js$"),
+            store: store.store
+        )
+        var gate: CheckedContinuation<Void, Never>?
+        let provider = GatedContentRuleListProvider {
+            await withCheckedContinuation { continuation in gate = continuation }
+            return [compiled]
+        }
+        let controller = BrowserContentBlockingController(rules: WebKitContentRules(provider: provider))
+        let space = contentBlockingSpace(name: "Protected", tab: TabState.Seed.startPage())
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+
+        let staleReconcile = Task {
+            await controller.reconcile(in: browser.workspaceModel, policy: .balanced)
+        }
+        for _ in 0..<200 where gate == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let resumeGate = try XCTUnwrap(gate)
+
+        // Turning blocking off completes immediately and supersedes the
+        // in-flight Balanced reconciliation.
+        let offUpdate = await controller.reconcile(in: browser.workspaceModel, policy: .off)
+        XCTAssertEqual(offUpdate?.policy(for: space.id), .off)
+
+        resumeGate.resume()
+        let staleUpdate = await staleReconcile.value
+        XCTAssertNil(staleUpdate)
+    }
+
+    private func isolatedRuleListStore() throws -> IsolatedRuleListStore {
+        try IsolatedRuleListStore()
+    }
+
+    private func blockingRuleSource(matching urlFilter: String) -> String {
+        let rules: [[String: Any]] = [
+            [
+                "trigger": [
+                    "url-filter": urlFilter,
+                    "resource-type": ["script"],
+                ],
+                "action": ["type": "block"],
+            ]
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: rules)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func contentBlockingSpace(
+        name: String,
+        tab: TabState.Seed
+    ) -> SpaceState.Seed {
+        contentBlockingSpace(name: name, tabs: [tab])
+    }
+
+    private func contentBlockingSpace(
+        name: String,
+        tabs: [TabState.Seed]
+    ) -> SpaceState.Seed {
+        SpaceState.Seed(
+            name: name,
+            symbol: "shield",
+            accent: .indigo,
+            folders: [],
+            tabs: tabs
+        )
+    }
+
+    private func waitForNavigation(
+        after startingCount: Int,
+        on page: BrowserPage
+    ) async throws {
+        for _ in 0..<100 {
+            if page.completedNavigationCount > startingCount { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("Timed out waiting for the local content-blocking document")
+    }
+}
+
+private enum ContentBlockingTestError: Error {
+    case unavailableRuleListStore
+    case navigationTimedOut
+}
+
+/// A rule-list store of its own, so a test never sweeps or reads compiled lists
+/// belonging to the app or to another test.
+@MainActor
+private struct IsolatedRuleListStore {
+    let store: WKContentRuleListStore
+    private let directory: URL
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "ohm-rule-list-store-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        guard let store = WKContentRuleListStore(url: directory) else {
+            throw ContentBlockingTestError.unavailableRuleListStore
+        }
+        self.store = store
+    }
+
+    func availableIdentifiers() async -> [String] {
+        await BrowserContentRuleListCompiler.availableIdentifiers(store: store)
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// A local document with two tracker scripts and a sentinel a reload would wipe,
+/// which is how these tests tell a rule-list swap from a reload.
+@MainActor
+private struct TrackerDocuments {
+    private let directory: URL
+    private let documentURL: URL
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "ohm-content-blocking-swap-\(UUID().uuidString)",
+                isDirectory: true
+            )
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true
+        )
+        documentURL = directory.appendingPathComponent("index.html")
+        try Data(
+            #"""
+            <!doctype html><html><body>
+              <p id="status">ready</p>
+              <script src="first-tracker.js"></script>
+              <script src="second-tracker.js"></script>
+            </body></html>
+            """#.utf8
+        ).write(to: documentURL)
+        try Data("window.ohmFirstTrackerLoaded = true;".utf8).write(
+            to: directory.appendingPathComponent("first-tracker.js")
+        )
+        try Data("window.ohmSecondTrackerLoaded = true;".utf8).write(
+            to: directory.appendingPathComponent("second-tracker.js")
+        )
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func load(into page: BrowserPage) async throws {
+        let startingCount = page.completedNavigationCount
+        page.webView.loadFileURL(documentURL, allowingReadAccessTo: directory)
+        for _ in 0..<200 {
+            if page.completedNavigationCount > startingCount { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw ContentBlockingTestError.navigationTimedOut
+    }
+
+    /// Whether each tracker script ran in the document that is loaded now.
+    func trackerState(in page: BrowserPage) async throws -> [Bool] {
+        [
+            try await boolean("window.ohmFirstTrackerLoaded === true", in: page),
+            try await boolean("window.ohmSecondTrackerLoaded === true", in: page),
+        ]
+    }
+
+    func markSentinel(in page: BrowserPage) async throws {
+        _ = try await page.webView.evaluateJavaScript(
+            "window.ohmSentinel = 'kept'; true"
+        )
+    }
+
+    func hasSentinel(in page: BrowserPage) async throws -> Bool {
+        try await boolean("window.ohmSentinel === 'kept'", in: page)
+    }
+
+    private func boolean(_ script: String, in page: BrowserPage) async throws -> Bool {
+        try await page.webView.evaluateJavaScript(script) as? Bool ?? false
+    }
+}
+
+/// Hands out one rule-list generation per request, standing in for the provider
+/// recompiling after a filter-list update.
+@MainActor
+private final class StubContentRuleListProvider: BrowserContentRuleListProviding {
+    private let generations: [[WKContentRuleList]]
+    private var requestCount = 0
+
+    init(generations: [[WKContentRuleList]]) {
+        precondition(!generations.isEmpty)
+        self.generations = generations
+    }
+
+    func balancedRuleLists() async throws -> [WKContentRuleList] {
+        defer { requestCount += 1 }
+        return generations[min(requestCount, generations.count - 1)]
+    }
+}
+
+@MainActor
+private final class GatedContentRuleListProvider: BrowserContentRuleListProviding {
+    private let next: @MainActor () async throws -> [WKContentRuleList]
+
+    init(next: @escaping @MainActor () async throws -> [WKContentRuleList]) {
+        self.next = next
+    }
+
+    func balancedRuleLists() async throws -> [WKContentRuleList] {
+        try await next()
+    }
+}
+
+extension BrowserStore {
+    /// The page WebKit builds from `configuration` for a popup `opener`, a
+    /// tab's page this window opened, offers the core, as a popup WebKit made
+    /// would be, for a test that hosts the page itself. Nil when the core
+    /// refuses it.
+    fileprivate func openWebKitPopup(
+        from opener: WebKitEnginePage, configuration: WKWebViewConfiguration, loading request: URLRequest
+    ) -> (core: CorePage, webKit: WebKitEnginePage)? {
+        guard let popup = opener.offer(WebKitPopup(configuration: configuration), for: request, foreground: false),
+            let opened = core.engines.host(popup.id)
+        else { return nil }
+        return (opened.page, popup)
+    }
+}

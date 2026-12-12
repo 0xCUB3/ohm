@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-flyout-motion-and-placement",
+      "category": "improved",
+      "message": "Tab and folder previews, menus, pickers, Site Controls, and dialogs open and close more smoothly, and popovers adjust their placement near window edges.",
+      "platforms": ["windows"]
+    }
+  ]
+}

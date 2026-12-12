@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/media/webrtc/display_media_access_handler.cc b/chrome/browser/media/webrtc/display_media_access_handler.cc
+--- a/chrome/browser/media/webrtc/display_media_access_handler.cc
++++ b/chrome/browser/media/webrtc/display_media_access_handler.cc
+@@ -51,6 +51,10 @@
+ #include "chrome/browser/chromeos/policy/dlp/dlp_content_manager.h"
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++#include "chrome/browser/ui/ohm/ohm_desktop_screen_sharing.h"  // nogncheck
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/media/webrtc/system_media_capture_permissions_mac.h"
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+@@ -348,7 +352,9 @@
+   if (ohm::SharesScreenThroughSystem(request)) {
+     picker = ohm::CreateScreenSharingPicker(request);
+   }
+-#endif  // BUILDFLAG(IS_MAC)
++#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++  picker = ohm::CreateDesktopScreenSharingPicker(web_contents, request);
++#endif
+   if (!picker) {
+     picker = picker_factory_->CreatePicker(&request);
+   }
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4763,6 +4763,8 @@
+       "ui/ohm/ohm_desktop_frame.h",
+       "ui/ohm/ohm_desktop_host.cc",
+       "ui/ohm/ohm_desktop_host.h",
++      "ui/ohm/ohm_desktop_screen_sharing.cc",
++      "ui/ohm/ohm_desktop_screen_sharing.h",
+       "ui/ohm/ohm_desktop_ui.cc",
+       "ui/ohm/ohm_desktop_ui.h",
+       "ui/ohm/ohm_desktop_updates.cc",

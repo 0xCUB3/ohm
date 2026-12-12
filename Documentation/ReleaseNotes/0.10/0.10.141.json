@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "update-feeds-at-ohmbrowser",
+      "category": "internal",
+      "message": "Ohm for Mac checks for updates at updates.ohm.invalid, which serves the same signed feeds it read before.",
+      "platforms": ["mac"]
+    }
+  ]
+}

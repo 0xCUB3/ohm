@@ -1,0 +1,72 @@
+.DS_Store
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcshareddata/xcdebugger/
+*.moved-aside
+
+# Xcode products and diagnostics
+DerivedData/
+build/
+*.xcarchive
+*.xcresult
+*.xctestproducts
+*.dSYM
+*.dSYM.zip
+*.ipa
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+
+# Swift package products
+.build/
+.swiftpm/
+
+# Portable core products
+OhmKernel/**/bin/
+OhmKernel/**/obj/
+OhmKernel/artifacts/
+OhmKernel/native/ContentFilter/target/
+
+# Desktop interface and development bridge products
+OhmDesktop/ui/**/node_modules/
+OhmDesktop/ui/**/dist/
+OhmDesktop/devhost/bin/
+OhmDesktop/devhost/obj/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Local editor and coding-assistant state. The tracked exceptions are the
+# public AGENTS.md and the ohm-contribution skill with its Claude Code link.
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/ohm-contribution
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/ohm-contribution/
+.codex/
+.codex-*/
+.cursor/
+.idea/
+.vscode/
+AGENT.md
+CLAUDE.md
+CLAUDE.local.md
+GEMINI.md
+
+# Language tool caches
+__pycache__/
+*.py[cod]
+/.ohm-review
+
+# Local investigation and submission artifacts
+/Documentation/Audits/
+/Documentation/Launch/

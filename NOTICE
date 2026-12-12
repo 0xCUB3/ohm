@@ -1,0 +1,28 @@
+Ohm is derived from Crest. Ohm is not affiliated with or endorsed by Crest or Paul Davis.
+
+Crest
+Copyright 2026 Paul Davis
+
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can
+obtain one at https://mozilla.org/MPL/2.0/.
+
+The Crest name, app icon, logos, visual identity, and related marks are not
+licensed under the MPL. See TRADEMARKS.md before distributing a modified build.
+
+Third-party software retains its own copyright and license terms. See
+THIRD_PARTY_NOTICES.md and ThirdParty/.
+
+Original notices by source file:
+OhmDesktop/installer/Ohm.iss: AppPublisher=The Crest Authors
+OhmDesktop/installer/Ohm.iss: VersionInfoCompany=The Crest Authors
+OhmDesktop/installer/Ohm.iss: VersionInfoCopyright=Copyright The Crest Authors
+OhmDesktop/installer/Ohm.iss: Root: HKCU; Subkey: "Software\Classes\CrestHTM\Application"; ValueType: string; ValueName: "ApplicationCompany"; ValueData: "The Crest Authors"
+OhmDesktop/installer/Ohm.iss: Root: HKCU; Subkey: "Software\Classes\CrestPDF\Application"; ValueType: string; ValueName: "ApplicationCompany"; ValueData: "The Crest Authors"
+OhmEngines/Chromium/ForkMaintenance.md: | `windows-branding.patch` | Gives the Windows build Crest's identity where Windows shows the app: Crest's mark as the application icon of `chrome.exe` and `chrome.dll` (the overlay's `chrome/app/theme/crest/win/crest.ico`, rendered from the mark the interface draws in `CrestDesktop/ui/app/src/shell/CrestMark.tsx` at 16 to 256 pixels, flat and keylined at 32 and under), Crest by The Crest Authors in the binaries' version resources (the overlay's `chrome/app/theme/crest/BRANDING`, read after Chromium's, which stays as it is because the Mac's framework and helper names come from it), and Crest's Windows install mode: its app name and app user model ID, its product folder, ProgIDs and direct-launch scheme. The install mode keeps Chromium's CLSIDs and GUIDs; a Windows installer that registers them needs Crest's own. The registry's external extensions are read from `Software\Crest\Extensions` (`chrome/browser/extensions/external_registry_loader_win.cc`) rather than the key under `SoftwareGoogle`, which every Chromium build reads, so extensions other software registers there don't reach Crest, as the Mac's engine reads only its own External Extensions folders. |
+OhmEngines/Chromium/Layers/Windows/Overlay/chrome/app/theme/ohm/BRANDING: COMPANY_FULLNAME=The Crest Authors
+OhmEngines/Chromium/Layers/Windows/Overlay/chrome/app/theme/ohm/BRANDING: COMPANY_SHORTNAME=The Crest Authors
+OhmEngines/Chromium/Layers/Windows/Overlay/chrome/app/theme/ohm/BRANDING: COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Crest Authors. All rights reserved.
+OhmEngines/Chromium/Overlay/chrome/app/ohm_exe_main_mac.cc: // Copyright 2026 The Crest Authors
+OhmEngines/Chromium/Overlay/chrome/app/ohm_profile_adoption.h: // Copyright 2025 The Crest Authors
+OhmEngines/Chromium/Overlay/chrome/app/ohm_user_data_dir.h: // Copyright 2025 The Crest Authors

@@ -1,0 +1,106 @@
+{
+  "entries": [
+    {
+      "id": "windows-repeated-external-link-opening",
+      "category": "fixed",
+      "message": "Ohm opens each link you send it from another app, even when you open the same link twice in quick succession.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-external-app-prompt-after-reload",
+      "category": "fixed",
+      "message": "Links to other apps can show their confirmation prompt again after Ohm reloads its interface.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-extension-side-panel-path-updates",
+      "category": "fixed",
+      "message": "Extension side panels close when the extension changes the page they show, so reopening shows the current page.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-settings-replies-after-reload",
+      "category": "fixed",
+      "message": "Filter-list checks and other background actions no longer interfere with new requests after Ohm reloads its interface.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-password-reveal-completion",
+      "category": "internal",
+      "message": "Closing a completed password or notes reveal reports success.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-password-generation-requirements",
+      "category": "internal",
+      "message": "Generated passwords honor site requirements and cancelled fills.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-password-edit-after-move",
+      "category": "internal",
+      "message": "Editing a login preserves existing account matches after moving it to another Space.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-password-fill-revealed-fields",
+      "category": "internal",
+      "message": "Saved and generated passwords fill into fields revealed by a website's Show password control.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-password-confirmed-fill-date",
+      "category": "internal",
+      "message": "The last-used date updates when Ohm fills a saved login.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-peek-settles-with-reduced-motion",
+      "category": "fixed",
+      "message": "A preview settles into place if reduced motion turns on while you pull a link.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-full-page-capture-of-failed-loads",
+      "category": "fixed",
+      "message": "Full-page captures show Ohm's error screen when a page fails to load.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-resize-continuity",
+      "category": "fixed",
+      "message": "Pages stay visible as you drag the sidebar or resize a split.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-history-swipes",
+      "category": "improved",
+      "message": "Swipe with a touchpad to go back or forward, including back to the tab that opened the page.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-caret-browsing-notice",
+      "category": "fixed",
+      "message": "Pressing F7 on a page shows a notice that caret browsing is unavailable.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-sidebar-material-and-color",
+      "category": "improved",
+      "message": "Choose the sidebar's material and color in Appearance. On compatible Windows 11 devices, Ohm uses Mica or acrylic behind the window.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-spelling",
+      "category": "improved",
+      "message": "Turn spelling checks on or off in General settings or from an editable webpage's Spelling menu.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-engine-autofill-surfaces",
+      "category": "fixed",
+      "message": "Webpage menus no longer offer to import passwords, and Ohm no longer opens the engine's password and autofill settings.",
+      "platforms": ["windows"]
+    }
+  ]
+}

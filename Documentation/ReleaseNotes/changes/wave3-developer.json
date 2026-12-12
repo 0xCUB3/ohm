@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-developer-toolbar-and-page-capture",
+      "category": "improved",
+      "message": "Windows can show a developer toolbar on local pages, preview viewport sizes, and copy a selected part of the page as an image.",
+      "platforms": ["windows"]
+    }
+  ]
+}

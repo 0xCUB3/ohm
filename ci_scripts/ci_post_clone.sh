@@ -1,0 +1,101 @@
+#!/bin/sh
+
+set -eu
+
+if [ "${CI_XCODE_CLOUD:-FALSE}" != "TRUE" ]; then
+    echo "Ohm Xcode Cloud guard skipped outside Xcode Cloud."
+    exit 0
+fi
+
+fail() {
+    echo "error: $1" >&2
+    exit 64
+}
+
+case "${CI_START_CONDITION:-}" in
+    manual|manual_rebuild)
+        ;;
+    *)
+        fail "Ohm release archives must be started manually; received '${CI_START_CONDITION:-unset}'."
+        ;;
+esac
+
+[ "${CI_XCODEBUILD_ACTION:-}" = "archive" ] \
+    || fail "The manual Ohm workflow only permits archive actions."
+
+case "${CI_PRODUCT_PLATFORM:-}" in
+    iOS)
+        expected_scheme="OhmMobile"
+        ;;
+    macOS)
+        expected_scheme="Ohm"
+        ;;
+    *)
+        fail "Unsupported Xcode Cloud platform '${CI_PRODUCT_PLATFORM:-unset}'."
+        ;;
+esac
+
+[ "${CI_XCODE_SCHEME:-}" = "$expected_scheme" ] \
+    || fail "${CI_PRODUCT_PLATFORM} archives must use the ${expected_scheme} scheme."
+
+repository_path="${CI_PRIMARY_REPOSITORY_PATH:-}"
+[ -n "$repository_path" ] \
+    || fail "CI_PRIMARY_REPOSITORY_PATH is unavailable."
+project="$repository_path/project.yml"
+[ -f "$project" ] || fail "project.yml is missing from the primary repository."
+
+# The project's own Xcode pin is the oldest Xcode that builds it.
+required_xcode="$(sed -n 's/^  xcodeVersion: "\([0-9][0-9.]*\)"$/\1/p' "$project")"
+required_major="${required_xcode%%.*}"
+case "$required_major" in
+    ''|*[!0-9]*)
+        fail "project.yml names no Xcode version."
+        ;;
+esac
+
+xcode_version="$(xcodebuild -version | awk 'NR == 1 { print $2 }')"
+xcode_build="$(xcodebuild -version | awk 'NR == 2 { print $3 }')"
+xcode_major="${xcode_version%%.*}"
+case "$xcode_major" in
+    ''|*[!0-9]*)
+        fail "Unable to determine the Xcode major version from '$xcode_version'."
+        ;;
+esac
+[ "$xcode_major" -ge "$required_major" ] \
+    || fail "Ohm requires Xcode $required_major or newer; Xcode Cloud selected $xcode_version."
+case "$xcode_build" in
+    27A266a)
+        # Apple accepts Xcode 27 RC for App Store and TestFlight submissions.
+        # Release-capable builds can retain a trailing letter.
+        # https://developer.apple.com/help/app-store-connect/release-notes/
+        ;;
+    *[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ])
+        fail "Ohm Cloud archives require a release Xcode or an explicitly supported submission build; build $xcode_build is an unverified beta or prerelease image."
+        ;;
+esac
+
+repository_url="$(git -C "$repository_path" remote get-url origin 2>/dev/null || true)"
+case "$repository_url" in
+    http://github.com/0xCUB3/ohm.git|https://github.com/0xCUB3/ohm.git|git@github.com:0xCUB3/ohm.git|http://*@github.com/0xCUB3/ohm.git|https://*@github.com/0xCUB3/ohm.git)
+        ;;
+    *)
+        fail "The Ohm workflow must use https://github.com/0xCUB3/ohm.git as its primary repository; received '${repository_url:-unset}'."
+        ;;
+esac
+
+cloud_commit="${CI_COMMIT:-}"
+[ -n "$cloud_commit" ] \
+    || fail "CI_COMMIT is unavailable."
+checked_out_commit="$(git -C "$repository_path" rev-parse HEAD)"
+[ "$checked_out_commit" = "$cloud_commit" ] \
+    || fail "Xcode Cloud reports commit $cloud_commit but checked out $checked_out_commit."
+
+scheme="$repository_path/Ohm.xcodeproj/xcshareddata/xcschemes/${expected_scheme}.xcscheme"
+[ -f "$scheme" ] || fail "The shared ${expected_scheme} archive scheme is missing."
+
+OHM_VERSION_REPOSITORY_ROOT="$repository_path" \
+    "$repository_path/Scripts/check-version.sh" --static
+
+echo "Validated manual ${CI_PRODUCT_PLATFORM} archive for ${cloud_commit} from ${repository_url} with ${expected_scheme} on submission-supported Xcode ${xcode_version} (${xcode_build})."
+
+"$repository_path/Scripts/control-plane/install-dotnet.sh"

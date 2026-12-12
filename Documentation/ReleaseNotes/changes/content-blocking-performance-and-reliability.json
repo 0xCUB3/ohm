@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "id": "content-blocking-faster-cosmetics-and-lower-memory",
+      "category": "improved",
+      "message": "Content blocking caches page filter lookups, relieves memory under pressure, and reduces cosmetic bridge work on busy pages."
+    },
+    {
+      "id": "content-blocking-reliable-filter-reloads",
+      "category": "fixed",
+      "message": "Content blocking keeps active protection in place while filter lists recompile and retries pending cosmetic filters once compilation finishes."
+    }
+  ]
+}

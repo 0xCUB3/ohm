@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-sidebar-widgets",
+      "category": "new",
+      "message": "Control media from Now Playing and see available Ohm updates at the foot of the Windows sidebar.",
+      "platforms": ["windows"]
+    }
+  ]
+}

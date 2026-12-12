@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- The core lives in the app's own process, mostly idle: no background
+         collector thread and its reserve, and a heap that compacts rather than
+         keeping garbage the filter compile leaves committed. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('osx-')) or $(RuntimeIdentifier.StartsWith('ios'))">apple</OhmRuntimeFamily>
+    <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('win-'))">windows</OhmRuntimeFamily>
+    <OhmRuntimeFamily Condition="$(RuntimeIdentifier.StartsWith('linux-'))">linux</OhmRuntimeFamily>
+  </PropertyGroup>
+  <!-- Each platform's deployment target (project.yml), which the content filter is built for too. -->
+  <PropertyGroup>
+    <AppleMinOSVersion Condition="$(RuntimeIdentifier.StartsWith('osx-'))">15.0</AppleMinOSVersion>
+    <AppleMinOSVersion Condition="$(RuntimeIdentifier.StartsWith('ios'))">26.1</AppleMinOSVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../OhmKernel/OhmKernel.csproj" />
+    <InternalsVisibleTo Include="OhmKernel.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The session file uses the system SQLite: the library every Apple
+         platform and Linux distribution ships, and on Windows the copy the OS
+         ships as winsqlite3.dll, whose import library is in the Windows SDK.
+         The managed code names it libsqlite3 everywhere. -->
+    <DirectPInvoke Include="libsqlite3" />
+    <NativeLibrary Include="-lsqlite3" Condition="'$(OhmRuntimeFamily)' == 'apple' or '$(OhmRuntimeFamily)' == 'linux'" />
+    <NativeLibrary Include="winsqlite3.lib" Condition="'$(OhmRuntimeFamily)' == 'windows'" />
+    <!-- The content filter is linked in statically: the prebuilt library the
+         lock in OhmKernel/native/ContentFilter names, for the runtime published. -->
+    <DirectPInvoke Include="ohm_content_filter" />
+  </ItemGroup>
+  <Target Name="OhmContentFilterLibrary" BeforeTargets="SetupOSSpecificProps" Condition="'$(OhmRuntimeFamily)' != ''">
+    <PropertyGroup>
+      <OhmContentFilterPathFile>$(IntermediateOutputPath)content-filter.path</OhmContentFilterPathFile>
+    </PropertyGroup>
+    <Exec Command="$(OhmPython) &quot;$(MSBuildThisFileDirectory)../../../Scripts/control-plane/fetch-content-filter.py&quot; --runtime $(RuntimeIdentifier) &gt; &quot;$(OhmContentFilterPathFile)&quot;"
+        IgnoreStandardErrorWarningFormat="true" />
+    <ReadLinesFromFile File="$(OhmContentFilterPathFile)">
+      <Output TaskParameter="Lines" PropertyName="OhmContentFilterLibraryPath" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <NativeLibrary Include="$(OhmContentFilterLibraryPath)" />
+      <!-- An engine that checks each request itself calls the slot check directly,
+           without the core's managed code. -->
+      <OhmContentFilterExport Include="ohm_content_filter_slot_check;ohm_content_filter_slot_check_redirect;ohm_content_filter_buffer_free" />
+      <LinkerArg Include="@(OhmContentFilterExport->'-Wl,-exported_symbol,_%(Identity)')" Condition="'$(OhmRuntimeFamily)' == 'apple'" />
+      <LinkerArg Include="@(OhmContentFilterExport->'/EXPORT:%(Identity)')" Condition="'$(OhmRuntimeFamily)' == 'windows'" />
+      <LinkerArg Include="@(OhmContentFilterExport->'-Wl,--export-dynamic-symbol=%(Identity)')" Condition="'$(OhmRuntimeFamily)' == 'linux'" />
+      <!-- The Rust standard library's Windows imports, which a static Rust
+           library leaves to the final link. -->
+      <NativeLibrary Include="ws2_32.lib;userenv.lib;ntdll.lib;bcrypt.lib;advapi32.lib" Condition="'$(OhmRuntimeFamily)' == 'windows'" />
+    </ItemGroup>
+  </Target>
+</Project>

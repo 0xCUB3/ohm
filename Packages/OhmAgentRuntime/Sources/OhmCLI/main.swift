@@ -1,0 +1,844 @@
+import Darwin
+import Foundation
+import OhmAgentRuntime
+import OhmCore
+import OhmMemory
+
+@main
+struct OhmCLI {
+    static func main() async {
+        let (target, args) = OhmCLIArgParser.extractLiveTarget(Array(CommandLine.arguments.dropFirst()))
+        let route = OhmCLIArgParser.routeTopLevel(
+            args,
+            liveTargetGiven: target.isSpecified,
+            stdinIsTTY: isatty(STDIN_FILENO) == 1
+        )
+        switch route {
+        case .usage, .help(nil):
+            print(usageText)
+        case .help(let command?):
+            print(usage(for: command))
+        case .unknownOption(let flag):
+            fail("ohm: unknown option '\(flag)'. Run `ohm --help` for usage.", code: 2)
+        case .missingValue(let flag):
+            fail("ohm: \(flag) needs a value. In Ohm, choose Connect Terminal Tools to copy `ohm --socket <path> --nonce <key>`.", code: 2)
+        case .openURL(let url):
+            handleOpen(url: url, background: false, target: target)
+        case .execPrompt(let execArgs):
+            await handleExec(execArgs, target: target)
+        case .subcommand(let subcommand, let rest):
+            switch subcommand {
+            case "guide": handleGuide(rest)
+            case "skills": handleSkills(rest)
+            case "memory": await handleMemory(rest)
+            case "doctor": handleDoctor()
+            case "session": await handleSession(rest)
+            case "repl": await handleREPL(rest, target: target)
+            case "status": handleStatus(rest, target: target)
+            case "tabs": handleTabs(rest, target: target)
+            case "open": handleOpenCommand(rest, target: target)
+            case "mcp": handleMCP(target: target)
+            case "connect": handleConnect(rest)
+            case "exec": await handleExec(rest, target: target)
+            default: fail("ohm: unknown command '\(subcommand)'. Run `ohm --help` for usage.", code: 2)
+            }
+        }
+    }
+
+    /// Prints to stderr and exits; 2 for usage mistakes, 1 for everything that failed at runtime.
+    private static func fail(_ message: String, code: Int32 = 1) -> Never {
+        fputs(message + "\n", stderr)
+        exit(code)
+    }
+
+    private static let usageText = """
+        ohm — Ohm Browser Metaharness & Aside++ CLI
+
+        USAGE:
+          ohm <url>
+          ohm "<prompt>"
+          ohm guide [repl]
+          ohm exec [--model <m>] [--harness auto|local|claude|codex|acp|lite]
+                   [--effort low|medium|high|ultrabrowse] [--timeout <duration>]
+                   [--permission ask|guard|full-access] [--cwd <path>]
+                   [--space <name|id>] [--json] [--incognito] <prompt>
+          ohm status [--json]
+          ohm tabs [--json]
+          ohm open <url> [--background]
+          ohm repl <js-code>
+          ohm mcp
+          ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
+                      [--scope user|project] [--binary <path>] [--json]
+          ohm session list [--all] [--json]
+          ohm session resume <id> [prompt]
+          ohm session steer <id> <instruction>
+          ohm session queue <id> <instruction>
+          ohm session stop <id>
+          ohm session archive <id>
+          ohm session delete <id> --yes
+          ohm memory search <query> [--json] [--incognito]
+          ohm memory list [--json] [--incognito]
+          ohm memory show <file> [--incognito]
+          ohm memory path
+          ohm skills list | show <name>
+          ohm doctor
+
+        LIVE OHM APP:
+          status, tabs, open, repl and mcp talk to the running Ohm app. With "Let other AI apps use
+          Ohm" on (Settings -> AI Apps -> Other Apps) they connect on their own, using a private key
+          file instead of a session key. `ohm connect --install claude` adds Ohm to Claude Code
+          (also codex, cursor, opencode, or all). For a specific socket, put `--socket <path>
+          --nonce <key>` in front of a command or export OHM_MCP_SOCKET / OHM_MCP_NONCE.
+        """
+
+    /// The usage lines for one command, so `ohm session --help` stays in sync with `ohm --help`.
+    private static func usage(for command: String) -> String {
+        var lines: [String] = []
+        var inCommand = false
+        for line in usageText.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("ohm ") {
+                inCommand = trimmed.hasPrefix("ohm \(command)")
+            } else if !line.hasPrefix("         ") {
+                inCommand = false
+            }
+            if inCommand { lines.append(String(line)) }
+        }
+        return "USAGE:\n" + lines.joined(separator: "\n")
+    }
+
+    private static func handleGuide(_ args: [String]) {
+        if args.first == "repl" {
+            print("""
+            # Ohm Sandboxed JS REPL (`ohm repl`)
+            Persistent JavaScriptCore scope (120s timeout, no Node/network, strictly-jailed ./artifacts/ fs).
+            Globals:
+              page                         tabs                        pwd
+              listBrowserTabs()            attachBrowserTab(targetId)  attachActiveBrowserTab()
+              getTabByTargetId(targetId)   openTab(url, bg?)           openBackgroundTab(url)
+              closeTab(tab)                snapshot(page?, opts?)      annotatedScreenshot(page?)
+              click(ref)                   type(ref, text)             press(ref, key)
+              hover(ref)                   focus(ref)                  scroll(ref, dir?)
+              read()
+              screenshot(annotated?)       memorySearch(query, limit?) skillsList() / skillsShow(name)
+              sleep(ms)                    console.log(...)
+              fs.{mkdir, writeFile, readFile, stat, readdir} (jailed strictly inside ./artifacts/)
+            Page methods:
+              page.url()                   page.title()                page.snapshot(opts?)
+              page.read()                  page.screenshot(opts?)      page.annotatedScreenshot()
+              page.pdf({ path? })          page.setViewportSize({ width, height })
+              page.waitForSelector(sel, { timeout? })
+              page.goto(url)               page.goBack()               page.goForward()
+              page.reload()                page.bringToFront()         page.close()
+              page.click(ref)              page.fill(ref, text)        page.press(ref, key)   page.hover(ref)
+              page.locator(ref).{click(), fill(text), type(text), press(key), selectOption(val), hover(), focus(),
+                                 scroll(dir?), upload(content, { fileName?, mimeType? }), textContent(), innerText()}
+              Keys: "Enter", "Tab", "Escape", "ArrowDown ArrowDown", "Shift+Tab"; dir: down|up|top|bottom|pixels
+            """)
+        } else {
+            print("""
+            # Ohm CLI Guide (`ohm`)
+            - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
+            - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
+            - `ohm exec` routes tasks through FoundationModels, Claude Code, Codex, ACP, or Swift Lite Runner with `--effort`, `--timeout`, `--permission`, and `--space`.
+            - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
+            - `ohm status`, `ohm tabs`, and `ohm open <url>` check, list, and open tabs in the running Ohm app (choose Connect Terminal Tools in Ohm first).
+            - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, PDF/viewport/wait tools, memory, and jailed `./artifacts/`.
+            - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
+            - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`).
+            - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.
+            - `ohm connect` shows which AI apps are installed and use Ohm; `ohm connect --install claude|codex|cursor|opencode|all` adds Ohm to them (no keys in their config).
+            """)
+        }
+    }
+
+    private static let ohmBundleID = OhmUnixMCPServer.appBundleIdentifier
+
+    /// With a session key, opens through the live socket (which supports background tabs); otherwise asks
+    /// Launch Services to hand the URL to Ohm, which also launches Ohm when it is closed. An explicit socket
+    /// names one running Ohm, so when it is down the command fails instead of opening the URL somewhere else.
+    private static func handleOpen(url: URL, background: Bool, target: OhmLiveTarget) {
+        let client = OhmLiveClient(target: target)
+        if client.isTargeted {
+            do {
+                _ = try client.callTool("browser_open", arguments: [
+                    "url": url.absoluteString, "background": background, "returnSnapshot": false
+                ])
+                print("Opened \(url.absoluteString) in Ohm\(background ? " (background tab)" : "").")
+                return
+            } catch OhmLiveClientError.notRunning where !client.socketIsExplicit {
+                // Fall through: Launch Services starts Ohm and opens the URL.
+            } catch {
+                fail("ohm open: \(error)")
+            }
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-b", ohmBundleID, url.absoluteString]
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            fail("ohm open: couldn't run /usr/bin/open (\(error.localizedDescription)).")
+        }
+        guard process.terminationStatus == 0 else {
+            fail("ohm open: couldn't find the Ohm app. Install Ohm, then try again.")
+        }
+        print("Opened \(url.absoluteString) in Ohm.")
+    }
+
+    private static func handleOpenCommand(_ args: [String], target: OhmLiveTarget) {
+        let positional = args.filter { $0 != "--background" }
+        guard positional.count == 1, let url = OhmCLIArgParser.normalizedOpenURL(positional[0]) else {
+            fail("Usage: ohm open <url> [--background]", code: 2)
+        }
+        handleOpen(url: url, background: args.contains("--background"), target: target)
+    }
+
+    private static func handleStatus(_ args: [String], target: OhmLiveTarget) {
+        guard args.allSatisfy({ $0 == "--json" }) else { fail("Usage: ohm status [--json]", code: 2) }
+        let client = OhmLiveClient(target: target, timeoutSeconds: 5)
+        do {
+            try client.ping()
+        } catch {
+            fail("ohm status: \(error)")
+        }
+        if args.contains("--json") {
+            struct Status: Encodable { var connected = true; var socketPath: String }
+            printJSON(Status(socketPath: client.socketPath))
+        } else {
+            print("Ohm is running. Terminal tools are connected (\(client.socketPath)).")
+        }
+    }
+
+    private static func handleTabs(_ args: [String], target: OhmLiveTarget) {
+        guard args.allSatisfy({ $0 == "--json" }) else { fail("Usage: ohm tabs [--json]", code: 2) }
+        let json: String
+        do {
+            json = try OhmLiveClient(target: target).callTool("browser_tabs")
+        } catch {
+            fail("ohm tabs: \(error)")
+        }
+        if args.contains("--json") {
+            print(json)
+            return
+        }
+        let tabs = (try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))) ?? []
+        if tabs.isEmpty { print("No open tabs.") }
+        for tab in tabs {
+            let marker = tab.isActive ? "*" : " "
+            print("\(marker) \(tab.id.uuidString)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)")
+        }
+    }
+
+    private static func handleSkills(_ args: [String]) {
+        switch args.first {
+        case "list":
+            for skill in SkillsCatalog.list() {
+                print("\(skill.name)\t\(skill.domain)\t\(skill.summary)")
+            }
+        case "show":
+            guard let name = args.dropFirst().first else { fail("Usage: ohm skills show <name>", code: 2) }
+            guard let skill = SkillsCatalog.show(name: name) else {
+                fail("ohm skills: no skill named '\(name)'. Run `ohm skills list` to see them.")
+            }
+            print(skill.markdown)
+        default:
+            fail("Usage: ohm skills list | show <name>", code: 2)
+        }
+    }
+
+    private static func handleMemory(_ args: [String]) async {
+        let memoryUsage = "Usage: ohm memory search <query> | list | show <file> | path"
+        guard let action = args.first else { fail(memoryUsage, code: 2) }
+        let rest = Array(args.dropFirst())
+        let isPrivate = rest.contains("--incognito")
+        let asJSON = rest.contains("--json")
+        let positional = rest.filter { $0 != "--incognito" && $0 != "--json" }
+
+        let root = MemoryVault.defaultRootDirectory
+        if action == "path" {
+            print(root.path)
+            return
+        }
+
+        let index = MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite"))
+        let vault = MemoryVault(rootDirectory: root, searchIndex: index)
+
+        do {
+            switch action {
+            case "list":
+                let files = try await vault.listFiles(isPrivateSpace: isPrivate)
+                if asJSON {
+                    printJSON(files)
+                } else {
+                    files.forEach { print($0) }
+                }
+            case "show":
+                guard let file = positional.first else { fail("Usage: ohm memory show <file>", code: 2) }
+                guard let text = try? await vault.readFile(relativePath: file, isPrivateSpace: isPrivate) else {
+                    fail(isPrivate ? "ohm memory: memory is off with --incognito." : "ohm memory: no memory file '\(file)'. Run `ohm memory list` to see them.")
+                }
+                print(text)
+            case "search":
+                let query = positional.joined(separator: " ")
+                guard !query.isEmpty else { fail("Usage: ohm memory search <query>", code: 2) }
+                let hits = try await vault.search(query: query, isPrivateSpace: isPrivate)
+                if asJSON {
+                    printJSON(hits)
+                } else {
+                    for hit in hits {
+                        print("[\(hit.relativePath) ^\(hit.blockID)] \(hit.snippet)")
+                    }
+                }
+            default:
+                fail(memoryUsage, code: 2)
+            }
+        } catch {
+            fail("ohm memory: \(error)")
+        }
+    }
+
+    private static func handleDoctor() {
+        let report = DevSetupScanner.scan(checkAuth: true)
+        print("Ohm Metaharness Doctor")
+        print("Login Shell: \(report.loginShell)")
+        print("Discovery PATH entries: \(report.discoveryPATH.count)")
+        print("Harnesses:")
+        if report.harnesses.isEmpty {
+            print("  (none found)")
+        } else {
+            for h in report.harnesses {
+                print("  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]")
+            }
+        }
+        print("MCP Servers discovered (metadata only): \(report.mcpServers.count)")
+        for s in report.mcpServers {
+            print("  - \(s.name) (\(s.transport)) from \(s.sourcePath)")
+        }
+    }
+
+    private static func handleSession(_ args: [String]) async {
+        guard let action = args.first else {
+            fail("Usage: ohm session list | resume <id> [prompt] | steer <id> <instruction> | queue <id> <instruction> | stop <id> | archive <id> | delete <id> --yes", code: 2)
+        }
+        let rest = Array(args.dropFirst())
+        let sessionsDir = AgentSessionRegistry.defaultDirectoryURL
+        let registry = AgentSessionRegistry(directoryURL: sessionsDir)
+
+        /// A missing id is a usage mistake (exit 2); an id that matches nothing is a lookup failure (exit 1).
+        func sessionID(_ rawID: String?, usage: String) async -> UUID {
+            guard let rawID else { fail("Usage: ohm session \(usage)", code: 2) }
+            guard let id = await registry.resolveSessionID(rawID) else {
+                fail("ohm session: no session matches '\(rawID)'. Run `ohm session list --all` to see them.")
+            }
+            return id
+        }
+
+        do {
+            switch action {
+            case "list":
+                let includeArchived = rest.contains("--all")
+                let asJSON = rest.contains("--json")
+                let sessions = await registry.listSessions(includeArchived: includeArchived)
+                if asJSON {
+                    printJSON(sessions)
+                } else if sessions.isEmpty {
+                    let pidFiles = (try? FileManager.default.contentsOfDirectory(at: sessionsDir, includingPropertiesForKeys: nil))?.filter { $0.pathExtension == "pid" } ?? []
+                    if pidFiles.isEmpty {
+                        print("No sessions.")
+                    } else {
+                        for f in pidFiles {
+                            print(f.deletingPathExtension().lastPathComponent)
+                        }
+                    }
+                } else {
+                    for s in sessions {
+                        print("\(s.id.uuidString)\t\(s.status.rawValue)\t\(s.harnessName)\t\(s.title)")
+                    }
+                }
+
+            case "resume":
+                let id = await sessionID(rest.first, usage: "resume <id> [prompt]")
+                let prompt = rest.dropFirst().joined(separator: " ")
+                let updated = try await registry.resume(id: id, prompt: prompt.isEmpty ? nil : prompt)
+                print("Resumed session \(updated.id.uuidString) [status: \(updated.status.rawValue)]")
+
+            case "steer", "queue":
+                let usage = "\(action) <id> <instruction>"
+                let instruction = rest.dropFirst().joined(separator: " ")
+                guard !instruction.isEmpty else { fail("Usage: ohm session \(usage)", code: 2) }
+                let id = await sessionID(rest.first, usage: usage)
+                if action == "steer" {
+                    let updated = try await registry.steer(id: id, instruction: instruction)
+                    print("Queued steering instruction for \(updated.id.uuidString) (pending: \(updated.steeringInstructions.count))")
+                } else {
+                    let updated = try await registry.queue(id: id, prompt: instruction)
+                    print("Queued prompt for \(updated.id.uuidString) (queued: \(updated.queuedPrompts.count))")
+                }
+
+            case "stop":
+                guard let rawID = rest.first else { fail("Usage: ohm session stop <id>", code: 2) }
+                let pidFile = sessionsDir.appendingPathComponent("\(rawID).pid")
+                var stoppedLegacyPID = false
+                if let raw = try? String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                   let pid = pid_t(raw), pid > 0 {
+                    _ = kill(-pid, SIGTERM)
+                    try? FileManager.default.removeItem(at: pidFile)
+                    stoppedLegacyPID = true
+                }
+                if let id = await registry.resolveSessionID(rawID),
+                   let updated = try? await registry.stop(id: id) {
+                    print("Stopped session \(updated.id.uuidString)")
+                } else if stoppedLegacyPID {
+                    print("Stopped session \(rawID)")
+                } else {
+                    fail("ohm session: no session matches '\(rawID)'. Run `ohm session list --all` to see them.")
+                }
+
+            case "archive":
+                let id = await sessionID(rest.first, usage: "archive <id>")
+                let updated = try await registry.archive(id: id)
+                print("Archived session \(updated.id.uuidString)")
+
+            case "delete":
+                guard rest.contains("--yes") else { fail("Usage: ohm session delete <id> --yes", code: 2) }
+                let id = await sessionID(rest.first(where: { !$0.hasPrefix("-") }), usage: "delete <id> --yes")
+                guard try await registry.delete(id: id) else {
+                    fail("ohm session: no session matches '\(id.uuidString)'.")
+                }
+                print("Deleted session \(id.uuidString)")
+
+            default:
+                fail("ohm session: unknown action '\(action)'. Run `ohm session --help` for usage.", code: 2)
+            }
+        } catch {
+            fail("ohm session: \(error)")
+        }
+    }
+
+    /// Runs in the live Ohm app when a socket or session key is given; otherwise in a local sandbox whose
+    /// browser functions explain how to connect instead of failing with a bridge error.
+    private static func handleREPL(_ args: [String], target: OhmLiveTarget) async {
+        let code = args.joined(separator: " ")
+        guard !code.isEmpty else { fail("Usage: ohm repl <js-code>", code: 2) }
+
+        let client = OhmLiveClient(target: target)
+        if client.isTargeted {
+            do {
+                print(try client.callTool("browser_repl", arguments: ["code": code]))
+            } catch {
+                fail("ohm repl: \(error)")
+            }
+            return
+        }
+
+        let root = MemoryVault.defaultRootDirectory
+        let index = MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite"))
+        let vault = MemoryVault(rootDirectory: root, searchIndex: index)
+        let dispatcher = AgentToolDispatcher(bridge: nil, memoryVault: vault)
+        let repl = OhmJSREPL(dispatcher: dispatcher)
+        do {
+            let res = try await repl.evaluate(code)
+            for line in res.logs { print(line) }
+            print(res.valueJSON)
+        } catch {
+            if "\(error)".contains("Browser bridge unavailable") {
+                fail("ohm repl: browser functions need the running Ohm app. In Ohm, choose Connect Terminal Tools and run the copied command in front of this one (`ohm --socket … --nonce … repl <code>`).")
+            }
+            fail("ohm repl: \(error)")
+        }
+    }
+
+    private static func handleMCP(target: OhmLiveTarget) {
+        let code = OhmMCPStdioBridge.run(options: OhmMCPStdioBridge.Options(client: OhmLiveClient(target: target)))
+        if code != 0 {
+            exit(code)
+        }
+    }
+
+    private static func handleConnect(_ args: [String]) {
+        let usage = "Usage: ohm connect [--install|--uninstall claude|codex|cursor|opencode|all] [--scope user|project] [--binary <path>] [--json]"
+        var binaryOverride: String?
+        var asJSON = false
+        var scope = ExternalAgentScope.user
+        var change: (install: Bool, target: String)?
+
+        var i = 0
+        while i < args.count {
+            let hasValue = i + 1 < args.count
+            switch args[i] {
+            case "--binary" where hasValue:
+                binaryOverride = args[i + 1]
+                i += 2
+            case "--scope" where hasValue:
+                guard let parsed = ExternalAgentScope(rawValue: args[i + 1].lowercased()) else { fail(usage, code: 2) }
+                scope = parsed
+                i += 2
+            case "--install" where hasValue, "--uninstall" where hasValue:
+                guard change == nil else { fail(usage, code: 2) }
+                change = (args[i] == "--install", args[i + 1].lowercased())
+                i += 2
+            case "--json":
+                asJSON = true
+                i += 1
+            default:
+                fail(usage, code: 2)
+            }
+        }
+
+        let binaryPath = resolveBinaryPath(override: binaryOverride)
+        let setup = ExternalAgentSetup()
+        if let change {
+            applyConnectChange(change, scope: scope, binaryPath: binaryPath, setup: setup, asJSON: asJSON)
+            return
+        }
+
+        let statuses = setup.detectClients()
+        if asJSON {
+            var clients: [[String: Any]] = []
+            for status in statuses {
+                var entry: [String: Any] = [
+                    "client": status.client.rawValue,
+                    "name": status.displayName,
+                    "detected": status.isDetected,
+                    "registered": status.isRegistered,
+                    "current": status.isCurrent(binaryPath: binaryPath),
+                    "canInstall": status.client.supportsInstall
+                ]
+                entry["configPath"] = status.configPath
+                entry["setupCommand"] = ExternalAgentSetup.setupCommand(for: status.client, binaryPath: binaryPath)
+                if status.client.supportsInstall {
+                    entry["config"] = ExternalAgentSetup.configSnippet(for: status.client, binaryPath: binaryPath)
+                }
+                clients.append(entry)
+            }
+            print(OhmJSONPretty.string(["binaryPath": binaryPath, "command": [binaryPath] + ExternalAgentSetup.serverArguments, "clients": clients]))
+            return
+        }
+
+        print("Ohm for AI apps (runs: \(([binaryPath] + ExternalAgentSetup.serverArguments).map(ExternalAgentSetup.shellQuote).joined(separator: " ")))\n")
+        let rows = statuses.map { status -> [String] in
+            let added = status.isRegistered ? (status.isCurrent(binaryPath: binaryPath) ? "yes" : "yes (other path)") : "no"
+            return [status.displayName, status.isDetected ? "yes" : "no", status.client.supportsInstall ? added : "add by hand", status.configPath.map(tildePath) ?? "-"]
+        }
+        let header = ["App", "Installed", "Uses Ohm", "Config"]
+        let widths = (0..<header.count).map { column in ([header] + rows).map { $0[column].count }.max() ?? 0 }
+        for row in [header] + rows {
+            print("  " + row.enumerated().map { $1.padding(toLength: widths[$0] + 2, withPad: " ", startingAt: 0) }.joined())
+        }
+        print("\nAdd Ohm to an app: ohm connect --install claude|codex|cursor|opencode|all")
+        for client in ExternalAgentClient.allCases where client.supportsInstall {
+            let path = (try? setup.configURL(for: client, scope: .user)).map { tildePath($0.path) } ?? ""
+            print("\n## \(client.displayName) (\(path))")
+            if let command = ExternalAgentSetup.setupCommand(for: client, binaryPath: binaryPath) { print(command) }
+            print(ExternalAgentSetup.configSnippet(for: client, binaryPath: binaryPath))
+        }
+    }
+
+    private static func applyConnectChange(
+        _ change: (install: Bool, target: String),
+        scope: ExternalAgentScope,
+        binaryPath: String,
+        setup: ExternalAgentSetup,
+        asJSON: Bool
+    ) {
+        let clients: [ExternalAgentClient]
+        if change.target == "all" {
+            clients = setup.detectClients()
+                .filter { $0.client.supportedScopes.contains(scope) && (change.install ? $0.isDetected : $0.isRegistered) }
+                .map(\.client)
+        } else if let client = ExternalAgentClient(argument: change.target) {
+            clients = [client]
+        } else {
+            fail("ohm connect: unknown app '\(change.target)'. Use claude, codex, cursor, opencode, or all.", code: 2)
+        }
+        if clients.isEmpty {
+            print(change.install ? "No supported AI apps found. Install Claude Code, Codex, Cursor, or OpenCode first." : "No AI app uses Ohm.")
+            return
+        }
+        var results: [[String: String]] = []
+        var failed = false
+        for client in clients {
+            let outcome: String
+            do {
+                if change.install {
+                    outcome = try setup.install(client: client, scope: scope, binaryPath: binaryPath).rawValue
+                } else {
+                    outcome = try setup.uninstall(client: client, scope: scope) ? "removed" : "notInstalled"
+                }
+            } catch {
+                failed = true
+                outcome = "error: \(error.localizedDescription)"
+            }
+            results.append(["client": client.rawValue, "result": outcome])
+            if !asJSON {
+                let path = (try? setup.configURL(for: client, scope: scope)).map { tildePath($0.path) } ?? ""
+                let line: String = switch outcome {
+                case "installed": "Added Ohm to \(client.displayName) (\(path)). Restart \(client.displayName) to load it."
+                case "updated": "Updated Ohm in \(client.displayName) (\(path)). Restart \(client.displayName) to load it."
+                case "alreadyInstalled": "\(client.displayName) already uses Ohm (\(path))."
+                case "removed": "Removed Ohm from \(client.displayName) (\(path))."
+                case "notInstalled": "\(client.displayName) doesn't use Ohm."
+                default: "\(client.displayName): \(outcome.dropFirst("error: ".count))"
+                }
+                print(line)
+            }
+        }
+        if asJSON { print(OhmJSONPretty.string(["binaryPath": binaryPath, "scope": scope.rawValue, "results": results])) }
+        if failed { exit(1) }
+    }
+
+    private static func tildePath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    /// `--binary`, else the stable `~/.local/bin/ohm` link when it points at this binary, else this binary's path.
+    private static func resolveBinaryPath(override: String?) -> String {
+        if let raw = override {
+            let url = raw.hasPrefix("/")
+                ? URL(fileURLWithPath: raw)
+                : URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).appendingPathComponent(raw)
+            return url.standardizedFileURL.path
+        }
+        let current = OhmCLIArgParser.currentExecutablePath()
+        let link = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/ohm").path
+        if ExternalAgentSetup().cliSymlinkStatus(at: link, expectedTarget: current) == .linked {
+            return link
+        }
+        return current
+    }
+
+    private static func unavailableHarnessMessage(_ kind: HarnessKind) -> String {
+        switch kind {
+        case .foundationModels: "--harness local needs the on-device Apple Intelligence model, which is unavailable on this Mac."
+        case .claudeCode: "--harness claude needs the `claude` CLI, which was not found on your login-shell PATH (see `ohm doctor`)."
+        case .codex: "--harness codex needs the `codex` CLI, which was not found on your login-shell PATH (see `ohm doctor`)."
+        case .acp: "--harness acp needs an ACP agent (agy, opencode, or gemini), and none was found (see `ohm doctor`)."
+        case .swiftLite: "--harness lite needs a Swift Lite endpoint and API key, and the ohm CLI has none configured."
+        }
+    }
+
+    private static func handleExec(_ args: [String], target: OhmLiveTarget) async {
+        let opts: OhmCLIExecOptions
+        do {
+            opts = try OhmCLIArgParser.parseExec(args)
+        } catch {
+            fail("ohm exec: \(error). Run `ohm exec --help` for usage.", code: 2)
+        }
+        guard !opts.prompt.isEmpty else { fail(usage(for: "exec"), code: 2) }
+
+        let report = DevSetupScanner.scan(checkAuth: false)
+        var available: Set<HarnessKind> = []
+        if FoundationModelsHarness.isSystemModelAvailable { available.insert(.foundationModels) }
+        if report.executablePath(for: "claude") != nil { available.insert(.claudeCode) }
+        if report.executablePath(for: "codex") != nil { available.insert(.codex) }
+        if report.harnesses.contains(where: { $0.harnessKind == .acp }) { available.insert(.acp) }
+
+        let keepOnThisMac = opts.harness == .foundationModels
+        let router = IntelligenceRouter()
+        let selected: HarnessKind
+        do {
+            // An explicit `--harness` must run that harness or fail; only `auto` falls back.
+            selected = try await router.selectHarness(
+                modelTier: opts.modelTier,
+                keepOnThisMac: keepOnThisMac,
+                preferredHarness: opts.harness,
+                availableHarnesses: available,
+                isPrivateSpace: opts.isPrivate,
+                requirePreferred: opts.harness != nil
+            )
+        } catch IntelligenceRoutingError.preferredUnavailable(let kind) {
+            fail("ohm exec: \(unavailableHarnessMessage(kind)) Omit --harness (or pass --harness auto) to use any available harness.")
+        } catch {
+            fail("ohm exec: \(error)")
+        }
+
+        // Harnesses spawn `ohm mcp` for browser tools; point them at this binary, not a `PATH` lookup.
+        let ohmPath = OhmCLIArgParser.currentExecutablePath()
+        let transport: any HarnessTransport
+        switch selected {
+        case .foundationModels:
+            transport = FoundationModelsHarness()
+        case .claudeCode:
+            transport = ClaudeCodeHarness(executablePath: report.executablePath(for: "claude")!, ohmBinaryPath: ohmPath)
+        case .codex:
+            transport = CodexHarness(executablePath: report.executablePath(for: "codex")!, ohmBinaryPath: ohmPath)
+        case .acp:
+            guard let acpHarness = report.harnesses.first(where: { $0.harnessKind == .acp }) else {
+                fail("ohm exec: \(unavailableHarnessMessage(.acp))")
+            }
+            transport = ACPHarness(
+                executablePath: acpHarness.executablePath,
+                arguments: acpHarness.acpArguments,
+                displayName: acpHarness.displayName,
+                ohmExecutablePath: ohmPath
+            )
+        case .swiftLite:
+            fail("ohm exec: \(unavailableHarnessMessage(.swiftLite))")
+        }
+
+        let sessionID = UUID()
+        let registry = AgentSessionRegistry(isPrivateSpace: opts.isPrivate)
+        let title = String(opts.prompt.prefix(80))
+        _ = try? await registry.createSession(
+            id: sessionID,
+            title: title,
+            harnessName: selected.rawValue,
+            status: .running
+        )
+
+        let effectivePermissionMode: HarnessPermissionMode = opts.isPrivate ? .guardMode : opts.permissionMode
+        let workingDirectoryURL: URL = {
+            if let cwd = opts.workingDirectoryPath, !cwd.isEmpty {
+                return URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
+            }
+            return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        }()
+
+        let contextPrompt = await OhmContextLayer.buildSystemPrompt(
+            prompt: opts.prompt,
+            isPrivateSpace: opts.isPrivate,
+            includeMCPToolGuidance: true,
+            permissionMode: effectivePermissionMode,
+            workingDirectory: workingDirectoryURL
+        )
+
+        var systemPromptParts: [String] = [contextPrompt]
+        if let space = opts.space, !space.isEmpty, !opts.isPrivate {
+            systemPromptParts.append("Target Ohm Space: \(space)")
+        }
+        systemPromptParts.append("Reasoning Effort: \(opts.effortLabel)")
+        let cliEffort = opts.effort
+        // The agent reaches Ohm's browser tools through the live app socket, with the session key it requires.
+        let live = OhmLiveClient(target: target)
+        let liveSocketPath = (!opts.isPrivate && FileManager.default.fileExists(atPath: live.socketPath)) ? live.socketPath : nil
+        let req = HarnessRequest(
+            sessionID: sessionID,
+            prompt: opts.prompt,
+            systemPrompt: systemPromptParts.joined(separator: "\n\n"),
+            model: opts.model,
+            reasoningEffort: cliEffort,
+            fastMode: opts.fastMode,
+            workingDirectory: workingDirectoryURL,
+            policyContext: AgentPolicyContext(
+                isPrivateSpace: opts.isPrivate,
+                trustDialMode: opts.trustDialMode,
+                keepOnThisMac: keepOnThisMac
+            ),
+            permissionMode: effectivePermissionMode,
+            mcpSocketPath: liveSocketPath,
+            mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce()
+        )
+
+        let emitJSON = opts.asJSON
+        let failedFlag = ManagedExitCode()
+        let summaryBox = ManagedSummaryBox()
+        let timeoutTask: Task<Void, Never>?
+        if let timeoutSeconds = opts.timeoutSeconds {
+            timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                fputs("\nohm exec: timed out after \(String(format: "%g", timeoutSeconds))s and stopped the agent.\n", stderr)
+                failedFlag.markFailed()
+                await transport.stop()
+                await router.forceKillAll()
+            }
+        } else {
+            timeoutTask = nil
+        }
+
+        do {
+            _ = try await router.runSupervised(
+                transport: transport,
+                request: req,
+                estimatedMicros: 50_000
+            ) { event in
+                if case .failed = event { failedFlag.markFailed() }
+                if emitJSON {
+                    printJSON(["event": "\(event)"])
+                } else {
+                    switch event {
+                    case .textDelta(let text):
+                        summaryBox.append(text)
+                        print(text, terminator: "")
+                        fflush(stdout)
+                    case .completed(let finalText):
+                        if !finalText.isEmpty { summaryBox.set(finalText) }
+                        print("")
+                    case .failed(let msg):
+                        fputs("\nohm exec: \(msg)\n", stderr)
+                    default:
+                        break
+                    }
+                }
+            }
+        } catch {
+            timeoutTask?.cancel()
+            _ = try? await registry.stop(id: sessionID, summary: "Failed: \(error)")
+            fail("ohm exec: \(error)")
+        }
+        timeoutTask?.cancel()
+        if failedFlag.didFail {
+            _ = try? await registry.stop(id: sessionID, summary: summaryBox.value)
+            exit(1)
+        }
+        _ = try? await registry.complete(id: sessionID, summary: summaryBox.value)
+    }
+
+    // MARK: - JSON Helpers
+
+    private enum OhmJSONPretty {
+        static func string(_ object: [String: Any]) -> String {
+            let data = (try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data("{}".utf8)
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    private static func printJSON<T: Encodable>(_ value: T) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(value),
+           let str = String(data: data, encoding: .utf8) {
+            print(str)
+        }
+    }
+}
+
+private final class ManagedExitCode: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failed = false
+    func markFailed() {
+        lock.lock()
+        failed = true
+        lock.unlock()
+    }
+    var didFail: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return failed
+    }
+}
+
+private final class ManagedSummaryBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+    func append(_ chunk: String) {
+        lock.lock()
+        text.append(chunk)
+        lock.unlock()
+    }
+    func set(_ value: String) {
+        lock.lock()
+        text = value
+        lock.unlock()
+    }
+    var value: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return text.isEmpty ? nil : String(text.prefix(240))
+    }
+}

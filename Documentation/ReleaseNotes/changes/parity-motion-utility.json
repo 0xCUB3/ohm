@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "windows-quick-window-handoff",
+      "category": "improved",
+      "message": "Quick Windows keep showing the current page as you move it to a tab or close the window.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-recent-tabs-and-recovery",
+      "category": "improved",
+      "message": "Recent tabs are easier to follow as you switch, and recovery screens are easier to read.",
+      "platforms": ["windows"]
+    }
+  ]
+}

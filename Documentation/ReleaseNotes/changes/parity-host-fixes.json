@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "windows-page-menu-command-identity",
+      "category": "fixed",
+      "message": "Page menu actions such as Cut work as selected when spelling suggestions arrive late.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-returned-quick-window-page-controls",
+      "category": "fixed",
+      "message": "Editing and printing work again after moving a page from a Quick Window into the browser window.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-private-frame-cleanup",
+      "category": "fixed",
+      "message": "Closing a private window whose interface stopped responding ends that private session.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-external-quick-window-source",
+      "category": "fixed",
+      "message": "Quick Windows opened from links in other apps remember which app to return to.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-private-window-recovery-addresses",
+      "category": "fixed",
+      "message": "A private window opens the addresses it was given after a successful startup retry.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-element-picker-menu-frame",
+      "category": "fixed",
+      "message": "The page menu offers Block Element only where the picker can reach.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-single-file-picker-host-support",
+      "category": "internal",
+      "message": "The Windows host supports a single-selection Open dialog.",
+      "platforms": ["windows"]
+    }
+  ]
+}

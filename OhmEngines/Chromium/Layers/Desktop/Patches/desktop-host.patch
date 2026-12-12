@@ -1,0 +1,1157 @@
+# Ohm: hosts Ohm where Chromium draws Ohm's interface, on Windows. The
+# Ohm window is a widget whose client area is Ohm's interface, a WebUI
+# (chrome://ohm-desktop) that embeds each page's own surface, so pages and
+# chrome share one compositor. The host compiles there, and Ohm's WebUI may
+# make the surface embeds Chromium allows only its WebUI browser.
+#
+# A Ohm Browser has no BrowserView on Windows either, so the gates
+# native-host.patch keeps on the Mac for that reason take Windows too:
+# startup, downloads, discards and freezing, link routing and page close,
+# hovered links, permission prompts, script dialogs, extension side panels,
+# toasts, partial translation, tab sharing, and the features that need
+# Chromium's Views frame. Gates whose hooks need interface Windows does not draw
+# yet (docked DevTools, extension popups and install prompts) and the Mac's
+# own (iCloud passkeys, the app bundle, the system screen picker) stay on the
+# Mac.
+#
+# Windows hands Ohm the links and documents it opens on the command line,
+# and ProcessSingleton forwards a later launch's to the running Ohm, so
+# Ohm's startup gate gives them to the host, which opens them where the
+# core places them. The host also checks the default browser and installs
+# signed updates, which need the installer's registration and Chromium's
+# signature check.
+#
+# A page's context menu is drawn by the interface of the window showing the
+# page, with Ohm's rows around Chromium's, as the Mac's page menu is, so the
+# Views delegate hands the host the menu it built instead of showing it.
+#
+# A surface embed's <embed> that loses focus to another element of the
+# interface, such as a field the interface focused by script, gives the
+# interface the keyboard back (crbug.com/508638062 leaves this open), so the
+# command palette and the sheets take what is typed after a page had it.
+#
+# When the interface's renderer dies, performance_manager drops the frame
+# that embeds the window's pages before their surface embeds let them go. A
+# page let go after that has no embedder, so it reports no viewport
+# intersection, as upstream Chromium has it after 158: the report would be a
+# bad message outside any message dispatch, which ends the browser.
+
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4733,6 +4733,94 @@
+   }
+ }
+ 
++if (is_win) {
++  # Ohm's host where Chromium draws Ohm's interface: its windows, the
++  # WebUI that runs the interface and bridges it to the core, Ohm's
++  # BrowserWindow for Views, and the engine binding it shares with the Mac. As
++  # the Mac's ohm_host, it depends on the browser, and //chrome:dependencies
++  # links it in.
++  source_set("ohm_desktop_host") {
++    sources = [
++      "ui/ohm/ohm_app.h",
++      "ui/ohm/ohm_browser_window.h",
++      "ui/ohm/ohm_browser_window_views.cc",
++      "ui/ohm/ohm_chrome_hooks.h",
++      "ui/ohm/ohm_content_filter.h",
++      "ui/ohm/ohm_core.h",
++      "ui/ohm/ohm_core_library.cc",
++      "ui/ohm/ohm_core_library.h",
++      "ui/ohm/ohm_desktop_default_browser.cc",
++      "ui/ohm/ohm_desktop_default_browser.h",
++      "ui/ohm/ohm_desktop_frame.cc",
++      "ui/ohm/ohm_desktop_frame.h",
++      "ui/ohm/ohm_desktop_host.cc",
++      "ui/ohm/ohm_desktop_host.h",
++      "ui/ohm/ohm_desktop_ui.cc",
++      "ui/ohm/ohm_desktop_ui.h",
++      "ui/ohm/ohm_desktop_updates.cc",
++      "ui/ohm/ohm_desktop_updates.h",
++      "ui/ohm/ohm_engine.h",
++      "ui/ohm/ohm_engine_agent.cc",
++      "ui/ohm/ohm_engine_agent.h",
++      "ui/ohm/ohm_engine_binding.cc",
++      "ui/ohm/ohm_engine_binding.h",
++      "ui/ohm/ohm_engine_browsers.cc",
++      "ui/ohm/ohm_engine_browsers.h",
++      "ui/ohm/ohm_engine_content.cc",
++      "ui/ohm/ohm_engine_content.h",
++      "ui/ohm/ohm_engine_contract.h",
++      "ui/ohm/ohm_engine_documents.cc",
++      "ui/ohm/ohm_engine_documents.h",
++      "ui/ohm/ohm_engine_downloads.cc",
++      "ui/ohm/ohm_engine_downloads.h",
++      "ui/ohm/ohm_engine_extensions.cc",
++      "ui/ohm/ohm_engine_extensions.h",
++      "ui/ohm/ohm_engine_infobars.cc",
++      "ui/ohm/ohm_engine_infobars.h",
++      "ui/ohm/ohm_engine_inspector.cc",
++      "ui/ohm/ohm_engine_inspector.h",
++      "ui/ohm/ohm_engine_media.cc",
++      "ui/ohm/ohm_engine_media.h",
++      "ui/ohm/ohm_engine_notifications.cc",
++      "ui/ohm/ohm_engine_notifications.h",
++      "ui/ohm/ohm_engine_page.cc",
++      "ui/ohm/ohm_engine_page.h",
++      "ui/ohm/ohm_engine_profiles.cc",
++      "ui/ohm/ohm_engine_profiles.h",
++      "ui/ohm/ohm_engine_prompts.cc",
++      "ui/ohm/ohm_engine_prompts.h",
++      "ui/ohm/ohm_engine_screen_sharing.cc",
++      "ui/ohm/ohm_engine_screen_sharing.h",
++      "ui/ohm/ohm_engine_scriptlets.cc",
++      "ui/ohm/ohm_engine_scriptlets.h",
++      "ui/ohm/ohm_engine_store.cc",
++      "ui/ohm/ohm_engine_store.h",
++      "ui/ohm/ohm_engine_tab_groups.cc",
++      "ui/ohm/ohm_engine_tab_groups.h",
++      "ui/ohm/ohm_page_menu.cc",
++      "ui/ohm/ohm_page_menu.h",
++      "ui/ohm/ohm_request_filter.cc",
++      "ui/ohm/ohm_request_filter.h",
++    ]
++
++    deps = [
++      ":browser",
++      "//chrome/install_static:install_static_util",
++      "//chrome/installer/util:with_no_strings",
++      "//components/js_injection/common:common_mojom",
++      "//components/origin_matcher",
++      "//components/surface_embed/browser",
++      "//crypto",
++      "//media/mojo/mojom",
++      "//services/audio/public/mojom",
++      "//services/media_session/public/mojom",
++      "//ui/base/mojom:ui_base_types",
++      "//ui/views",
++      "//ui/views/controls/webview",
++    ]
++  }
++}
++
+ # Any source files may be added to primitives. The only requirement is that
+ # there are no dependencies on //chrome/browser.
+ source_set("primitives") {
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -5,7 +5,7 @@
+ #include <memory>
+ 
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/browser.h"
+ #include "chrome/browser/ui/ohm/ohm_browser_window.h"
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+@@ -37,7 +37,7 @@
+ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+                                    bool user_gesture,
+                                    bool in_tab_dragging) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm composes every browsing window, including the ones the engine
+   // creates for itself: chrome.windows.create, renderer popups and app
+   // windows. DevTools and picture-in-picture keep their Views windows, which
+--- a/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -36,7 +36,7 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+@@ -818,7 +818,10 @@
+   // kNotificationLaunchId switch is used, always use `profile` which contains
+   // the profile id extracted from the notification launch id.
+   bool was_windows_notification_launch = false;
++  bool ohm_owns_restore = false;
+ #if BUILDFLAG(IS_WIN)
++  // Ohm restores its own windows and Spaces from one bootstrap profile.
++  ohm_owns_restore = ohm::IsEnabled();
+   was_windows_notification_launch =
+       command_line.HasSwitch(switches::kNotificationLaunchId);
+ #endif  // BUILDFLAG(IS_WIN)
+@@ -851,7 +854,8 @@
+   //   `profile` is the last used incognito profile. Restoring it will create a
+   //   browser window for the corresponding original profile.
+   // - All of the last opened profiles fail to initialize.
+-  if (last_opened_profiles.empty() || was_windows_notification_launch) {
++  if (last_opened_profiles.empty() || was_windows_notification_launch ||
++      ohm_owns_restore) {
+     if (CanOpenProfileOnStartup(profile_info)) {
+       Profile* profile_to_open = profile->IsGuestSession()
+                                      ? profile->GetPrimaryOTRProfile(
+@@ -1532,7 +1536,7 @@
+   } else  // NOLINT
+ #endif
+   {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+     // Ohm's shell decides which window a launch brings forward. The last
+     // used profile's Browser has no window, so activating it would raise the
+     // Ohm window standing in for it, over the one the launch opened.
+@@ -1678,7 +1682,7 @@
+     bool ignore_profile_picker) {
+   ProfileManager* profile_manager = g_browser_process->profile_manager();
+   const base::FilePath& user_data_dir = profile_manager->user_data_dir();
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm's core restores its Spaces and owns profile selection. The bootstrap
+   // profile never presents Chrome's profile picker or restores Chrome tabs.
+   // This is keyed on the host itself, not on the switch, because a product
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -18,7 +18,7 @@
+ #include "base/supports_user_data.h"
+ #include "base/version.h"
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ #include "chrome/browser/apps/platform_apps/install_chrome_app.h"
+@@ -256,8 +256,13 @@
+     bool restore_tabbed_browser) {
+   CHECK(profile, base::NotFatalUntil::M162);
+   profile_ = profile;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::IsEnabled()) {
++#if BUILDFLAG(IS_WIN)
++    // Windows hands Ohm links and documents on its command line, and
++    // ProcessSingleton forwards another launch's to the running Ohm.
++    if (ohm::OpenFromLaunch(profile, *command_line_, cur_dir_)) return;
++#endif
+     CreateBrowserWindow(BrowserWindowCreateParams(profile, false))
+         ->GetWindow()
+         ->Show();
+--- a/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
++++ b/chrome/browser/chrome_content_browser_client_receiver_bindings.cc
+@@ -47,6 +47,9 @@
+ #include "components/subresource_filter/content/browser/content_subresource_filter_throttle_manager.h"
+ #include "components/surface_embed/browser/surface_embed_host.h"
+ #include "components/surface_embed/common/features.h"
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_desktop_ui.h"
++#endif
+ #include "components/sync/base/features.h"
+ #include "content/public/browser/browser_child_process_host.h"
+ #include "content/public/browser/browser_task_traits.h"
+@@ -451,8 +454,13 @@
+                mojo::PendingAssociatedReceiver<
+                    surface_embed::mojom::SurfaceEmbedHost> receiver) {
+               auto* web_ui = render_frame_host->GetWebUI();
++              // Ohm's interface embeds the window's pages too.
+               if (!web_ui ||
+-                  !web_ui->GetController()->GetAs<WebUIBrowserUI>()) {
++                  (!web_ui->GetController()->GetAs<WebUIBrowserUI>()
++#if BUILDFLAG(IS_WIN)
++                   && !web_ui->GetController()->GetAs<ohm::OhmDesktopUI>()
++#endif
++                       )) {
+                 return;
+               }
+               surface_embed::SurfaceEmbedHost::Create(render_frame_host,
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,7 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_desktop_host.h"
++#endif
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "chrome/browser/ui/ohm/ohm_request_filter.h"
+ #endif
+@@ -1340,3 +1343,26 @@
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    // A page must supply activation in addition to passing the sandbox
++    // checks above. Keep Chromium's policy and scheme blocks.
++    if (!has_user_gesture || is_in_fenced_frame_tree)
++      return;
++    Profile* profile =
++        Profile::FromBrowserContext(web_contents->GetBrowserContext());
++    PolicyBlocklistService* service =
++        ChromePolicyBlocklistServiceFactory::GetForProfile(profile);
++    if ((service && service->GetURLBlocklistState(url) ==
++                        policy::URLBlocklist::URLBlocklistState::URL_IN_BLOCKLIST) ||
++        ExternalProtocolHandler::GetBlockState(
++            url.GetScheme(), initiating_origin ? &*initiating_origin : nullptr,
++            profile) == ExternalProtocolHandler::BLOCK) {
++      return;
++    }
++    ohm::DesktopHost::Get().RequestExternalApplication(
++        web_contents, url, initiating_origin, std::move(initiator_document));
++    return;
++  }
++#endif
++
+   bool is_allowlisted = false;
+   PolicyBlocklistService* service =
+       ChromePolicyBlocklistServiceFactory::GetForProfile(
+@@ -3135,7 +3161,7 @@
+ 
+   std::string process_type =
+       command_line->GetSwitchValueASCII(switches::kProcessType);
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::IsEnabled() && process_type == switches::kRendererProcess)
+     command_line->AppendSwitch("ohm-control-plane");
+ #endif
+@@ -5792,7 +5818,7 @@
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   ohm::AddNavigationThrottle(registry);
+ #endif
+ }
+@@ -6943,7 +6969,7 @@
+     network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+     scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+     bool is_for_network_service) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // A Ohm page's requests pass its content filter first.
+   ohm::FilterRequests(frame, type, isolation_info, factory_builder);
+ #endif
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -997,8 +997,13 @@
+ #if !BUILDFLAG(IS_ANDROID)
+   if (base::FeatureList::IsEnabled(surface_embed::features::kSurfaceEmbed)) {
+     GURL url = render_frame->GetWebFrame()->GetDocument().Url();
++    // Ohm's interface embeds the window's pages too.
+     if (url.SchemeIs(content::kChromeUIScheme) &&
+-        url.host() == chrome::kChromeUIWebuiBrowserHost) {
++        (url.host() == chrome::kChromeUIWebuiBrowserHost
++#if BUILDFLAG(IS_WIN)
++         || url.host() == "ohm-desktop"
++#endif
++         )) {
+       if (surface_embed::MaybeCreatePlugin(render_frame, params, plugin)) {
+         return true;
+       }
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -13,7 +13,7 @@
+ #include "base/no_destructor.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ #include "base/time/default_tick_clock.h"
+@@ -827,7 +827,7 @@
+   // SidePanelCoordinator. Do not register Chrome's side-panel lifecycle hooks
+   // against that absent coordinator (including activated-tab detachment).
+   bool has_chrome_reader_ui = true;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   has_chrome_reader_ui = !ohm::IsEnabled();
+ #endif
+   if (has_chrome_reader_ui) {
+--- a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
++++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
+@@ -40,7 +40,7 @@
+ #include "url/origin.h"
+ 
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "chrome/browser/ui/ohm/ohm_permission_prompt.h"
+ #endif
+@@ -320,7 +320,7 @@
+ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
+     content::WebContents* web_contents,
+     permissions::PermissionPrompt::Delegate* delegate) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::IsEnabled()) return ohm::CreatePermissionPrompt(web_contents, delegate);
+ #endif
+   if (delegate->ShouldDropCurrentRequestIfCannotShowQuietly() &&
+--- a/chrome/browser/profiles/profile.cc
++++ b/chrome/browser/profiles/profile.cc
+@@ -121,7 +121,7 @@
+     : profile_id_(profile_id) {}
+ 
+ bool Profile::OTRProfileID::AllowsBrowserWindows() const {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm private workspaces retain independent OTR contexts under the source
+   // Space's profile instead of sharing Chromium's primary incognito context.
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane") &&
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -4,7 +4,7 @@
+ 
+ #include "chrome/browser/ui/unload_controller.h"
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ 
+@@ -254,7 +254,7 @@
+ void UnloadController::BeforeUnloadFired(content::WebContents* web_contents,
+                                          bool proceed,
+                                          bool* proceed_to_fire_unload) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::IsEnabled() && ohm::CompletePageClosePreparation(web_contents, proceed)) {
+     *proceed_to_fire_unload = false;
+     return;
+--- a/chrome/browser/download/download_ui_controller.cc
++++ b/chrome/browser/download/download_ui_controller.cc
+@@ -4,7 +4,7 @@
+ 
+ #include "chrome/browser/download/download_ui_controller.h"
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_download_hooks.h"
+ #endif
+ 
+@@ -222,7 +222,7 @@
+ 
+ void DownloadUIController::OnDownloadUpdated(content::DownloadManager* manager,
+                                              download::DownloadItem* item) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::OwnsDownload(item)) ohm::PublishDownload(item);
+ #endif
+   DownloadItemModel item_model(item);
+@@ -292,7 +292,7 @@
+   }
+ 
+   DownloadItemModel(item).SetWasUINotified(true);
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::OwnsDownload(item)) return;
+ #endif
+   delegate_->OnNewDownloadReady(item);
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -4,7 +4,7 @@
+ 
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_download_hooks.h"
+ #endif
+ 
+@@ -1666,7 +1666,7 @@
+     DownloadTargetDeterminerDelegate::ConfirmationCallback callback) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+   CHECK(!download->IsTransient(), base::NotFatalUntil::M161);
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::OwnsDownload(download)) {
+     ohm::ChooseDownloadDestination(download, suggested_path, reason, std::move(callback));
+     return;
+--- a/chrome/browser/download/download_target_determiner.cc
++++ b/chrome/browser/download/download_target_determiner.cc
+@@ -4,7 +4,7 @@
+ 
+ #include "chrome/browser/download/download_target_determiner.h"
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_download_hooks.h"
+ #endif
+ 
+@@ -718,7 +718,7 @@
+ 
+     // If there is a non-neutral confirmation reason, prompt the user.
+     bool choose_destination = confirmation_reason_ != DownloadConfirmationReason::NONE;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+     // Ohm resolves ordinary transfers using the owning Space preferences.
+     // Do not manufacture a confirmation reason or bypass managed/forced paths.
+     choose_destination |= !is_resumption_ && !download_prefs_->IsDownloadPathManaged() &&
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -119,6 +119,10 @@
+ #include "chrome/browser/ui/settings_window_manager_chromeos.h"
+ #endif
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
++
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "ui/display/display.h"
+@@ -583,7 +587,7 @@
+                                   std::move(navigation_handle_callback));
+   }
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (ohm::RouteModifiedLink(source, params)) return nullptr;
+ #endif
+ 
+@@ -828,7 +832,7 @@
+ 
+ bool BrowserWebContentsDelegate::OhmPageAskedToClose(
+     content::WebContents* source) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm decides whether a page it shows may close itself, and closes it.
+   return ohm::IsEnabled() && ohm::RequestPageClose(source);
+ #else
+@@ -859,7 +863,7 @@
+ 
+ void BrowserWebContentsDelegate::UpdateTargetURL(content::WebContents* source,
+                                                  const GURL& url) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm shows the hovered link itself; this build has no Views status
+   // bubble to cast to.
+   if (ohm::IsEnabled()) {
+@@ -1184,7 +1188,7 @@
+ content::JavaScriptDialogManager*
+ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+     content::WebContents* source) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (auto* manager = ohm::JavaScriptDialogManagerFor(source)) return manager;
+ #endif
+   return javascript_dialogs::TabModalDialogManager::FromWebContents(source);
+--- a/third_party/blink/renderer/core/html/html_anchor_element.cc
++++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
+@@ -540,11 +540,18 @@
+   // Ohm carries the actual trusted link event, never global modifier state.
+   // Download attributes keep the normal download pipeline even when modified.
+   int ohm_link_modifiers = 0;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (event.isTrusted() && completed_url.ProtocolIsInHttpFamily() &&
+       !FastHasAttribute(html_names::kDownloadAttr) &&
+       base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
+-    ohm_link_modifiers = (event.metaKey() ? 1 : 0) | (event.altKey() ? 2 : 0) |
++    // The platform's command modifier opens a link in a new tab: Command on
++    // the Mac, Control on Windows.
++#if BUILDFLAG(IS_MAC)
++    const bool command = event.metaKey();
++#else
++    const bool command = event.ctrlKey();
++#endif
++    ohm_link_modifiers = (command ? 1 : 0) | (event.altKey() ? 2 : 0) |
+                            (event.shiftKey() ? 4 : 0) | (event.button() == 1 ? 8 : 0);
+   }
+ #endif
+--- a/chrome/browser/ui/extensions/extension_side_panel_utils.cc
++++ b/chrome/browser/ui/extensions/extension_side_panel_utils.cc
+@@ -23,7 +23,7 @@
+ #include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ // Declared in chrome/browser/ui/ohm/ohm_chrome_hooks.h. Ohm hosts an
+ // extension side panel as a card in its own page row and never creates the
+ // Views side-panel UI below, so every entry point that reaches these helpers
+@@ -94,7 +94,7 @@
+ // Defined in extension_side_panel_utils.h
+ void ToggleExtensionSidePanel(BrowserWindowInterface* browser_window,
+                               const ExtensionId& extension_id) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (::ohm::IsEnabled()) {
+     ::ohm::OpenExtensionSidePanel(
+         OhmPanelContents(browser_window, nullptr), extension_id);
+@@ -130,7 +130,7 @@
+ void OpenGlobalExtensionSidePanel(BrowserWindowInterface& browser_window,
+                                   content::WebContents* web_contents,
+                                   const ExtensionId& extension_id) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (::ohm::IsEnabled()) {
+     ::ohm::OpenExtensionSidePanel(
+         OhmPanelContents(&browser_window, web_contents), extension_id);
+@@ -221,7 +221,7 @@
+ void OpenContextualExtensionSidePanel(BrowserWindowInterface& browser_window,
+                                       content::WebContents& web_contents,
+                                       const ExtensionId& extension_id) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (::ohm::IsEnabled()) {
+     ::ohm::OpenExtensionSidePanel(&web_contents, extension_id);
+     return;
+@@ -265,7 +265,7 @@
+ // Declared in extension_side_panel_utils.h
+ void CloseGlobalExtensionSidePanel(BrowserWindowInterface* browser_window,
+                                    const ExtensionId& extension_id) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (::ohm::IsEnabled()) {
+     ::ohm::CloseExtensionSidePanel(
+         OhmPanelContents(browser_window, nullptr), extension_id);
+@@ -320,7 +320,7 @@
+ void CloseContextualExtensionSidePanel(BrowserWindowInterface* browser_window,
+                                        content::WebContents* web_contents,
+                                        const ExtensionId& extension_id) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   if (::ohm::IsEnabled()) {
+     ::ohm::CloseExtensionSidePanel(
+         OhmPanelContents(browser_window, web_contents), extension_id);
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -32,7 +32,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+@@ -654,7 +654,7 @@
+     return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
+   }
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm composes every browsing window, so this request is only possible
+   // where a Ohm Space can host it. Reporting the refusal here settles the
+   // promise instead of leaving an unowned window running with tabs nothing
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -20,7 +20,7 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ #include "chrome/app/chrome_command_ids.h"
+@@ -164,7 +164,7 @@
+ 
+ // static
+ void ProfilePicker::Show(Params&& params) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm is a single-window browser whose core owns Space and profile
+   // selection, so Chrome's profile picker has nothing to choose and no window
+   // to live in. Every route to it — startup, Dock reopen, the profile menu —
+--- a/chrome/browser/ui/toasts/toast_controller.cc
++++ b/chrome/browser/ui/toasts/toast_controller.cc
+@@ -5,7 +5,7 @@
+ #include "chrome/browser/ui/toasts/toast_controller.h"
+ 
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ 
+@@ -144,7 +144,7 @@
+ }
+ 
+ bool ToastController::MaybeShowToast(ToastParams params) {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm has no Views browser frame to anchor a toast in. The message becomes
+   // a Ohm notice; toast actions and menus are not offered there.
+   if (ohm::IsEnabled()) {
+--- a/chrome/browser/ui/views/translate/translate_bubble_controller.cc
++++ b/chrome/browser/ui/views/translate/translate_bubble_controller.cc
+@@ -5,7 +5,7 @@
+ #include "chrome/browser/ui/views/translate/translate_bubble_controller.h"
+ 
+ #include "build/build_config.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #endif
+ 
+@@ -172,8 +172,9 @@
+     const std::string& source_language,
+     const std::string& target_language,
+     const std::u16string& text_selection) {
+-#if BUILDFLAG(IS_MAC)
+-  // Ohm translates a selection with the system's own translation panel.
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  // Ohm translates a selection with the system's own translation panel,
++  // where the system has one.
+   if (ohm::IsEnabled()) {
+     ohm::TranslateSelection(text_selection);
+     return;
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -46,7 +46,7 @@
+ #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "url/gurl.h"
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif
+ 
+@@ -366,7 +366,7 @@
+   if (IsDiscardBlockedByFeature(reason)) {
+     return false;
+   }
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm decides when a page it shows unloads. A discard would replace the
+   // tab's WebContents and leave that page without one.
+   if (ohm::IsEnabled() && ohm::KeepsPageResident(web_contents())) {
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -55,11 +55,15 @@
+ #include "ui/gl/gl_switches.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/common/chrome_features.h"
+ #include "components/lens/lens_features.h"
+ #include "components/security_interstitials/core/features.h"
+ #include "media/base/media_switches.h"
++#endif
++
++#if BUILDFLAG(IS_WIN)
++#include "ui/native_theme/features/native_theme_features.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -134,14 +138,23 @@
+     base::FeatureList* feature_list) {
+   variations::FeatureOverrides feature_overrides(*feature_list);
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
+ #if BUILDFLAG(IS_MAC)
+-  // Ohm shares a page's screen through the system's own picker, which asks
+-  // the person what to share and needs no Screen Recording access. As in
+-  // Chrome, a page may ask without a click of its own, since sites built for
+-  // Chrome ask from a timer or from a click in another of their windows. A
+-  // command line can still turn the picker off.
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    // Ohm shares a page's screen through the system's own picker, which
++    // asks the person what to share and needs no Screen Recording access. A
++    // page may ask without a click of its own, since many sites ask from a
++    // timer or from a click in another of their windows. A command line can
++    // still turn the picker off.
+     feature_overrides.EnableFeature(media::kUseSCContentSharingPicker);
++#endif
++#if BUILDFLAG(IS_WIN)
++    // Pages and Ohm's own interface scroll with overlay scrollbars, as
++    // the Mac's do: thin, and hidden until a scroll or the pointer brings
++    // them out, unless the person keeps scrollbars always shown in Windows'
++    // settings, which the feature's default mode follows.
++    feature_overrides.EnableFeature(features::kOverlayScrollbar);
++#endif
+     // An http:// address that can't be upgraded to HTTPS loads over HTTP
+     // without a warning, as in Safari. HTTPS-First's warning is a tab-scoped
+     // dialog, which needs a Views host that Ohm's pages don't have.
+@@ -154,7 +167,7 @@
+     feature_overrides.DisableFeature(lens::features::kLensOverlay);
+     feature_overrides.DisableFeature(lens::features::kLensStandalone);
+   }
+-#endif  // BUILDFLAG(IS_MAC)
++#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(IS_DESKTOP_ANDROID)
+--- a/chrome/browser/media/webrtc/desktop_capture_devices_util.cc
++++ b/chrome/browser/media/webrtc/desktop_capture_devices_util.cc
+@@ -46,6 +46,7 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/media/webrtc/desktop_capture_devices_util_win.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -373,7 +374,7 @@
+         web_contents, media_id, app_preferred_current_tab);
+   }
+ #else
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm shows a shared tab in its own bars, in the shared tab and in the
+   // page that captures it.
+   if (display_notification && ohm::IsEnabled() &&
+--- a/components/performance_manager/freezing/freezer.cc
++++ b/components/performance_manager/freezing/freezer.cc
+@@ -12,7 +12,7 @@
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
+ 
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif
+ 
+@@ -28,7 +28,7 @@
+   if (contents->GetVisibility() == content::Visibility::VISIBLE) {
+     return;
+   }
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm keeps a page running media loaded however long nobody looks at
+   // it: a video in Picture in Picture, playing or paused, sound, or a
+   // capture. Freezing would stop it as surely as unloading it.
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -1099,7 +1099,7 @@
+ }
+ 
+ bool ChromeAutofillClient::IsAutofillProfileEnabled() const {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm fills, imports and offers to save no addresses, whatever the
+   // setting: the save and update prompts need a Views browser window, which
+   // Ohm's pages don't have.
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -878,7 +878,7 @@
+ }
+ 
+ bool ChromePaymentsAutofillClient::IsAutofillPaymentMethodsEnabled() const {
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm fills, imports and offers to save no cards or IBANs, whatever the
+   // setting: the save prompts need a Views browser window, which Ohm's
+   // pages don't have.
+--- a/content/public/browser/surface_embed_connector.h
++++ b/content/public/browser/surface_embed_connector.h
+@@ -154,6 +154,11 @@
+   // surface-embedded child WebContents' tree is stitched into, or
+   // ui::AXTreeIDUnknown() if the trees are not currently stitched.
+   virtual ui::AXTreeID GetParentAXTreeID() const = 0;
++
++  // Ohm: the embedding element lost focus to another element of the parent
++  // document, such as a field the parent focused by script, so the parent
++  // takes the keyboard back from the child. A click moves it by itself.
++  virtual void ReturnFocusToParent() = 0;
+ };
+ 
+ }  // namespace content
+--- a/content/browser/surface_embed/surface_embed_connector_impl.h
++++ b/content/browser/surface_embed/surface_embed_connector_impl.h
+@@ -91,6 +91,7 @@
+   void SetParentAccessibilityInfo(ui::AXNodeID ax_node_id,
+                                   const ui::AXTreeID& ax_tree_id) override;
+   ui::AXTreeID GetParentAXTreeID() const override;
++  void ReturnFocusToParent() override;
+ 
+   // FrameConnector:
+   void SetKeepSurfaceAlive(bool keep_alive) override;
+--- a/content/browser/surface_embed/surface_embed_connector_impl.cc
++++ b/content/browser/surface_embed/surface_embed_connector_impl.cc
+@@ -348,6 +348,12 @@
+       ->SetPageFocus(true);
+ }
+ 
++void SurfaceEmbedConnectorImpl::ReturnFocusToParent() {
++  if (parent_web_contents_) {
++    ClearFocusOnInnerWebContents();
++  }
++}
++
+ void SurfaceEmbedConnectorImpl::ClearFocusOnInnerWebContents() {
+   if (!parent_web_contents_) {
+     // Don't expect parent to be destroyed before child outside of tests.
+--- a/components/surface_embed/browser/surface_embed_host.cc
++++ b/components/surface_embed/browser/surface_embed_host.cc
+@@ -223,6 +223,14 @@
+   if (!focused) {
+     // TODO(crbug.com/508638062): the <embed> element in the parent frame lost
+     // focus. Should we remove the page focus from the embedded page?
++    // Ohm: when it lost focus to another element of its document, such as a
++    // field the parent focused by script, the parent takes the keyboard back;
++    // a window losing focus changes nothing here.
++    if (focus_type != blink::mojom::FocusType::kPage) {
++      if (content::SurfaceEmbedConnector* connector = GetConnector()) {
++        connector->ReturnFocusToParent();
++      }
++    }
+     return;
+   }
+ 
+--- a/components/surface_embed/renderer/surface_embed_web_plugin.cc
++++ b/components/surface_embed/renderer/surface_embed_web_plugin.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "components/surface_embed/renderer/surface_embed_web_plugin.h"
+ 
++#include <cstdlib>
++
+ #include "base/notimplemented.h"
++#include "cc/layers/deadline_policy.h"
+ #include "cc/layers/picture_layer.h"
+ #include "cc/layers/surface_layer.h"
+ #include "cc/paint/paint_image_builder.h"
+@@ -214,15 +217,37 @@
+   // Note: Layer bounds are set by WebPluginContainerImpl::Paint()
+   // so we don't need to set them here for the time being.
+ 
+-  if (last_window_rect_ == window_rect && last_clip_rect_ == clip_rect &&
+-      last_unobscured_rect_ == unobscured_rect &&
++  // Ohm: an embed that moves, as the Space pager slides a page, tells the
++  // child where it stands and nothing more. A rect moving by fractions of a
++  // pixel snaps to one a pixel wider or narrower now and then, so as it moves
++  // a size within a pixel of the last one is that size. Otherwise the child
++  // would be resized, laid out and drawn again, under a new
++  // viz::LocalSurfaceId, every frame of the move.
++  gfx::Rect moved_rect = window_rect;
++  if (window_rect.origin() != last_window_rect_.origin() &&
++      !last_window_rect_.IsEmpty() &&
++      std::abs(window_rect.width() - last_window_rect_.width()) <= 1 &&
++      std::abs(window_rect.height() - last_window_rect_.height()) <= 1) {
++    moved_rect.set_size(last_window_rect_.size());
++  }
++  // Ohm: and the child hears that all of it shows, whatever clips the
++  // embed. Ohm's cards hold their page whole at rest; only motion carries
++  // part of one beyond what clips it, such as a swipe between Spaces that
++  // pauses partway. Told it shows only that part, the child would shrink its
++  // visible viewport to it and leave the rest unpainted, which would come
++  // back blank as the card returns.
++  const gfx::Rect moved_clip_rect(moved_rect.size());
++  const gfx::Rect moved_unobscured_rect(moved_rect.size());
++
++  if (last_window_rect_ == moved_rect && last_clip_rect_ == moved_clip_rect &&
++      last_unobscured_rect_ == moved_unobscured_rect &&
+       last_is_visible_ == is_visible && !frame_sink_id_changed_) {
+     return;
+   }
+ 
+-  last_window_rect_ = window_rect;
+-  last_clip_rect_ = clip_rect;
+-  last_unobscured_rect_ = unobscured_rect;
++  last_window_rect_ = moved_rect;
++  last_clip_rect_ = moved_clip_rect;
++  last_unobscured_rect_ = moved_unobscured_rect;
+   last_is_visible_ = is_visible;
+ 
+   if (frame_sink_id_.is_valid()) {
+@@ -407,6 +432,20 @@
+   pending_visual_properties.compositing_scale_factor = 1.0f;
+   pending_visual_properties.cursor_accessibility_scale_factor = 1.0f;
+ 
++  // Ohm: only what the child draws at, its size, scale, zoom and screen,
++  // needs a new viz::LocalSurfaceId, as SurfaceEmbedConnectorImpl requires.
++  // The embed moving within its document, or its clip changing as it moves,
++  // goes to the child under the current one: a new id would have the parent
++  // wait for the child to draw a frame for it, every frame something moves
++  // the embed, such as Ohm's Space pager sliding a page across the window.
++  bool moved =
++      sent_visual_properties_ &&
++      (sent_visual_properties_->rect_in_local_root !=
++           pending_visual_properties.rect_in_local_root ||
++       sent_visual_properties_->visible_viewport_size !=
++           pending_visual_properties.visible_viewport_size ||
++       sent_visual_properties_->compositor_viewport !=
++           pending_visual_properties.compositor_viewport);
+   bool synchronized_props_changed =
+       frame_sink_id_changed_ || !sent_visual_properties_ ||
+       sent_visual_properties_->auto_resize_enabled !=
+@@ -417,8 +456,6 @@
+           pending_visual_properties.max_size_for_auto_resize ||
+       sent_visual_properties_->local_frame_size !=
+           pending_visual_properties.local_frame_size ||
+-      sent_visual_properties_->rect_in_local_root !=
+-          pending_visual_properties.rect_in_local_root ||
+       sent_visual_properties_->screen_infos !=
+           pending_visual_properties.screen_infos ||
+       sent_visual_properties_->zoom_level !=
+@@ -433,10 +470,6 @@
+           pending_visual_properties.cursor_accessibility_scale_factor ||
+       sent_visual_properties_->is_pinch_gesture_active !=
+           pending_visual_properties.is_pinch_gesture_active ||
+-      sent_visual_properties_->visible_viewport_size !=
+-          pending_visual_properties.visible_viewport_size ||
+-      sent_visual_properties_->compositor_viewport !=
+-          pending_visual_properties.compositor_viewport ||
+       sent_visual_properties_->root_widget_viewport_segments !=
+           pending_visual_properties.root_widget_viewport_segments ||
+       !sent_last_is_visible_ || sent_last_is_visible_ != last_is_visible_;
+@@ -454,12 +487,24 @@
+   CHECK(surface_id.is_valid());
+   paint_holding_helper_.SetSurfaceId(layer_.get(), surface_id,
+                                      allow_paint_holding);
++  // Ohm: while the embedding document resizes the embed frame after frame,
++  // as Ohm's sidebar morph does, it marks the embed data-live-resize, and
++  // the parent stops waiting on the child at each new size. A page that lays
++  // out within a frame keeps up regardless; a heavier one would otherwise
++  // hold every frame of the parent's motion until the deadline. Until the
++  // child draws at the new size, the parent shows the child's latest surface,
++  // which the embed clips or leaves its background beside.
++  if (container_ &&
++      container_->GetElement().HasAttribute("data-live-resize")) {
++    layer_->SetSurfaceId(surface_id,
++                         cc::DeadlinePolicy::UseSpecifiedDeadline(0));
++  }
+   if (container_) {
+     container_->SetCcLayer(layer_.get());
+     container_->ScheduleAnimation();
+   }
+ 
+-  if (synchronized_props_changed) {
++  if (synchronized_props_changed || moved) {
+     host_->SynchronizeVisualProperties(pending_visual_properties,
+                                        last_is_visible_);
+     sent_visual_properties_ = pending_visual_properties;
+@@ -505,6 +550,19 @@
+ 
+ void SurfaceEmbedWebPlugin::UpdateLocalSurfaceIdFromChild(
+     const ::viz::LocalSurfaceId& local_surface_id) {
++  // Ohm: a page coming back on screen allocates an id of its own as its
++  // frame sink reconnects, under the embedding it last had, before it hears
++  // of the one this plugin started for it. Merged here, that id's child
++  // sequence number would run ahead of the child's, which takes all of this
++  // embedding's id when it first hears of it; the parent would then name
++  // surfaces the child never draws, waiting for each until its deadline, and
++  // no copy of the child's surface would ever be served. So only an id of
++  // this embedding is merged.
++  if (local_surface_id.embed_token() !=
++      parent_local_surface_id_allocator_->GetCurrentLocalSurfaceId()
++          .embed_token()) {
++    return;
++  }
+   if (!parent_local_surface_id_allocator_->UpdateFromChild(local_surface_id)) {
+     return;
+   }
+--- a/components/performance_manager/performance_manager_tab_helper.cc
++++ b/components/performance_manager/performance_manager_tab_helper.cc
+@@ -465,6 +465,16 @@
+   frame_node->SetIsRendered(visibility !=
+                             blink::mojom::FrameVisibility::kNotRendered);
+ 
++  // Ohm: a surface-embedded child can outlive its embedder's FrameNode, as
++  // Ohm's pages outlive the renderer of an interface that dies. Its main
++  // frame then has no graph parent, so its viewport intersection is not
++  // tracked, though visibility still arrives, such as the not-rendered one
++  // that detaching it sends. Upstream Chromium makes the same change.
++  if (web_contents()->GetSurfaceEmbedConnector() &&
++      !frame_node->parent_or_outer_document_or_embedder()) {
++    return;
++  }
++
+   ViewportIntersection viewport_intersection = [&]() {
+     switch (visibility) {
+       case blink::mojom::FrameVisibility::kNotRendered:
+@@ -732,8 +742,12 @@
+   auto* page = helper->page_node_.get();
+   CHECK(page);
+ 
+-  CHECK(page->embedder_frame_node());
+-  page->ClearEmbedderFrameNode();
++  // Ohm: the embedder's FrameNode may have left the graph already, as it
++  // does when the embedder's renderer dies, which severed the embedding.
++  // Upstream Chromium makes the same change.
++  if (page->embedder_frame_node()) {
++    page->ClearEmbedderFrameNode();
++  }
+ }
+ 
+ void PerformanceManagerTabHelper::WebContentsDestroyed() {
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -1683,6 +1683,11 @@
+     public_deps += [ "//chrome/browser:ohm_host" ]
+   }
+ 
++  if (is_win) {
++    # Ohm's Windows host, which likewise depends on //chrome/browser.
++    public_deps += [ "//chrome/browser:ohm_desktop_host" ]
++  }
++
+   if (is_chromeos) {
+     public_deps += [
+       "//ash/constants",
+--- a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
++++ b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "build/build_config.h"
+ #include "chrome/browser/defaults.h"
+ #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
+ #include "chrome/browser/ui/aura/tab_contents/web_drag_bookmark_handler_aura.h"
+@@ -28,6 +29,11 @@
+ #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
+ #include "ui/views/widget/widget.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#include "chrome/browser/ui/ohm/ohm_page_menu.h"
++#endif
++
+ ChromeWebContentsViewDelegateViews::ChromeWebContentsViewDelegateViews(
+     content::WebContents* web_contents)
+     : ContextMenuDelegate(web_contents), web_contents_(web_contents) {
+@@ -93,6 +99,14 @@
+ 
+ void ChromeWebContentsViewDelegateViews::ShowMenu(
+     std::unique_ptr<RenderViewContextMenuBase> menu) {
++#if BUILDFLAG(IS_WIN)
++  // Ohm: the interface of the window showing one of Ohm's pages draws
++  // its menu, with Ohm's rows around Chromium's.
++  if (menu && ohm::IsEnabled() &&
++      ohm::PresentPageMenu(web_contents_, std::move(menu))) {
++    return;
++  }
++#endif
+   context_menu_ = std::move(menu);
+   if (!context_menu_) {
+     return;
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -44,6 +44,7 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/child_process_host.h"
+ #include "content/public/browser/content_browser_client.h"
++#include "content/public/browser/ohm_link_pull.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/overscroll_configuration.h"
+ #include "content/public/browser/render_view_host.h"
+@@ -94,6 +95,14 @@
+ 
+ namespace content {
+ 
++namespace {
++OhmLinkPull ohm_link_pull = nullptr;
++}  // namespace
++
++void SetOhmLinkPull(OhmLinkPull callback) {
++  ohm_link_pull = callback;
++}
++
+ std::unique_ptr<WebContentsView> CreateWebContentsView(
+     WebContentsImpl* web_contents,
+     std::unique_ptr<WebContentsViewDelegate> delegate,
+@@ -1332,6 +1341,14 @@
+     if (!content_native_view->GetBoundsInScreen().Contains(trusted_location) ||
+         !content_native_view->IsVisible()) {
+       EndDrag(std::move(source_rwh_weak_ptr), result_op);
++      return;
++    }
++    // A host can keep a trusted link pull inside its own window.
++    if (event_info.source == ui::mojom::DragEventSource::kMouse &&
++        ohm_link_pull &&
++        ohm_link_pull(WebContents::FromRenderFrameHost(&source_rfh),
++                        drop_data, trusted_location)) {
++      EndDrag(std::move(source_rwh_weak_ptr), DragOperation::kNone);
+       return;
+     }
+     base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;

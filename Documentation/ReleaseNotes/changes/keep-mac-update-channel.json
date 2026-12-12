@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "keep-mac-update-channel",
+      "category": "fixed",
+      "message": "Ohm keeps your selected update channel when a new Mac build is installed.",
+      "platforms": ["mac"]
+    }
+  ]
+}

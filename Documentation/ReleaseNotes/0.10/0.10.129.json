@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "extension-toolbar-ohm-styles",
+      "category": "improved",
+      "message": "Extension badges are Ohm's red with slightly larger text, and pinned extension buttons use the same hover highlight as Ohm's other toolbar buttons.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "id": "ohm-linked-ask-memory-used",
+      "category": "new",
+      "message": "Ask on iPhone and iPad shows which notes from your Mac's memory a reply used.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-aside-import-preview",
+      "category": "improved",
+      "message": "Importing an Aside vault previews every file first, showing what it adds, updates, holds for review or skips, and notes name where they apply.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-memory-tidy-conflicts",
+      "category": "fixed",
+      "message": "Tidying notes flags opposite rules, like \"Always use pnpm\" and \"Never use pnpm\", as conflicts instead of archiving one as a copy of the other.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-ask-stopped-turn-retry",
+      "category": "fixed",
+      "message": "Ask offers your prompt back after you stop a turn, as it does when one fails.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-ask-keyboard-over-sheet",
+      "category": "fixed",
+      "message": "Opening Ask while you're typing in the Start Page's search puts the keyboard away so it no longer covers the sheet.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ohm-share-feedback-discussions",
+      "category": "fixed",
+      "message": "Share Feedback in About opens GitHub Discussions, and VoiceOver names Setup's window Ohm Setup.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

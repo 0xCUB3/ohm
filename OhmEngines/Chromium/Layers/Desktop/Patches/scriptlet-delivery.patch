@@ -1,0 +1,43 @@
+# Let a desktop page run the core's scriptlets at document start.
+
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -278,8 +278,8 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/renderer/ohm/ohm_user_sheet.h"
++#endif
+ #include "components/js_injection/renderer/js_communication.h"
+-#endif
+ 
+ #if BUILDFLAG(ENABLE_WEBUI_NTP)
+ #include "chrome/renderer/searchbox/searchbox.h"
+@@ -663,10 +663,9 @@
+ 
+   new prerender::NoStatePrefetchRenderFrameObserver(render_frame);
+ 
++  // The native content filter supplies the scriptlets for Ohm pages.
++  new js_injection::JsCommunication(render_frame);
+ #if BUILDFLAG(IS_MAC)
+-  // Ohm's content filter gives a frame's documents scriptlets to run first,
+-  // and its content bridge a user style sheet the page can't read or override.
+-  new js_injection::JsCommunication(render_frame);
+   new ohm::UserSheet(render_frame);
+ #endif
+ 
+@@ -1506,7 +1505,6 @@
+ 
+ void ChromeContentRendererClient::RunScriptsAtDocumentStart(
+     content::RenderFrame* render_frame) {
+-#if BUILDFLAG(IS_MAC)
+   // Ohm's scriptlets run before the page's own scripts, in its own world.
+   if (auto* scriptlets = js_injection::JsCommunication::Get(render_frame)) {
+     class FrameWatch final : public content::RenderFrameObserver {
+@@ -1525,7 +1523,6 @@
+       return;
+     }
+   }
+-#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+   extensions::ExtensionsRendererClient::Get()->RunScriptsAtDocumentStart(
+       render_frame);

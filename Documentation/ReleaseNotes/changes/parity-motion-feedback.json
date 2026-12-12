@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "windows-notices-and-utility-motion",
+      "category": "improved",
+      "message": "Window notices stay available while you hover or focus them, downloads show progress on the Common Lists button, and sidebar lists and page messages open and close more smoothly.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-document-failure-announcements",
+      "category": "fixed",
+      "message": "Screen readers announce Print, PDF export, and web archive failures immediately.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-utility-fan-stagger",
+      "category": "fixed",
+      "message": "The sidebar’s utility buttons fan out smoothly when you open the list.",
+      "platforms": ["windows"]
+    }
+  ]
+}

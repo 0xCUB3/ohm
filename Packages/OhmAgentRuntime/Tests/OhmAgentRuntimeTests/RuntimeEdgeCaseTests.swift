@@ -1,0 +1,352 @@
+import Darwin
+import Foundation
+import OhmPageProbe
+import Testing
+@testable import OhmAgentRuntime
+
+private func terminalEvents(_ events: [HarnessEvent]) -> [HarnessEvent] {
+    events.filter {
+        switch $0 {
+        case .completed, .failed: true
+        default: false
+        }
+    }
+}
+
+@Suite("Runtime edge cases: failed turns, process groups, MCP bridge exits", .serialized)
+struct RuntimeEdgeCaseTests {
+    @Test("Claude: a dead --resume ID fails the turn (verbatim CLI output) so the caller stops resuming it")
+    func claudeDeadResumeFails() async throws {
+        // `claude -p --output-format stream-json --verbose --resume <unknown>` (2.1.x), trimmed; it exits 1.
+        let events = try await runFakeCLI([
+            "No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000",
+            #"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"errors":["No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000"]}"#
+        ]) { ClaudeCodeHarness(executablePath: $0) }
+        #expect(terminalEvents(events) == [.failed(message: "No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000")])
+        #expect(events.contains(.usage(inputTokens: 0, outputTokens: 0, costMicros: 0)))
+    }
+
+    @Test("Claude: an is_error result's text is the failure, never streamed as the answer")
+    func claudeErrorResultIsNotAnAnswer() async throws {
+        let events = try await runFakeCLI([
+            #"{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 overloaded","total_cost_usd":0.001,"usage":{"input_tokens":5,"output_tokens":0}}"#
+        ]) { ClaudeCodeHarness(executablePath: $0) }
+        #expect(!events.contains { if case .textDelta = $0 { true } else { false } })
+        #expect(events.last == .failed(message: "API Error: 529 overloaded"))
+        #expect(terminalEvents(events).count == 1)
+
+        let limit = try await runFakeCLI([#"{"type":"result","subtype":"error_max_turns","is_error":true}"#]) {
+            ClaudeCodeHarness(executablePath: $0)
+        }
+        #expect(terminalEvents(limit) == [.failed(message: "Claude Code turn ended with error_max_turns")])
+    }
+
+    @Test("Claude: exiting without a result fails with the last stderr line instead of completing empty")
+    func claudeExitWithoutResultFails() async throws {
+        let events = try await runFakeCLI(["Error: Invalid API key"]) { ClaudeCodeHarness(executablePath: $0) }
+        #expect(terminalEvents(events) == [.failed(message: "Error: Invalid API key")])
+    }
+
+    @Test("Codex: turn.failed after partial text ends the turn once, with no trailing completion")
+    func codexTurnFailedIsTerminal() async throws {
+        let events = try await runFakeCLI([
+            #"{"type":"thread.started","thread_id":"t1"}"#,
+            #"{"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"Partial"}}"#,
+            #"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#
+        ]) { CodexHarness(executablePath: $0) }
+        #expect(terminalEvents(events) == [.failed(message: "stream disconnected before completion")])
+    }
+
+    @Test("terminateProcessGroup kills group members that outlive the leader and ignore SIGTERM")
+    func processGroupOutlivesLeader() throws {
+        // The leader prints a TERM-ignoring grandchild's pid and exits, like a launcher shim leaving its real CLI.
+        let child = try SubprocessLifecycle.spawnChild(
+            arguments: ["/bin/sh", "-c", "(trap '' TERM; exec sleep 30) & echo $!"],
+            environment: [:],
+            workingDirectory: nil
+        ).get()
+        defer { close(child.stdout) }
+        var lines = LineBuffer()
+        let first = lines.next(from: child.stdout, clock: ActivityClock())
+        let line = try #require(first)
+        let grandchild = try #require(pid_t(String(decoding: line, as: UTF8.self)))
+        defer { kill(grandchild, SIGKILL) }
+        var info = siginfo_t()
+        #expect(waitid(P_PID, id_t(child.pid), &info, WEXITED | WNOWAIT) == 0, "leader exited, not yet reaped")
+
+        SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while kill(grandchild, 0) == 0, ContinuousClock.now < deadline { usleep(10_000) }
+        #expect(kill(grandchild, 0) != 0, "grandchild \(grandchild) survived its group's termination")
+        #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
+    }
+
+    @Test("ohm mcp outlives Ohm hanging up: the call gets a tool error, and the next call reconnects")
+    func bridgeSurvivesOhmRestart() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-hup-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let socket = dir.appendingPathComponent("mcp.sock")
+        let server = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher())
+        try await server.start()
+        let nonce = await server.sessionNonce
+        let bridge = StdioHarness(options: .init(socketPath: socket.path, nonce: nonce))
+        func call(_ id: Int) async throws -> [String: Any] {
+            let reply = try await bridge.request(id, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+            #expect(reply["id"] as? Int == id)
+            return try #require(reply["result"] as? [String: Any])
+        }
+
+        #expect(try await call(1)["isError"] as? Bool == false)
+        await server.stop()  // stdin stays open: the MCP client is still mid-session.
+        let down = try await call(2)
+        #expect(down["isError"] as? Bool == true)
+        let text = ((down["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+        // Either the reconnect finds no socket or the reply notices the hang-up first; both say what happened.
+        #expect(text == OhmLiveClientError.notRunning.description || text.hasPrefix("Ohm closed the connection"))
+
+        let restarted = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher(), sessionNonce: nonce)
+        try await restarted.start()
+        defer { Task { await restarted.stop() } }
+        #expect(try await call(3)["isError"] as? Bool == false)
+        #expect(await bridge.finish() == 0)
+    }
+
+    @Test("ohm mcp answers a tool error when the socket closes before the auth reply, and keeps serving")
+    func bridgeReportsMissingAuthReply() async throws {
+        let path = "/tmp/ohm-noauth-\(UUID().uuidString.prefix(8)).sock"
+        defer { unlink(path) }
+        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(listener) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            for (i, byte) in path.utf8.enumerated() { buf[i] = byte }
+        }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        #expect(bound == 0 && listen(listener, 1) == 0)
+        Thread.detachNewThread {  // Reads the auth request, then hangs up without answering.
+            let client = accept(listener, nil, nil)
+            var request = [UInt8](repeating: 0, count: 4096)
+            _ = read(client, &request, request.count)
+            close(client)
+        }
+
+        let bridge = StdioHarness(options: .init(socketPath: path, nonce: "stale"))
+        let reply = try await bridge.request(4, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+        let result = try #require(reply["result"] as? [String: Any])
+        #expect(result["isError"] as? Bool == true)
+        #expect(((result["content"] as? [[String: Any]])?.first?["text"] as? String) == OhmLiveClientError.noResponse.description)
+
+        // Still alive: setup requests keep working locally.
+        #expect(try await bridge.request(5, "ping")["result"] != nil)
+        #expect(await bridge.finish() == 0)
+    }
+}
+
+@Suite("OhmJSREPL locator text and timeout diagnostics")
+struct OhmJSREPLTextAndTimeoutTests {
+    @Test("locator(ref).textContent()/innerText() return the element's clean text, never raw snapshot markup")
+    func locatorTextIsClean() async throws {
+        let bridge = MockBrowserBridge()
+        /// Reads `locator(ref).textContent()` when the scoped snapshot comes back as `tree`. A fresh REPL per read
+        /// keeps identical snapshot calls clear of the dispatcher's loop breaker.
+        func text(_ tree: String?, _ ref: String = "e3", method: String = "textContent") async throws -> String {
+            await bridge.setSnapshotTree(tree)
+            let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 5)
+            let value = try await repl.evaluate("await attachActiveBrowserTab(); await page.locator('\(ref)').\(method)()").valueJSON
+            return try #require(try JSONSerialization.jsonObject(with: Data(value.utf8), options: .fragmentsAllowed) as? String)
+        }
+
+        // A live `ref` scope returns only the element's subtree.
+        #expect(try await text(#"[e1] button "Submit order""#) == "Submit order")
+        #expect(try await text(#"[e1] button "Say \"hi\"" required"#) == #"Say "hi""#)
+        #expect(try await text("[e1] textbox \"Notes\" required") == "Notes")
+        #expect(try await text("[e1] textbox value=\"line one\nline two\" richtext") == "line one\nline two")
+        #expect(try await text(#"[e1] checkbox unchecked value="opt-in" href="x""#) == "opt-in")
+        #expect(try await text("[e1] link Learn more expanded") == "Learn more")
+        #expect(try await text("[e1] checkbox unchecked required") == "")
+        // A container reads as all of its text; hints and the truncation footer drop out.
+        let container = "# summary\nstatus \"Saved\"\n[e1] heading \"Order\"\n[e2] button \"Pay now\" disabled\n" +
+            "paragraph#total \"Total: $5\"\n# busy div: still loading\n... [truncated; narrow with rootRef or use browser_read]"
+        #expect(try await text(container) == "Saved\nOrder\nPay now\nTotal: $5")
+        #expect(try await text("") == "")
+        // The mock scopes a full tree to the `[ref]` line, like the probe (the default tree has e1 and e2).
+        #expect(try await text("[e2] button \"Other\"\n[e3] button \"Pick me\"\nparagraph \"Below\"") == "Pick me")
+        #expect(try await text(nil, "e2", method: "innerText") == "Checkout")
+        #expect(await bridge.lastSnapshotRootRef == "e2")
+    }
+
+    @Test("A timeout keeps the logs printed so far and names the tool call or approval it was stuck on")
+    func timeoutKeepsLogsAndPendingContext() async throws {
+        let bridge = MockBrowserBridge()
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.5)
+        let stalledApproval = AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in
+            try? await Task.sleep(for: .seconds(5))
+            return false
+        })
+        let error = await #expect(throws: OhmJSREPLError.self) {
+            _ = try await repl.evaluate("""
+                await attachActiveBrowserTab();
+                console.log('step 1: attached');
+                console.log('step 2: clicking checkout');
+                await click('r2_checkout');
+                console.log('never printed');
+                """, context: stalledApproval)
+        }
+        let message = "\(try #require(error))"
+        #expect(message.hasPrefix("Timed out after 0.5s"), "\(message)")
+        #expect(message.contains("step 1: attached\nstep 2: clicking checkout"), "\(message)")
+        #expect(!message.contains("never printed"))
+        #expect(message.contains("waiting for approval"), "\(message)")
+        #expect(message.contains("browser_act"), "\(message)")
+
+        // A slow tool call (no approval) is named too; a flood of logs keeps only the latest ones.
+        await bridge.setIODelay(.seconds(3))
+        let slow = await #expect(throws: OhmJSREPLError.self) {
+            _ = try await repl.evaluate("""
+                for (let i = 0; i < 5000; i++) console.log('line ' + i + ' ' + 'x'.repeat(40));
+                await openBackgroundTab('https://slow.example.com/');
+                """)
+        }
+        let slowMessage = "\(try #require(slow))"
+        #expect(slowMessage.contains("browser_open"), "\(slowMessage)")
+        #expect(!slowMessage.contains("waiting for approval"), "\(slowMessage)")
+        #expect(slowMessage.contains("line 4999 "), "\(slowMessage)")
+        #expect(!slowMessage.contains("line 0 "), "\(slowMessage)")
+        #expect(slowMessage.count < 3_000, "\(slowMessage.count)")
+
+        // A synchronous runaway loop still reports its logs.
+        let loop = await #expect(throws: OhmJSREPLError.self) {
+            _ = try await repl.evaluate("console.log('before loop'); while (true) {}")
+        }
+        #expect("\(try #require(loop))".contains("before loop"))
+    }
+}
+
+@Suite("OhmJSREPL error text and context-layer snapshot cut")
+struct ReplErrorTextAndContextCutTests {
+    @Test("Script errors keep console output, a thrown 'terminated' is not a timeout, and labeled cases keep their name")
+    func errorsKeepLogsAndNames() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
+        let thrown = await #expect(throws: OhmJSREPLError.self) {
+            _ = try await repl.evaluate("console.log('parsed 3 rows'); throw new Error('Upload terminated by server')")
+        }
+        #expect("\(try #require(thrown))" == "Error: Upload terminated by server\nconsole output before the error:\nparsed 3 rows")
+        let rejected = await #expect(throws: OhmJSREPLError.self) {
+            _ = try await repl.evaluate("console.log('before'); await Promise.reject(new Error('nope'))")
+        }
+        #expect("\(try #require(rejected))".hasSuffix("console output before the error:\nbefore"))
+
+        #expect(OhmLiveClient.plainMessage(#"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
+            == #"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
+        #expect(OhmLiveClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
+        #expect(OhmLiveClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
+    }
+
+    @Test("The prompt's live snapshot is cut on a line boundary, never mid-ref")
+    func liveSnapshotCutsOnLineBoundary() async {
+        let lines = (1...400).map { #"[e\#($0)] button "Delete item number \#($0) from the cart""# }
+        let snap = AgentSnapshotResult(tree: lines.joined(separator: "\n"), diff: "", generation: 2,
+                                       url: "https://shop.example.com/", title: "Cart", refsCount: lines.count)
+        let prompt = await OhmContextLayer.buildSystemPrompt(prompt: "Hi", initialSnapshot: snap)
+        let body = prompt.components(separatedBy: "```\n")[1]
+        let shown = body.components(separatedBy: "\n").filter { $0.hasPrefix("[e") }
+        #expect(!shown.isEmpty)
+        #expect(shown.allSatisfy { lines.contains($0) }, "\(shown.last ?? "")")
+        #expect(body.contains("… (truncated)"))
+    }
+}
+
+/// Answers like the live probe: a full snapshot mints generation 1, and a `rootRef` read stays in that generation
+/// and returns only the scoped element's ref, under its original number.
+private actor ScopedReadBridge: OhmBrowserBridge {
+    let base = MockBrowserBridge()
+    private let refs: [PageRef] = [
+        ("e1", "textbox", "Name", false), ("e2", "textbox", "Email", false),
+        ("e3", "button", "Apply Coupon", false), ("e5", "button", "Place order", true)
+    ].map { ref, role, name, submit in
+        let index = Int(ref.dropFirst())!
+        return PageRef(raw: "g1-f0-\(ref)", generation: 1, frameID: 0, elementIndex: index, role: role, name: name, tag: role == "button" ? "button" : "input",
+                       rect: CGRect(x: 10, y: 40 * Double(index), width: 120, height: 30), fingerprint: "\(role)|\(name)",
+                       origin: "https://shop.example.com", isSensitive: false, isEditable: role == "textbox", isSubmitLike: submit)
+    }
+
+    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { await base.listTabs(includePrivate: includePrivate) }
+    func activeTabID() async -> UUID? { await base.activeTabID() }
+    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { try await base.openTab(url: url, background: background) }
+    func closeTab(id: UUID) async -> Bool { await base.closeTab(id: id) }
+    func focusTab(id: UUID) async -> Bool { await base.focusTab(id: id) }
+    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { await base.switchEngine(tabID: tabID, compatibility: compatibility) }
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws -> AgentSnapshotResult {
+        try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
+    }
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult {
+        let shown = rootRef.map { root in refs.filter { "e\($0.elementIndex)" == root } } ?? refs
+        let tree = shown.map { "[e\($0.elementIndex)] \($0.role) \"\($0.name)\"" }.joined(separator: "\n")
+        return AgentSnapshotResult(tree: tree, diff: "", generation: 1, url: "https://shop.example.com/cart", title: "Cart",
+                                   refsCount: shown.count, refs: shown)
+    }
+    func readPage(tabID: UUID) async throws -> AgentPageReadResult { try await base.readPage(tabID: tabID) }
+    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+        try await base.act(tabID: tabID, ref: ref, action: action, text: text)
+    }
+    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { try await base.screenshot(tabID: tabID, annotated: annotated) }
+    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { try await base.evaluateReadOnly(tabID: tabID, expression: expression) }
+}
+
+@Suite("Ref-scoped reads keep page refs; checkout approval matches whole words")
+struct ScopedReadAndApprovalWordTests {
+    @Test("locator('e3').textContent() then locator('e1').click() clicks the real e1, and Place order still asks")
+    func textContentKeepsRefs() async throws {
+        let bridge = ScopedReadBridge()
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 5)
+        let handsFree = AgentPolicyContext(trustDialMode: .handsFree, approvalHandler: nil)
+        let text = try await repl.evaluate("""
+            await attachActiveBrowserTab();
+            await snapshot();
+            await page.locator('e3').textContent()
+            """, context: handsFree)
+        #expect(text.valueJSON == #""Apply Coupon""#)
+
+        // The scoped read merged into the known refs instead of replacing them, so the checkout gate still sees
+        // e5's "Place order" name (no action ran in between to refresh them).
+        let error = await #expect(throws: (any Error).self) {
+            _ = try await repl.evaluate("await page.locator('e5').click()", context: handsFree)
+        }
+        #expect("\(String(describing: error))".contains("approvalRequired"), "\(String(describing: error))")
+        #expect(await bridge.base.recordedActions.isEmpty)
+
+        _ = try await repl.evaluate("await page.locator('e1').click()", context: handsFree)
+        #expect(await bridge.base.recordedActions.map(\.ref) == ["e1"])
+    }
+
+    @Test("Checkout approval keywords match at word boundaries, not inside other words")
+    func approvalKeywordsMatchWords() {
+        func asks(_ ref: String, text: String? = nil, domain: String = "shop.example.com") -> Bool {
+            AgentToolDispatcher.requiresCheckoutOrSubmitApproval(action: "click", ref: ref, text: text, domain: domain)
+        }
+        for ref in [
+            "Place order", "place_order", "place-order", "placeOrder", "Pay now", "pay", "pay_now", "pay-now", "Payment",
+            "checkout", "r_checkout", "Proceed to Checkout", "submit_payment", "Submit payment", "buy now", "Buy_Now",
+            "confirm_order", "Confirm order", "wire", "Wire funds", "transfer", "Transfer money", "delete account",
+            "delete_account", "deleteAccount", "oauth", "Sign in with OAuth2", "Authorize app", "purchase", "Purchased",
+            "Allow consent", "r_pay", "r_oauth", "r_delete_account"
+        ] {
+            #expect(asks("e3 \(ref)"), "\(ref)")
+        }
+        for domain in ["checkout.stripe.com", "www.paypal.com", "pay.example.com", "secure.authorize.net"] {
+            #expect(asks("e3", domain: domain), "\(domain)")
+        }
+        #expect(asks("e3", text: #"{"name":"processPayment"}"#))
+        for ref in [
+            "Display settings", "Wireless headphones", "Repay later", "Hardwired", "Order history", "Place an ad",
+            "Buy again later", "Displays", "Spayed pets", "Overpay notice"
+        ] {
+            #expect(!asks("e3 \(ref)"), "\(ref)")
+        }
+        #expect(!asks("e3 Wireless", domain: "wireless.example.com"))
+    }
+}

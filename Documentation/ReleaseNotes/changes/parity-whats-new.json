@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-whats-new-release-pages",
+      "category": "improved",
+      "message": "Open What's New from About or an available update, and see the release notes automatically after updating Ohm.",
+      "platforms": ["windows"]
+    }
+  ]
+}

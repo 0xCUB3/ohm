@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-space-switching-motion",
+      "category": "improved",
+      "message": "Pages, sidebar colors, and the Space switcher move together, even when you change direction mid-slide.",
+      "platforms": ["windows"]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+using OhmKernel.Application;
+
+namespace OhmKernel.Contracts;
+
+/// Keeps the server fields of `Updated`, replacing what was kept of each, and
+/// forgets those of `Removed`.
+[MessageLimit(MessageLimitAttribute.SessionBytes)]
+public sealed record RecordCloudFields(IReadOnlyList<CloudRecordFields> Updated, IReadOnlyList<string> Removed)
+    : CloudTransportIntent {
+    #region Actions - Sync
+
+    internal override IReadOnlyList<Change> Apply(CloudTransportStore transport, Func<bool> journalHoldsUploads) =>
+        transport.Changing(() => transport.Save(next: null, new CloudFieldWrite(Clearing: false, Updated, Removed)));
+
+    #endregion
+}

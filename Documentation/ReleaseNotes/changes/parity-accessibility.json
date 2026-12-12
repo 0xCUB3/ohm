@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "windows-browser-chrome-accessibility",
+      "category": "improved",
+      "message": "Navigate Ohm’s tabs, Spaces, and controls with the keyboard and a screen reader, and use the browser with Windows contrast themes.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-text-field-focus-and-switch-labels",
+      "category": "improved",
+      "message": "See focus follow the shape of search fields in Windows contrast themes and hear the setting name when a screen reader reaches a switch.",
+      "platforms": ["windows"]
+    }
+  ]
+}

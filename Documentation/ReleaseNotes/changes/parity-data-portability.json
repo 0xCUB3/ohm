@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-browser-data-and-bookmarks-files",
+      "category": "new",
+      "message": "Export and import Ohm browser data, and export bookmarks as HTML from Advanced settings on Windows.",
+      "platforms": ["windows"]
+    }
+  ]
+}

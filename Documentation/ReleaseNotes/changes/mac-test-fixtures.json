@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-test-fixtures",
+      "category": "internal",
+      "message": "Refresh the Mac tests for Space locks and private page scripts.",
+      "platforms": ["mac"]
+    }
+  ]
+}

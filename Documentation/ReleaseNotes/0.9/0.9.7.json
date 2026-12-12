@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "cold-launch-link-opens-in-front",
+      "category": "fixed",
+      "message": "On Mac, a link from another app that opens Ohm now shows in front, instead of behind the window Ohm reopens, and Ohm's windows reopen in the order you left them.",
+      "platforms": ["mac"]
+    }
+  ]
+}

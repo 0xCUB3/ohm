@@ -1,0 +1,82 @@
+# Ohm roadmap
+
+This file summarizes public release outcomes and work that is still outstanding
+or intentionally deferred. The live
+[Ohm Roadmap project](https://github.com/0xCUB3/ohm/issues) shows
+status; release milestones hold the actionable issue descriptions.
+
+## Published releases
+
+- [Ohm 0.11.0](https://github.com/0xCUB3/ohm/releases/tag/v0.11.0) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/7?closed=1).
+- [Ohm 0.10.24](https://github.com/0xCUB3/ohm/releases/tag/v0.10.24) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/6?closed=1).
+- [Ohm 0.9.1](https://github.com/0xCUB3/ohm/releases/tag/v0.9.1) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/5?closed=1).
+- [Ohm 0.8.50](https://github.com/0xCUB3/ohm/releases/tag/v0.8.50) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/4?closed=1).
+- [Ohm 0.7.2](https://github.com/0xCUB3/ohm/releases/tag/v0.7.2) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/3?closed=1).
+- [Ohm 0.6.3](https://github.com/0xCUB3/ohm/releases/tag/v0.6.3) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/2?closed=1).
+- [Ohm 0.5.7](https://github.com/0xCUB3/ohm/releases/tag/v0.5.7) — [release scope and completed work](https://github.com/0xCUB3/ohm/milestone/1?closed=1).
+
+<!-- ohm-roadmap-sync:start -->
+## Active releases
+
+Release milestones are shown from earliest to latest. The project board holds
+the live status for each issue.
+
+### [0.12](https://github.com/0xCUB3/ohm/milestone/8)
+
+#### Planned and in progress
+
+- [ ] [Reveal the collapsed iPad sidebar on pointer hover](https://github.com/0xCUB3/ohm/issues/176)
+- [ ] [feature: Add Edit Pinned URL menu option and dialogue](https://github.com/0xCUB3/ohm/issues/218)
+- [ ] [feature: Double-click a tab to rename](https://github.com/0xCUB3/ohm/issues/264)
+- [ ] [Keep find in page in step with what you type](https://github.com/0xCUB3/ohm/issues/278)
+- [ ] [Pointer reappears during playback and the sidebar opens on its own](https://github.com/0xCUB3/ohm/issues/304)
+- [ ] [Sidebar toggle and download animation don't follow a right-side sidebar or right-to-left layout](https://github.com/0xCUB3/ohm/issues/329)
+- [ ] [feature: Reorder Spaces in the drawer and rearrange the extension bar below the address bar](https://github.com/0xCUB3/ohm/issues/339)
+- [ ] [feature: Per-site developer mode toggle in the URL bar menu, persistent per origin](https://github.com/0xCUB3/ohm/issues/351)
+- [ ] [feature: Show extension actions next to the address field in Developer Mode](https://github.com/0xCUB3/ohm/issues/352)
+- [ ] [Hold-space cursor control doesn't work in the iPhone address bar](https://github.com/0xCUB3/ohm/issues/370)
+- [ ] [feature: Show a peek indicator on the originating tab when a Peek is open](https://github.com/0xCUB3/ohm/issues/389)
+- [ ] [feature: Let agents run several page steps in one call](https://github.com/0xCUB3/ohm/issues/403)
+- [ ] [feature: Connect an agent from Settings without a terminal](https://github.com/0xCUB3/ohm/issues/404)
+- [ ] [bug: Command palette treats custom URL schemes as web search queries instead of opening them](https://github.com/0xCUB3/ohm/issues/408)
+- [ ] [Tab switches Spaces instead of moving between form fields on iPad](https://github.com/0xCUB3/ohm/issues/425)
+- [ ] [bug: Preserve sidebar state and page state when moving a tab to another window/display](https://github.com/0xCUB3/ohm/issues/477)
+- [ ] [feature: Support multiple Private Browsing windows](https://github.com/0xCUB3/ohm/issues/481)
+- [ ] [feature: Share one extension install across chosen Spaces](https://github.com/0xCUB3/ohm/issues/527)
+- [ ] [Keep a Quick Window from another app clear of a new tab's keyboard on iPhone](https://github.com/0xCUB3/ohm/issues/563)
+- [ ] [Say so when a link from another app needs a locked Space](https://github.com/0xCUB3/ohm/issues/564)
+
+#### Completed
+
+- [x] [bug: Zoom level is bound to the tab instead of the web site host](https://github.com/0xCUB3/ohm/issues/517)
+- [x] [[Bug] Vertical tab list scrolling becomes laggy with many tabs open](https://github.com/0xCUB3/ohm/issues/719)
+- [x] [feature: Any plans on implementing Tidy Tabs? Or at least Save All Tabs](https://github.com/0xCUB3/ohm/issues/1060)
+- [x] [Overhaul passwords and autofill: one-time codes, a new suggestion popup, and saved addresses and payment cards](https://github.com/0xCUB3/ohm/issues/1344)
+
+<!-- ohm-roadmap-sync:end -->
+
+These describe intended user outcomes rather than fixed implementation
+promises. Scope may change when WebKit capability, accessibility, or physical
+device evidence shows a better boundary.
+
+## Approval-gated capabilities
+
+- Obtain Apple's managed default-browser entitlement for `com.pauldavis.ohm`, then enable and validate default-browser registration on physical devices.
+- Complete the browser passkey entitlement request and physical-device passkey validation before advertising passkey-provider support.
+
+## Release gates
+
+Repeat these checks for each release candidate.
+
+- Deploy and verify the production CloudKit schema.
+- Complete two-device convergence testing for Space lifecycle, secure deletion, Keychain behavior, and offline edits.
+- Exercise camera, microphone, document picker, picture-in-picture, and offline recovery on physical iPhone and iPad hardware.
+- Finish physical accessibility coverage for VoiceOver, Voice Control, keyboard-only use, pointer interaction, larger text, reduced motion, and right-to-left localization.
+- Validate Stage Manager and external-display behavior on iPad.
+- Run the real-world migration corpus for bookmarks, tabs, folders, and portable archives from supported source browsers.
+
+## Active platform work
+
+- [Image-conversion compatibility](https://github.com/0xCUB3/ohm/issues/163) is delivered. Slack Huddles remain deferred and are not claimed fixed or validated.
+
+- Extension work is active in the Chromium Mac product. Preserve per-Space isolation, keep extensions out of private windows, and report what Ohm's host does not support instead of presenting partially initialized extension UI as working.

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "desktop-address-copy-url",
+      "category": "new",
+      "message": "Turn on Copy URL in Appearance to copy a page’s link directly from its address bar.",
+      "platforms": ["windows", "linux"]
+    }
+  ]
+}

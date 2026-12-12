@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "windows-reader-mode",
+      "category": "new",
+      "message": "Windows can show articles in Reader and return to the original page without reloading.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-reader-command-context",
+      "category": "internal",
+      "message": "Reader supplies its command presentation and runs with the window's command context.",
+      "platforms": ["windows"]
+    }
+  ]
+}

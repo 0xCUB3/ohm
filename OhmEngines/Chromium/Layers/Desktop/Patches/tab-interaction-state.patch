@@ -1,0 +1,78 @@
+diff --git a/content/browser/renderer_host/navigation_controller_impl.cc b/content/browser/renderer_host/navigation_controller_impl.cc
+--- a/content/browser/renderer_host/navigation_controller_impl.cc
++++ b/content/browser/renderer_host/navigation_controller_impl.cc
+@@ -4966,9 +4966,17 @@
+   bool is_currently_error_page =
+       frame_tree_node->current_frame_host()->IsErrorDocument();
+
++  // Ohm reawakens a tab by refreshing its restored entry. Keep the
++  // restore navigation type so Blink applies its scroll and form state.
++  // NavigationRequest still revalidates the main document's cached response.
++  const bool restores_ohm_tab =
++      reload_type == ReloadType::NORMAL && IsInitialNavigation() &&
++      entry->IsRestored() && !entry->GetHasPostData() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane");
+   blink::mojom::NavigationType navigation_type = GetNavigationType(
+       /*old_url=*/frame_tree_node->current_url(),
+-      /*new_url=*/dest_url, reload_type, entry, frame_entry,
++      /*new_url=*/dest_url, restores_ohm_tab ? ReloadType::NONE : reload_type,
++      entry, frame_entry,
+       has_pending_cross_document_commit, is_currently_error_page,
+       is_same_document_history_load,
+       /*is_embedder_initiated_fenced_frame_navigation=*/false,
+diff --git a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -2087,10 +2087,19 @@
+   }
+   commit_params_->is_browser_initiated = browser_initiated;
+
+-  // Update the load flags with cache information.
+-  UpdateLoadFlagsWithCacheFlags(&begin_params_->load_flags,
+-                                common_params_->navigation_type,
+-                                common_params_->method == "POST");
++  // Ohm's initial refresh of a restored entry needs reload cache
++  // semantics and restore commit semantics. POST restores stay cache-only.
++  if (common_params_->navigation_type == blink::mojom::NavigationType::RESTORE &&
++      common_params_->method == "GET" && entry &&
++      entry->reload_type() == ReloadType::NORMAL &&
++      controller->IsInitialNavigation() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    begin_params_->load_flags |= net::LOAD_VALIDATE_CACHE;
++  } else {
++    UpdateLoadFlagsWithCacheFlags(&begin_params_->load_flags,
++                                  common_params_->navigation_type,
++                                  common_params_->method == "POST");
++  }
+
+   // Add necessary headers that may not be present in the
+   // blink::mojom::BeginNavigationParams.
+diff --git a/content/renderer/render_frame_impl.cc b/content/renderer/render_frame_impl.cc
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -4450,12 +4450,21 @@
+ }
+
+ void RenderFrameImpl::StartDelayedSyncTimer() {
+-  base::TimeDelta delay;
+-  if (send_content_state_immediately_) {
++  const bool visible =
++      GetWebView()->GetVisibilityState() ==
++      blink::mojom::PageVisibilityState::kVisible;
++  // Ohm can unload a visible tab without waiting for the renderer's
++  // batching timer. The browser needs the latest history item to take its
++  // snapshot, including edits made just before the tab was unloaded.
++  if (send_content_state_immediately_ ||
++      (visible && base::CommandLine::ForCurrentProcess()->HasSwitch(
++                      "ohm-control-plane"))) {
+     SendUpdateState();
+     return;
+-  } else if (GetWebView()->GetVisibilityState() !=
+-             blink::mojom::PageVisibilityState::kVisible) {
++  }
++
++  base::TimeDelta delay;
++  if (!visible) {
+     delay = kDelaySecondsForContentStateSyncHidden;
+   } else {
+     delay = kDelaySecondsForContentStateSync;

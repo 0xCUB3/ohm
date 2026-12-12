@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "sidebar-mouse-wheel-smooth",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Scrolling the sidebar with a mouse wheel is smooth: each click of the wheel glides the tab list instead of jumping it, and quick turns run together into one continuous scroll, as on web pages. With Reduce Motion on, the wheel still moves the list in steps."
+    }
+  ]
+}

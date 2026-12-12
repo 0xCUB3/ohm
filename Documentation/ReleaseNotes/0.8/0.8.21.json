@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "update-restart-quits-ohm",
+      "category": "fixed",
+      "message": "Restart and Update quits Ohm and installs the update instead of waiting until you quit, and Quit in the Dock works again, even after another app has used AppleScript with Ohm."
+    }
+  ]
+}

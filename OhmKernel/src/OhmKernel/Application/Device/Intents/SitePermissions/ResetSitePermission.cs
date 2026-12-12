@@ -1,0 +1,21 @@
+using OhmKernel.Application;
+
+namespace OhmKernel.Contracts;
+
+/// Forgets one saved choice, so the site asks again. A locked Space's choice
+/// is forgotten too; a record that is gone changes nothing.
+public sealed record ResetSitePermission(Guid RecordId) : SitePermissionIntent {
+    #region Actions - Device
+
+    internal override void Apply(Device device, DeviceTurn turn) {
+        var groups = device.PermissionGroups();
+        lock (device.Gate) {
+            var kept = device.KeptPermissions.ResetRecord(RecordId, groups);
+            if (kept.PersistenceChanged) device.Storage?.EnqueueDevice(device.Records());
+            device.PublishPermissions(kept.Changes.Count > 0 ? kept : device.PassingPermissions.ResetRecord(RecordId, groups), turn.Changes,
+                groups);
+        }
+    }
+
+    #endregion
+}

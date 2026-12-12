@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "close-tab-goes-back-through-loaded-tabs",
+      "category": "fixed",
+      "message": "Closing a tab, or putting a pinned or saved tab's page away, now goes back through the tabs you used, newest first, and passes over any that isn't loaded instead of loading it. When no loaded tab is left, the window shows no tab."
+    }
+  ]
+}

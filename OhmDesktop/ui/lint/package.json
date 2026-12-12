@@ -1,0 +1,10 @@
+{
+  "name": "@ohm/lint",
+  "private": true,
+  "description": "Custom ESLint rules for the desktop interface.",
+  "type": "module",
+  "dependencies": {
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

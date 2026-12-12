@@ -1,0 +1,226 @@
+--- a/third_party/blink/renderer/core/exported/web_plugin_container_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_plugin_container_impl.cc
+@@ -1191,6 +1191,15 @@
+   }
+
+   window_rect = ToPixelSnappedRect(layout_window_rect);
++  // Ohm's preview transforms the compositor layer independently from the
++  // size the embedded page draws at. Viz maps input through that transform.
++  if (element_->FastGetAttribute(html_names::kTypeAttr) ==
++          "application/x-chromium-surface-embed" &&
++      element_->hasAttribute(AtomicString("data-fixed-viewport"))) {
++    // Round the physical size so the child's conversion back to CSS pixels
++    // preserves odd viewport dimensions at fractional display scales.
++    window_rect.set_size(ToRoundedSize(box->PhysicalContentBoxRect().size));
++  }
+
+   PhysicalRect clipped_root_frame_rect = unclipped_root_frame_rect;
+   clipped_root_frame_rect.Intersect(PhysicalRect(
+--- a/components/surface_embed/renderer/surface_embed_web_plugin.cc
++++ b/components/surface_embed/renderer/surface_embed_web_plugin.cc
+@@ -224,7 +224,10 @@
+   // would be resized, laid out and drawn again, under a new
+   // viz::LocalSurfaceId, every frame of the move.
+   gfx::Rect moved_rect = window_rect;
+-  if (window_rect.origin() != last_window_rect_.origin() &&
++  const bool fixed_viewport =
++      container_->GetElement().HasAttribute("data-fixed-viewport");
++  if (!fixed_viewport && !last_fixed_viewport_ &&
++      window_rect.origin() != last_window_rect_.origin() &&
+       !last_window_rect_.IsEmpty() &&
+       std::abs(window_rect.width() - last_window_rect_.width()) <= 1 &&
+       std::abs(window_rect.height() - last_window_rect_.height()) <= 1) {
+@@ -245,6 +248,7 @@
+     return;
+   }
+
++  last_fixed_viewport_ = fixed_viewport;
+   last_window_rect_ = moved_rect;
+   last_clip_rect_ = moved_clip_rect;
+   last_unobscured_rect_ = moved_unobscured_rect;
+--- a/components/surface_embed/renderer/surface_embed_web_plugin.h
++++ b/components/surface_embed/renderer/surface_embed_web_plugin.h
+@@ -130,6 +130,7 @@
+   std::optional<blink::FrameVisualProperties> sent_visual_properties_;
+   std::optional<bool> sent_last_is_visible_;
+
++  bool last_fixed_viewport_ = false;
+   gfx::Rect last_window_rect_;
+   gfx::Rect last_clip_rect_;
+   gfx::Rect last_unobscured_rect_;
+--- a/chrome/browser/devtools/devtools_toggle_action.h
++++ b/chrome/browser/devtools/devtools_toggle_action.h
+@@ -16,6 +16,7 @@
+   enum Type {
+     kShow,
+     kShowConsolePanel,
++    kShowNetworkPanel,
+     kShowElementsPanel,
+     kPauseInDebugger,
+     kInspect,
+@@ -41,6 +42,7 @@
+
+   static DevToolsToggleAction Show();
+   static DevToolsToggleAction ShowConsolePanel();
++  static DevToolsToggleAction ShowNetworkPanel();
+   static DevToolsToggleAction ShowElementsPanel();
+   static DevToolsToggleAction PauseInDebugger();
+   static DevToolsToggleAction Inspect();
+--- a/chrome/browser/devtools/devtools_toggle_action.cc
++++ b/chrome/browser/devtools/devtools_toggle_action.cc
+@@ -43,6 +43,11 @@
+ }
+
+ // static
++DevToolsToggleAction DevToolsToggleAction::ShowNetworkPanel() {
++  return DevToolsToggleAction(kShowNetworkPanel);
++}
++
++// static
+ DevToolsToggleAction DevToolsToggleAction::ShowElementsPanel() {
+   return DevToolsToggleAction(kShowElementsPanel);
+ }
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -123,7 +123,7 @@
+ #else
+ #include "chrome/browser/devtools/devtools_policy_dialog.h"
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif
+ #include "chrome/browser/ui/browser_window.h"
+@@ -526,7 +526,7 @@
+
+   base::RecordAction(base::UserMetricsAction("DevTools_Close"));
+
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Reported before the withdrawal below, which cannot tell a closing
+   // inspector from one the user has merely undocked.
+   ohm::OnDevToolsClosing(GetInspectedWebContents());
+@@ -903,6 +903,9 @@
+       case DevToolsToggleAction::kShowConsolePanel:
+         panel = "console";
+         break;
++      case DevToolsToggleAction::kShowNetworkPanel:
++        panel = "network";
++        break;
+       case DevToolsToggleAction::kPauseInDebugger:
+         panel = "sources";
+         break;
+@@ -1087,7 +1090,7 @@
+                                   weak_factory_.GetWeakPtr()));
+
+     bool updated_devtools = false;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+     updated_devtools = ohm::UpdateDockedDevTools(inspected_web_contents);
+ #endif
+     if (auto* devtools_ui_controller =
+@@ -1095,12 +1098,17 @@
+                               : nullptr) {
+       devtools_ui_controller->UpdateDevtools(inspected_web_contents);
+     }
+-    main_web_contents_->SetInitialFocus();
+-    inspected_window->Show();
+-    // On Aura, focusing once is not enough. Do it again.
+-    // Note that focusing only here but not before isn't enough either. We just
+-    // need to focus twice.
+-    main_web_contents_->SetInitialFocus();
++#if BUILDFLAG(IS_WIN)
++    // Ohm's interface owns focus for a docked frontend. The engine's
++    // backing browser is separate from that interface's native window.
++    if (!updated_devtools)
++#endif
++    {
++      main_web_contents_->SetInitialFocus();
++      inspected_window->Show();
++      // On Aura, focusing once is not enough. Do it again.
++      main_web_contents_->SetInitialFocus();
++    }
+
+     PrefsTabHelper::CreateForWebContents(main_web_contents_);
+     OverrideAndSyncDevToolsRendererPrefs();
+@@ -1432,7 +1440,7 @@
+     DevtoolsUIController* devtools_ui_controller =
+         browser ? DevtoolsUIController::From(browser) : nullptr;
+     bool can_dock_in_embedder = false;
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+     // Ohm has a card to dock into wherever it owns the inspected page, and
+     // never creates the Views contents container the controller needs.
+     can_dock_in_embedder = ohm::CanDockDevTools(inspected_web_contents);
+@@ -2173,9 +2181,23 @@
+       bindings_->CallClientMethod("DevToolsAPI", "enterInspectElementMode");
+       break;
+
++    case DevToolsToggleAction::kShowNetworkPanel:
++      bindings_->CallClientMethod("DevToolsAPI", "showPanel",
++                                  base::Value("network"));
++      break;
+     case DevToolsToggleAction::kShowElementsPanel:
++    case DevToolsToggleAction::kShowConsolePanel:
++#if BUILDFLAG(IS_WIN)
++      if (ohm::CanDockDevTools(GetInspectedWebContents())) {
++        bindings_->CallClientMethod(
++            "DevToolsAPI", "showPanel",
++            base::Value(action.type() == DevToolsToggleAction::kShowConsolePanel
++                            ? "console"
++                            : "elements"));
++      }
++#endif
++      break;
+     case DevToolsToggleAction::kPauseInDebugger:
+-    case DevToolsToggleAction::kShowConsolePanel:
+     case DevToolsToggleAction::kShow:
+     case DevToolsToggleAction::kToggle:
+       // Do nothing.
+--- a/chrome/browser/devtools/devtools_window_views.cc
++++ b/chrome/browser/devtools/devtools_window_views.cc
+@@ -4,7 +4,7 @@
+
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+ #include "chrome/browser/devtools/devtools_window.h"
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+ #include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif
+ #include "chrome/browser/ui/browser_window.h"
+@@ -140,7 +140,7 @@
+   if (!inspected_browser) {
+     return;
+   }
+-#if BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+   // Ohm mounts a docked frontend inside the page card it inspects, and never
+   // creates the Views contents container this controller drives.
+   if (ohm::UpdateDockedDevTools(inspected_web_contents)) {
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -30,6 +30,7 @@
+ #include "content/browser/renderer_host/frame_tree.h"
+ #include "content/browser/renderer_host/input/mouse_wheel_phase_handler.h"
+ #include "content/browser/renderer_host/input/synthetic_gesture_target_base.h"
++#include "content/browser/renderer_host/render_frame_host_delegate.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/renderer_host/render_process_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_delegate.h"
+@@ -159,6 +160,16 @@
+ }
+
+ gfx::Size RenderWidgetHostViewBase::GetRequestedRendererSizeDevicePx() {
++  // The surface embed already supplied its physical size. Scaling its rounded
++  // DIP bounds back to pixels can add a pixel and change the child's viewport
++  // at fractional display scales.
++  FrameTree* frame_tree = host()->frame_tree();
++  if (IsRenderWidgetHostViewChildFrame() && host()->owner_delegate() &&
++      frame_tree &&
++      frame_tree->render_frame_delegate()->GetSurfaceEmbedConnector() &&
++      HasSize()) {
++    return GetCompositorViewportPixelSize();
++  }
+   return gfx::ScaleToCeiledSize(GetRequestedRendererSize(),
+                                 GetDeviceScaleFactor());
+ }

@@ -1,0 +1,217 @@
+import Foundation
+
+/// Answers a page's cosmetic bridge: what each of its documents hides beyond
+/// what the page's engine blocks, as the core decides for the page's Space and
+/// the site the page shows. The bridge posts as a document starts and as its
+/// elements appear; the answer goes back to the document that asked. It also
+/// runs the bridge's element picker in the top document for the page's picker
+/// bar, and keeps what the person blocks with it as a rule of their own
+/// filters.
+@MainActor
+final class BrowserCosmeticFilterSession {
+    // MARK: - Types
+
+    typealias Evaluate =
+        @MainActor (_ body: String, _ arguments: [String: Any], _ frame: BrowserContentFrame) async throws -> Any?
+
+    /// One message from the bridge, read straight from the dictionary WebKit
+    /// hands over: a batch carries thousands of names, which a round trip
+    /// through JSON would copy twice on the main thread.
+    private struct WireMessage {
+        let url: String
+        let first: Bool
+        let retry: Bool
+        let picker: BrowserElementPicker.Report?
+        let block: String?
+        let classes: [String]
+        let ids: [String]
+        let resources: [PageResource]
+
+        /// Whether the message asks about nothing a later batch could hide.
+        var isEmptyBatch: Bool { !first && classes.isEmpty && ids.isEmpty && resources.isEmpty }
+
+        /// The message, or nil when a field holds a value of the wrong type,
+        /// as JSON decoding would reject it.
+        init?(_ body: Any) {
+            guard let body = body as? [String: Any], let url = body["url"] as? String,
+                let first = Self.optional(body["first"], Self.bool),
+                let retry = Self.optional(body["retry"], Self.bool),
+                let picker = Self.optional(body["picker"], Self.report),
+                let block = Self.optional(body["block"], Self.string),
+                let classes = Self.optional(body["classes"], Self.strings),
+                let ids = Self.optional(body["ids"], Self.strings),
+                let resources = Self.optional(body["resources"], Self.resources)
+            else { return nil }
+            self.url = url
+            self.first = first ?? false
+            self.retry = retry ?? false
+            self.picker = picker
+            self.block = block
+            self.classes = classes ?? []
+            self.ids = ids ?? []
+            self.resources = resources ?? []
+        }
+
+        /// A field that may be absent or null, read as nil, or else must be
+        /// what `read` reads; nil when it is not.
+        private static func optional<T>(_ value: Any?, _ read: (Any) -> T?) -> T?? {
+            guard let value, !(value is NSNull) else { return .some(nil) }
+            return read(value).map(Optional.some)
+        }
+
+        /// A JSON boolean alone: WebKit hands numbers over as `NSNumber` too,
+        /// which `as? Bool` would read as one.
+        private static func bool(_ value: Any) -> Bool? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
+
+        private static func string(_ value: Any) -> String? { value as? String }
+
+        private static func strings(_ value: Any) -> [String]? { value as? [String] }
+
+        private static func report(_ value: Any) -> BrowserElementPicker.Report? {
+            guard let report = value as? [String: Any],
+                let active = optional(report["active"], bool),
+                let selector = optional(report["selector"], string),
+                let canWiden = optional(report["canWiden"], bool),
+                let canNarrow = optional(report["canNarrow"], bool)
+            else { return nil }
+            return BrowserElementPicker.Report(
+                active: active, selector: selector, canWiden: canWiden, canNarrow: canNarrow)
+        }
+
+        /// The resources of a kind Ohm knows that name a URL.
+        private static func resources(_ value: Any) -> [PageResource]? {
+            guard let entries = value as? [Any] else { return nil }
+            var resources: [PageResource] = []
+            for entry in entries {
+                guard let entry = entry as? [String: Any],
+                    let kind = optional(entry["kind"], string),
+                    let url = optional(entry["url"], string)
+                else { return nil }
+                if let kind = PageResourceKind.named(kind), let url {
+                    resources.append(PageResource(kind: kind, url: url))
+                }
+            }
+            return resources
+        }
+    }
+
+    // MARK: - Variables
+
+    private let core: OhmKernel
+    private let spaceID: UUID
+    private let siteURL: @MainActor () -> URL?
+    private let evaluate: Evaluate
+    /// The page's element picker, which the bridge's reports update.
+    private let picker: BrowserElementPicker
+    /// The top document that last posted, where the picker runs.
+    private var mainFrame: BrowserContentFrame?
+
+    /// Whether Ohm blocks at all, so a rule the picker writes would apply.
+    var blocksContent: Bool { core.state.filterLists.level.blocksContent }
+
+    // MARK: - Initializers
+
+    init(
+        core: OhmKernel,
+        spaceID: UUID,
+        picker: BrowserElementPicker,
+        siteURL: @escaping @MainActor () -> URL?,
+        evaluate: @escaping Evaluate
+    ) {
+        self.core = core
+        self.spaceID = spaceID
+        self.picker = picker
+        self.siteURL = siteURL
+        self.evaluate = evaluate
+        picker.send = { [weak self] command in self?.perform(command) }
+    }
+
+    // MARK: - Actions - Messages
+
+    /// Answers one message from the bridge in `frame`'s document.
+    func receive(_ body: Any, from frame: BrowserContentFrame) {
+        guard let message = WireMessage(body), let site = siteURL() else { return }
+        guard site.webScheme != nil else {
+            // An http/https iframe under a non-web top page gets no rules; tell
+            // it once so its bridge stops retrying.
+            if message.first, !frame.isMainFrame {
+                let evaluate = evaluate
+                Task {
+                    _ = try? await evaluate(
+                        BrowserCosmeticFilterContentBridge.applyBody, ["answer": ["blocks": false]], frame)
+                }
+            }
+            return
+        }
+        if frame.isMainFrame {
+            mainFrame = frame
+            // A new top document has no picker running, whereas a cold-start
+            // retry comes from the same document and keeps any active picker.
+            if message.first, !message.retry { picker.end() }
+            if let report = message.picker { return picker.apply(report) }
+            if let selector = message.block {
+                // Only what the running picker holds, as the bar shows it.
+                guard picker.isActive, selector == picker.selector else { return }
+                _ = try? core.send(BlockElement(pageURL: site.absoluteString, selector: selector))
+                return
+            }
+        }
+        // A later batch that names nothing has nothing new to hide.
+        guard !message.isEmptyBatch else { return }
+        let query = DocumentCosmetics(
+            spaceID: spaceID, siteURL: site.absoluteString, documentURL: message.url,
+            first: message.first, classes: message.classes, ids: message.ids, resources: message.resources)
+        guard let answer = try? core.query(query), let reply = Self.reply(to: answer, first: message.first) else {
+            return
+        }
+        let evaluate = evaluate
+        Task { _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame) }
+    }
+
+    /// What goes back to the bridge for `answer` to a `first` ask or a later
+    /// one, or nil for no answer: while the filter still compiles, the first
+    /// ask hears nothing (its own retry goes again) and a later ask hears
+    /// `pending` so the bridge retries its batch; a blocking document's later
+    /// ask with nothing new to hide hears nothing.
+    static func reply(to answer: CosmeticFilters, first: Bool) -> [String: Any]? {
+        if answer.pending {
+            guard !first else { return nil }
+            return [
+                "blocks": answer.blocks, "pending": true,
+                "style": "", "procedural": [String](), "collapse": [String](),
+            ]
+        }
+        if answer.blocks, answer.style.isEmpty, answer.procedural.isEmpty, answer.collapse.isEmpty, !first {
+            return nil
+        }
+        return [
+            "blocks": answer.blocks, "style": answer.style,
+            "procedural": answer.procedural, "collapse": answer.collapse,
+        ]
+    }
+
+    // MARK: - Actions - Picker
+
+    /// Starts the element picker in the page's top document, from what the
+    /// person last right-clicked when `fromContextMenu`. Answers whether it
+    /// started, which it cannot before the document's bridge first posts.
+    func pickElement(fromContextMenu: Bool) async -> Bool {
+        guard let mainFrame else { return false }
+        let options = BrowserCosmeticFilterContentBridge.pickerOptions(fromContextMenu: fromContextMenu)
+        let started = try? await evaluate(BrowserCosmeticFilterContentBridge.pickBody, ["options": options], mainFrame)
+        return started as? Bool ?? false
+    }
+
+    /// Gives the running picker the bar's `command`.
+    private func perform(_ command: BrowserElementPicker.Command) {
+        guard let mainFrame else { return }
+        let evaluate = evaluate
+        Task {
+            _ = try? await evaluate(
+                BrowserCosmeticFilterContentBridge.pickerCommandBody, ["command": command.rawValue], mainFrame)
+        }
+    }
+}

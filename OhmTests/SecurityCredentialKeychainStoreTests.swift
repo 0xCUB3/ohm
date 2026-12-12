@@ -1,0 +1,327 @@
+import Foundation
+import Security
+import XCTest
+
+@testable import Ohm
+
+@MainActor
+final class SecurityCredentialKeychainStoreTests: XCTestCase {
+    func testDescriptorInventoryUsesMetadataOnlyDataProtectionQuery() async throws {
+        let metadata = Data("metadata".utf8)
+        let client = RecordingSecurityCredentialKeychainClient(
+            copyResponses: [
+                .init(
+                    status: errSecSuccess,
+                    result: keychainDictionary(
+                        account: "credential-account",
+                        metadata: metadata,
+                        isSynchronizable: true
+                    ) as CFDictionary
+                )
+            ]
+        )
+        let store = SecurityCredentialKeychainStore(client: client)
+
+        let items = try await store.descriptorItems(in: "test.service")
+
+        XCTAssertEqual(
+            items,
+            [
+                CredentialKeychainDescriptorItem(
+                    account: "credential-account",
+                    metadata: metadata,
+                    isSynchronizable: true
+                )
+            ]
+        )
+        let query = try XCTUnwrap(client.copyQueries.first)
+        assertBaseQuery(query, service: "test.service")
+        assertCFValue(query[kSecMatchLimit], equals: kSecMatchLimitAll)
+        XCTAssertEqual(query[kSecReturnAttributes] as? Bool, true)
+        XCTAssertNil(query[kSecReturnData])
+        XCTAssertNil(query[kSecAttrAccessGroup])
+    }
+
+    func testMissingUpsertAddsWhenUnlockedDataProtectionCredential() async throws {
+        let item = credentialItem(isSynchronizable: false)
+        let client = RecordingSecurityCredentialKeychainClient(
+            updateStatuses: [errSecItemNotFound],
+            addStatuses: [errSecSuccess]
+        )
+        let store = SecurityCredentialKeychainStore(client: client)
+
+        try await store.upsert(item, in: "test.service")
+
+        let attributes = try XCTUnwrap(client.adds.first)
+        assertBaseQuery(
+            attributes,
+            service: "test.service",
+            synchronizable: false
+        )
+        XCTAssertEqual(attributes[kSecAttrAccount] as? String, item.account)
+        XCTAssertEqual(attributes[kSecAttrGeneric] as? Data, item.metadata)
+        XCTAssertEqual(attributes[kSecValueData] as? Data, item.secret)
+        XCTAssertEqual(
+            attributes[kSecAttrLabel] as? String,
+            SecurityCredentialKeychainStore.itemLabel
+        )
+        assertCFValue(
+            attributes[kSecAttrAccessible],
+            equals: kSecAttrAccessibleWhenUnlocked
+        )
+        XCTAssertNil(attributes[kSecAttrAccessGroup])
+    }
+
+    /// Changing an item's iCloud setting is one update of the item, so no
+    /// step leaves the account without its password.
+    func testSynchronizationChangeUpdatesTheItemInPlace() async throws {
+        let replacement = CredentialKeychainItem(
+            account: "credential-account",
+            metadata: Data("replacement-metadata".utf8),
+            secret: Data("replacement-secret".utf8),
+            isSynchronizable: true
+        )
+        let client = RecordingSecurityCredentialKeychainClient(updateStatuses: [errSecSuccess])
+        let store = SecurityCredentialKeychainStore(client: client)
+
+        try await store.upsert(replacement, in: "test.service")
+
+        XCTAssertTrue(client.deletes.isEmpty)
+        XCTAssertTrue(client.adds.isEmpty)
+        let update = try XCTUnwrap(client.updates.first)
+        XCTAssertEqual(client.updates.count, 1)
+        assertBaseQuery(update.query, service: "test.service")
+        XCTAssertEqual(update.query[kSecAttrAccount] as? String, replacement.account)
+        XCTAssertEqual(update.attributes[kSecAttrSynchronizable] as? Bool, true)
+        XCTAssertEqual(update.attributes[kSecAttrGeneric] as? Data, replacement.metadata)
+        XCTAssertEqual(update.attributes[kSecValueData] as? Data, replacement.secret)
+    }
+
+    func testDeletesTreatMissingItemsAsSuccessAndPropagateOtherStatuses() async throws {
+        let client = RecordingSecurityCredentialKeychainClient(
+            deleteStatuses: [
+                errSecItemNotFound,
+                errSecItemNotFound,
+                errSecInteractionNotAllowed,
+            ]
+        )
+        let store = SecurityCredentialKeychainStore(client: client)
+
+        try await store.delete(
+            account: "credential-account",
+            in: "test.service"
+        )
+        try await store.deleteAll(in: "test.service")
+        do {
+            try await store.deleteAll(in: "test.service")
+            XCTFail("Expected a non-missing Security status to propagate")
+        } catch {
+            XCTAssertEqual(
+                error as? SecurityCredentialKeychainError,
+                .status(errSecInteractionNotAllowed)
+            )
+        }
+
+        XCTAssertEqual(client.deletes.count, 3)
+        XCTAssertEqual(
+            client.deletes[0][kSecAttrAccount] as? String,
+            "credential-account"
+        )
+        XCTAssertNil(client.deletes[1][kSecAttrAccount])
+        XCTAssertNil(client.deletes[2][kSecAttrAccount])
+        for query in client.deletes {
+            assertBaseQuery(query, service: "test.service")
+            XCTAssertNil(query[kSecAttrAccessGroup])
+        }
+    }
+
+    private func assertBaseQuery(
+        _ query: [CFString: Any],
+        service: String,
+        synchronizable: Bool? = nil,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        assertCFValue(
+            query[kSecClass],
+            equals: kSecClassGenericPassword,
+            file: file,
+            line: line
+        )
+        XCTAssertEqual(
+            query[kSecAttrService] as? String,
+            service,
+            file: file,
+            line: line
+        )
+        if let synchronizable {
+            XCTAssertEqual(
+                query[kSecAttrSynchronizable] as? Bool,
+                synchronizable,
+                file: file,
+                line: line
+            )
+        } else {
+            assertCFValue(
+                query[kSecAttrSynchronizable],
+                equals: kSecAttrSynchronizableAny,
+                file: file,
+                line: line
+            )
+        }
+        XCTAssertEqual(
+            query[kSecUseDataProtectionKeychain] as? Bool,
+            true,
+            file: file,
+            line: line
+        )
+    }
+
+    private func assertCFValue(
+        _ actual: Any?,
+        equals expected: CFTypeRef,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        guard let actual else {
+            XCTFail("Expected Core Foundation value", file: file, line: line)
+            return
+        }
+        XCTAssertTrue(
+            CFEqual(actual as CFTypeRef, expected),
+            file: file,
+            line: line
+        )
+    }
+
+    private func credentialItem(
+        isSynchronizable: Bool
+    ) -> CredentialKeychainItem {
+        CredentialKeychainItem(
+            account: "credential-account",
+            metadata: Data("metadata".utf8),
+            secret: Data("secret".utf8),
+            isSynchronizable: isSynchronizable
+        )
+    }
+
+    private func keychainDictionary(
+        account: String,
+        metadata: Data,
+        secret: Data? = nil,
+        isSynchronizable: Bool
+    ) -> [CFString: Any] {
+        var dictionary: [CFString: Any] = [
+            kSecAttrAccount: account,
+            kSecAttrGeneric: metadata,
+            kSecAttrSynchronizable: NSNumber(value: isSynchronizable),
+        ]
+        if let secret {
+            dictionary[kSecValueData] = secret
+        }
+        return dictionary
+    }
+}
+
+private final class RecordingSecurityCredentialKeychainClient:
+    SecurityCredentialKeychainClient,
+    @unchecked Sendable
+{
+    struct CopyResponse {
+        let status: OSStatus
+        let result: CFTypeRef?
+    }
+
+    struct Update {
+        let query: [CFString: Any]
+        let attributes: [CFString: Any]
+    }
+
+    private let lock = NSLock()
+    private var queuedCopyResponses: [CopyResponse]
+    private var queuedUpdateStatuses: [OSStatus]
+    private var queuedAddStatuses: [OSStatus]
+    private var queuedDeleteStatuses: [OSStatus]
+    private var recordedCopyQueries: [[CFString: Any]] = []
+    private var recordedUpdates: [Update] = []
+    private var recordedAdds: [[CFString: Any]] = []
+    private var recordedDeletes: [[CFString: Any]] = []
+
+    init(
+        copyResponses: [CopyResponse] = [],
+        updateStatuses: [OSStatus] = [],
+        addStatuses: [OSStatus] = [],
+        deleteStatuses: [OSStatus] = []
+    ) {
+        queuedCopyResponses = copyResponses
+        queuedUpdateStatuses = updateStatuses
+        queuedAddStatuses = addStatuses
+        queuedDeleteStatuses = deleteStatuses
+    }
+
+    var copyQueries: [[CFString: Any]] {
+        withLock { recordedCopyQueries }
+    }
+
+    var updates: [Update] {
+        withLock { recordedUpdates }
+    }
+
+    var adds: [[CFString: Any]] {
+        withLock { recordedAdds }
+    }
+
+    var deletes: [[CFString: Any]] {
+        withLock { recordedDeletes }
+    }
+
+    func copyMatching(
+        _ query: [CFString: Any]
+    ) -> (status: OSStatus, result: CFTypeRef?) {
+        withLock {
+            recordedCopyQueries.append(query)
+            return queuedCopyResponses.isEmpty
+                ? (errSecItemNotFound, nil)
+                : {
+                    let response = queuedCopyResponses.removeFirst()
+                    return (response.status, response.result)
+                }()
+        }
+    }
+
+    func update(
+        _ query: [CFString: Any],
+        attributes: [CFString: Any]
+    ) -> OSStatus {
+        withLock {
+            recordedUpdates.append(Update(query: query, attributes: attributes))
+            return queuedUpdateStatuses.isEmpty
+                ? errSecItemNotFound
+                : queuedUpdateStatuses.removeFirst()
+        }
+    }
+
+    func add(_ attributes: [CFString: Any]) -> OSStatus {
+        withLock {
+            recordedAdds.append(attributes)
+            return queuedAddStatuses.isEmpty
+                ? errSecSuccess
+                : queuedAddStatuses.removeFirst()
+        }
+    }
+
+    func delete(_ query: [CFString: Any]) -> OSStatus {
+        withLock {
+            recordedDeletes.append(query)
+            return queuedDeleteStatuses.isEmpty
+                ? errSecSuccess
+                : queuedDeleteStatuses.removeFirst()
+        }
+    }
+
+    private func withLock<Result>(_ body: () -> Result) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+}

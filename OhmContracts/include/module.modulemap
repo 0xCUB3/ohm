@@ -1,0 +1,6 @@
+module OhmKernelABI {
+    header "ohm_core.h"
+    header "ohm_app.h"
+    header "ohm_engine.h"
+    export *
+}

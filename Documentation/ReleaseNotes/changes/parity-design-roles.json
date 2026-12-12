@@ -1,0 +1,10 @@
+{
+    "entries": [
+        {
+            "id": "windows-design-roles-and-symbols",
+            "category": "improved",
+            "message": "Windows now uses Ohm’s shared type, surface colors and clearer symbols across the browser.",
+            "platforms": ["windows"]
+        }
+    ]
+}

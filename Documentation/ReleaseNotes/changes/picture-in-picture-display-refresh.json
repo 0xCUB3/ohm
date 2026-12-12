@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "picture-in-picture-display-refresh",
+      "category": "fixed",
+      "message": "Picture in Picture shows the video when you reopen it or switch macOS desktops.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "picture-in-picture-ohm-space-return",
+      "category": "fixed",
+      "message": "A video that floated automatically returns to its tab when you switch back to its Ohm Space.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "picture-in-picture-rapid-space-switches",
+      "category": "fixed",
+      "message": "Picture in Picture opens automatically when you switch quickly away from a playing video.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "picture-in-picture-first-frame",
+      "category": "fixed",
+      "message": "Picture in Picture opens on the video without a black flash.",
+      "platforms": ["mac"]
+    }
+  ]
+}

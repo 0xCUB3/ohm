@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-camera-microphone-allow",
+      "category": "internal",
+      "message": "Allowing a page's camera or microphone question on Windows no longer ends Ohm: the engine asks the system for a capture device only on the Mac, where the system answers.",
+      "platforms": ["windows"]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "close-opener-shows-background-tabs",
+      "category": "improved",
+      "message": "Closing a page you opened links from in background tabs now shows the first of those tabs instead of an older one, and closing each of them moves on to the next until you've seen them all."
+    }
+  ]
+}

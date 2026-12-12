@@ -1,0 +1,70 @@
+{
+  "entries": [
+    {
+      "id": "windows-keep-quick-window-until-archived",
+      "category": "fixed",
+      "message": "Quick Windows stay open if Ohm cannot archive their page.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-keep-quick-window-popup-after-late-failure",
+      "category": "internal",
+      "message": "A late creation failure leaves the live Quick Window page open.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-context-menu-shown-space",
+      "category": "fixed",
+      "message": "Page menus follow the Space that shows a shared pinned tab.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-before-unload-folder-archive",
+      "category": "fixed",
+      "message": "Archiving a folder gives its pages a chance to ask about unsaved work.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-recovery-retry",
+      "category": "fixed",
+      "message": "Try Again is available when a page fails to open or repeatedly stops responding.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-put-away-preserves-shared-page",
+      "category": "fixed",
+      "message": "Putting a tab away keeps its page available in another window that is showing it.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-private-quick-window-space",
+      "category": "fixed",
+      "message": "Quick Windows opened from private browsing use the private Space.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-window-quit-questions",
+      "category": "fixed",
+      "message": "Quit questions stay answerable and take priority over other sheets.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-retry-profile-placement",
+      "category": "internal",
+      "message": "The window resends its Space and profile placement after a bridge failure.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-preserve-page-under-navigation-failure",
+      "category": "fixed",
+      "message": "A failed navigation leaves the previous page in place when its document survives.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-preserve-media-sessions-across-workspaces",
+      "category": "fixed",
+      "message": "Page audio and mute controls stay available when a window updates another workspace.",
+      "platforms": ["windows"]
+    }
+  ]
+}

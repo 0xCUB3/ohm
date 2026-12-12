@@ -1,0 +1,843 @@
+import Darwin
+import Foundation
+@_exported import OhmCore
+import Synchronization
+
+/// Shared process-group termination and reaping helpers for subprocess harness transports.
+public enum SubprocessLifecycle {
+    private static let trackedPIDs = Mutex<Set<pid_t>>([])
+    private static let reapedPIDs = Mutex<Set<pid_t>>([])
+    private static let trackedSocketDirs = Mutex<Set<URL>>([])
+
+    static func registerTrackedPID(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        reapedPIDs.withLock { _ = $0.remove(pid) }
+        trackedPIDs.withLock { _ = $0.insert(pid) }
+    }
+
+    static func unregisterTrackedPID(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        trackedPIDs.withLock { _ = $0.remove(pid) }
+    }
+
+    private static func markExited(_ pid: pid_t) {
+        guard pid > 0 else { return }
+        reapedPIDs.withLock { set in
+            if set.count > 256 { set.removeAll() }
+            set.insert(pid)
+        }
+        trackedPIDs.withLock { _ = $0.remove(pid) }
+    }
+
+    static func isTrackedPID(_ pid: pid_t) -> Bool {
+        trackedPIDs.withLock { $0.contains(pid) }
+    }
+
+    static func hasExited(_ pid: pid_t) -> Bool {
+        reapedPIDs.withLock { $0.contains(pid) }
+    }
+
+    public static func trackSocketDirectory(_ url: URL) {
+        trackedSocketDirs.withLock { _ = $0.insert(url.standardizedFileURL) }
+    }
+
+    public static func untrackSocketDirectory(_ url: URL) {
+        trackedSocketDirs.withLock { _ = $0.remove(url.standardizedFileURL) }
+    }
+
+    static var trackedSocketDirectoryCount: Int {
+        trackedSocketDirs.withLock { $0.count }
+    }
+
+    /// Synchronously terminates every tracked subprocess group and removes tracked ephemeral socket
+    /// directories during app shutdown (`applicationWillTerminate` / `shutDownAndExit`).
+    public static func terminateAllTrackedProcessGroupsSynchronously() {
+        let pids = trackedPIDs.withLock { set -> [pid_t] in
+            let copy = Array(set)
+            set.removeAll()
+            return copy
+        }
+        for pid in pids {
+            terminateProcessGroup(pid: pid)
+        }
+        let dirs = trackedSocketDirs.withLock { set -> [URL] in
+            let copy = Array(set)
+            set.removeAll()
+            return copy
+        }
+        for dir in dirs {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
+    /// SIGTERMs `pid`'s whole process group, then SIGKILLs whatever is left after ~100 ms. The group's own liveness
+    /// decides, not the leader's: a leader that exits first (a launcher shim, a CLI dying on SIGTERM) must not
+    /// strand descendants like an MCP server. The leader is reaped on the way, since a zombie still counts.
+    static func terminateProcessGroup(pid: pid_t) {
+        guard pid > 0 else { return }
+        if reapedPIDs.withLock({ $0.contains(pid) }) { return }
+        func groupGone() -> Bool {
+            var status: Int32 = 0
+            _ = waitpid(pid, &status, WNOHANG)
+            return kill(-pid, 0) != 0 && errno == ESRCH
+        }
+        if groupGone() {
+            markExited(pid)
+            return
+        }
+        _ = kill(-pid, SIGTERM)
+        for _ in 0..<10 {
+            usleep(10_000)
+            if groupGone() {
+                markExited(pid)
+                return
+            }
+        }
+        _ = kill(-pid, SIGKILL)
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        markExited(pid)
+    }
+
+    static func reap(pid: pid_t, blocking: Bool = false) {
+        guard pid > 0 else { return }
+        if reapedPIDs.withLock({ $0.contains(pid) }) { return }
+        var status: Int32 = 0
+        var res: pid_t
+        repeat {
+            res = waitpid(pid, &status, blocking ? 0 : WNOHANG)
+        } while blocking && res < 0 && errno == EINTR
+        if res == pid || (res < 0 && errno == ECHILD) {
+            markExited(pid)
+        }
+    }
+
+    static func disableSigpipe(fd: Int32) {
+        guard fd >= 0 else { return }
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+    }
+
+    /// Gives a child that already delivered its final event a short window to exit on its own
+    /// (flushing session state), then tears down whatever is left of its process group.
+    static func reapAfterGrace(pid: pid_t, graceSeconds: TimeInterval = 2.0) {
+        guard pid > 0 else { return }
+        let deadline = Date().addingTimeInterval(graceSeconds)
+        var status: Int32 = 0
+        while Date() < deadline {
+            if waitpid(pid, &status, WNOHANG) != 0 { break }
+            usleep(10_000)
+        }
+        terminateProcessGroup(pid: pid)
+        reap(pid: pid)
+    }
+
+    /// Spawns `arguments` in its own process group with stdin on `/dev/null` and stdout+stderr
+    /// merged into one pipe. Returns the child PID and the read end, or the `posix_spawn` error.
+    static func spawnJSONLChild(
+        arguments: [String],
+        environment: [String: String],
+        workingDirectory: URL?
+    ) -> Result<(pid: pid_t, output: FileHandle), SpawnError> {
+        spawnChild(arguments: arguments, environment: environment, workingDirectory: workingDirectory).map {
+            ($0.pid, FileHandle(fileDescriptor: $0.stdout, closeOnDealloc: true))
+        }
+    }
+
+    /// Parent-side ends of a spawned child's pipes.
+    struct SpawnedChild: Sendable {
+        let pid: pid_t
+        let stdout: Int32
+        let stdin: Int32?
+        let stderr: Int32?
+    }
+
+    /// Spawns `arguments` in its own process group with stdout on a pipe. `pipeStdin` gives the parent the write end
+    /// of the child's stdin (otherwise `/dev/null`); `separateStderr` gives stderr its own pipe (otherwise merged into
+    /// stdout). The child inherits only these three descriptors (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and the parent's
+    /// pipe ends are close-on-exec, so concurrent spawns can't leak them into each other's children and hold off EOF.
+    static func spawnChild(
+        arguments: [String],
+        environment: [String: String],
+        workingDirectory: URL?,
+        pipeStdin: Bool = false,
+        separateStderr: Bool = false
+    ) -> Result<SpawnedChild, SpawnError> {
+        guard let executable = arguments.first else { return .failure(SpawnError(status: EINVAL)) }
+        // A child given a folder runs there or not at all, never silently in the app's own working directory.
+        let cwd = workingDirectory.map(\.path).flatMap { $0.isEmpty ? nil : $0 }
+        if let cwd {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
+                return .failure(SpawnError(status: ENOTDIR))
+            }
+        }
+        var opened: [Int32] = []
+        func makePipe() -> (read: Int32, write: Int32)? {
+            var fds: [Int32] = [0, 0]
+            guard pipe(&fds) == 0 else { return nil }
+            for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+            opened += fds
+            return (fds[0], fds[1])
+        }
+        let out = makePipe()
+        let input = pipeStdin ? makePipe() : nil
+        let err = separateStderr ? makePipe() : nil
+        guard let out, input != nil || !pipeStdin, err != nil || !separateStderr else {
+            let status = errno
+            opened.forEach { close($0) }
+            return .failure(SpawnError(status: status))
+        }
+        let devNull = open("/dev/null", O_RDWR | O_CLOEXEC)
+        defer { if devNull >= 0 { close(devNull) } }
+
+        var fileActions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_adddup2(&fileActions, input?.read ?? devNull, STDIN_FILENO)
+        posix_spawn_file_actions_adddup2(&fileActions, out.write, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&fileActions, err?.write ?? out.write, STDERR_FILENO)
+        if let cwd {
+            let status = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
+            guard status == 0 else {
+                opened.forEach { close($0) }
+                return .failure(SpawnError(status: status))
+            }
+        }
+
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setpgroup(&attr, 0)
+
+        let envStrings = environment.map { "\($0.key)=\($0.value)" }
+        var pid: pid_t = 0
+        let status = DevSetupScanner.withCStringArray(arguments) { argv in
+            DevSetupScanner.withCStringArray(envStrings) { envp in
+                posix_spawn(&pid, executable, &fileActions, &attr, argv, envp)
+            }
+        }
+        for fd in [out.write, input?.read, err?.write].compactMap({ $0 }) { close(fd) }
+        guard status == 0, pid > 0 else {
+            for fd in [out.read, input?.write, err?.read].compactMap({ $0 }) { close(fd) }
+            return .failure(SpawnError(status: status))
+        }
+        registerTrackedPID(pid)
+        return .success(SpawnedChild(pid: pid, stdout: out.read, stdin: input?.write, stderr: err?.read))
+    }
+
+    struct SpawnError: Error {
+        let status: Int32
+    }
+
+    /// Creates a `0700` per-run temp directory for harness config files (MCP config, instructions) and tracks it
+    /// for synchronous quit-time cleanup.
+    static func makePrivateTempDir(prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        chmod(dir.path, 0o700)
+        trackSocketDirectory(dir)
+        return dir
+    }
+
+    static func removePrivateTempDir(_ dir: URL) {
+        untrackSocketDirectory(dir)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// Atomically writes a `0600` file inside a private temp directory.
+    @discardableResult
+    static func writePrivateFile(_ data: Data, named name: String, in dir: URL) throws -> URL {
+        let fileURL = dir.appendingPathComponent(name)
+        try data.write(to: fileURL, options: [.atomic])
+        chmod(fileURL.path, 0o600)
+        return fileURL
+    }
+
+    /// Reads newline-delimited output, touching `clock` on every chunk. Stops at EOF, on task
+    /// cancellation, or as soon as `onLine` reports a terminal event (returns `true`). A final line
+    /// with no trailing newline is still delivered at EOF. Returns `true` when a terminal event ended the read early.
+    static func pumpLines(
+        from output: FileHandle,
+        clock: ActivityClock,
+        onLine: (Data) -> Bool
+    ) -> Bool {
+        var lines = LineBuffer()
+        while !Task.isCancelled, let line = lines.next(from: output.fileDescriptor, clock: clock) {
+            if onLine(line) { return true }
+        }
+        return false
+    }
+
+    /// A live bidirectional stdio JSON-lines child process shared by persistent warm harnesses.
+    struct PersistentChild: Sendable {
+        let pid: pid_t
+        let inWriteFD: Int32
+        let outReadFD: Int32
+        let stderr: StderrTail
+    }
+
+    static func spawnPersistentChild(
+        arguments: [String],
+        environment: [String: String],
+        workingDirectory: URL?
+    ) -> Result<PersistentChild, SpawnError> {
+        spawnChild(
+            arguments: arguments,
+            environment: environment,
+            workingDirectory: workingDirectory,
+            pipeStdin: true,
+            separateStderr: true
+        ).map { spawned in
+            guard let inFD = spawned.stdin, let errFD = spawned.stderr else {
+                preconditionFailure("piped stdin/stderr")
+            }
+            disableSigpipe(fd: inFD)
+            return PersistentChild(
+                pid: spawned.pid,
+                inWriteFD: inFD,
+                outReadFD: spawned.stdout,
+                stderr: StderrTail(fd: errFD)
+            )
+        }
+    }
+
+    static func writeJSONLine(_ obj: [String: Any], to fd: Int32) -> Bool {
+        guard var data = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else {
+            return false
+        }
+        data.append(0x0A)
+        return data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return true }
+            var sent = 0
+            while sent < data.count {
+                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
+                if n <= 0 {
+                    if n < 0, errno == EINTR { continue }
+                    return false
+                }
+                sent += n
+            }
+            return true
+        }
+    }
+
+    static func closeAndReap(_ child: PersistentChild) {
+        close(child.inWriteFD)
+        close(child.outReadFD)
+        terminateProcessGroup(pid: child.pid)
+        reap(pid: child.pid, blocking: true)
+    }
+
+    /// `kill(pid, 0)` succeeds for zombies; `waitpid(..., WNOHANG) == 0` checks actual liveness.
+    /// Records `exited` (`reapedPIDs`) as soon as a child is reaped so `terminateProcessGroup` never signals a recycled PGID.
+    static func isRunning(_ pid: pid_t) -> Bool {
+        guard pid > 0 else { return false }
+        if reapedPIDs.withLock({ $0.contains(pid) }) { return false }
+        var status: Int32 = 0
+        let res = waitpid(pid, &status, WNOHANG)
+        if res == 0 { return true }
+        markExited(pid)
+        return false
+    }
+}
+
+/// Splits a child's stdout into `\n`-terminated lines. Raw bytes are buffered until a newline, so a JSON event split
+/// across reads, mid-codepoint or past 64 KB, reassembles intact; each byte is scanned once however long the line.
+struct LineBuffer: Sendable {
+    private var bytes: [UInt8] = []
+    private var lineStart = 0
+    private var scanned = 0
+
+    mutating func append(_ chunk: some Collection<UInt8>) {
+        if lineStart > 0, lineStart * 2 >= bytes.count {
+            bytes.removeFirst(lineStart)
+            scanned -= lineStart
+            lineStart = 0
+        }
+        bytes.append(contentsOf: chunk)
+    }
+
+    /// The next complete line, without its `\n`.
+    mutating func nextLine() -> Data? {
+        guard let newline = bytes[scanned...].firstIndex(of: 0x0A) else {
+            scanned = bytes.count
+            return nil
+        }
+        defer { lineStart = newline + 1; scanned = lineStart }
+        return Data(bytes[lineStart..<newline])
+    }
+
+    /// Whatever follows the last newline (a final line the writer never terminated), emptying the buffer.
+    mutating func takeRemainder() -> Data? {
+        defer { self = LineBuffer() }
+        return lineStart < bytes.count ? Data(bytes[lineStart...]) : nil
+    }
+
+    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk. At EOF or a read
+    /// error, returns the unterminated remainder once, then `nil`.
+    mutating func next(from fd: Int32, clock: ActivityClock) -> Data? {
+        var chunk: [UInt8] = []
+        while !Task.isCancelled {
+            if let line = nextLine() { return line }
+            if chunk.isEmpty { chunk = [UInt8](repeating: 0, count: 64 * 1024) }
+            let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if n < 0, errno == EINTR { continue }
+            guard n > 0 else { return takeRemainder() }
+            clock.touch()
+            append(chunk[..<n])
+        }
+        return nil
+    }
+}
+
+extension Array where Element: Sendable {
+    /// Runs `transform` on every element concurrently and returns the results in input order. The only task-group
+    /// fan-out in this module: it awaits into a local before pairing with the index, because `-c release` builds
+    /// lose the index in `return (index, await …)`.
+    func concurrentMap<T: Sendable>(_ transform: @escaping @Sendable (Element) async -> T) async -> [T] {
+        await withTaskGroup(of: (Int, T).self) { group in
+            for (index, element) in enumerated() {
+                group.addTask {
+                    let value = await transform(element)
+                    return (index, value)
+                }
+            }
+            var results = [T?](repeating: nil, count: count)
+            for await (index, value) in group { results[index] = value }
+            return results.compactMap { $0 }
+        }
+    }
+}
+
+/// Thread-safe reference cell holding an in-flight child/handshake PID so `stop()` can kill it immediately.
+final class LivePIDBox: Sendable {
+    private let state = Mutex<pid_t?>(nil)
+
+    func set(_ pid: pid_t) {
+        state.withLock { $0 = pid }
+    }
+
+    func clear(ifMatching pid: pid_t) {
+        state.withLock { if $0 == pid { $0 = nil } }
+    }
+
+    func takeAndTerminate() {
+        if let pid = state.withLock({ let p = $0; $0 = nil; return p }) {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+        }
+    }
+}
+
+/// Thread-safe timestamp tracker shared by subprocess harness watchdogs.
+final class ActivityClock: Sendable {
+    private let lastActivity = Mutex(Date())
+
+    func touch() {
+        lastActivity.withLock { $0 = Date() }
+    }
+
+    func elapsedSinceLastActivity() -> TimeInterval {
+        lastActivity.withLock { Date().timeIntervalSince($0) }
+    }
+
+    func startWatchdog(
+        timeoutSeconds: TimeInterval,
+        onTimeout: @escaping @Sendable () -> Void
+    ) -> Task<Void, Never> {
+        Task.detached {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if self.elapsedSinceLastActivity() >= timeoutSeconds {
+                    onTimeout()
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// The last few KB of a child's stderr, drained on a dispatch queue so a chatty child never blocks on a full pipe
+/// (and no cooperative thread is parked on a read). Failure messages append it so an early exit is actionable.
+final class StderrTail: Sendable {
+    private static let limit = 4096
+    private let handle: FileHandle
+    private let state = Mutex((tail: Data(), closed: false))
+
+    init(fd: Int32) {
+        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        handle.readabilityHandler = { [weak self] handle in
+            let chunk = handle.availableData
+            self?.state.withLock { state in
+                guard !chunk.isEmpty else {
+                    state.closed = true
+                    return
+                }
+                state.tail.append(chunk)
+                if state.tail.count > Self.limit { state.tail.removeFirst(state.tail.count - Self.limit) }
+            }
+            if chunk.isEmpty || self == nil { handle.readabilityHandler = nil }
+        }
+    }
+
+    deinit {
+        handle.readabilityHandler = nil
+    }
+
+    /// `message` plus the stderr tail, once the pipe hits EOF (the child is gone) or `wait` elapses.
+    func annotate(_ message: String, wait: TimeInterval = 0.5) -> String {
+        let deadline = Date().addingTimeInterval(wait)
+        while !state.withLock({ $0.closed }), Date() < deadline { usleep(5_000) }
+        let text = state.withLock { String(decoding: $0.tail, as: UTF8.self) }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? message : "\(message). stderr: \(text.suffix(1_000))"
+    }
+}
+
+public extension HarnessReasoningEffort {
+    /// `claude --effort` accepts low|medium|high|xhigh|max. Claude has no "off".
+    var claudeFlag: String {
+        self < .low ? Self.low.rawValue : rawValue
+    }
+
+    /// Codex accepts none|minimal|low|medium|high|xhigh|max.
+    var codexValue: String {
+        switch self {
+        case .off: return "none"
+        default: return rawValue
+        }
+    }
+}
+
+public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
+    case read, edit, command, webSearch, codeSearch, fetch, browser, reasoning, agent, mcp, other
+
+    /// Extracts the leading executable token (basename without path) from a shell command string,
+    /// unwrapping outer shell wrappers (`sh`, `bash`, `zsh`, `env`, ...) and skipping `KEY=VALUE` assignments.
+    public static func firstProgramToken(from command: String) -> String? {
+        var tokens = shellTokens(from: command)
+        let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
+        for _ in 0..<4 {
+            var idx = 0
+            while idx < tokens.count && isEnvAssignment(tokens[idx]) {
+                idx += 1
+            }
+            guard idx < tokens.count else { return nil }
+            let rawProg = tokens[idx]
+            let base = (rawProg as NSString).lastPathComponent
+            let progName = base.isEmpty ? rawProg : base
+
+            if progName == "env" {
+                idx += 1
+                while idx < tokens.count {
+                    let arg = tokens[idx]
+                    if arg == "--" {
+                        idx += 1
+                        break
+                    }
+                    if arg == "-u" || arg == "-C" {
+                        idx += 2
+                        continue
+                    }
+                    if arg == "-S", idx + 1 < tokens.count {
+                        let splitArg = shellTokens(from: tokens[idx + 1])
+                        tokens = splitArg + Array(tokens.dropFirst(idx + 2))
+                        idx = 0
+                        break
+                    }
+                    if arg.hasPrefix("-") {
+                        idx += 1
+                        continue
+                    }
+                    break
+                }
+                if idx > 0 {
+                    tokens = Array(tokens.dropFirst(min(idx, tokens.count)))
+                }
+                continue
+            }
+
+            if shellNames.contains(progName.lowercased()) {
+                var argIdx = idx + 1
+                var innerCommand: String?
+                while argIdx < tokens.count {
+                    let arg = tokens[argIdx]
+                    if arg == "--" { break }
+                    if arg == "-o" || arg == "+o" {
+                        argIdx += 2
+                        continue
+                    }
+                    if arg.hasPrefix("-"), !arg.hasPrefix("--"), !arg.contains("="), arg.dropFirst().contains("c") {
+                        if argIdx + 1 < tokens.count {
+                            innerCommand = tokens[argIdx + 1]
+                        }
+                        break
+                    }
+                    if arg.hasPrefix("-") || arg.hasPrefix("+") {
+                        argIdx += 1
+                        continue
+                    }
+                    break
+                }
+                if let innerCommand {
+                    tokens = shellTokens(from: innerCommand)
+                    continue
+                }
+            }
+
+            return progName
+        }
+        return nil
+    }
+
+    /// Strips `?query`, `#fragment`, and userinfo from HTTP(S) URLs so secrets in URL targets never leak to UI labels.
+    public static func scrubURLTarget(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("http://") || lower.hasPrefix("https://") else {
+            return trimmed
+        }
+        if var comps = URLComponents(string: trimmed), comps.host?.isEmpty == false {
+            comps.query = nil
+            comps.fragment = nil
+            comps.user = nil
+            comps.password = nil
+            if let cleaned = comps.string {
+                return cleaned
+            }
+        }
+        if let idx = trimmed.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            return String(trimmed[..<idx])
+        }
+        return trimmed
+    }
+
+    private static func isEnvAssignment(_ token: String) -> Bool {
+        guard let eqIndex = token.firstIndex(of: "="), eqIndex != token.startIndex else {
+            return false
+        }
+        let key = token[..<eqIndex]
+        return key.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+    }
+
+    private static func shellTokens(from command: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var inToken = false
+        var inSingleQuote = false
+        var inDoubleQuote = false
+        var escaped = false
+
+        for ch in command {
+            if escaped {
+                current.append(ch)
+                escaped = false
+                inToken = true
+                continue
+            }
+            if inSingleQuote {
+                if ch == "'" {
+                    inSingleQuote = false
+                } else {
+                    current.append(ch)
+                }
+                inToken = true
+                continue
+            }
+            if inDoubleQuote {
+                if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inDoubleQuote = false
+                } else {
+                    current.append(ch)
+                }
+                inToken = true
+                continue
+            }
+            if ch == "\\" {
+                escaped = true
+                inToken = true
+            } else if ch == "'" {
+                inSingleQuote = true
+                inToken = true
+            } else if ch == "\"" {
+                inDoubleQuote = true
+                inToken = true
+            } else if ch.isWhitespace {
+                if inToken {
+                    tokens.append(current)
+                    current = ""
+                    inToken = false
+                }
+            } else {
+                current.append(ch)
+                inToken = true
+            }
+        }
+        if inToken {
+            tokens.append(current)
+        }
+        return tokens
+    }
+}
+
+public enum HarnessEvent: Sendable, Equatable {
+    case textDelta(String)
+    case reasoningDelta(String)
+    case modelResolved(String)
+    case toolCallStarted(name: String, callID: String)
+    case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?)
+    case toolCallFinished(name: String, callID: String, isError: Bool)
+    case approvalRequired(AgentApprovalRequest)
+    case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)
+    case completed(finalText: String)
+    case failed(message: String)
+}
+
+public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIterable {
+    case guardMode = "guard"
+    case fullAccess = "full-access"
+}
+
+public struct HarnessRequest: Sendable {
+    public let sessionID: UUID
+    public let prompt: String
+    public let systemPrompt: String?
+    /// Optional per-turn dynamic browser context (active tab, snapshot, memory recall) passed in the
+    /// user turn when reusing a pre-warmed persistent harness whose static system prompt is already loaded.
+    public let dynamicContextPrompt: String?
+    public let model: String?
+    public let reasoningEffort: HarnessReasoningEffort
+    public let fastMode: Bool
+    public let fastTierID: String?
+    public let workingDirectory: URL?
+    public let policyContext: AgentPolicyContext
+    public let permissionMode: HarnessPermissionMode
+    public let mcpSocketPath: String?
+    public let mcpNonce: String?
+    public let resumeSessionID: String?
+    public let persistSession: Bool
+
+    /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
+    /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
+    /// the user bound; otherwise the harness reaches files only through Ohm's host-confined `workspace_*` tools.
+    public var effectivePermissionMode: HarnessPermissionMode {
+        policyContext.isPrivateSpace || workingDirectory == nil ? .guardMode : permissionMode
+    }
+
+    /// Guard-mode browser turn (Ohm MCP attached, no workspace access): CLI harnesses swap their
+    /// coding-agent system prompt and user-global context for `leanBrowserInstructions`.
+    var isGuardBrowserTurn: Bool {
+        effectivePermissionMode != .fullAccess && !(mcpSocketPath ?? "").isEmpty
+    }
+
+    /// The neutral folder harnesses launch from when no workspace is bound: never the app's own cwd.
+    var neutralLaunchDirectory: URL { FileManager.default.temporaryDirectory }
+
+    /// Where a CLI harness runs: the bound workspace in Full Access, else the neutral folder. Guard turns have no
+    /// shell or file tools of their own, so a repo cwd only feeds the CLI's repo context: Codex spends 9-19 s on
+    /// per-thread git work on the first persisted turn, and Claude adds the repo's git status to every model call.
+    var spawnDirectory: URL {
+        guard !isGuardBrowserTurn, effectivePermissionMode == .fullAccess, let workingDirectory else {
+            return neutralLaunchDirectory
+        }
+        return workingDirectory
+    }
+
+    /// Combined `systemPrompt` and `dynamicContextPrompt` for cold spawns that take the full system prompt at startup.
+    var combinedSystemPrompt: String? {
+        let parts = [systemPrompt, dynamicContextPrompt]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    private static let browserAgentPreamble = """
+    You are Ohm's browser agent. Complete the user's task end-to-end with the provided tools, then reply concisely with the result. \
+    Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
+    For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
+    only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
+    ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
+    the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
+    When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
+    FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
+    For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
+    For form interactions, use `browser_batch` in one turn. If `browser_challenge` or a bot check appears, stop immediately and tell the user rather than retrying.
+    """
+
+    private static let workspacePreamble = """
+    For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
+    `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
+    """
+
+    /// The role preamble; Private Space never mentions local project folders.
+    private var preamble: String {
+        guard !policyContext.isPrivateSpace else { return Self.browserAgentPreamble }
+        return "\(Self.browserAgentPreamble) \(Self.workspacePreamble)"
+    }
+
+    /// Complete system prompt for a Guard browser turn: a concise role preamble plus Ohm's prompt.
+    var leanBrowserInstructions: String {
+        guard let combined = combinedSystemPrompt else { return preamble }
+        return "\(preamble)\n\n\(combined)"
+    }
+
+    /// Static system instructions for a pre-warmed persistent Guard turn (without `dynamicContextPrompt`).
+    var staticLeanBrowserInstructions: String {
+        guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
+            return preamble
+        }
+        return "\(preamble)\n\n\(sys)"
+    }
+
+    /// User-turn message for a pre-warmed persistent session: prepends `dynamicContextPrompt` when present.
+    var userMessageForPersistentTurn: String {
+        guard let dyn = dynamicContextPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !dyn.isEmpty else {
+            return prompt
+        }
+        return "\(dyn)\n\n## User Request\n\(prompt)"
+    }
+
+    public init(
+        sessionID: UUID = UUID(),
+        prompt: String,
+        systemPrompt: String? = nil,
+        dynamicContextPrompt: String? = nil,
+        model: String? = nil,
+        reasoningEffort: HarnessReasoningEffort = .low,
+        fastMode: Bool = false,
+        fastTierID: String? = nil,
+        workingDirectory: URL? = nil,
+        policyContext: AgentPolicyContext = AgentPolicyContext(),
+        permissionMode: HarnessPermissionMode = .guardMode,
+        mcpSocketPath: String? = nil,
+        mcpNonce: String? = nil,
+        resumeSessionID: String? = nil,
+        persistSession: Bool = false
+    ) {
+        self.sessionID = sessionID
+        self.prompt = prompt
+        self.systemPrompt = systemPrompt
+        self.dynamicContextPrompt = policyContext.isPrivateSpace ? nil : dynamicContextPrompt
+        self.model = model
+        self.reasoningEffort = reasoningEffort
+        self.fastMode = fastMode
+        self.fastTierID = fastTierID
+        self.workingDirectory = workingDirectory
+        self.policyContext = policyContext
+        self.permissionMode = permissionMode
+        self.mcpSocketPath = mcpSocketPath
+        self.mcpNonce = mcpNonce
+        self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
+        self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+    }
+}
+
+public protocol HarnessTransport: Sendable {
+    var kind: HarnessKind { get }
+    func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
+    func stop() async
+}

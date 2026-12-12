@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-site-controls-actions-and-pages",
+      "category": "improved",
+      "message": "Customize your Site Controls actions, see recent downloads, and open the current page in another Space.",
+      "platforms": ["windows"]
+    }
+  ]
+}

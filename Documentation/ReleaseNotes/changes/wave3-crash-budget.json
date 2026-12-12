@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "page-crash-loop-ends-at-failure-view",
+      "category": "fixed",
+      "message": "A page that keeps stopping after it reloads now shows its failure view with Try Again instead of reloading without end.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

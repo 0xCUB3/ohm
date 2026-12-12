@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "selected-text-search-in-ohm",
+      "category": "fixed",
+      "message": "Search selected text in a new Ohm tab using the current Space’s search engine"
+    }
+  ]
+}

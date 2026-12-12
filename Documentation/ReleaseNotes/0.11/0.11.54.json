@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "agents-told-when-ohm-is-full",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "When Ohm is already connected to as many agents as it takes, another agent is told so and can try again later, instead of being told that Ohm isn't running. Thanks to Nir Cohen (@nircoh-onyx)."
+    }
+  ]
+}

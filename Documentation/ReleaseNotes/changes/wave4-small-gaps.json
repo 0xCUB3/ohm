@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "windows-hold-unloaded-current-tab",
+      "category": "improved",
+      "message": "Unload Tab leaves the selected page unloaded until you return to it.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-release-archived-pages",
+      "category": "improved",
+      "message": "Archived tabs release their pages and keep their history for reopening.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-native-tab-close-menu",
+      "category": "improved",
+      "message": "You can close a loaded Settings tab from its sidebar menu and keep it saved.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-tab-selection-dismissal",
+      "category": "improved",
+      "message": "Tabs stay selected while Ohm asks whether to leave a page.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-tab-audio-without-transport",
+      "category": "improved",
+      "message": "Tabs playing audio show a mute control even when the site offers no playback controls.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-quick-window-open-in",
+      "category": "improved",
+      "message": "Quick Windows identify the button that keeps the page as Open In.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-single-download-destination",
+      "category": "improved",
+      "message": "When a finished download has one available action, its row offers that action directly.",
+      "platforms": ["windows"]
+    }
+  ]
+}

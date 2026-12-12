@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "desktop-keyboard-zoom-plus",
+      "category": "fixed",
+      "message": "Ctrl+Plus now zooms in on the active webpage.",
+      "platforms": ["windows", "linux"]
+    }
+  ]
+}

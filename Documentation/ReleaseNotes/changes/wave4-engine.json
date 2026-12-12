@@ -1,0 +1,172 @@
+{
+  "entries": [
+    {
+      "id": "windows-picture-in-picture",
+      "category": "improved",
+      "message": "Videos can keep playing in Picture in Picture when you switch tabs on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-tab-window-drag",
+      "category": "improved",
+      "message": "Drag a tab out of the sidebar to open it in its own window or drop it into another Ohm window.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-drag-links-to-peek",
+      "category": "improved",
+      "message": "Pull a link away from its place on the page to open it in Peek.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-extension-side-panels",
+      "category": "improved",
+      "message": "Open an extension's side panel alongside your tabs on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-protected-filter-scriptlets",
+      "category": "internal",
+      "message": "Built-in ad blocking lists can apply their scriptlets while Windows credential protection is on.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-cancel-unshown-screen-share",
+      "category": "improved",
+      "message": "Screen sharing requests cancel promptly if the Ohm window can no longer show the picker.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-full-page-png-exports",
+      "category": "internal",
+      "message": "Windows can capture a full-page PNG while preserving the page's layout and scroll position.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-developer-full-page-capture",
+      "category": "improved",
+      "message": "Copy a full-page PNG or save a framed portrait capture from the Windows developer toolbar.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-unloaded-tab-page-state",
+      "category": "improved",
+      "message": "Unloaded tabs on Windows reopen where you left off, with your scroll position and unsent form entries restored.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-taskbar-download-progress",
+      "category": "improved",
+      "message": "See download progress on Ohm's Windows taskbar button.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-taskbar-window-commands",
+      "category": "improved",
+      "message": "Open a new, Quick, or private window from Ohm's Windows taskbar jump list.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-snap-layouts",
+      "category": "improved",
+      "message": "Hover over Ohm's maximize button to choose a Snap Layout on Windows 11.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-quick-window-from-cold-start",
+      "category": "improved",
+      "message": "A Quick Window can open on Windows while no regular Ohm window is open.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-external-application-links",
+      "category": "improved",
+      "message": "Open email, map, and other app links from Ohm on Windows, with permission you can remember in each Space.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-developer-viewport-fit",
+      "category": "improved",
+      "message": "Preview large or custom page viewports even when they are bigger than your Ohm window on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-docked-inspector",
+      "category": "improved",
+      "message": "Inspect a page beside its developer tools and open Network directly from the developer toolbar on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-sub-space-shared-pins",
+      "category": "fixed",
+      "message": "Shared pins stay available in Sub-Spaces while tabs and Spaces update on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-loading-shimmer",
+      "category": "improved",
+      "message": "Pages that take a moment to open show a subtle Space-tinted shimmer in tabs, Quick Window, and Peek.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-sidebar-drops-glide",
+      "category": "improved",
+      "message": "Tabs, selections, and folders start moving into place as soon as you drop them in the sidebar.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-native-password-updates",
+      "category": "internal",
+      "message": "Save new sign-ins and update changed passwords in the Windows development vault.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-native-password-management",
+      "category": "internal",
+      "message": "Manage saved passwords in the Windows development vault.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-native-password-generation-and-save-choices",
+      "category": "internal",
+      "message": "Generate strong passwords and choose when to save them on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-native-password-notes-and-websites",
+      "category": "internal",
+      "message": "Keep private notes and additional websites with a saved login on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-passwords-in-unlocked-spaces",
+      "category": "internal",
+      "message": "Manage saved passwords in protected Spaces after unlocking them on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-protected-page-editing",
+      "category": "internal",
+      "message": "Cut and copy ordinary page selections with Windows credential protection enabled.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-protected-reader-mode",
+      "category": "internal",
+      "message": "Open Reader Mode with Windows credential protection enabled.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-protected-page-exports-and-captures",
+      "category": "internal",
+      "message": "Export and capture pages that have not received a vault credential on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-protected-web-inspector",
+      "category": "internal",
+      "message": "Open Web Inspector on pages that have not received a vault credential on Windows.",
+      "platforms": ["windows"]
+    }
+  ]
+}

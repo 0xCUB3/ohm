@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "refresh-dock-app-icon",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Keep your chosen icon in the Dock after Ohm quits. If the Dock still shows the standard icon, choose Refresh Dock once under App icon in Appearance settings."
+    }
+  ]
+}

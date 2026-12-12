@@ -1,0 +1,141 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+struct MobileBrowserRootLifecycleModifier: ViewModifier {
+    let model: MobileBrowserRootModel
+    let presentation: MobileBrowserPresentation
+    /// Opens a new tab with its address field focused, for a launch that
+    /// starts on one.
+    let openNewTab: () -> Void
+    /// Whether the browser holds back its launch, opening nothing, until
+    /// the setup it comes up behind finishes.
+    let holdsStartup: Bool
+
+    @Binding var isAddressEditing: Bool
+    @Binding var storedSidebarWidth: Double
+    @State private var runtimeSessionProjection: BrowserRuntimeSessionProjection
+    /// Which tab belongs to which Space and profile. Page residency is what this
+    /// drives, so it changes only when a tab is added, removed, or moved — not
+    /// when one of them merely finishes a navigation.
+    @State private var tabRuntimeAssignments: Set<BrowserTabRuntimeAssignment>
+
+    init(
+        model: MobileBrowserRootModel,
+        presentation: MobileBrowserPresentation,
+        openNewTab: @escaping () -> Void,
+        holdsStartup: Bool = false,
+        isAddressEditing: Binding<Bool>,
+        storedSidebarWidth: Binding<Double>
+    ) {
+        self.model = model
+        self.presentation = presentation
+        self.openNewTab = openNewTab
+        self.holdsStartup = holdsStartup
+        _isAddressEditing = isAddressEditing
+        _storedSidebarWidth = storedSidebarWidth
+        _runtimeSessionProjection = State(
+            initialValue: model.pages.runtimeProjection
+        )
+        _tabRuntimeAssignments = State(
+            initialValue: model.pages.tabRuntimeAssignments
+        )
+    }
+
+    func body(content: Content) -> some View {
+        let preparedContent =
+            content
+            .task(id: holdsStartup) {
+                guard !holdsStartup else { return }
+                if await model.prepareBrowser() {
+                    openNewTab()
+                }
+            }
+            .onChange(of: model.selectionSnapshot) { previous, current in
+                synchronizeSelection(previous, current)
+            }
+            .onChange(of: model.lockSnapshot(presentation: presentation), initial: true) { previous, current in
+                model.synchronizeLockTransition(from: previous, to: current)
+            }
+
+        let pageObservedContent =
+            preparedContent
+            .onChange(of: model.selectedPage?.live.displayURL) {
+                synchronizePageMetadata()
+            }
+            .onChange(of: isAddressEditing) { _, isEditing in
+                guard !isEditing else { return }
+                model.restoreAddress()
+            }
+
+        let runtimeObservedContent =
+            pageObservedContent
+            .onChange(of: model.browser.sessionRevision, initial: true) {
+                model.browser.followSession()
+                runtimeSessionProjection = model.pages.runtimeProjection
+                tabRuntimeAssignments =
+                    model.pages.tabRuntimeAssignments
+            }
+            // Blocking holds for every Space alike, so the device's level
+            // reaches the pages without any change to the session.
+            .onChange(of: model.browser.core.state.contentBlockingPolicy) {
+                runtimeSessionProjection = model.pages.runtimeProjection
+            }
+            .onChange(of: tabRuntimeAssignments, initial: true) {
+                model.reconcileResidentPages()
+            }
+            .onChange(
+                of: runtimeSessionProjection.tabIconState,
+                initial: true
+            ) {
+                model.reconcileTabIcons()
+            }
+            .onChange(
+                of: runtimeSessionProjection.contentBlockingState,
+                initial: true
+            ) {
+                model.reconcileContentBlocking()
+            }
+            .onChange(of: model.browser.core.state.contentRuleLists) {
+                model.reloadContentBlocking()
+            }
+            .onChange(of: model.browser.core.state.blockingSites) {
+                model.reconcileContentBlocking()
+            }
+            .onChange(
+                of: runtimeSessionProjection.credentialAccessState,
+                initial: true
+            ) {
+                model.reconcileCredentialAccess()
+            }
+
+        return
+            runtimeObservedContent
+            .onChange(of: storedSidebarWidth) { _, width in
+                model.restoreSidebarWidth(CGFloat(width))
+            }
+            .onChange(
+                of: model.navigation.regularSidebarPresentation
+            ) { _, presentation in
+                model.regularSidebarPresentationChanged(presentation)
+            }
+            .onChange(of: model.lockedSpaceIDs, initial: true) { _, spaceIDs in
+                model.relockProtectedSpaces(spaceIDs)
+            }
+    }
+
+    private func synchronizeSelection(
+        _ previous: MobileBrowserRootSelectionSnapshot,
+        _ current: MobileBrowserRootSelectionSnapshot
+    ) {
+        guard model.synchronizeSelection(from: previous, to: current) else {
+            return
+        }
+        isAddressEditing = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func synchronizePageMetadata() {
+        model.synchronizePageMetadata(isAddressEditing: isAddressEditing)
+    }
+}

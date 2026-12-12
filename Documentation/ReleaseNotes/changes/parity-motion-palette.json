@@ -1,0 +1,10 @@
+{
+    "entries": [
+        {
+            "id": "windows-address-and-palette-motion",
+            "category": "improved",
+            "message": "The address bar shows actual page loading progress, and the command palette opens and closes smoothly from the address field.",
+            "platforms": ["windows"]
+        }
+    ]
+}

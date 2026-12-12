@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "unread-brand-tokens-removed",
+      "category": "internal",
+      "message": "Ohm's brand colors and opacities no longer carry roles that nothing draws with."
+    }
+  ]
+}

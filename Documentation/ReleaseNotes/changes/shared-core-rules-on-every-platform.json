@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "split-view-keeps-page-widths",
+      "category": "improved",
+      "message": "Split View keeps each page's share of the width when a page joins, leaves or moves, instead of resetting the others.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-apps-follow-shared-core-rules",
+      "category": "internal",
+      "message": "The Mac, iPhone and iPad take Setup's steps, the command palette's results, sidebar selection and drags, Split View widths, find and zoom, page questions, Site Controls, update status and Settings pages from the shared core, so every platform follows one set of rules.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "desktop-shell-rules-from-shared-core",
+      "category": "internal",
+      "message": "The desktop shell for Windows reads the same rules from the shared core, and its interface is written as classes in one enforced style with no lint exceptions left.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-space-lock-verifies-first",
+      "category": "internal",
+      "message": "On Windows a Space's lock asks Windows to verify the person before it turns on, is offered only where Windows can verify, and an unlock in progress can be cancelled.",
+      "platforms": ["windows"]
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisMode>Default</AnalysisMode>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <Deterministic>true</Deterministic>
+    <!-- The Python the build's scripts run under. Windows has no python3; its
+         launcher picks the newest installed Python 3. -->
+    <OhmPython Condition="'$(OhmPython)' == '' and '$(OS)' == 'Windows_NT'">py -3</OhmPython>
+    <OhmPython Condition="'$(OhmPython)' == ''">python3</OhmPython>
+  </PropertyGroup>
+</Project>

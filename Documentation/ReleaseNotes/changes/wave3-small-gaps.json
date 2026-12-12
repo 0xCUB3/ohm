@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "id": "windows-sidebar-replacement-lift",
+      "category": "improved",
+      "message": "Starting a new sidebar drag clears the space left by the previous drag.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-site-controls-keyboard-focus",
+      "category": "improved",
+      "message": "Site Controls announces what the zoom reset button does and brings the focused row back into view when you go back.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-shared-tab-presentation",
+      "category": "improved",
+      "message": "When two windows show the same tab, you can move the live page between them without reloading it.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-stationary-shared-pins",
+      "category": "improved",
+      "message": "Shared pinned tabs stay in place as you switch between Spaces that share them.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-saved-tab-unload-controls",
+      "category": "fixed",
+      "message": "Saved tabs show a minus button that unloads the page and keeps the tab in your sidebar.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-steady-palette-results",
+      "category": "fixed",
+      "message": "The command palette updates as you type without flashing old results over the selected row.",
+      "platforms": ["windows"]
+    }
+  ]
+}

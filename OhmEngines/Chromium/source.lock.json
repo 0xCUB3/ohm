@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 2,
+  "status": "source-preparation",
+  "chromium": {
+    "version": "158.0.8127.108",
+    "sourceArchive": "https://commondatastorage.googleapis.com/chromium-browser-official/chromium-158.0.8127.108-lite.tar.xz",
+    "hashManifest": "md5  7193d1aabb224bc4a2d5012b1d111cd9  chromium-158.0.8127.108-lite.tar.xz\nsha1  a58134da78e430a7198a29cb28e615cd20cfe809  chromium-158.0.8127.108-lite.tar.xz\nsha224  cc16f374dd2225c503a099692ae4dd5cbbd5109e1786a341cf587ae9  chromium-158.0.8127.108-lite.tar.xz\nsha256  cf436ce96b24bbe60bd76c6812bd3e274459382aca82a17833d93c8632e2cf82  chromium-158.0.8127.108-lite.tar.xz\nsha384  c68401631c5ee29daed101e191fff0ef43dde1fa30b4fcc4c6ef1d2abf49d11a412263dc5d718faa12b913e25bc0460d  chromium-158.0.8127.108-lite.tar.xz\nsha512  203a5eb920a119093c449dca01d64f14e163ced9331e306df33b84c2810eb20d6c130936415cb93dda762de2d56cf91729de5ac7bbccb87bcbd3563c94bb31ca  chromium-158.0.8127.108-lite.tar.xz\n",
+    "sourceArchiveSha256": "cf436ce96b24bbe60bd76c6812bd3e274459382aca82a17833d93c8632e2cf82"
+  },
+  "dependencies": [
+    "src/third_party/llvm-build/Release+Asserts",
+    "src/third_party/rust-toolchain",
+    "src/third_party/llvm-libclang",
+    "src/third_party/node/mac_arm64"
+  ],
+  "cipd": {
+    "src/third_party/cpython3/host": {
+      "package": "infra/3pp/tools/cpython3/mac-arm64",
+      "version": "version:3@3.11.9.chromium.38",
+      "sha256": "cfa6cee19e64c2d934ba1f68c465ce7793bb2f26430279a53be7bcea764b4621"
+    },
+    "src/third_party/devtools-frontend/src/third_party/esbuild": {
+      "package": "infra/3pp/tools/esbuild/mac-arm64",
+      "version": "version:3@0.28.2.chromium.2",
+      "sha256": "7da1785ffba3c4e1171e82d866aa5946837ca027dce90621b8ad4439b6e03419"
+    },
+    "src/third_party/typescript/mac-arm64/src": {
+      "package": "chromium/third_party/typescript/mac-arm64",
+      "version": "version:2@7.0.2",
+      "sha256": "eb7b046a37c1ebf3085343de86cb4aa292b5fcfff27d49b6d7ea3ecde764af3d"
+    },
+    "src/ui/gl/resources/angle-metal": {
+      "package": "chromium/gpu/angle-metal-shader-libraries",
+      "version": "S0FPOVKrgaiqyuR20SSHiPorLgYez29bfwEdKBobUMMC",
+      "sha256": "4b414f3952ab81a8aacae476d1248788fa2b2e061ecf6f5b7f011d281a1b50c3"
+    },
+    "src/third_party/dawn/tools/golang/mac-arm64": {
+      "package": "infra/3pp/tools/go/mac-arm64",
+      "version": "version:3@1.26.6",
+      "sha256": "195ef9ddebdf0b7d3149f8a223ac9c07aea698d26ea410069e4709a3c17f9a7e"
+    }
+  },
+  "ohmPatches": {
+    "Patches/v8-generator-apple-unwind.patch": "b26d34cbdc8db33dd1e12fbc891fefbffde0f4de5eceb6a45690d2e16cd0d186",
+    "Patches/framework-apple-unwind.patch": "1d9b2812747ffac8389e354c9e978abb0becdaa5957890c8895126a577234ce2"
+  },
+  "buildArguments": {
+    "blink_symbol_level": 0,
+    "clang_use_chrome_plugins": false,
+    "disable_fieldtrial_testing_config": true,
+    "enable_hangout_services_extension": false,
+    "enable_mdns": false,
+    "enable_mse_mpeg2ts_stream_parser": true,
+    "enable_remoting": false,
+    "enable_reporting": false,
+    "enable_service_discovery": false,
+    "enable_updater": false,
+    "enable_widevine": false,
+    "exclude_unwind_tables": true,
+    "fatal_linker_warnings": false,
+    "ffmpeg_branding": "Chrome",
+    "google_api_key": "",
+    "google_default_client_id": "",
+    "google_default_client_secret": "",
+    "proprietary_codecs": true,
+    "treat_warnings_as_errors": false,
+    "use_official_google_api_keys": false,
+    "use_unofficial_version_number": false
+  },
+  "developmentBuildArguments": {
+    "is_official_build": false,
+    "is_debug": false,
+    "dcheck_always_on": false,
+    "enable_expensive_dchecks": false,
+    "is_component_build": false,
+    "use_thin_lto": false,
+    "chrome_pgo_phase": 0,
+    "symbol_level": 1,
+    "enable_dsyms": false,
+    "use_lld": false,
+    "enable_precompiled_headers": false
+  },
+  "performanceBuildArguments": {
+    "is_official_build": true,
+    "is_debug": false,
+    "dcheck_always_on": false,
+    "enable_expensive_dchecks": false,
+    "is_component_build": false,
+    "use_thin_lto": true,
+    "chrome_pgo_phase": 2,
+    "symbol_level": 1,
+    "enable_dsyms": false,
+    "use_lld": true,
+    "enable_precompiled_headers": false,
+    "thin_lto_enable_optimizations": true,
+    "v8_enable_builtins_optimization": true
+  },
+  "performanceInputs": {
+    "macSDKVersion": "26.5"
+  },
+  "architectures": {
+    "arm64": {
+      "output": "out/OhmBaseline",
+      "pgoProfileFile": "chrome/build/mac-arm.pgo.txt",
+      "pgoProfile": "chrome-mac-arm-8127-1796068412-4d4364959b650735aaff5c1ac01819b4d934e54c-c01477715b6f0db707371434f2faff0d2f17b540.profdata",
+      "pgoSHA256": "07e17a80d09d3f3096adfa29e4899303c1b68da1083a0554ff7fd7c7a7bfe799"
+    },
+    "x64": {
+      "output": "out/OhmBaseline-x64",
+      "pgoProfileFile": "chrome/build/mac.pgo.txt",
+      "pgoProfile": "chrome-mac-8127-1796061534-8d8bcbdab873ed3057534aea1abfb88a2cad1180-8ea640dfefa3c2cf52ae542a156c8130fd1b8fa0.profdata",
+      "pgoSHA256": "b97e199ddcb8fb5d2fa520669f1175209d77107929551929f323ef84d3013da0"
+    }
+  }
+}

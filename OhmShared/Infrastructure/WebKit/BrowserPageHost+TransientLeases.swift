@@ -1,0 +1,38 @@
+import Foundation
+import WebKit
+
+// MARK: - Actions - Leases
+
+extension BrowserPageHost {
+    /// A lease on a page the core opens in `space` for a transient request
+    /// presenting as `presentation`, which loads `url` and rebuilds its page
+    /// from `makePage` after memory pressure, blocking as `contentBlockingPolicy`
+    /// says. Only the first page replays `engineNavigation`. Nil when the core
+    /// refuses the page.
+    func makeTransientPageLease(
+        url: URL, in space: SpaceModel, presentation: TransientPresentation,
+        engineNavigation: BrowserEngineNavigation?, contentBlockingPolicy: ContentBlockingPolicy,
+        balancedContentRuleLists: [WKContentRuleList],
+        onUserActivity: @escaping () -> Void, onDownloadOnlyNavigation: (() -> Void)?,
+        paletteFallbackInput: String? = nil,
+        makePage: @escaping @MainActor () -> BrowserPlatformPage?
+    ) -> BrowserPlatformTransientPageLease? {
+        // The core decides whether the Space may host a page, for the first
+        // page and for every page memory pressure makes the lease rebuild.
+        guard let initialPage = makePage() else { return nil }
+        if let engineNavigation, !initialPage.pageEngine.stageNavigation(engineNavigation, expecting: url) {
+            initialPage.release(keepingState: false)
+            return nil
+        }
+        if let paletteFallbackInput, !initialPage.corePage.navigate(to: paletteFallbackInput) {
+            initialPage.release(keepingState: false)
+            return nil
+        }
+        let lease = BrowserPlatformTransientPageLease(
+            page: initialPage, url: url, contentBlockingPolicy: contentBlockingPolicy,
+            balancedContentRuleLists: balancedContentRuleLists, rebuild: makePage, userActivity: onUserActivity,
+            onDownloadOnlyNavigation: onDownloadOnlyNavigation, loadsURL: paletteFallbackInput == nil)
+        keep(lease)
+        return lease
+    }
+}

@@ -1,0 +1,47 @@
+diff --git a/chrome/browser/notifications/notification_platform_bridge_delegator.cc b/chrome/browser/notifications/notification_platform_bridge_delegator.cc
+--- a/chrome/browser/notifications/notification_platform_bridge_delegator.cc
++++ b/chrome/browser/notifications/notification_platform_bridge_delegator.cc
+@@ -12,6 +12,7 @@
+ #include "base/check.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
++#include "base/no_destructor.h"
+ #include "build/build_config.h"
+ #include "build/buildflag.h"
+ #include "chrome/browser/browser_process.h"
+@@ -29,6 +30,11 @@
+ #if BUILDFLAG(IS_WIN)
+ #include "chrome/browser/notifications/notification_platform_bridge_win.h"
+ #endif
++
++namespace ohm {
++bool IsEnabled();
++std::unique_ptr<NotificationPlatformBridge> CreateNotificationBridge();
++}  // namespace ohm
+
+ namespace {
+
+@@ -154,6 +160,10 @@
+ }
+
+ void NotificationPlatformBridgeDelegator::DisplayServiceShutDown() {
++  if (ohm::IsEnabled()) {
++    GetBridgeForType(NotificationHandler::Type::WEB_NON_PERSISTENT)
++        ->DisplayServiceShutDown(profile_);
++  }
+   if (message_center_bridge_)
+     message_center_bridge_->DisplayServiceShutDown(profile_);
+   if (system_bridge_)
+@@ -163,6 +173,12 @@
+ NotificationPlatformBridge*
+ NotificationPlatformBridgeDelegator::GetBridgeForType(
+     NotificationHandler::Type type) {
++  if (ohm::IsEnabled() &&
++      type == NotificationHandler::Type::WEB_NON_PERSISTENT) {
++    static const base::NoDestructor<std::unique_ptr<NotificationPlatformBridge>>
++        ohm_bridge(ohm::CreateNotificationBridge());
++    return ohm_bridge->get();
++  }
+   // Prefer the system bridge if available and it can handle |type|.
+   if (system_bridge_ && NotificationPlatformBridge::CanHandleType(type))
+     return system_bridge_;

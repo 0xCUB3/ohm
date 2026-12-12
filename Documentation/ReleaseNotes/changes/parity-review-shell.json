@@ -1,0 +1,156 @@
+{
+  "entries": [
+    {
+      "id": "windows-quick-window-live-tab-handoff",
+      "category": "fixed",
+      "message": "Opening a Quick Window page as a tab preserves the live page, including any text you entered, and routes page commands to the browser window.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-recovery-cancel-focus",
+      "category": "fixed",
+      "message": "Restore Checkpoint puts keyboard focus on Cancel and returns it to the Restore Checkpoint button when you dismiss the confirmation.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-search-provider-pending-save",
+      "category": "fixed",
+      "message": "Search provider settings stay in place while a save is pending, so later edits cannot be lost.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-page-menu-window-lifetime",
+      "category": "fixed",
+      "message": "Page context menus stay in the window that opened them.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-element-picker-page-lifetime",
+      "category": "fixed",
+      "message": "Block Element continues to work when you switch away from a loaded tab and return to it.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-navigation-history-hold",
+      "category": "fixed",
+      "message": "Holding Back or Forward opens history for the page you pressed on, and the next keyboard activation works after you close history.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-sidebar-focus-after-row-removal",
+      "category": "fixed",
+      "message": "Keyboard focus stays in the sidebar after you remove the focused row.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-sidebar-undock-reservation",
+      "category": "fixed",
+      "message": "The page regains its full width if the sidebar disappears while it is undocking.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-space-picker-drop-location",
+      "category": "fixed",
+      "message": "Dragged Spaces stay within the picker and reorder only when you release them in the drop area.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-space-picker-reorder-failure",
+      "category": "fixed",
+      "message": "Ohm tells you when a Space could not be reordered.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-tab-audio-meter-reset",
+      "category": "fixed",
+      "message": "Tab audio meters reset when the tab’s page changes or Reduced Motion turns on.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-hide-link-previews-under-overlays",
+      "category": "fixed",
+      "message": "Link previews stay hidden while a window menu, question or other overlay is open.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-site-controls-qr-margin",
+      "category": "fixed",
+      "message": "QR codes in Site Controls have a clear margin to help a camera scan them.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-site-controls-current-qr",
+      "category": "fixed",
+      "message": "Site Controls displays the QR code for the document you asked to share and clears it after navigation.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-palette-clipboard-unavailable",
+      "category": "fixed",
+      "message": "The address palette can still open when clipboard text is unavailable.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-palette-quick-window-refused",
+      "category": "fixed",
+      "message": "The address palette stays open if a Quick Window cannot open.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-open-file-error-notice",
+      "category": "fixed",
+      "message": "Ohm tells you when it cannot open a file.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-app-menu-error-notice",
+      "category": "fixed",
+      "message": "The Ohm menu remains available after a failed request, and Ohm tells you what happened.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-clear-undo-failure-message",
+      "category": "fixed",
+      "message": "Undo Clear explains a failure without incorrectly saying the tabs are gone from the Archive.",
+      "platforms": [
+        "windows"
+      ]
+    }
+  ]
+}

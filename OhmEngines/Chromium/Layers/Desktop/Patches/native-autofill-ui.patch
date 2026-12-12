@@ -1,0 +1,343 @@
+# Ohm's desktop host owns credential presentation. Keep the engine's
+# managers out of the page, settings, and import surfaces on Windows.
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -170,6 +170,10 @@
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/url_constants.h"
+ #include "chrome/common/webui_url_constants.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/grit/branded_strings.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/autofill/content/browser/content_autofill_client.h"
+@@ -1398,8 +1402,13 @@
+     AppendSpellingAndSearchSuggestionItems();
+   }
+
++#if BUILDFLAG(IS_WIN)
++  const bool show_engine_autofill = !ohm::IsEnabled();
++#else
++  constexpr bool show_engine_autofill = true;
++#endif
+   if (content_type_->SupportsGroup(
+-          ContextMenuContentType::ITEM_GROUP_AUTOFILL)) {
++          ContextMenuContentType::ITEM_GROUP_AUTOFILL) && show_engine_autofill) {
+     // Add a separator if the previous item is not already a separator.
+     size_t count = menu_model_.GetItemCount();
+     if (features::IsMenuSimplificationEnabled() && count > 0 &&
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -28,6 +28,10 @@
+ #include "base/uuid.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "build/buildflag.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/affiliations/affiliation_service_factory.h"
+@@ -283,6 +287,11 @@
+ bool ChromePasswordManagerClient::IsSavingAndFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    return false;
++  }
++#endif
+ #if BUILDFLAG(IS_MAC)
+   // Ohm saves and fills passwords itself, whatever the setting: the
+   // engine's own prompts need a Views browser window, which Ohm's pages
+@@ -308,6 +317,11 @@
+ bool ChromePasswordManagerClient::IsFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    return false;
++  }
++#endif
+ #if BUILDFLAG(IS_MAC)
+   // Ohm saves and fills passwords itself, whatever the setting: the
+   // engine's own prompts need a Views browser window, which Ohm's pages
+@@ -1822,6 +1836,11 @@
+
+ // static
+ bool ChromePasswordManagerClient::CanShowBubbleOnURL(const GURL& url) {
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    return false;
++  }
++#endif
+   std::string scheme = url.GetScheme();
+   return (content::ChildProcessSecurityPolicy::GetInstance()->IsWebSafeScheme(
+               scheme) &&
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -104,6 +104,10 @@
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/url_constants.h"
+ #include "chrome/common/webui_url_constants.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "components/account_settings/account_setting_service.h"
+ #include "components/application_locale_storage/application_locale_storage.h"
+ #include "components/autofill/content/browser/content_autofill_driver.h"
+@@ -256,6 +260,32 @@
+
+ namespace autofill {
+
++#if BUILDFLAG(IS_WIN)
++namespace {
++
++// A site can still offer its own choices and request an authenticator.
++std::vector<Suggestion> OhmPageSuggestions(
++    const std::vector<Suggestion>& suggestions) {
++  std::vector<Suggestion> choices;
++  for (const auto& suggestion : suggestions) {
++    switch (suggestion.type) {
++      case SuggestionType::kDatalistEntry:
++      case SuggestionType::kIdentityCredential:
++      case SuggestionType::kWebauthnCredential:
++      case SuggestionType::kWebauthnSignInWithAnotherDevice:
++      case SuggestionType::kWebauthnPasskeyQrCode:
++        choices.push_back(suggestion);
++        break;
++      default:
++        break;
++    }
++  }
++  return choices;
++}
++
++}  // namespace
++#endif
++
+ namespace {
+
+ AutoselectFirstSuggestion ShouldAutofillPopupAutoselectFirstSuggestion(
+@@ -936,9 +966,21 @@
+     return;
+   }
+
++  std::vector<Suggestion> shown_suggestions = suggestions;
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    auto choices = OhmPageSuggestions(suggestions);
++    if (choices.empty()) {
++      suggestion_controller_->Hide(SuggestionHidingReason::kNoSuggestions);
++      return;
++    }
++    shown_suggestions = std::move(choices);
++  }
++#endif
++
+   // Calling show will reuse the existing view automatically.
+   suggestion_controller_->Show(
+-      *session_id, suggestions, trigger_source,
++      *session_id, shown_suggestions, trigger_source,
+       ShouldAutofillPopupAutoselectFirstSuggestion(trigger_source),
+       ignore_focus_loss, /*search_bar_initial_value=*/{});
+ }
+@@ -1099,7 +1141,11 @@
+ }
+
+ bool ChromeAutofillClient::IsAutofillProfileEnabled() const {
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    return false;
++  }
++#elif BUILDFLAG(IS_MAC)
+   // Ohm fills, imports and offers to save no addresses, whatever the
+   // setting: the save and update prompts need a Views browser window, which
+   // Ohm's pages don't have.
+@@ -1513,6 +1559,17 @@
+     return;
+   }
+
++  std::vector<Suggestion> shown_suggestions = open_args.suggestions;
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    shown_suggestions = OhmPageSuggestions(shown_suggestions);
++    if (shown_suggestions.empty()) {
++      HideSuggestions(SuggestionHidingReason::kNoSuggestions, std::nullopt);
++      return;
++    }
++  }
++#endif
++
+   // Convert element_bounds to be in screen space.
+   const gfx::Rect client_area = web_contents()->GetContainerBounds();
+   const gfx::RectF element_bounds_in_screen_space =
+@@ -1529,7 +1586,7 @@
+       open_args.form_control_ax_id, open_args.trigger_source);
+
+   suggestion_controller_->Show(
+-      session_id, open_args.suggestions, open_args.trigger_source,
++      session_id, shown_suggestions, open_args.trigger_source,
+       ShouldAutofillPopupAutoselectFirstSuggestion(open_args.trigger_source),
+       AutofillSuggestionsIgnoreFocusLoss(false),
+       open_args.search_bar_initial_value);
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -10,6 +10,10 @@
+
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "base/containers/span.h"
+ #include "base/functional/callback.h"
+ #include "base/notimplemented.h"
+@@ -878,7 +882,11 @@
+ }
+
+ bool ChromePaymentsAutofillClient::IsAutofillPaymentMethodsEnabled() const {
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    return false;
++  }
++#elif BUILDFLAG(IS_MAC)
+   // Ohm fills, imports and offers to save no cards or IBANs, whatever the
+   // setting: the save prompts need a Views browser window, which Ohm's
+   // pages don't have.
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -18,6 +18,10 @@
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/command_line.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+@@ -1172,6 +1176,11 @@
+ }
+
+ bool ChromeAuthenticatorRequestDelegate::PasswordsUsable() {
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    return false;
++  }
++#endif
+   if (!(credential_types_ &
+         static_cast<int>(blink::mojom::CredentialTypeFlags::kPassword))) {
+     return false;
+--- a/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
++++ b/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
+@@ -29,6 +29,10 @@
+ #include "base/time/time.h"
+ #include "base/values.h"
+ #include "build/buildflag.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/signin/identity_manager_factory.h"
+ #include "chrome/browser/sync/sync_service_factory.h"
+@@ -456,6 +460,13 @@
+ void ChromeWebAuthenticationDelegate::BrowserProvidedPasskeysAvailable(
+     content::BrowserContext* browser_context,
+     base::OnceCallback<void(bool)> callback) {
++#if BUILDFLAG(IS_WIN)
++  // Website passkey requests can still use the system or another device.
++  if (ohm::IsEnabled()) {
++    std::move(callback).Run(false);
++    return;
++  }
++#endif
+   auto* profile =
+       Profile::FromBrowserContext(browser_context)->GetOriginalProfile();
+   auto* const identity_manager = IdentityManagerFactory::GetForProfile(profile);
+--- a/chrome/browser/ui/webui/settings/settings_ui.cc
++++ b/chrome/browser/ui/webui/settings/settings_ui.cc
+@@ -18,6 +18,10 @@
+ #include "base/values.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/commerce/shopping_service_factory.h"
+@@ -266,6 +270,12 @@
+       content::WebUIDataSource::CreateAndAdd(
+           web_ui->GetWebContents()->GetBrowserContext(),
+           chrome::kChromeUISettingsHost);
++
++#if BUILDFLAG(IS_WIN)
++  html_source->AddBoolean("hideEngineAutofill", ohm::IsEnabled());
++#else
++  html_source->AddBoolean("hideEngineAutofill", false);
++#endif
+   html_source->OverrideContentSecurityPolicy(
+       network::mojom::CSPDirectiveName::WorkerSrc,
+       "worker-src blob: chrome://resources 'self';");
+--- a/chrome/browser/resources/settings/page_visibility.ts
++++ b/chrome/browser/resources/settings/page_visibility.ts
+@@ -44,7 +44,9 @@
+
+ function createPageVisibility(): PageVisibility|undefined {
+   if (!loadTimeData.getBoolean('isGuest')) {
+-    return undefined;
++    return loadTimeData.valueExists('hideEngineAutofill') &&
++            loadTimeData.getBoolean('hideEngineAutofill') ?
++        {autofill: false, yourSavedInfo: false} : undefined;
+   }
+
+   // <if expr="not is_chromeos">
+--- a/chrome/browser/ui/webui/settings/import_data_handler.cc
++++ b/chrome/browser/ui/webui/settings/import_data_handler.cc
+@@ -19,6 +19,11 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/threading/thread_restrictions.h"
+ #include "base/values.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/importer/external_process_importer_host.h"
+ #include "chrome/browser/importer/importer_list.h"
+@@ -156,6 +161,11 @@
+   uint16_t supported_items = source_profile.services_supported;
+
+   uint16_t imported_items = (selected_items & supported_items);
++#if BUILDFLAG(IS_WIN)
++  if (ohm::IsEnabled()) {
++    imported_items &= ~(user_data_importer::AUTOFILL_FORM_DATA | user_data_importer::PASSWORDS);
++  }
++#endif
+   if (imported_items) {
+     StartImport(source_profile, imported_items);
+   } else {
+@@ -215,6 +225,11 @@
+     const user_data_importer::SourceProfile& source_profile =
+         importer_list_->GetSourceProfileAt(i);
+     uint16_t browser_services = source_profile.services_supported;
++#if BUILDFLAG(IS_WIN)
++    if (ohm::IsEnabled()) {
++      browser_services &= ~(user_data_importer::AUTOFILL_FORM_DATA | user_data_importer::PASSWORDS);
++    }
++#endif
+
+     base::DictValue browser_profile;
+     browser_profile.Set("name", source_profile.importer_name);

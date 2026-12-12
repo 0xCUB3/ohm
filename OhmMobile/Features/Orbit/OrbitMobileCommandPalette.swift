@@ -1,0 +1,826 @@
+import SwiftUI
+
+/// Mode in which Orbit's unified Command Palette opens.
+enum OrbitCommandPaletteRequest: Equatable, Sendable {
+    case newTab
+    case editLocation(String)
+    case ask(attachingPage: Bool)
+
+    var initialQuery: String {
+        switch self {
+        case .newTab, .ask: ""
+        case .editLocation(let address): address
+        }
+    }
+
+    var startsInAsk: Bool {
+        if case .ask = self { return true }
+        return false
+    }
+
+    var replacesCurrentTab: Bool {
+        if case .editLocation = self { return true }
+        return false
+    }
+}
+
+/// Orbit's ONLY address bar + zero-chrome feature hub for both iPadOS (centered 456 pt
+/// floating card) and iOS (thumb-first bottom-anchored card rising above the keyboard).
+///
+/// Features:
+/// - `Search or enter address`, strictly capped at 5 clean suggestion rows (zero metadata badge clutter, zero shortcut footer)
+/// - `>` zero-chrome commands (`Pause/Resume Ad Blocker on <host>`, `Settings`, `Switch Space`, `Toggle Layout`, `Split`, `Find`, `Reload`, `Private Browsing`)
+/// - Seamless inline Ask expansion inside the same floating card with `OrbitAskMarkdownView` native Latin Modern LaTeX + Peek-style `Open in Split`, `Open as Tab`, `Close` actions
+struct OrbitMobileCommandPalette: View {
+    let request: OrbitCommandPaletteRequest
+    let browser: BrowserStore
+    let pages: MobileBrowserPageStore
+    let isCompact: Bool
+    let supportsSplit: Bool
+    let pageContext: BrowserAskPageContext?
+    let onDismiss: () -> Void
+    let onOpenSettings: () -> Void
+    let onOpenDevicesSettings: () -> Void
+    let onToggleLayout: (() -> Void)?
+    let onTogglePrivateBrowsing: () -> Void
+    let onToggleAdBlocker: () async -> Void
+    let onDidNavigate: () -> Void
+    let onPromoteAskToTab: () -> Void
+    let onPromoteAskToSplit: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
+    @State private var query = ""
+    @State private var textSelection: TextSelection?
+    @State private var isAskExpanded = false
+    @State private var askThreadID: UUID?
+    @State private var attachesPage = true
+    @State private var selectedMacID: UUID?
+    @FocusState private var isInputFocused: Bool
+
+    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        ZStack(alignment: isCompact ? .bottom : .top) {
+            Color.black.opacity(0.24)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onDismiss)
+
+            GeometryReader { proxy in
+                let maxWidth: CGFloat = isCompact
+                    ? max(280, proxy.size.width - 24)
+                    : (isAskExpanded ? OrbitMobileTokens.ipadCommandPaletteAskWidth : OrbitMobileTokens.ipadCommandPaletteWidth)
+                let maxAskHeight: CGFloat = isCompact
+                    ? max(140, min(proxy.size.height - 104, 420))
+                    : max(180, min(proxy.size.height * 0.56, 480))
+
+                if isCompact {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 8)
+                        cardSurface(maxAskHeight: maxAskHeight)
+                            .frame(width: maxWidth)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 10)
+                } else {
+                    let topOffset: CGFloat = isAskExpanded
+                        ? max(16, min(proxy.size.height * 0.14, 100))
+                        : max(16, min(proxy.size.height * 0.32, max(16, proxy.size.height - 260)))
+
+                    cardSurface(maxAskHeight: maxAskHeight)
+                        .frame(width: maxWidth)
+                        .overlay(alignment: .topTrailing) {
+                            if isAskExpanded {
+                                VStack(spacing: 8) {
+                                    peekActionCircle("xmark", label: "Close") {
+                                        onDismiss()
+                                    }
+                                    peekActionCircle("arrow.up.left.and.arrow.down.right", label: "Open as Tab") {
+                                        promoteAskToTab()
+                                    }
+                                    if supportsSplit {
+                                        peekActionCircle("rectangle.split.2x1", label: "Open in Split") {
+                                            promoteAskToSplit()
+                                        }
+                                    }
+                                }
+                                .offset(x: OrbitMobileTokens.ipadPeekButtonSize + 10, y: 4)
+                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, topOffset)
+                }
+            }
+        }
+        .accessibilityAddTraits(.isModal)
+        .onAppear {
+            query = request.initialQuery
+            attachesPage = pageContext != nil && OrbitMobileAskView.prefersAttachingPage
+            selectedMacID = OrbitMobileAskView.defaultMacID
+            if request.replacesCurrentTab, !query.isEmpty {
+                textSelection = TextSelection(range: query.startIndex..<query.endIndex)
+            }
+            if request.startsInAsk {
+                isAskExpanded = true
+                ohm?.activate()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(40))
+                isInputFocused = true
+                if request.replacesCurrentTab, !query.isEmpty {
+                    textSelection = TextSelection(range: query.startIndex..<query.endIndex)
+                }
+            }
+        }
+        .animation(reduceMotion ? nil : OrbitMobileTokens.paletteSpring, value: isAskExpanded)
+    }
+
+    private func cardSurface(maxAskHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isCompact {
+                expandedOrSuggestionsBody(maxAskHeight: maxAskHeight, dividerAtBottom: true)
+                inputRow
+            } else {
+                inputRow
+                expandedOrSuggestionsBody(maxAskHeight: maxAskHeight, dividerAtBottom: false)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(palette.paletteSurface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(palette.paletteRim, lineWidth: 0.5)
+        )
+        .shadow(color: palette.paletteShadow, radius: 28, x: 0, y: 12)
+    }
+
+    @ViewBuilder
+    private func expandedOrSuggestionsBody(maxAskHeight: CGFloat, dividerAtBottom: Bool) -> some View {
+        if isAskExpanded {
+            if !dividerAtBottom {
+                Rectangle().fill(palette.hairline).frame(height: 0.5)
+            }
+            inlineAskSheet(maxHeight: maxAskHeight)
+            if dividerAtBottom {
+                Rectangle().fill(palette.hairline).frame(height: 0.5)
+            }
+        } else {
+            let rows = suggestionRows
+            if !rows.isEmpty {
+                if !dividerAtBottom {
+                    Rectangle().fill(palette.hairline).frame(height: 0.5)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(rows) { row in
+                        suggestionRowView(row)
+                    }
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 6)
+                if dividerAtBottom {
+                    Rectangle().fill(palette.hairline).frame(height: 0.5)
+                }
+            }
+        }
+    }
+
+    private var inputRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isAskExpanded ? "sparkles" : (trimmedQuery.hasPrefix(">") ? "command" : "magnifyingglass"))
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 18)
+
+            TextField(
+                isAskExpanded ? "Ask anything…" : "Search or enter address",
+                text: $query,
+                selection: $textSelection
+            )
+            .font(.system(size: 15, weight: .regular))
+            .foregroundStyle(palette.primaryText)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(isAskExpanded ? .send : .go)
+            .focused($isInputFocused)
+            .onSubmit(handleSubmit)
+            .onKeyPress(.escape) {
+                onDismiss()
+                return .handled
+            }
+
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.secondaryText.opacity(0.65))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle().inset(by: -10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Clear"))
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 45)
+    }
+
+    // MARK: - Inline Ask Expansion
+
+    @ViewBuilder
+    private func inlineAskSheet(maxHeight: CGFloat) -> some View {
+        let ask = ohm?.intelligence?.ask
+        let deviceLink = ohm?.intelligence?.deviceLink
+        let thread = askThreadID.flatMap { ask?.thread($0) }
+
+        VStack(alignment: .leading, spacing: 10) {
+            // Optional quiet page context chip & paired host selector (only when applicable).
+            HStack(spacing: 8) {
+                if let pageContext {
+                    Button {
+                        attachesPage.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: attachesPage ? "doc.text.fill" : "doc.text")
+                                .font(.system(size: 10.5))
+                            Text(pageContext.displayTitle.isEmpty ? String(localized: "This Page") : pageContext.displayTitle)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(attachesPage ? palette.primaryText : palette.secondaryText)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(
+                            attachesPage ? palette.activeTabFill : palette.subtleControlFill,
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                let pairedMacs = deviceLink?.pairedMacs ?? []
+                let currentMac =
+                    pairedMacs.first { $0.id == (thread?.hostDeviceID ?? selectedMacID) }
+                    ?? pairedMacs.first(where: \.isReachable)
+                if let currentMac, currentMac.isReachable {
+                    Menu {
+                        ForEach(pairedMacs) { mac in
+                            Button {
+                                selectedMacID = mac.id
+                                if let thread, let ask {
+                                    ask.setHost(mac.id, for: thread.id)
+                                }
+                            } label: {
+                                Label(
+                                    mac.isReachable ? mac.name : "\(mac.name) (Offline)",
+                                    systemImage: mac.id == currentMac.id ? "checkmark" : mac.symbol
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.green.opacity(0.85))
+                                .frame(width: 5.5, height: 5.5)
+                            Text(currentMac.name)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.secondaryText)
+                                .lineLimit(1)
+                            if pairedMacs.count > 1 {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(palette.secondaryText)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(palette.subtleControlFill, in: Capsule())
+                        .contentShape(Rectangle().inset(by: -8))
+                    }
+                    .disabled(thread?.isRunning == true)
+                }
+
+                Spacer(minLength: 4)
+
+                if isCompact {
+                    Button("Open as Tab") {
+                        promoteAskToTab()
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(palette.secondaryText)
+                    .contentShape(Rectangle().inset(by: -8))
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+
+            if let deviceLink, deviceLink.pairedMacs.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Pair a Mac running Ohm in Settings → Devices to answer inline with native LaTeX and page context.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.secondaryText)
+                    Button("Open Devices Settings") {
+                        onDismiss()
+                        onOpenDevicesSettings()
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .background(palette.primaryText, in: Capsule())
+                    .contentShape(Rectangle().inset(by: -6))
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 14)
+            } else if let thread, !thread.turns.isEmpty, let ask {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            ForEach(thread.turns) { turn in
+                                OrbitAskTurnContentView(
+                                    turn: turn,
+                                    showsPrompt: thread.turns.count > 1,
+                                    onAnswerApproval: { id, allowed, path in
+                                        ask.answer(id, allowed: allowed, chosenWorkspacePath: path)
+                                    },
+                                    onRetry: { prompt in
+                                        query = prompt
+                                        isInputFocused = true
+                                    }
+                                )
+                                .id(turn.id)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 14)
+                    }
+                    .frame(maxHeight: maxHeight)
+                    .defaultScrollAnchor(.bottom)
+                    .onChange(of: thread.turns.last?.reply) {
+                        if let lastID = thread.turns.last?.id {
+                            proxy.scrollTo(lastID, anchor: .bottom)
+                        }
+                    }
+                }
+            } else {
+                Text("Press Return to ask Ohm about this page or anything else.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
+            }
+        }
+    }
+
+    private func peekActionCircle(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: OrbitMobileTokens.ipadPeekButtonSize, height: OrbitMobileTokens.ipadPeekButtonSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Circle().inset(by: -6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
+    }
+
+    // MARK: - Suggestions (Strict Max 5 Rows, Zero Badge Clutter)
+
+    private struct SuggestionRow: Identifiable {
+        let id: String
+        let icon: String
+        let title: String
+        let tab: TabStateModel?
+        let action: @MainActor () -> Void
+    }
+
+    private var suggestionRows: [SuggestionRow] {
+        let raw = trimmedQuery
+
+        // Explicit `>` command mode.
+        if raw.hasPrefix(">") {
+            let filter = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces).lowercased()
+            return Array(commandSuggestions(matching: filter).prefix(5))
+        }
+
+        // Explicit `? ` inline Ask trigger.
+        if raw.hasPrefix("?") {
+            let prompt = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
+            return [
+                SuggestionRow(
+                    id: "ask-explicit",
+                    icon: "sparkles",
+                    title: prompt.isEmpty ? String(localized: "Ask Ohm…") : String(localized: "Ask \"\(prompt)\""),
+                    tab: nil,
+                    action: { launchInlineAsk(prompt: prompt) }
+                )
+            ]
+        }
+
+        var rows: [SuggestionRow] = []
+
+        if raw.isEmpty {
+            // Empty query: quiet "Ask about <page>" first when a webpage is active,
+            // followed by other visible open tabs (excluding currently shown tab).
+            if !browser.isPrivateBrowsing, pages.activePage != nil || pageContext != nil {
+                let pageTitle = activePageAskTitle
+                rows.append(
+                    SuggestionRow(
+                        id: "ask-active-page",
+                        icon: "sparkle",
+                        title: String(localized: "Ask about \(pageTitle)"),
+                        tab: nil,
+                        action: { launchInlineAsk(prompt: "") }
+                    )
+                )
+            }
+            if let space = browser.shownSpace {
+                let shownID = browser.shownTab?.id
+                let openTabs = OrbitMobileTokens.orbitVisibleTabs(in: space)
+                    .filter { $0.id != shownID }
+                    .prefix(max(0, 5 - rows.count))
+                for tab in openTabs {
+                    rows.append(
+                        SuggestionRow(
+                            id: "tab-\(tab.id.uuidString)",
+                            icon: "globe",
+                            title: tab.displayTitle.isEmpty ? (tab.url ?? String(localized: "Tab")) : tab.displayTitle,
+                            tab: tab,
+                            action: {
+                                browser.selectTab(tab.id)
+                                pages.select()
+                                onDidNavigate()
+                                onDismiss()
+                            }
+                        )
+                    )
+                }
+            }
+            return rows
+        }
+
+        // 1. Primary navigate / search row.
+        let looksLikeURL = Self.looksLikeURL(raw)
+        rows.append(
+            SuggestionRow(
+                id: "primary-nav",
+                icon: looksLikeURL ? "arrow.up.right" : "magnifyingglass",
+                title: raw,
+                tab: nil,
+                action: { navigate(to: raw) }
+            )
+        )
+
+        // 2. Matching open tabs in current Space.
+        let needle = raw.lowercased()
+        if let space = browser.shownSpace {
+            for tab in OrbitMobileTokens.orbitVisibleTabs(in: space) {
+                if rows.count >= 4 { break }
+                let titleMatch = tab.displayTitle.lowercased().contains(needle)
+                let urlMatch = (tab.url ?? "").lowercased().contains(needle)
+                if titleMatch || urlMatch {
+                    rows.append(
+                        SuggestionRow(
+                            id: "open-\(tab.id.uuidString)",
+                            icon: "globe",
+                            title: tab.displayTitle.isEmpty ? (tab.url ?? raw) : tab.displayTitle,
+                            tab: tab,
+                            action: {
+                                browser.selectTab(tab.id)
+                                pages.select()
+                                onDidNavigate()
+                                onDismiss()
+                            }
+                        )
+                    )
+                }
+            }
+
+            // 3. Matching Space history entries.
+            for entry in space.groupHistory {
+                if rows.count >= 4 { break }
+                if entry.title.lowercased().contains(needle) || entry.url.lowercased().contains(needle) {
+                    let display = entry.title.isEmpty ? entry.url : entry.title
+                    if !rows.contains(where: { $0.title == display }) {
+                        rows.append(
+                            SuggestionRow(
+                                id: "hist-\(entry.id.uuidString)",
+                                icon: "clock",
+                                title: display,
+                                tab: nil,
+                                action: { navigate(to: entry.url) }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Single quiet Ask row when typing a phrase or question (keeping total <= 5).
+        if !browser.isPrivateBrowsing, !looksLikeURL, raw.count >= 3, rows.count < 5 {
+            rows.append(
+                SuggestionRow(
+                    id: "ask-inline",
+                    icon: "sparkles",
+                    title: String(localized: "Ask \"\(raw)\""),
+                    tab: nil,
+                    action: { launchInlineAsk(prompt: raw) }
+                )
+            )
+        }
+
+        return Array(rows.prefix(5))
+    }
+
+    private func commandSuggestions(matching filter: String) -> [SuggestionRow] {
+        var commands: [SuggestionRow] = []
+
+        if let space = browser.shownSpace,
+            let url = pages.activePage?.live.documentURL ?? browser.shownTab?.url.flatMap(URL.init(string:)),
+            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url)
+        {
+            let title = blockingSwitch.blocks
+                ? String(localized: "Pause Ad Blocker on \(blockingSwitch.origin.host)")
+                : String(localized: "Resume Ad Blocker on \(blockingSwitch.origin.host)")
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-adblock",
+                    icon: blockingSwitch.blocks ? "shield.slash" : "shield",
+                    title: title,
+                    tab: nil,
+                    action: {
+                        onDismiss()
+                        Task { await onToggleAdBlocker() }
+                    }
+                )
+            )
+        }
+
+        commands.append(
+            SuggestionRow(
+                id: "cmd-settings",
+                icon: "gearshape",
+                title: String(localized: "Settings"),
+                tab: nil,
+                action: {
+                    onDismiss()
+                    onOpenSettings()
+                }
+            )
+        )
+
+        if !browser.isPrivateBrowsing {
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-ask",
+                    icon: "sparkles",
+                    title: String(localized: "Ask Ohm"),
+                    tab: nil,
+                    action: { launchInlineAsk(prompt: "") }
+                )
+            )
+        }
+
+        if let onToggleLayout {
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-layout",
+                    icon: "sidebar.left",
+                    title: String(localized: "Toggle Topbar / Sidebar"),
+                    tab: nil,
+                    action: {
+                        onDismiss()
+                        onToggleLayout()
+                    }
+                )
+            )
+        }
+
+        if let activePage = pages.activePage {
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-find",
+                    icon: "magnifyingglass",
+                    title: String(localized: "Find in Page"),
+                    tab: nil,
+                    action: {
+                        onDismiss()
+                        activePage.presentFind()
+                    }
+                )
+            )
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-reload",
+                    icon: "arrow.clockwise",
+                    title: String(localized: "Reload Page"),
+                    tab: nil,
+                    action: {
+                        onDismiss()
+                        activePage.reload()
+                    }
+                )
+            )
+        }
+
+        for space in browser.spaceModels where space.id != browser.selectedSpaceID {
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-space-\(space.id.uuidString)",
+                    icon: space.settings.symbol.isEmpty ? "square.stack" : space.settings.symbol,
+                    title: String(localized: "Switch Space: \(space.settings.name)"),
+                    tab: nil,
+                    action: {
+                        browser.selectSpace(space.id)
+                        pages.select()
+                        onDidNavigate()
+                        onDismiss()
+                    }
+                )
+            )
+        }
+
+        commands.append(
+            SuggestionRow(
+                id: "cmd-private",
+                icon: "hand.raised",
+                title: browser.isPrivateBrowsing
+                    ? String(localized: "Exit Private Browsing")
+                    : String(localized: "Private Browsing"),
+                tab: nil,
+                action: {
+                    onDismiss()
+                    onTogglePrivateBrowsing()
+                }
+            )
+        )
+
+        guard !filter.isEmpty else { return commands }
+        return commands.filter { $0.title.lowercased().contains(filter) }
+    }
+
+    private func suggestionRowView(_ row: SuggestionRow) -> some View {
+        Button(action: row.action) {
+            HStack(spacing: 10) {
+                if let tab = row.tab {
+                    OrbitMobileTabFavicon(
+                        tab: tab,
+                        favicons: browser.core.state.favicons,
+                        size: 16,
+                        cornerRadius: 4
+                    )
+                    .frame(width: 18)
+                } else {
+                    Image(systemName: row.icon)
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 18)
+                }
+
+                Text(row.title)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: isCompact ? 36 : 32)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Actions
+
+    private func handleSubmit() {
+        let raw = trimmedQuery
+        if isAskExpanded {
+            sendInlineAskPrompt(raw)
+            return
+        }
+        if raw.hasPrefix("?") {
+            let prompt = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)
+            launchInlineAsk(prompt: prompt)
+            return
+        }
+        if raw.hasPrefix(">"), let first = suggestionRows.first {
+            first.action()
+            return
+        }
+        guard !raw.isEmpty else {
+            onDismiss()
+            return
+        }
+        navigate(to: raw)
+    }
+
+    private func navigate(to input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if request.replacesCurrentTab, browser.shownTab != nil {
+            browser.navigateSelectedTab(to: trimmed)
+            _ = pages.selectAndNavigate(to: trimmed)
+        } else if let space = browser.shownSpace,
+            let resolved = try? browser.core.query(
+                ResolveAddress(
+                    workspaceID: browser.window.workspaceID,
+                    spaceID: space.id,
+                    input: trimmed
+                )
+            ),
+            let urlString = resolved.url,
+            let url = URL(string: urlString)
+        {
+            _ = browser.openNewTab(url: url, in: space.id)
+            pages.select()
+        } else {
+            _ = browser.openNewTab()
+            browser.navigateSelectedTab(to: trimmed)
+            _ = pages.selectAndNavigate(to: trimmed)
+        }
+
+        onDidNavigate()
+        onDismiss()
+    }
+
+    private func launchInlineAsk(prompt: String) {
+        isAskExpanded = true
+        ohm?.activate()
+        if !prompt.isEmpty {
+            query = ""
+            sendInlineAskPrompt(prompt)
+        }
+    }
+
+    private var activePageAskTitle: String {
+        if let title = pageContext?.displayTitle, !title.isEmpty { return title }
+        if let title = pages.activePage?.live.title, !title.isEmpty { return title }
+        if let host = OrbitMobileTokens.displayHost(for: pages.activePage?.live.displayURL) { return host }
+        return String(localized: "this page")
+    }
+
+    private func sendInlineAskPrompt(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let intelligence = ohm?.activate()
+        guard let ask = intelligence?.ask, let deviceLink = intelligence?.deviceLink else { return }
+        let defaultMac =
+            deviceLink.pairedMacs.first { $0.id == (selectedMacID ?? OrbitMobileAskView.defaultMacID) }?.id
+            ?? deviceLink.pairedMacs.first(where: \.isReachable)?.id
+            ?? deviceLink.pairedMacs.first?.id
+        let threadID: UUID
+        if let existing = askThreadID, ask.thread(existing) != nil {
+            threadID = existing
+        } else {
+            let started = ask.startTask(
+                prompt: trimmed,
+                page: attachesPage ? pageContext : nil,
+                tabID: browser.shownTab?.id,
+                spaceID: browser.shownSpace?.id,
+                hostDeviceID: defaultMac
+            )
+            askThreadID = started.id
+            query = ""
+            return
+        }
+        ask.send(trimmed, in: threadID, page: attachesPage ? pageContext : nil)
+        query = ""
+    }
+
+    private func promoteAskToTab() {
+        if let askThreadID {
+            ohm?.intelligence?.ask.selectedThreadID = askThreadID
+        }
+        onDismiss()
+        onPromoteAskToTab()
+    }
+
+    private func promoteAskToSplit() {
+        if let askThreadID {
+            ohm?.intelligence?.ask.selectedThreadID = askThreadID
+        }
+        onDismiss()
+        onPromoteAskToSplit()
+    }
+
+    private static func looksLikeURL(_ input: String) -> Bool {
+        if input.contains(" ") { return false }
+        let lower = input.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("localhost") {
+            return true
+        }
+        return input.contains(".") && !input.hasPrefix(".") && !input.hasSuffix(".")
+    }
+}

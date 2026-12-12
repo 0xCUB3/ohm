@@ -1,0 +1,181 @@
+using OhmKernel.Application;
+using OhmKernel.Contracts;
+using OhmKernel.Domain;
+
+using Xunit;
+
+namespace OhmKernel.Tests;
+
+/// Memory pressure and the device's live page budget unload the pages off
+/// screen longest, never one a window shows, one running media, one showing no
+/// document yet or one whose tab keeps its page loaded, cleanup never archives a tab whose page runs media,
+/// and a tab whose page was unloaded restores it only while the tab is still
+/// open.
+public sealed partial class BrowserContractsTests {
+    /// A host on `platform`, the desktop by default, whose clock the test
+    /// moves, on an engine that can bring pages back, with one window open
+    /// over a saved session whose one tab keeps its page loaded.
+    private static (OhmApp App, Engine Engine, RecordingEngine Binding, TestClock Clock, Guid Workspace, Guid Window, Guid Space,
+        Guid KeptLoaded) ResidentHost(DevicePlatform? platform = null) {
+        var clock = new TestClock(new DateTimeOffset(2026, 9, 26, 12, 0, 0, TimeSpan.Zero));
+        var app = new OhmApp(new AppConfiguration(null, platform ?? DevicePlatform.Desktop), clock, new TestIds());
+        var binding = new RecordingEngine();
+        var engine = app.RegisterEngine(new EngineRegistration(EngineKind.Chromium,
+            [.. EngineCapability.Required, EngineCapability.PageResidency], IsDefault: true), binding.Run);
+        var fixture = SavedSession();
+        var workspace = TestWorkspaces.Open(app, fixture.Document["session"]!);
+        var window = Guid.NewGuid();
+        app.Send(new OpenWindow(window, workspace, Saved: false, null, null, [], RestoresTabs: true));
+        return (app, engine, binding, clock, workspace, window, fixture.Space, fixture.Tab);
+    }
+
+    /// A new open tab at `address` with a live page showing it, unless
+    /// `blank`, which the window shows, a minute after the last one.
+    private static (Guid Tab, Guid Page) ShowNewTab(OhmApp app, Engine engine, TestClock clock, Guid workspace, Guid window,
+        Guid space, string address, bool blank = false) {
+        clock.Now += TimeSpan.FromMinutes(1);
+        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenTab(workspace, window, space, tab, new TabContent(address, null, "Page"), TabPlacement.Current, null,
+            Shows: true));
+        app.Send(new OpenPage(page, workspace, space, tab, window));
+        app.Report(engine, new PageCreated(page));
+        if (!blank) app.Report(engine, new PageStateChanged(page, Showing(address)));
+        app.Send(new ShowTab(window, space, tab));
+        return (tab, page);
+    }
+
+    private static IEnumerable<Guid> Unloaded(IReadOnlyList<Change> changes) => changes.OfType<PageUnloaded>().Select(unloaded => unloaded.PageId);
+
+    /// The pages the core asked the engine to close keeping their state.
+    private static HashSet<Guid> UnloadedPages(RecordingEngine binding) =>
+        [.. binding.Commands.OfType<ClosePage>().Where(closing => closing.KeepsState).Select(closing => closing.PageId)];
+
+    [Fact]
+    public void PressureUnloadsThePagesOffScreenLongestAndNeverOneShownPlayingOrKeptLoaded() {
+        var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
+        using var disposal = app;
+        var kept = Guid.NewGuid();
+        app.Send(new OpenPage(kept, workspace, space, keptTab, window));
+        app.Report(engine, new PageCreated(kept));
+        var (_, blank) = ShowNewTab(app, engine, clock, workspace, window, space, "https://blank.example/", blank: true);
+        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
+        var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, "https://playing.example/");
+        app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/") with { Media = PageMediaActivity.Playing }));
+        // A video paused in its Picture in Picture window, and a screen being
+        // shared, run media as much as a video playing does.
+        var (_, floating) = ShowNewTab(app, engine, clock, workspace, window, space, "https://floating.example/");
+        app.Report(engine, new PageStateChanged(floating,
+            Showing("https://floating.example/") with { Media = PageMediaActivity.PictureInPicture }));
+        var (_, sharing) = ShowNewTab(app, engine, clock, workspace, window, space, "https://sharing.example/");
+        app.Report(engine, new PageStateChanged(sharing, Showing("https://sharing.example/") with { Media = PageMediaActivity.Capturing }));
+        var (_, second) = ShowNewTab(app, engine, clock, workspace, window, space, "https://second.example/");
+        var (left, leftPage) = ShowNewTab(app, engine, clock, workspace, window, space, "https://left.example/");
+        var (right, rightPage) = ShowNewTab(app, engine, clock, workspace, window, space, "https://right.example/");
+        app.Send(new JoinSplit(workspace, window, space, right, left, null));
+        app.Drain();
+
+        // The ninth tab page took the desktop past its eight live pages, which
+        // unloaded the one off screen longest that it may take.
+        Assert.Equal([first], UnloadedPages(binding));
+
+        // A warning takes back a quarter of the eligible pages on the desktop,
+        // at least one: the one off screen longest that shows a document and
+        // whose tab does not keep it loaded.
+        Assert.Equal([second], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Warning))));
+        Assert.Equal(new ClosePage(second, KeepsState: true), binding.Commands[^1]);
+
+        // The pages running media, the page showing nothing yet and both cards
+        // of the split on screen stay whatever the level.
+        Assert.Empty(Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical))));
+        Assert.DoesNotContain(binding.Commands, command => command is ClosePage closing
+            && (closing.PageId == kept || closing.PageId == blank || closing.PageId == playing || closing.PageId == floating
+                || closing.PageId == sharing || closing.PageId == leftPage || closing.PageId == rightPage));
+    }
+
+    [Fact]
+    public void AnUnloadedTabRestoresItsPageOnceAtTheSameAddressAndAClosedTabFreesWhatItKept() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (tab, page) = ShowNewTab(app, engine, clock, workspace, window, space, "https://kept.example/");
+        var (other, otherPage) = ShowNewTab(app, engine, clock, workspace, window, space, "https://other.example/");
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        var kept = new PageRestoreState("https://kept.example/", [1, 2, 3]);
+
+        // Critical pressure takes every page it may.
+        Assert.Equal([page, otherPage], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical))));
+        app.Report(engine, new PageClosed(page, kept));
+        app.Report(engine, new PageClosed(otherPage, kept with { Url = "https://other.example/" }));
+
+        // The tab's next page restores what it kept, heading there at once; the one after loads anew.
+        var restored = Guid.NewGuid();
+        var opened = Assert.Single(app.Send(new OpenPage(restored, workspace, space, tab, window)).OfType<PageOpened>());
+        Assert.Equal("https://kept.example/", opened.Page.Live.PendingUrl);
+        Assert.Equal(new CreatePage(restored, ProfileOf(app, workspace, space), IsPrivate: false, window, kept), binding.Commands[^1]);
+        app.Send(new ReleasePage(restored, KeepsState: false));
+        app.Send(new OpenPage(Guid.NewGuid(), workspace, space, tab, window));
+        Assert.Null(Assert.IsType<CreatePage>(binding.Commands[^1]).RestoreState);
+
+        // A tab that closes frees what it kept, even when it is reopened later.
+        app.Send(new CloseTab(workspace, window, space, other));
+        app.Send(new RestoreArchivedTab(workspace, window, space, other));
+        app.Send(new OpenPage(Guid.NewGuid(), workspace, space, other, window));
+        Assert.Null(Assert.IsType<CreatePage>(binding.Commands[^1]).RestoreState);
+    }
+
+    [Fact]
+    public void TheLivePageBudgetUnloadsThePagesOffScreenLongestAndNeverOneItMayNotTake() {
+        var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
+        using var disposal = app;
+        var kept = Guid.NewGuid();
+        app.Send(new OpenPage(kept, workspace, space, keptTab, window));
+        app.Report(engine, new PageCreated(kept));
+        var (_, blank) = ShowNewTab(app, engine, clock, workspace, window, space, "https://blank.example/", blank: true);
+        var (_, playing) = ShowNewTab(app, engine, clock, workspace, window, space, "https://playing.example/");
+        app.Report(engine, new PageStateChanged(playing, Showing("https://playing.example/") with { Media = PageMediaActivity.Playing }));
+        var protectedPages = new[] { kept, blank, playing };
+
+        // However many tabs open, the desktop keeps eight tab pages loaded:
+        // the three it may not take, the one on screen, and those off screen
+        // the shortest.
+        var opened = new List<Guid>();
+        for (int index = 0; index < 12; index++) {
+            opened.Add(ShowNewTab(app, engine, clock, workspace, window, space, $"https://page{index}.example/").Page);
+            var unloaded = UnloadedPages(binding);
+            Assert.InRange(protectedPages.Length + opened.Count(page => !unloaded.Contains(page)), 1, 8);
+            Assert.Equal(opened.Take(Math.Max(0, opened.Count + protectedPages.Length - 8)), opened.Where(unloaded.Contains));
+        }
+        Assert.DoesNotContain(UnloadedPages(binding), protectedPages.Contains);
+    }
+
+    [Fact]
+    public void APageOffScreenPastTheIdleLimitUnloadsWhenAnotherBecomesLive() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (_, idle) = ShowNewTab(app, engine, clock, workspace, window, space, "https://idle.example/");
+        var (_, recent) = ShowNewTab(app, engine, clock, workspace, window, space, "https://recent.example/");
+        // Each new tab comes a minute after the last: the next one 29 minutes
+        // after the first left the screen, and the one after it 30.
+        clock.Now += TimeSpan.FromMinutes(28);
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://next.example/");
+        Assert.Empty(UnloadedPages(binding));
+
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://after.example/");
+        Assert.Equal([idle], UnloadedPages(binding));
+        Assert.DoesNotContain(recent, UnloadedPages(binding));
+    }
+
+    [Fact]
+    public void OnMobileAWarningTakesOnePageAndCriticalPressureEveryOneItMay() {
+        var (app, engine, _, clock, workspace, window, space, _) = ResidentHost(DevicePlatform.Mobile);
+        using var disposal = app;
+        var (_, first) = ShowNewTab(app, engine, clock, workspace, window, space, "https://first.example/");
+        var (_, second) = ShowNewTab(app, engine, clock, workspace, window, space, "https://second.example/");
+        var (_, third) = ShowNewTab(app, engine, clock, workspace, window, space, "https://third.example/");
+        var (_, shown) = ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+
+        Assert.Equal([first], Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Warning))));
+        var critical = Unloaded(app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical))).ToList();
+        Assert.Equal([second, third], critical);
+        Assert.DoesNotContain(shown, critical);
+    }
+}

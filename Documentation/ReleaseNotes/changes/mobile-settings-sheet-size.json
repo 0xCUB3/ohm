@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-settings-sheet-size",
+      "category": "fixed",
+      "message": "Settings keeps its normal sheet size when you return to Ohm on iPhone and iPad.",
+      "platforms": ["ios"]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "space-switcher-icon-contrast",
+      "category": "fixed",
+      "message": "Space switcher symbols stay readable on light and dark sidebars, keeping each Space's accent wherever it has enough contrast. Thanks to Peppe Bergqvist (@peppelorum)."
+    }
+  ]
+}

@@ -1,0 +1,206 @@
+import SwiftUI
+
+struct BrowserExtensionSettingsPane: View {
+    let browser: BrowserStore
+    let spaceAccess: BrowserSpaceAccessController
+    /// The one Space whose extensions the pane shows, or nil to pick one.
+    var fixedSpaceID: UUID?
+    @State private var selectedSpaceID: UUID?
+    private var store: ChromiumExtensionStore { ChromiumComposition.extensions }
+    private var space: BrowserSpaceIdentity? {
+        browser.spaceModel(fixedSpaceID ?? selectedSpaceID ?? browser.selectedSpaceID)?.identity
+    }
+
+    var body: some View {
+        BrowserSettingsPane(.extensions) {
+            if fixedSpaceID == nil {
+                Section {
+                    OhmSpaceMenuPicker(
+                        "Space", selection: $selectedSpaceID,
+                        spaces: OhmSpaceIdentity.list(browser.spaceModels))
+                }
+            }
+            if let space, !spaceAccess.isLocked(space) {
+                BrowserExtensionsView(space: space, store: store).id(space.profileID)
+            } else if let space {
+                BrowserSettingsPrivateSpaceAccessSection(
+                    space: space, accessController: spaceAccess,
+                    detail: "Unlock this Space to see its extensions.")
+            }
+            BrowserSpaceGroupSharingNote(browser: browser, spaceID: space?.id)
+        }
+        .onAppear { if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID } }
+        .onChange(of: browser.spaceModels.map(\.id)) {
+            if !browser.spaceModels.contains(where: { $0.id == selectedSpaceID }) {
+                selectedSpaceID = browser.selectedSpaceID
+            }
+        }
+    }
+}
+
+struct BrowserExtensionsView: View {
+    let space: BrowserSpaceIdentity
+    let store: ChromiumExtensionStore
+    @State private var pendingRemoval: ChromiumExtensionStore.Installed?
+    @State private var pendingCopy: ChromiumExtensionStore.Installed?
+    @Environment(\.browserSettingsUsesLiveSidebar) private var usesLiveSidebar
+    private var extensions: [ChromiumExtensionStore.Installed] {
+        (store.installed(in: space) ?? []).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+    var body: some View {
+        Group {
+            if !usesLiveSidebar { installedExtensions }
+            Section("Add extensions") {
+                HStack(spacing: 12) {
+                    Button("Open Chrome Web Store") { run(.store) }
+                    Button("Chromium Extension Manager") { run(.manage) }
+                    Spacer(minLength: 0)
+                    // Extension shortcuts are the engine's own bindings: Ohm routes an
+                    // unclaimed key equivalent to them but does not own their list.
+                    Button("Shortcuts…") { run(.shortcuts) }
+                }
+            }
+            if usesLiveSidebar { installedExtensions }
+        }
+        .task(id: space.profileID) { store.load(space) }
+        .confirmationDialog(
+            "Remove Extension?",
+            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+            presenting: pendingRemoval
+        ) { item in
+            Button("Remove from \(space.name)", role: .destructive) {
+                run(.remove, item.id)
+                pendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        } message: { item in
+            if store.sharesProfile(space) {
+                Text("\(item.name) and its data are removed from every Space in this group.")
+            } else {
+                Text("\(item.name) and its data are removed from this Space only.")
+            }
+        }
+        .sheet(item: $pendingCopy) { item in BrowserExtensionCopySheet(item: item, space: space, store: store) }
+    }
+    private var installedExtensions: some View {
+        Section("Installed") {
+            if store.installed(in: space) == nil {
+                ProgressView()
+            } else if extensions.isEmpty {
+                Text("No extensions")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(extensions) { item in
+                    BrowserExtensionRow(
+                        item: item, setEnabled: { run($0 ? .enable : .disable, item.id) },
+                        options: { run(.options, item.id) }, manage: { run(.details, item.id) },
+                        remove: { pendingRemoval = item }, copy: { pendingCopy = item })
+                }
+            }
+        }
+    }
+    /// Runs `command`; the store tells the person why when the core refuses
+    /// it.
+    private func run(_ command: ExtensionCommand, _ id: String = "") {
+        store.command(command, extensionID: id, space: space)
+    }
+}
+
+/// Preserves Ohm's disclosure row, artwork, version, description, and toggle.
+struct BrowserExtensionRow: View {
+    let item: ChromiumExtensionStore.Installed
+    let setEnabled: @MainActor @Sendable (Bool) -> Void
+    let options: () -> Void
+    let manage: () -> Void
+    let remove: () -> Void
+    let copy: () -> Void
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: OhmSpacing.medium) {
+                if item.webStore { Button("Install a copy in other spaces", action: copy) }
+                if !item.permissions.isEmpty {
+                    VStack(alignment: .leading, spacing: OhmSpacing.small) {
+                        Text("Permissions and Website Access").font(.headline)
+                        ForEach(item.permissions, id: \.self) {
+                            Text($0).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                Button("Manage Permissions in Chromium", systemImage: "hand.raised", action: manage)
+                if !item.options.isEmpty && item.enabled {
+                    Button("Extension Settings", systemImage: "gearshape", action: options)
+                }
+                if item.changeable {
+                    Button("Remove Extension", systemImage: "trash", role: .destructive, action: remove)
+                }
+            }
+            .padding(.top, OhmSpacing.medium)
+            .padding(.leading, BrowserExtensionsMetrics.expandedContentIndent)
+        } label: {
+            HStack(alignment: .center, spacing: OhmSpacing.medium) {
+                BrowserExtensionIconView(image: item.icon)
+                VStack(alignment: .leading, spacing: OhmSpacing.extraSmall) {
+                    HStack(spacing: OhmSpacing.small) {
+                        Text(item.name).font(.body.weight(.medium))
+                        Text(item.version).font(.caption).foregroundStyle(.tertiary)
+                    }
+                    Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if item.webStore {
+                        Text("From Chrome Web Store").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Toggle("Enabled", isOn: Binding(get: { item.enabled }, set: setEnabled))
+                    .labelsHidden().accessibilityLabel("\(item.name) Enabled")
+                    .disabled(!item.changeable)
+            }
+        }.padding(.vertical, OhmSpacing.extraSmall)
+    }
+}
+
+struct BrowserExtensionCopySheet: View {
+    let item: ChromiumExtensionStore.Installed
+    let space: BrowserSpaceIdentity
+    let store: ChromiumExtensionStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedSpaces: Set<UUID> = []
+    /// The Spaces a copy may go to, as the core answers it.
+    private var destinations: [BrowserSpaceIdentity] { store.destinations(for: item.id, from: space) }
+    /// Whether the core still waits to hear what some Space a copy could go
+    /// to already has.
+    private var loading: Bool { !store.destinationsListed(for: item.id, from: space) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: OhmSpacing.large) {
+            Text("Install a Copy in Other Spaces").font(.title2.bold())
+            Text(item.name).font(.headline)
+            Text(
+                "Each Space keeps its own extension data; existing data is not copied. Review the verified package and permissions before installing."
+            )
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            BrowserExtensionSpaceSelectionList(spaces: destinations, selection: $selectedSpaces).disabled(loading)
+            HStack {
+                Button("Cancel", role: .cancel) { dismiss() }
+                Spacer()
+                if loading { ProgressView().controlSize(.small) }
+                Button("Review Installation") {
+                    let targets = destinations.filter { selectedSpaces.contains($0.id) }
+                    guard let first = targets.first else { return }
+                    dismiss()
+                    Task { @MainActor in
+                        await Task.yield()
+                        store.install(item.id, in: first, anchor: nil, copies: Set(targets.dropFirst().map(\.id)))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(loading || selectedSpaces.intersection(Set(destinations.map(\.id))).isEmpty)
+            }
+        }
+        .padding(OhmSpacing.extraLarge)
+        .frame(idealWidth: 480)
+        .task {
+            for target in store.spaces { store.load(target) }
+        }
+    }
+}

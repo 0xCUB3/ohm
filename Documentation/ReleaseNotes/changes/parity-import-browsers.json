@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-import-from-installed-browsers",
+      "category": "improved",
+      "message": "Bring tabs, bookmarks, and Spaces from other browsers installed on your PC during setup or from Advanced Settings.",
+      "platforms": ["windows"]
+    }
+  ]
+}

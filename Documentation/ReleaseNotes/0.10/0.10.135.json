@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "iphone-feature-tour-ohm-buttons",
+      "category": "improved",
+      "message": "The iPhone feature tour sits on Ohm's paper and uses Ohm's own buttons, matching setup.",
+      "platforms": ["ios"]
+    }
+  ]
+}

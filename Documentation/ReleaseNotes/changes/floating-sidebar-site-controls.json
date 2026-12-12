@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "floating-sidebar-site-controls",
+      "category": "fixed",
+      "message": "Site Controls stay fully visible and clickable when opened from the floating sidebar.",
+      "platforms": ["windows", "linux"]
+    }
+  ]
+}

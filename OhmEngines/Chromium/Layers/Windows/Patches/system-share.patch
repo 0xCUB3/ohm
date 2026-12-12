@@ -1,0 +1,189 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4826,6 +4826,9 @@
+       "//ui/views",
+       "//ui/views/controls/webview",
+     ]
++    if (is_win) {
++      deps += [ "//chrome/browser/webshare:impl" ]
++    }
+   }
+ }
+ 
+diff --git a/chrome/browser/webshare/win/share_operation.h b/chrome/browser/webshare/win/share_operation.h
+--- a/chrome/browser/webshare/win/share_operation.h
++++ b/chrome/browser/webshare/win/share_operation.h
+@@ -8,6 +8,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/files/file_path.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/win/core_winrt_util.h"
+ #include "third_party/blink/public/mojom/webshare/webshare.mojom.h"
+@@ -68,7 +69,13 @@
+   void Run(SharedFiles files,
+            blink::mojom::ShareService::ShareCallback callback);
+ 
++  // Shares files chosen in the browser interface, already saved on disk.
++  void RunWithPaths(std::vector<base::FilePath> paths,
++                    blink::mojom::ShareService::ShareCallback callback);
++
+  private:
++  bool PutSavedFilesInDataPackage(
++      ABI::Windows::ApplicationModel::DataTransfer::IDataRequest* request);
+   void OnDataRequested(
+       SharedFiles files,
+       ABI::Windows::ApplicationModel::DataTransfer::IDataRequestedEventArgs* e);
+@@ -87,6 +94,7 @@
+   const std::string title_;
+   const std::string text_;
+   const GURL url_;
++  std::vector<base::FilePath> paths_;
+ 
+   std::vector<Microsoft::WRL::ComPtr<IUnknown>> async_operations_;
+   blink::mojom::ShareService::ShareCallback callback_;
+diff --git a/chrome/browser/webshare/win/share_operation.cc b/chrome/browser/webshare/win/share_operation.cc
+--- a/chrome/browser/webshare/win/share_operation.cc
++++ b/chrome/browser/webshare/win/share_operation.cc
+@@ -388,6 +388,13 @@
+ 
+ base::WeakPtr<ShareOperation> ShareOperation::AsWeakPtr() {
+   return weak_factory_.GetWeakPtr();
++}
++
++void ShareOperation::RunWithPaths(
++    std::vector<base::FilePath> paths,
++    blink::mojom::ShareService::ShareCallback callback) {
++  paths_ = std::move(paths);
++  Run({}, std::move(callback));
+ }
+ 
+ void ShareOperation::Run(SharedFiles files,
+@@ -461,7 +468,7 @@
+   // these routes until an accessibility tool has been detected. Instead we look
+   // for this specific class directly so we can find it even if accessibility
+   // has not been configured yet.
+-  if (hwnd) {
++  if (hwnd && paths_.empty() && !web_contents_->GetWebUI()) {
+     HWND accessible_hwnd =
+         ::FindWindowExW(/*hWndParent*/ hwnd, /*hWndChildAfter*/ NULL,
+                         /*lpszClass*/ ui::kLegacyRenderWidgetHostHwnd,
+@@ -541,7 +548,7 @@
+         GetActivationFactory<IUriRuntimeClassFactory,
+                              RuntimeClass_Windows_Foundation_Uri>(&uri_factory);
+     if (FAILED(hr))
+-      return hr;
++      return false;
+ 
+     auto url_h = base::win::ScopedHString::Create(url_.spec().c_str());
+     ComPtr<IUriRuntimeClass> uri;
+@@ -554,6 +561,10 @@
+ 
+     if (FAILED(data_package_2->SetWebLink(uri.Get())))
+       return false;
++  }
++
++  if (!paths_.empty()) {
++    return PutSavedFilesInDataPackage(data_request);
+   }
+ 
+   if (!files.empty()) {
+@@ -629,6 +640,38 @@
+   return true;
+ }
+ 
++bool ShareOperation::PutSavedFilesInDataPackage(IDataRequest* request) {
++  ComPtr<IStorageFileStatics> storage_statics;
++  const HRESULT result =
++      GetActivationFactory<IStorageFileStatics,
++                           RuntimeClass_Windows_Storage_StorageFile>(
++          &storage_statics);
++  if (FAILED(result) ||
++      FAILED(request->GetDeferral(&data_request_deferral_))) {
++    return false;
++  }
++
++  storage_items_ = Make<base::win::Vector<IStorageItem*>>();
++  for (const base::FilePath& path : paths_) {
++    auto path_h = base::win::ScopedHString::Create(path.value());
++    ComPtr<IAsyncOperation<StorageFile*>> operation;
++    if (FAILED(storage_statics->GetFileFromPathAsync(path_h.get(),
++                                                     &operation))) {
++      return false;
++    }
++    async_operations_.push_back(operation);
++    if (FAILED(base::win::PostAsyncHandlers(
++            operation.Get(),
++            base::BindOnce(&ShareOperation::OnStreamedFileCreated,
++                           weak_factory_.GetWeakPtr(), paths_.size()),
++            base::BindOnce(&ShareOperation::Complete, weak_factory_.GetWeakPtr(),
++                           blink::mojom::ShareError::INTERNAL_ERROR)))) {
++      return false;
++    }
++  }
++  return true;
++}
++
+ void ShareOperation::OnStreamedFileCreated(uint32_t expected_file_count,
+                                            ComPtr<IStorageFile> storage_file) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+@@ -677,6 +720,11 @@
+ }
+ 
+ void ShareOperation::Complete(const blink::mojom::ShareError share_result) {
++  if (!paths_.empty()) weak_factory_.InvalidateWeakPtrs();
++  if (!paths_.empty() && data_request_deferral_ &&
++      share_result != blink::mojom::ShareError::OK) {
++    data_request_deferral_->Complete();
++  }
+   std::move(callback_).Run(share_result);
+ }
+ 
+diff --git a/chrome/browser/webshare/win/show_share_ui_for_window_operation.cc b/chrome/browser/webshare/win/show_share_ui_for_window_operation.cc
+--- a/chrome/browser/webshare/win/show_share_ui_for_window_operation.cc
++++ b/chrome/browser/webshare/win/show_share_ui_for_window_operation.cc
+@@ -12,6 +12,7 @@
+ #include <utility>
+ 
+ #include "base/functional/callback.h"
++#include "base/logging.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/win/core_winrt_util.h"
+ #include "base/win/scoped_hstring.h"
+@@ -92,8 +93,10 @@
+   ComPtr<IDataTransferManager> data_transfer_manager;
+   HRESULT hr = GetDataTransferManagerHandles(
+       hwnd_, &data_transfer_manager_interop, &data_transfer_manager);
+-  if (FAILED(hr))
++  if (FAILED(hr)) {
++    VLOG(1) << "Cannot get the Windows share manager for this window: " << hr;
+     return Cancel();
++  }
+ 
+   // Create and register a data requested handler
+   auto weak_ptr = weak_factory_.GetWeakPtr();
+@@ -129,12 +132,14 @@
+   // If the call to register the data requested handler failed, clean up
+   // listener and cancel the operation
+   if (FAILED(hr)) {
++    VLOG(1) << "Cannot listen for the Windows share data request: " << hr;
+     std::move(remove_data_requested_listener).Run();
+     return Cancel();
+   }
+ 
+   // Request showing the Share UI
+   hr = data_transfer_manager_interop->ShowShareUIForWindow(hwnd_);
++  VLOG(1) << "Windows share UI request returned " << hr;
+ 
+   // If the call is expected to complete later, save the clean-up callback for
+   // later use and schedule a timeout to cover any cases where it fails (and
+@@ -182,6 +187,7 @@
+   if (remove_data_requested_listener_)
+     std::move(remove_data_requested_listener_).Run();
+ 
++  VLOG(1) << "Windows share UI requested data";
+   std::move(data_requested_callback_).Run(event_args);
+ }
+ 

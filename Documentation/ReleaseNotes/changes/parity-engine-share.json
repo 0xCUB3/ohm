@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "windows-blank-windows",
+      "category": "new",
+      "message": "Open a blank window in your current Space and discard its tabs when you close it.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-system-sharing",
+      "category": "new",
+      "message": "Share pages and finished downloads through the Windows share sheet.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-screen-share-picker",
+      "category": "improved",
+      "message": "Choose a Ohm tab and its audio when a site asks to share your screen.",
+      "platforms": [
+        "windows"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "windows-sidebar-drawer-motion",
+      "category": "improved",
+      "message": "The sidebar slides smoothly without repeatedly resizing the page, and can appear briefly when you switch Spaces with a shortcut.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-sidebar-drawer-input",
+      "category": "improved",
+      "message": "Pages and notices stay clickable when you hide or dock the sidebar.",
+      "platforms": ["windows"]
+    }
+  ]
+}

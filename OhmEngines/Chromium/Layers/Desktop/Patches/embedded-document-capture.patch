@@ -1,0 +1,234 @@
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -508,6 +508,66 @@
+       NOTREACHED();
+   }
+ }
++// An embedded page's compositor surface is sized by its embedder. Capture
++// document clips in pieces that fit that surface with a paint offset, keeping
++// the page's viewport and scroll position during each snapshot.
++class EmbeddedScreenshot {
++ public:
++  EmbeddedScreenshot(const gfx::Size& size,
++                     const gfx::Size& surface_size,
++                     const blink::DeviceEmulationParams& first_tile_params)
++      : size_(size),
++        surface_size_(surface_size),
++        first_tile_params_(first_tile_params) {}
++
++  bool Append(const gfx::Image& image) {
++    const int width = std::min(surface_size_.width(), size_.width() - left_);
++    const int height = std::min(surface_size_.height(), size_.height() - top_);
++    if (image.IsEmpty() || image.Width() < width || image.Height() < height) {
++      return false;
++    }
++    if (bitmap_.drawsNothing()) {
++      constexpr int64_t kMaximumPixels = 256 * 1024 * 1024;
++      if (static_cast<int64_t>(size_.width()) * size_.height() > kMaximumPixels ||
++          !bitmap_.tryAllocN32Pixels(size_.width(), size_.height())) {
++        return false;
++      }
++    }
++
++    SkBitmap tile;
++    if (!image.ToSkBitmap()->extractSubset(&tile,
++                                           SkIRect::MakeWH(width, height)) ||
++        !bitmap_.writePixels(tile.pixmap(), left_, top_)) {
++      return false;
++    }
++    left_ += width;
++    if (left_ == size_.width()) {
++      left_ = 0;
++      top_ += height;
++    }
++    return true;
++  }
++
++  bool complete() const { return top_ == size_.height(); }
++  const SkBitmap& bitmap() const { return bitmap_; }
++
++  blink::DeviceEmulationParams NextTileParams() const {
++    auto params = first_tile_params_;
++    // The viewport offset is in device pixels before the clip's scale.
++    params.viewport_offset.Offset(left_ / params.viewport_scale,
++                                  top_ / params.viewport_scale);
++    return params;
++  }
++
++ private:
++  const gfx::Size size_;
++  const gfx::Size surface_size_;
++  const blink::DeviceEmulationParams first_tile_params_;
++  SkBitmap bitmap_;
++  int left_ = 0;
++  int top_ = 0;
++};
++
+ }  // namespace
+
+ struct PageHandler::PendingScreenshotRequest {
+@@ -525,6 +585,8 @@
+   std::optional<blink::web_pref::WebPreferences> original_web_prefs;
+   gfx::Size original_view_size;
+   gfx::Size requested_image_size;
++  std::optional<EmbeddedScreenshot> embedded_capture;
++  base::ScopedClosureRunner restore_embedded_preferences;
+ };
+
+ PageHandler::PageHandler(
+@@ -1454,12 +1516,24 @@
+   }
+
+   base::ScopedClosureRunner capturer_handle;
+-  if (auto* wc = WebContents::FromRenderFrameHost(host_)) {
++  auto* contents = WebContents::FromRenderFrameHost(host_);
++  const bool embedded = clip && from_surface.value_or(true) &&
++                        capture_beyond_viewport.value_or(false) && contents &&
++                        contents->GetSurfaceEmbedConnector();
++  const gfx::Size surface_size =
++      embedded ? widget_host->GetView()->GetCompositorViewportPixelSize()
++               : gfx::Size();
++  if (embedded && surface_size.IsEmpty()) {
++    callback->sendFailure(Response::ServerError("Embedded surface is empty"));
++    return;
++  }
++  if (contents) {
+     // Tell page it needs to produce frames even if it doesn't want to (e.g. is
+     // not currently visible).
+     capturer_handle =
+-        wc->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/true,
+-                                   /*stay_awake=*/true, /*is_activity=*/false);
++        contents->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/true,
++                                         /*stay_awake=*/true,
++                                         /*is_activity=*/false);
+   }
+
+   auto pending_request = std::make_unique<PendingScreenshotRequest>(
+@@ -1538,21 +1612,32 @@
+   }
+
+   if (capture_beyond_viewport.value_or(false)) {
+-    pending_request->original_web_prefs =
+-        host_->render_view_host()->GetDelegate()->GetOrCreateWebPreferences(
+-            host_->render_view_host());
+-    const blink::web_pref::WebPreferences& original_web_prefs =
+-        *pending_request->original_web_prefs;
+-    blink::web_pref::WebPreferences modified_web_prefs = original_web_prefs;
+-
+-    // Hiding scrollbar is needed to avoid scrollbar artefacts on the
+-    // screenshot. Details: https://crbug.com/1003629.
+-    modified_web_prefs.hide_scrollbars = true;
++    auto* delegate = host_->render_view_host()->GetDelegate();
++    const auto& original_web_prefs =
++        delegate->GetOrCreateWebPreferences(host_->render_view_host());
++    auto modified_web_prefs = original_web_prefs;
++    if (embedded) {
++      // An embedded document must keep its layout. Its scrollbar can
++      // contribute to that layout, so leave its visibility alone.
++      if (!original_web_prefs.record_whole_document) {
++        pending_request->restore_embedded_preferences.ReplaceClosure(
++            base::BindOnce([](base::WeakPtr<WebContents> contents) {
++              if (contents && !contents->IsBeingDestroyed()) {
++                auto preferences = contents->GetOrCreateWebPreferences();
++                preferences.record_whole_document = false;
++                contents->SetWebPreferences(preferences);
++              }
++            }, contents->GetWeakPtr()));
++      }
++    } else {
++      pending_request->original_web_prefs = original_web_prefs;
++      // Hide scrollbar artefacts on the screenshot. See crbug.com/1003629.
++      modified_web_prefs.hide_scrollbars = true;
++    }
+     modified_web_prefs.record_whole_document = true;
+-    host_->render_view_host()->GetDelegate()->SetWebPreferences(
+-        modified_web_prefs);
+-
+-    {
++    delegate->SetWebPreferences(modified_web_prefs);
++
++    if (!embedded) {
+       // TODO(crbug.com/40727379): Remove the bug is fixed.
+       // Walkaround for the bug. Emulated `view_size` has to be set twice,
+       // otherwise the scrollbar will be on the screenshot present.
+@@ -1566,7 +1651,7 @@
+   emulation_handler_->SetDeviceEmulationParams(modified_params);
+
+   // Set view size for the screenshot right after emulating.
+-  if (clip) {
++  if (clip && !embedded) {
+     double scale = dpfactor * clip->GetScale();
+     // Round the temporary view outward so resizable platforms provide enough
+     // source pixels after the widget's device scale factor is applied. This
+@@ -1574,7 +1659,7 @@
+     widget_host->GetView()->SetSize(
+         gfx::Size(base::ClampCeil(clip->GetWidth() * scale),
+                   base::ClampCeil(clip->GetHeight() * scale)));
+-  } else if (emulation_enabled) {
++  } else if (emulation_enabled && !embedded) {
+     widget_host->GetView()->SetSize(
+         gfx::ScaleToFlooredSize(emulated_view_size, dpfactor));
+   }
+@@ -1601,6 +1686,14 @@
+     }
+   }
+
++  if (embedded) {
++    const gfx::Size& size = pending_request->requested_image_size;
++    if (!size.IsEmpty()) {
++      pending_request->embedded_capture.emplace(size, surface_size,
++                                                modified_params);
++    }
++  }
++
+   // TODO(crbug.com/377715191): this should check RenderWidgetHostViewBase
+   // instead, but there is no easy way to do this today. Once that's possible,
+   // this check should move inside RenderWidetHostImpl::GetSnapshotFromBrowser.
+@@ -1978,6 +2071,28 @@
+ void PageHandler::ScreenshotCaptured(
+     std::unique_ptr<PendingScreenshotRequest> request,
+     const gfx::Image& image) {
++  if (!host_) {
++    request->callback->sendFailure(
++        Response::ServerError("The screenshot page is gone"));
++    return;
++  }
++  const SkBitmap* composed = nullptr;
++  if (request->embedded_capture) {
++    auto& capture = *request->embedded_capture;
++    auto* widget = host_->GetRenderWidgetHost();
++    if (widget && widget->GetView() && capture.Append(image)) {
++      if (!capture.complete()) {
++        emulation_handler_->SetDeviceEmulationParams(capture.NextTileParams());
++        widget->GetSnapshotFromBrowser(
++            base::BindOnce(&PageHandler::ScreenshotCaptured,
++                           weak_factory_.GetWeakPtr(), std::move(request)),
++            true);
++        return;
++      }
++      composed = &capture.bitmap();
++    }
++  }
++
+   if (request->original_view_size.width()) {
+     // The view is gone if the renderer exited before the capture completed.
+     if (RenderWidgetHostViewBase* view =
+@@ -1993,14 +2108,16 @@
+         *request->original_web_prefs);
+   }
+
+-  if (image.IsEmpty()) {
++  request->restore_embedded_preferences.RunAndReset();
++
++  if (image.IsEmpty() || (request->embedded_capture && !composed)) {
+     request->callback->sendFailure(
+         Response::ServerError("Unable to capture screenshot"));
+     return;
+   }
+
+   std::optional<std::vector<uint8_t>> encoded_bitmap;
+-  const SkBitmap& bitmap = *image.ToSkBitmap();
++  const SkBitmap& bitmap = composed ? *composed : *image.ToSkBitmap();
+
+   if (!request->requested_image_size.IsEmpty() &&
+       (image.Width() != request->requested_image_size.width() ||

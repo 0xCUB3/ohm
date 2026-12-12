@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-find-highlights-after-navigation",
+      "category": "fixed",
+      "message": "Find in Page clears its highlights and scrollbar marks when you follow a link.",
+      "platforms": ["windows"]
+    }
+  ]
+}

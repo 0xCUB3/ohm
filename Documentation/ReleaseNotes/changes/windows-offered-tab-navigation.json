@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-offered-tab-navigation",
+      "category": "fixed",
+      "message": "Links and scripts that open a new tab load the intended page.",
+      "platforms": ["windows"]
+    }
+  ]
+}

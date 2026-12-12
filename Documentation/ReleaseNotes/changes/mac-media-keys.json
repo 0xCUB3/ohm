@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mac-media-keys-play-pause",
+      "category": "fixed",
+      "message": "The Play/Pause key controls media in Ohm, and other apps get the key when Ohm has no active media.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-media-keys-track-skipping",
+      "category": "fixed",
+      "message": "The Next Track and Previous Track keys move one track at a time.",
+      "platforms": ["mac"]
+    }
+  ]
+}

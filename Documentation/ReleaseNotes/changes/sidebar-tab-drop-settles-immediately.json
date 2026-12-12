@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "sidebar-tab-drop-settles-immediately",
+      "category": "fixed",
+      "message": "Tabs, selections, and folders start moving into place as soon as you drop them in the sidebar.",
+      "platforms": ["mac"]
+    }
+  ]
+}

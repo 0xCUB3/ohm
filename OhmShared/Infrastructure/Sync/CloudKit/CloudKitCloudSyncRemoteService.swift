@@ -1,0 +1,100 @@
+import CloudKit
+
+actor CloudKitBrowserCloudSyncRemoteService: BrowserCloudSyncRemoteService {
+    /// The entitlement that lists the iCloud containers a process may open.
+    static let containerEntitlementName = "com.apple.developer.icloud-container-identifiers"
+
+    private let configuration: BrowserCloudSyncConfiguration
+    private var container: CKContainer?
+    private var database: CKDatabase?
+
+    init(configuration: BrowserCloudSyncConfiguration) {
+        self.configuration = configuration
+    }
+
+    func hasRequiredEntitlement() -> Bool {
+        Self.currentProcessContainsContainer(
+            configuration.containerIdentifier
+        )
+    }
+
+    /// Whether a signed container entitlement value lists `containerIdentifier`.
+    static func containerEntitlement(_ entitlementValue: Any?, contains containerIdentifier: String) -> Bool {
+        guard let identifiers = entitlementValue as? [String] else { return false }
+        return identifiers.contains(containerIdentifier)
+    }
+
+    func accountState() async throws -> CloudAccountState {
+        let container = cloudContainer()
+        database = container.privateCloudDatabase
+        let status = try await container.accountStatus()
+        return Self.accountState(for: status)
+    }
+
+    /// Every record in Ohm's zone the core may read. One whose envelope is
+    /// not Ohm's is left out, as the core leaves out one whose payload it
+    /// cannot read.
+    func loadSnapshot() async throws -> [SyncRecord] {
+        let database = database ?? cloudContainer().privateCloudDatabase
+        self.database = database
+        do {
+            return try await BrowserCloudSnapshotLoader(
+                database: database,
+                codec: BrowserCloudRecordCodec(zoneName: configuration.zoneName)
+            ).load().records
+        } catch let error as CKError where error.code == .zoneNotFound {
+            return []
+        }
+    }
+
+    nonisolated func message(for error: any Error) -> String {
+        if let syncError = error as? BrowserCloudSyncError {
+            switch syncError {
+            case .remoteChangeNotApplied:
+                return String(localized: "Ohm couldn’t apply the latest changes from iCloud.")
+            case .accountCheckUnanswered:
+                return String(localized: "iCloud didn’t respond in time. Ohm will retry automatically.")
+            }
+        }
+        if let rejection = error as? Rejection {
+            return rejection.explanation
+        }
+        guard let cloudError = error as? CKError else {
+            return error.localizedDescription
+        }
+        switch cloudError.code {
+        case .notAuthenticated:
+            return String(localized: "Sign in to iCloud to sync Ohm.")
+        case .networkUnavailable, .networkFailure:
+            return String(localized: "Ohm can’t reach iCloud right now.")
+        case .serviceUnavailable:
+            return String(localized: "iCloud is temporarily unavailable. Ohm will retry automatically.")
+        case .requestRateLimited:
+            return String(localized: "iCloud is temporarily busy. Ohm will retry automatically.")
+        case .quotaExceeded:
+            return String(localized: "Your iCloud storage is full.")
+        case .permissionFailure:
+            return String(localized: "This build is not permitted to use Ohm’s iCloud container.")
+        default:
+            return cloudError.localizedDescription
+        }
+    }
+
+    private func cloudContainer() -> CKContainer {
+        if let container { return container }
+        let result = CKContainer(identifier: configuration.containerIdentifier)
+        container = result
+        return result
+    }
+
+    private static func accountState(for status: CKAccountStatus) -> CloudAccountState {
+        switch status {
+        case .available: .available
+        case .noAccount: .noAccount
+        case .restricted: .restricted
+        case .temporarilyUnavailable: .temporarilyUnavailable
+        case .couldNotDetermine: .couldNotDetermine
+        @unknown default: .couldNotDetermine
+        }
+    }
+}

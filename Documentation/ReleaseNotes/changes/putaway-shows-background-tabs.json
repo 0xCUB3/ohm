@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "putaway-shows-background-tabs",
+      "category": "improved",
+      "message": "Closing a pinned or saved tab's page now shows the tabs you opened from it in the background first, one after another, before going back to the tab you were on."
+    }
+  ]
+}

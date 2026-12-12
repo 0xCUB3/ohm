@@ -1,0 +1,136 @@
+using System.Reflection;
+using System.Text;
+
+using OhmKernel.Application;
+using OhmKernel.Contracts;
+using OhmKernel.Domain;
+using OhmKernel.Generator;
+
+using Xunit;
+
+namespace OhmKernel.Tests;
+
+/// Credential values stay outside shared state and native vault records stay
+/// outside the interface codec. Diagnostic text excludes credential values.
+public sealed class SecretContainmentTests {
+    private const string Secret = "correct-horse-battery-staple";
+
+    private const string CardDigits = "4242424242424242";
+
+    private static readonly Assembly Core = typeof(OhmApp).Assembly;
+
+    /// Every record marked as holding secrets.
+    private static IReadOnlyList<Type> SecretTypes => [.. Core.GetTypes()
+        .Where(type => type.IsDefined(typeof(HoldsSecretsAttribute), inherit: false))];
+
+    [Fact]
+    public void NoRecordThatHoldsAPasswordIsReachableFromWhatTheCoreKeepsOrPublishes() {
+        Assert.Contains(typeof(CredentialImportPlan), SecretTypes);
+        Assert.Contains(typeof(ExistingCredential), SecretTypes);
+        var types = Core.GetTypes();
+        var roots = types.Where(type => !type.IsAbstract && (typeof(Change).IsAssignableFrom(type) || typeof(Intent).IsAssignableFrom(type)))
+            .Concat([typeof(SessionState), typeof(StoredSession), typeof(FirstSession), typeof(DeviceRecords), typeof(NativeSyncJournal),
+                typeof(NativeSyncSessionTransition)]);
+        var secrets = SecretTypes.ToHashSet();
+        var reached = new HashSet<Type>();
+        var pending = new Stack<(Type Type, string Path)>(roots.Select(root => (root, root.Name)));
+        while (pending.TryPop(out var next)) {
+            var (type, path) = next;
+            if (!reached.Add(type)) continue;
+            Assert.False(secrets.Contains(type), $"{path} reaches {type.Name}, which holds passwords.");
+            foreach (var reference in References(type, types)) pending.Push((reference, $"{path} → {reference.Name}"));
+        }
+        Assert.Contains(typeof(SessionState), reached);
+    }
+
+    [Fact]
+    public void TheGeneratedInterfaceHasNoNativeVaultRecordsOrSecretDeliveryTypes() {
+        var schema = ContractSchema.Load(Core);
+        var nativeTypes = new HashSet<Type> {
+            typeof(LoginVault), typeof(LoginVaultDescriptor), typeof(LoginVaultEntry), typeof(LoginVaultInventory),
+            typeof(LoginPageSession), typeof(SubmittedLoginValue), typeof(LoginFillSink),
+            typeof(LoginImportChange), typeof(LoginImportReview)
+        };
+        Assert.DoesNotContain(schema.Records, record => nativeTypes.Contains(record.Type));
+        Assert.All(nativeTypes, type => Assert.False(type.IsVisible));
+    }
+
+    [Fact]
+    public void NoRecordThatHoldsAPasswordNamesItInItsText() {
+        var origin = new CredentialOrigin("https", "accounts.example", 443);
+        var candidate = new CredentialImportCandidate(2, Secret, Secret, Secret, Secret, Secret, CredentialImportEffect.Adds);
+        var group = new CredentialImportGroup(origin, Secret, [candidate], 0, null, 2);
+        var setup = new OneTimeCodeSetup(Secret, "Example", Secret, OneTimeCodeAlgorithm.Sha1, 6, 30, OneTimeCodeStyle.Numeric);
+        var entry = new OneTimeCodeEntry(0, Secret);
+        var checkedCredential = new CheckedCredential(Guid.NewGuid(), origin, Secret, Secret);
+        var address = new AddressRecord(Guid.NewGuid(), Secret, Secret, Secret, Secret, Secret, [Secret], Secret, Secret, Secret, Secret,
+            Secret, Secret);
+        var card = new CardRecord(Guid.NewGuid(), Secret, Secret, CardDigits, 8, 2029, Secret, null);
+        var section = new AutofillSection(AutofillSectionKind.Card, [new(0, AutofillFieldRole.CardNumber, false)]);
+        object[] records = [
+            new ImportedCredential(2, Secret, origin, Secret, Secret, Secret, Secret),
+            new ExistingCredential(Guid.NewGuid(), origin, Secret, true, 1, null, Secret, Secret, Secret),
+            candidate,
+            group,
+            new CredentialImportPlan(CredentialFileFormat.Browser, [group], [], []),
+            new CredentialImportPreview(Encoding.UTF8.GetBytes(Secret), []),
+            new PasswordImportPreview([new(2, null, origin, Secret, Secret, Secret, Secret)], []),
+            new ExportedCredential(Guid.NewGuid(), origin, Secret, Secret, Secret, Secret, Secret),
+            new CredentialExport([new(Guid.NewGuid(), origin, Secret, null, Secret, "", null)], "Work", "Space"),
+            new CredentialExportFile("Ohm Passwords - Work.csv", Encoding.UTF8.GetBytes(Secret)),
+            CredentialFile.Read(Encoding.UTF8.GetBytes($"url,username,password\nhttps://accounts.example,{Secret},{Secret}")),
+            setup,
+            new ParsedCodeSetup(setup, null),
+            new ParseCodeSetup(Secret),
+            new WriteCodeSetup(setup),
+            new CodeSetupLink(Secret),
+            new OneTimeCode(setup, 59),
+            new OneTimeCodeReading(Secret, 30, 60),
+            entry,
+            new OneTimeCodeFill([entry]),
+            new SpreadOneTimeCode(new([0]), Secret),
+            checkedCredential,
+            new PasswordHealth([checkedCredential]),
+            address,
+            card,
+            new AutofillValue(0, Secret),
+            new AutofillPlan([new(0, CardDigits)]),
+            new AutofillProposal(address, card),
+            new CardDetails(CardDigits),
+            new AddressFill([], 0, address),
+            new CardFill([], 0, card),
+            new AutofillCapture([], [new(0, CardDigits)]),
+            CardNumber.Read(CardDigits)!,
+            new AutofillFilling(section, [], address, card),
+            new AutofillDraft(section),
+            new LoginVaultDescriptor(origin, Secret, Secret, 0, 0, null, null, Notes: Secret, OneTimeCodeLink: Secret),
+            new LoginEditorDetails(Secret, "example.test"),
+            new LoginImportChange(origin, null, candidate),
+            new LoginImportReview(new(Guid.NewGuid(), Guid.NewGuid(), "Work", "passwords.csv"),
+                new(CredentialFileFormat.Browser, [group], [], []), [])
+        ];
+        Assert.Equal(SecretTypes.ToHashSet(), records.Select(record => record.GetType()).ToHashSet());
+        foreach (var record in records) {
+            foreach (string secret in new[] { Secret, CardDigits }) {
+                Assert.DoesNotContain(secret, record.ToString(), StringComparison.Ordinal);
+                Assert.DoesNotContain(secret, $"{record}", StringComparison.Ordinal);
+            }
+        }
+    }
+
+    /// The types a value of `type` can hold: its fields' and properties'
+    /// types, their element and argument types, and for an abstract type,
+    /// every type of the core that derives from it.
+    private static IEnumerable<Type> References(Type type, Type[] types) {
+        if (type.IsArray) return [type.GetElementType()!];
+        var held = new List<Type>();
+        if (type.IsGenericType) held.AddRange(type.GetGenericArguments());
+        if (type.Namespace?.StartsWith("System", StringComparison.Ordinal) == true || type.IsPrimitive || type.IsEnum) return held;
+        if (type.IsAbstract || type.IsInterface)
+            held.AddRange(types.Where(derived => derived != type && !derived.IsAbstract && type.IsAssignableFrom(derived)));
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        held.AddRange(type.GetFields(members).Select(field => field.FieldType));
+        held.AddRange(type.GetProperties(members).Select(property => property.PropertyType));
+        return held;
+    }
+}

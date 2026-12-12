@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-page-zoom-input",
+      "category": "fixed",
+      "message": "Pinching over a webpage zooms the page while keeping browser controls the same size. Ctrl+scroll changes page zoom without jumping back.",
+      "platforms": ["windows"]
+    }
+  ]
+}

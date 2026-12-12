@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "id": "ohm-memory-for-ask",
+      "category": "new",
+      "message": "Ask gives its agent the notes you saved for the site, project and Space you ask from, and each turn shows which notes it used, with Pin, Mute and Forget.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-memory-settings",
+      "category": "new",
+      "message": "Settings › Memory lets you search, edit, pin, mute and forget your notes, review notes Ask proposes, import an Aside vault on the Mac, tidy duplicates, and undo recent changes.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-linked-ask-failed-turns",
+      "category": "fixed",
+      "message": "Ask on iPhone and iPad offers Retry when a turn on your Mac fails or stops, instead of showing an empty answer.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-open-in-tab-keeps-page",
+      "category": "fixed",
+      "message": "Open in Tab keeps the page you were asking about with that thread alone.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-default-browser-plain-error",
+      "category": "fixed",
+      "message": "When the system declines to make Ohm the default browser, Ohm says why in plain words instead of a raw system error.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-naming-and-feedback-link",
+      "category": "fixed",
+      "message": "About and iPhone setup name Ohm throughout, and Share Feedback opens Ohm's issue tracker.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

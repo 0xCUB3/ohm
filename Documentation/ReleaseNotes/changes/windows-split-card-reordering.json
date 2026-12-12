@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "windows-split-card-reordering",
+      "category": "improved",
+      "message": "Drag the grip above a Split View card to move the card without changing its width.",
+      "platforms": ["windows", "linux"]
+    },
+    {
+      "id": "desktop-split-reorder-viewport",
+      "category": "internal",
+      "message": "Split View pages keep the same viewport while their cards move.",
+      "platforms": ["windows", "linux"]
+    },
+    {
+      "id": "desktop-split-reorder-live-pages",
+      "category": "internal",
+      "message": "Split View pages stay attached when their cards change order.",
+      "platforms": ["windows", "linux"]
+    }
+  ]
+}

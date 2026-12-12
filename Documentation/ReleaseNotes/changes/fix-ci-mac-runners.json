@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "mac-jobs-on-the-mac-runner-again",
+      "category": "internal",
+      "message": "Ohm's Mac, iPhone and Chromium host builds run on the Mac runner again, and the cached checkout action the other jobs use is pinned and listed among the reviewed workflow actions."
+    }
+  ]
+}

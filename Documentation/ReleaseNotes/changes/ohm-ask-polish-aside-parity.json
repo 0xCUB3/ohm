@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "id": "ohm-ask-page-tools",
+      "category": "new",
+      "message": "Ask can attach files to upload fields, download files from sites you're signed in to, search your history and run scripts among a page's own code.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ohm-ask-readiness-and-drafts",
+      "category": "improved",
+      "message": "Ask shows whether your Mac's agents are ready and how to sign in to one, and keeps what you've typed when you switch threads.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ohm-device-link-pairing-polish",
+      "category": "improved",
+      "message": "Pairing a Mac from Ask or Settings › Devices is clearer, and Device Link reads its Keychain identity without stalling the app.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

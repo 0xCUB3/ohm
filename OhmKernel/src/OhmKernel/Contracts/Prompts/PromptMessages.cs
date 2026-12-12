@@ -1,0 +1,68 @@
+namespace OhmKernel.Contracts;
+
+#region Changes
+
+/// A prompt no longer waits: the person answered it, its engine withdrew it,
+/// or its page went.
+public sealed record PromptSettled(Guid PromptId) : Change;
+
+#endregion
+
+#region Rejections
+
+/// The answer is not of the kind the prompt asks for.
+public sealed record PromptAnswerMismatch(Guid PromptId) : Rejection;
+
+/// The intent names a prompt that no longer waits.
+public sealed record UnknownPrompt(Guid PromptId) : Rejection;
+
+/// The answer to the prompt `PromptId` came bare, where the platform takes
+/// an answer only inside `AnswerWindowPrompt` from the window that shows it.
+public sealed record PromptAnswerNeedsWindow(Guid PromptId) : Rejection;
+
+/// The prompt waits on the person, but not in the window `WindowId`, which
+/// may not answer it.
+public sealed record PromptNotInWindow(Guid PromptId, Guid WindowId) : Rejection;
+
+#endregion
+
+#region Models
+
+/// A question a prompt asks the person, whose kind says what answer it
+/// takes.
+public abstract record PromptQuestion;
+
+/// A server a page loads from asked for a user name and password: `Host` and
+/// `Port` of `Url`, in `Realm`, with `Scheme`, after `PreviousFailures` wrong
+/// answers.
+public sealed record AuthenticationQuestion(string Url, string Host, int Port, string? Realm, AuthenticationScheme Scheme,
+    bool IsProxy, int PreviousFailures) : PromptQuestion;
+
+/// The HTTP authentication schemes Ohm answers.
+public enum AuthenticationScheme {
+    Basic,
+    Digest,
+    Ntlm
+}
+
+/// A document in a page asked for `Permission`, from `Origin` inside
+/// `TopLevelOrigin`.
+public sealed record PermissionQuestion(SitePermission Permission, SiteOrigin Origin, SiteOrigin TopLevelOrigin) : PromptQuestion;
+
+/// A document in a page opened a script dialog: an alert, a confirmation, a
+/// prompt with `DefaultText`, or the question whether to leave the page.
+/// `SourceUrl` is the address of the document that opened it.
+public sealed record ScriptDialogQuestion(JavaScriptDialogKind Kind, string Message, string DefaultText, string SourceUrl)
+    : PromptQuestion;
+
+/// The script dialogs a page can open.
+public enum JavaScriptDialogKind {
+    Alert,
+    Confirm,
+    Prompt,
+
+    /// Whether to leave a page that asked to be kept.
+    BeforeUnload
+}
+
+#endregion

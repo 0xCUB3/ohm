@@ -1,0 +1,26 @@
+{
+  "entries": [
+    {
+      "id": "ohm-ask-panel-and-sheet",
+      "category": "new",
+      "message": "Ask opens as a panel beside the page on the Mac and as a sheet on iPhone and iPad, and Device Link pairs your devices from Settings.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ohm-lean-idle-start",
+      "category": "improved",
+      "message": "Ohm starts with far less memory, waits until its first window settles before checking filter lists or syncing, and starts Chromium only when a page needs it.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ohm-tab-residency-budget",
+      "category": "improved",
+      "message": "Tabs you haven't looked at in a while unload sooner, so many open tabs use less memory."
+    }
+  ]
+}

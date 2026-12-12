@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "windows-sidebar-row-motion",
+      "category": "improved",
+      "message": "Tabs and folders move smoothly as you open, close, pin, or drag them in the Windows sidebar.",
+      "platforms": ["windows"]
+    }
+  ]
+}

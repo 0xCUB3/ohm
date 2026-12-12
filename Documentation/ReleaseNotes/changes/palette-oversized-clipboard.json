@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "palette-oversized-clipboard",
+      "category": "fixed",
+      "message": "Fixed a crash when opening the command palette with a large amount of text on the clipboard.",
+      "platforms": ["mac"]
+    }
+  ]
+}

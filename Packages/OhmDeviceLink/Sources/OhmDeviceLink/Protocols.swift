@@ -1,0 +1,155 @@
+import Foundation
+import OhmCore
+
+// MARK: - Modular Device Link Protocol Boundaries
+
+public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
+    case handshakeFailed(String)
+    case unauthorizedScope(required: DeviceLinkScope, granted: DeviceLinkScope)
+    case peerRevoked
+    case privateSpaceBlocked
+    case unknownCapability(String)
+    case pairingExpired
+    case pairingLockedOut
+    case invalidInvite(String)
+    case transportClosed
+    case invalidFrame(String)
+    case timeout
+
+    public var errorDescription: String? {
+        switch self {
+        case .handshakeFailed(let msg): return "Could not verify device identity: \(msg)"
+        case .unauthorizedScope(let req, let granted): return "Requires \(req.title) access (currently \(granted.title))"
+        case .peerRevoked: return "This device link was revoked"
+        case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
+        case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
+        case .pairingExpired: return "Pairing code expired — generate a fresh code"
+        case .pairingLockedOut: return "Too many wrong codes — generate a new pairing code"
+        case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
+        case .transportClosed: return "Connection closed"
+        case .invalidFrame(let msg): return "Corrupted frame: \(msg)"
+        case .timeout: return "Device did not answer in time"
+        }
+    }
+}
+
+/// Discovered candidate on LAN or Tailnet. Discovery streams ONLY run while actively subscribed.
+public struct LinkCandidate: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public let name: String
+    public let kind: DeviceKind
+    public let route: LinkRoute
+    public let fingerprintPrefix: String?
+
+    public init(
+        id: String,
+        name: String,
+        kind: DeviceKind,
+        route: LinkRoute,
+        fingerprintPrefix: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.route = route
+        self.fingerprintPrefix = fingerprintPrefix
+    }
+}
+
+/// Untrusted bidirectional framed byte pipe. End-to-end encryption always runs ABOVE `LinkPipe`.
+public protocol LinkPipe: Sendable {
+    var routeKind: LinkRouteKind { get }
+    func sendFrame(_ data: Data) async throws
+    func receiveFrame() async throws -> Data
+    func close() async
+}
+
+/// Swappable discovery source (Bonjour LAN, Tailscale probe, saved routes, or future iCloud roster).
+public protocol LinkDiscovery: Sendable {
+    func candidates() -> AsyncStream<[LinkCandidate]>
+}
+
+/// Swappable untrusted transport (LAN TCP, Tailscale Serve HTTPS/WSS, direct URL, or future CloudKit mailbox).
+public protocol LinkTransport: Sendable {
+    var supportedKinds: Set<LinkRouteKind> { get }
+    func dial(_ route: LinkRoute) async throws -> any LinkPipe
+}
+
+/// Optional server-side listener for Mac hosts that explicitly opt into `"Let my devices reach this Mac"`.
+public protocol LinkListenerTransport: LinkTransport {
+    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<any LinkPipe, Error>
+    func stopListening() async
+}
+
+/// Request envelope dispatched across an authenticated `LinkSession`.
+public struct LinkCall: Codable, Sendable, Equatable {
+    public let callID: UUID
+    public let capability: String
+    public let method: String
+    public let payload: Data
+
+    public init(callID: UUID = UUID(), capability: String, method: String, payload: Data = Data()) {
+        self.callID = callID
+        self.capability = capability
+        self.method = method
+        self.payload = payload
+    }
+}
+
+/// Response envelope returned from a `LinkCapability` handler.
+public struct LinkReply: Codable, Sendable, Equatable {
+    public let callID: UUID
+    public let ok: Bool
+    public let payload: Data
+    public let errorMessage: String?
+
+    public init(callID: UUID, ok: Bool = true, payload: Data = Data(), errorMessage: String? = nil) {
+        self.callID = callID
+        self.ok = ok
+        self.payload = payload
+        self.errorMessage = errorMessage
+    }
+
+    public static func failure(callID: UUID, message: String) -> LinkReply {
+        LinkReply(callID: callID, ok: false, payload: Data(), errorMessage: message)
+    }
+}
+
+/// Authenticated peer context supplied to every `LinkCapability` handler after passing `DeviceLinkGate`.
+public struct PeerContext: Sendable, Equatable {
+    public let peerID: UUID
+    public let peerName: String
+    public let peerKind: DeviceKind
+    public let publicKeyFingerprint: String
+    public let effectiveScope: DeviceLinkScope
+
+    public init(
+        peerID: UUID,
+        peerName: String,
+        peerKind: DeviceKind,
+        publicKeyFingerprint: String,
+        effectiveScope: DeviceLinkScope
+    ) {
+        self.peerID = peerID
+        self.peerName = peerName
+        self.peerKind = peerKind
+        self.publicKeyFingerprint = publicKeyFingerprint
+        self.effectiveScope = effectiveScope
+    }
+}
+
+/// Swappable capability module (`tabs`, `agents`, `approvals`, `previews`, `vitals`).
+public protocol LinkCapability: Sendable {
+    var id: String { get }
+    func minimumScope(for method: String) -> DeviceLinkScope
+    func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply
+}
+
+/// Wire frame carried inside the encrypted `SecureChannel`.
+public enum LinkWireMessage: Codable, Sendable, Equatable {
+    case call(LinkCall)
+    case reply(LinkReply)
+    case ping(Date)
+    case pong(Date)
+    case goodbye(reason: String)
+}

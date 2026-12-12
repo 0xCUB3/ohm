@@ -1,0 +1,326 @@
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.mm
+@@ -14,6 +14,7 @@
+ #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h"
+ #include "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiping_control.h"
+ #include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #include "chrome/browser/ui/tabs/inactive_window_mouse_event_controller.h"
+ #include "chrome/browser/ui/tabs/public/tab_features.h"
+ #include "chrome/common/url_constants.h"
+@@ -178,8 +179,18 @@
+ 
+   if (direction == history_swiper::kForwards) {
+     return chrome::CanGoForward(webContents);
+-  } else {
+-    return chrome::CanGoBack(webContents);
++  }
++  return chrome::CanGoBack(webContents);
++}
++
++- (BOOL)canSwipeBackToOpener {
++  content::WebContents* webContents = self.webContents;
++  return webContents && ohm::CanSwipeBackFromFirstPage(webContents);
++}
++
++- (void)swipeBackToOpener {
++  if (content::WebContents* webContents = self.webContents) {
++    ohm::CompleteBackSwipeFromFirstPage(webContents);
+   }
+ }
+ 
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.h
+@@ -20,6 +20,13 @@
+ enum NavigationDirection {
+   kBackwards = 0,
+   kForwards,
++};
++
++// The destination selected when a history swipe is recognized.
++enum class NavigationDestination {
++  kNone,
++  kHistory,
++  kOpener,
+ };
+ 
+ // The states of a state machine that recognizes the history swipe gesture.
+@@ -51,7 +58,7 @@
+ 
+ }  // namespace history_swiper
+ 
+-@protocol HistorySwiperDelegate
++@protocol HistorySwiperDelegate <NSObject>
+ // Return NO from this method if the view/render_widget_host should not
+ // allow history swiping.
+ - (BOOL)shouldAllowHistorySwiping;
+@@ -66,6 +73,11 @@
+ // Provide a hint that a back navigation is likely to occur due to a backwards
+ // swipe.
+ - (void)backwardsSwipeNavigationLikely;
++
++@optional
++// An embedder can offer a tab opener when native back history is empty.
++- (BOOL)canSwipeBackToOpener;
++- (void)swipeBackToOpener;
+ 
+ @end
+ 
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper.mm
+@@ -14,6 +14,8 @@
+ #include "ui/events/blink/did_overscroll_params.h"
+ 
+ namespace {
++
++using history_swiper::NavigationDestination;
+ 
+ // The horizontal distance required to cause the browser to perform a history
+ // navigation.
+@@ -128,6 +130,7 @@
+   // The user's intended direction with the history swipe. Set during the
+   // transition from kPending -> kPotential.
+   history_swiper::NavigationDirection _historySwipeDirection;
++  NavigationDestination _trackpadSwipeDestination;
+ 
+   // Whether the history swipe gesture has its direction inverted. Set during
+   // the transition from kPending -> kPotential.
+@@ -158,6 +161,10 @@
+   // Cumulative scroll delta since scroll gesture start. Only valid during
+   // scroll gesture handling. Only used to trigger Magic Mouse history swiping.
+   NSSize _mouseScrollDelta;
++
++  // AppKit owns tracking once it starts. Further wheel events in the same
++  // gesture must not start another swipe, even after its end callback.
++  BOOL _mouseSwipeStarted;
+ }
+ 
+ @synthesize delegate = _delegate;
+@@ -275,6 +282,7 @@
+     }
+ 
+     [self removeHistoryOverlay];
++    _trackpadSwipeDestination = NavigationDestination::kNone;
+ 
+     // The gesture was completed.
+     _recognitionState = history_swiper::kCompleted;
+@@ -354,6 +362,7 @@
+ 
+ - (void)cancelHistorySwipe {
+   [self removeHistoryOverlay];
++  _trackpadSwipeDestination = NavigationDestination::kNone;
+   _recognitionState = history_swiper::kCancelled;
+ }
+ 
+@@ -409,8 +418,24 @@
+ 
+ - (void)navigateBrowserInDirection:
+     (history_swiper::NavigationDirection)direction {
+-  [_delegate navigateInDirection:direction
+-                        onWindow:_historyOverlay.view.window];
++  [self navigateInDirection:direction
++              toDestination:_trackpadSwipeDestination
++                   onWindow:_historyOverlay.view.window];
++}
++
++- (void)navigateInDirection:(history_swiper::NavigationDirection)direction
++              toDestination:(NavigationDestination)destination
++                   onWindow:(NSWindow*)window {
++  switch (destination) {
++    case NavigationDestination::kNone:
++      return;
++    case NavigationDestination::kHistory:
++      [_delegate navigateInDirection:direction onWindow:window];
++      return;
++    case NavigationDestination::kOpener:
++      [_delegate swipeBackToOpener];
++      return;
++  }
+ }
+ 
+ - (BOOL)browserCanNavigateInDirection:
+@@ -419,12 +444,30 @@
+   return [_delegate canNavigateInDirection:direction onWindow:[event window]];
+ }
+ 
++- (NavigationDestination)destinationForDirection:
++                             (history_swiper::NavigationDirection)direction
++                                           event:(NSEvent*)event {
++  if ([self browserCanNavigateInDirection:direction event:event]) {
++    return NavigationDestination::kHistory;
++  }
++  if (direction == history_swiper::kBackwards &&
++      [_delegate respondsToSelector:@selector(canSwipeBackToOpener)] &&
++      [_delegate canSwipeBackToOpener]) {
++    return NavigationDestination::kOpener;
++  }
++  return NavigationDestination::kNone;
++}
++
+ - (BOOL)handleMagicMouseWheelEvent:(NSEvent*)theEvent {
+   // The `-trackSwipeEventWithOptions:` API doesn't handle momentum events.
+   if (theEvent.phase == NSEventPhaseNone) {
+     return NO;
+   }
+ 
++  if (_mouseSwipeStarted) {
++    return YES;
++  }
++
+   _mouseScrollDelta.width += theEvent.scrollingDeltaX;
+   _mouseScrollDelta.height += theEvent.scrollingDeltaY;
+ 
+@@ -437,18 +480,23 @@
+   BOOL isRightScroll = theEvent.scrollingDeltaX < 0;
+   history_swiper::NavigationDirection direction =
+       isRightScroll ? history_swiper::kForwards : history_swiper::kBackwards;
+-  BOOL browserCanMove = [self browserCanNavigateInDirection:direction
+-                                                      event:theEvent];
+-  if (!browserCanMove) {
+-    return NO;
+-  }
+-
+-  [self initiateMagicMouseHistorySwipe:isRightScroll event:theEvent];
++  const auto destination = [self destinationForDirection:direction
++                                                   event:theEvent];
++  if (destination == NavigationDestination::kNone) {
++    return NO;
++  }
++
++  _mouseSwipeStarted = YES;
++  [self initiateMagicMouseHistorySwipe:isRightScroll
++                           destination:destination
++                                 event:theEvent];
+   return YES;
+ }
+ 
+ - (void)initiateMagicMouseHistorySwipe:(BOOL)isRightScroll
++                           destination:(NavigationDestination)destination
+                                  event:(NSEvent*)event {
++  __block NavigationDestination pending_destination = destination;
+   // Released by the tracking handler once the gesture is complete.
+   __block HistoryOverlayController* historyOverlay =
+       [[HistoryOverlayController alloc]
+@@ -505,12 +553,17 @@
+ 
+                       // `gestureAmount` obeys -[NSEvent
+                       // isDirectionInvertedFromDevice] automatically.
+-                      if (ended) {
+-                        [self.delegate
+-                            navigateInDirection:isRightScroll
+-                                                    ? history_swiper::kForwards
+-                                                    : history_swiper::kBackwards
+-                                       onWindow:historyOverlay.view.window];
++                      if (ended || phase == NSEventPhaseCancelled ||
++                          isComplete) {
++                        const auto swipe_destination = pending_destination;
++                        pending_destination = NavigationDestination::kNone;
++                        if (ended) {
++                          [self navigateInDirection:
++                                    isRightScroll ? history_swiper::kForwards
++                                                  : history_swiper::kBackwards
++                                      toDestination:swipe_destination
++                                           onWindow:historyOverlay.view.window];
++                        }
+                       }
+ 
+                       if (ended || isComplete) {
+@@ -524,7 +577,9 @@
+   // If the swipe began, then reset state.
+   if (theEvent.phase == NSEventPhaseBegan) {
+     _recognitionState = history_swiper::kPending;
++    _trackpadSwipeDestination = NavigationDestination::kNone;
+     _mouseScrollDelta = NSZeroSize;
++    _mouseSwipeStarted = NO;
+ 
+     // Since this might or might not be a history swipe, allow propagation by
+     // falling through to the eventual `return NO`.
+@@ -593,13 +648,14 @@
+ 
+   history_swiper::NavigationDirection direction =
+       isRightScroll ? history_swiper::kForwards : history_swiper::kBackwards;
+-  BOOL browserCanMove = [self browserCanNavigateInDirection:direction
+-                                                      event:theEvent];
+-  if (!browserCanMove) {
++  const auto destination = [self destinationForDirection:direction
++                                                   event:theEvent];
++  if (destination == NavigationDestination::kNone) {
+     return NO;
+   }
+ 
+   _historySwipeDirection = direction;
++  _trackpadSwipeDestination = destination;
+   _historySwipeDirectionInverted = theEvent.directionInvertedFromDevice;
+   _recognitionState = history_swiper::kPotential;
+   [self showHistoryOverlay:direction];
+--- a/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper_unittest.mm
++++ b/chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper_unittest.mm
+@@ -15,6 +15,8 @@
+ #import "third_party/ocmock/ocmock_extensions.h"
+ #include "ui/events/blink/did_overscroll_params.h"
+ 
++using history_swiper::NavigationDestination;
++
+ @interface HistorySwiper (MacHistorySwiperTest)
+ - (BOOL)browserCanNavigateInDirection:
+             (history_swiper::NavigationDirection)forward
+@@ -23,6 +25,7 @@
+ - (void)showHistoryOverlay:(history_swiper::NavigationDirection)direction;
+ - (void)navigateBrowserInDirection:(history_swiper::NavigationDirection)forward;
+ - (void)initiateMagicMouseHistorySwipe:(BOOL)isRightScroll
++                           destination:(NavigationDestination)destination
+                                  event:(NSEvent*)event;
+ @end
+ 
+@@ -71,10 +74,14 @@
+ 
+     [[[mockHistorySwiper stub] andDo:^(NSInvocation* invocation) {
+       magic_mouse_history_swipe_ = true;
+-    }] initiateMagicMouseHistorySwipe:YES event:[OCMArg any]];
++    }] initiateMagicMouseHistorySwipe:YES
++                          destination:NavigationDestination::kHistory
++                                event:[OCMArg any]];
+     [[[mockHistorySwiper stub] andDo:^(NSInvocation* invocation) {
+       magic_mouse_history_swipe_ = true;
+-    }] initiateMagicMouseHistorySwipe:NO event:[OCMArg any]];
++    }] initiateMagicMouseHistorySwipe:NO
++                          destination:NavigationDestination::kHistory
++                                event:[OCMArg any]];
+ 
+     historySwiper_ = mockHistorySwiper;
+ 
+@@ -457,13 +464,14 @@
+   NSEvent* scrollEvent = scrollWheelEventWithPhase(NSEventPhaseChanged,
+                                                    NSEventPhaseNone, 200.0, 0);
+   [historySwiper_ handleEvent:scrollEvent];
++
++  EXPECT_TRUE(magic_mouse_history_swipe_);
++
++  // A later wheel event in the same gesture must not start a second tracker.
++  magic_mouse_history_swipe_ = false;
++  [historySwiper_ handleEvent:scrollEvent];
++  EXPECT_FALSE(magic_mouse_history_swipe_);
+   [historySwiper_ handleEvent:scrollWheelEventWithPhase(NSEventPhaseEnded)];
+-
+-  // Expect this sequence of events to trigger a magic mouse history swipe.
+-  EXPECT_TRUE(magic_mouse_history_swipe_);
+-
+-  // Reset state.
+-  magic_mouse_history_swipe_ = false;
+ 
+   // Send the following events:
+   //  - scrollWheel: (phase=Began)
+@@ -481,6 +489,13 @@
+ 
+   // Vertical motion should never trigger a history swipe!
+   EXPECT_FALSE(magic_mouse_history_swipe_);
++
++  [historySwiper_ handleEvent:scrollWheelEventWithPhase(NSEventPhaseBegan)];
++  rendererACKForBeganEvent();
++  scrollEvent =
++      scrollWheelEventWithPhase(NSEventPhaseChanged, NSEventPhaseNone, 200, 0);
++  [historySwiper_ handleEvent:scrollEvent];
++  EXPECT_TRUE(magic_mouse_history_swipe_);
+ }
+ 
+ // With overscroll-behavior value as contain, the page should not navigate,

@@ -1,0 +1,4059 @@
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -5,6 +5,11 @@
+ #include <memory>
+ 
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/browser.h"
++#include "chrome/browser/ui/ohm/ohm_browser_window.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+@@ -32,6 +37,21 @@
+ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+                                    bool user_gesture,
+                                    bool in_tab_dragging) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm composes every browsing window, including the ones the engine
++  // creates for itself: chrome.windows.create, renderer popups and app
++  // windows. DevTools and picture-in-picture keep their Views windows, which
++  // Chromium drives entirely on its own.
++  using Type = BrowserWindowInterface::Type;
++  const Type type = browser->GetType();
++  if (ohm::IsEnabled() &&
++      (type == Type::TYPE_NORMAL || type == Type::TYPE_POPUP ||
++       type == Type::TYPE_APP || type == Type::TYPE_APP_POPUP)) {
++    // Browser is the only desktop BrowserWindowInterface.
++    return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
++        new OhmBrowserWindow(static_cast<Browser*>(browser)));
++  }
++#endif
+   if (webui_browser::IsWebUIBrowserEnabled() &&
+       browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
+     return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -18,6 +18,9 @@
+ #include "base/supports_user_data.h"
+ #include "base/version.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ #include "chrome/browser/apps/platform_apps/install_chrome_app.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+@@ -253,6 +256,14 @@
+     bool restore_tabbed_browser) {
+   CHECK(profile, base::NotFatalUntil::M162);
+   profile_ = profile;
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled()) {
++    CreateBrowserWindow(BrowserWindowCreateParams(profile, false))
++        ->GetWindow()
++        ->Show();
++    return;
++  }
++#endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   // Check for DSE integrity if flag is enabled.
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -74,6 +74,7 @@
+ #include "chrome/browser/shortcuts/chrome_webloc_file.h"
+ #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+ #include "chrome/browser/task_manager/task_manager_metrics_recorder.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "chrome/browser/ui/browser_command_controller.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_live_tab_context.h"
+@@ -795,12 +796,14 @@
+ + (AppController*)sharedController {
+   static AppController* sharedController = [] {
+     AppController* sharedController = [[AppController alloc] init];
+-    NSApp.delegate = sharedController;
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
++      NSApp.delegate = sharedController;
+     return sharedController;
+   }();
+ 
+   CHECK_NE(nil, sharedController);
+-  CHECK_EQ(NSApp.delegate, sharedController);
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
++    CHECK_EQ(NSApp.delegate, sharedController);
+   return sharedController;
+ }
+ 
+@@ -809,6 +812,7 @@
+     // -[NSMenu cr_menuItemForKeyEquivalentEvent:] lives in /content, but
+     // we need to execute special update code before the search begins.
+     // Setting this block gives us the hook we need.
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
+     [NSMenu cr_setMenuItemForKeyEquivalentEventPreSearchBlock:^{
+       // We avoid calling -[NSMenuDelegate menuNeedsUpdate:] on each submenu's
+       // delegate as that can be slow. Instead, we update the relevant
+@@ -918,7 +922,8 @@
+   [self initMenuState];
+ 
+   // Initialize the Profile menu.
+-  [self initProfileMenu];
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
++    [self initProfileMenu];
+ }
+ 
+ - (void)unregisterEventHandlers {
+@@ -935,6 +940,9 @@
+ }
+ 
+ - (void)tryToTerminateApplication {
++  if (ohm::DeferQuit()) {
++    return;
++  }
+   if ([self confirmQuitIfNeeded] == ConfirmQuitResultAborted) {
+     return;
+   }
+@@ -1128,6 +1136,14 @@
+           gfx::NativeWindow([notify object]));
+   if (!browser)
+     return;
++
++  // Ohm owns the application menu and tab organization. Retain Chromium
++  // profile/lifecycle context without attaching Chrome menu bridges.
++  if (ohm::IsEnabled()) {
++    _lastActiveBrowser = browser->GetWeakPtr();
++    [self setLastProfile:browser->GetProfile()];
++    return;
++  }
+ 
+   // Since we may have different windows with different profiles, we clear the
+   // subscription each time a window becomes the main.
+@@ -1306,7 +1322,8 @@
+   _quitWithAppsController = new QuitWithAppsController();
+ 
+   // Dynamically update shortcuts for "Close Window" and "Close Tab" menu items.
+-  [self fileMenu].delegate = self;
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
++    [self fileMenu].delegate = self;
+ 
+   // Instantiate the ProfileAttributesStorage observer so that we can get
+   // notified when a profile is deleted.
+@@ -1325,7 +1342,8 @@
+   }
+ 
+   // Makes "Services" menu items available.
+-  [self registerServicesMenuTypesTo:[notify object]];
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
++    [self registerServicesMenuTypesTo:[notify object]];
+ 
+   _startupComplete = YES;
+ 
+@@ -1857,6 +1875,12 @@
+   if (browser_shutdown::IsTryingToQuit())
+     return NO;
+ 
++  // Ohm owns window composition. Chromium must not create a browser here,
++  // because that browser would have no registered native window.
++  if (ohm::Reopen()) {
++    return NO;
++  }
++
+   // Bring all browser windows to the front. Specifically, this brings them in
+   // front of any app windows. FocusWindowSet will also unminimize the most
+   // recently minimized window if no windows in the set are visible.
+@@ -2058,6 +2082,11 @@
+ }
+ 
+ - (void)application:(NSApplication*)sender openURLs:(NSArray<NSURL*>*)urls {
++  // Ohm applies its own external-URL policy, Space routing and placement.
++  if (ohm::OpenExternalURLs(urls)) {
++    return;
++  }
++
+   StartupTabs startupTabs;
+   for (NSURL* url in urls) {
+     // Handle the google-chrome:// scheme (and chromium://).
+@@ -2142,6 +2171,13 @@
+ }
+ 
+ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
++  // Ohm builds the Dock menu from its own window commands and Spaces.
++  // Chromium's profiles and incognito window are not Ohm's, so none of its
++  // items appear, even before Ohm's UI has started.
++  if (ohm::IsEnabled()) {
++    return ohm::DockMenu();
++  }
++
+   NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
+ 
+   BOOL profilesAdded = [_profileMenuController insertItemsIntoMenu:dockMenu
+@@ -2213,6 +2249,14 @@
+ - (void)setLastProfile:(Profile*)profile {
+   if (profile == _lastProfile)
+     return;
++
++  if (ohm::IsEnabled()) {
++    // These observers update Chrome menu commands, which Ohm replaces.
++    // Keeping the profile itself is still required by Chromium app services.
++    _profilePrefRegistrar.reset();
++    _lastProfile = profile;
++    return;
++  }
+ 
+   // If _lastProfile becomes null, remember the last state of Cmd+Shift+T so the
+   // command can continue working (or stay disabled). This is primarily meant
+@@ -2558,6 +2602,11 @@
+ - (void)beginHandlingWebAuthenticationSessionRequest:
+     (ASWebAuthenticationSessionRequest*)request {
+   dispatch_async(dispatch_get_main_queue(), ^{
++    // Ohm runs the sign-in in a window of the Space it belongs to.
++    if (ohm::BeginAuthenticationSession(request)) {
++      return;
++    }
++
+     // Start tracking the pending request, so it's possible to cancel it before
+     // the session actually starts.
+     NSUUID* key = request.UUID;
+@@ -2575,6 +2624,10 @@
+ - (void)cancelWebAuthenticationSessionRequest:
+     (ASWebAuthenticationSessionRequest*)request {
+   dispatch_async(dispatch_get_main_queue(), ^{
++    if (ohm::CancelAuthenticationSession(request)) {
++      return;
++    }
++
+     if (NSUUID* key = request.UUID;
+         [GetPendingWebAuthRequests() objectForKey:key]) {
+       // If the web authentication request is still pending, remove it from the
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -550,23 +550,24 @@
+       "CHROMIUM_CREATOR=$chrome_mac_creator_code",
+     ]
+ 
+-    sources = [ "app/chrome_exe_main_mac.c" ]
++    # Ohm's entry point decides the profile folder, the experiment guard and
++    # the app-owned host before it loads the framework, which it opens with
++    # `dlopen` rather than linking. The framework itself is copied into the
++    # bundle by `:chrome_versioned_bundle_data` in `bundle_deps`.
++    sources = [
++      "app/ohm_exe_main_mac.cc",
++      "app/ohm_user_data_dir.h",
++    ]
+ 
+     deps = [
+       "//base:compiler_specific",
++      "//base/allocator:early_zone_registration_apple",
+       "//build:branding_buildflags",
+       "//build/config/compiler:compiler_buildflags",
+       "//chrome/common:buildflags",
+-      "//content/public/app:aperitif",
++      "//chrome/common:version_header",
+     ]
+ 
+-    # Links the framework's shared library directly, after libaperitif, so
+-    # that the framework's load command follows libaperitif's. `+link` can't
+-    # be used: it adds the framework as `-framework`, which the Apple link
+-    # rule places before all shared libraries. The framework itself is copied
+-    # into the bundle by `:chrome_versioned_bundle_data` in `bundle_deps`.
+-    deps += [ ":chrome_framework+link_nested" ]
+-
+     bundle_deps = [
+       ":chrome_app_strings_bundle_data",
+       ":chrome_resources",
+@@ -621,12 +622,8 @@
+         rebase_path(inputs[0], root_out_dir),
+         "--exact-match",
+ 
+-        # Do not --allow more libraries here without consulting with the
+-        # security team (security-dev@chromium.org).
+-        "--allow",
+-        "@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/Libraries/libaperitif.dylib",
+-        "--allow",
+-        "@executable_path/../Frameworks/$chrome_framework_name.framework/Versions/$chrome_framework_version/$chrome_framework_name",
++        # Ohm's entry point loads the framework only when Chromium is
++        # needed, so linking it, or anything else, fails the build.
+         "--allow",
+         "/usr/lib/libSystem.B.dylib",
+       ]
+@@ -1686,6 +1683,12 @@
+     public_deps += [ "//printing" ]
+   }
+ 
++  if (is_mac) {
++    # Ohm's host, which depends on //chrome/browser rather than being one of
++    # its parts.
++    public_deps += [ "//chrome/browser:ohm_host" ]
++  }
++
+   if (is_chromeos) {
+     public_deps += [
+       "//ash/constants",
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -4658,6 +4658,82 @@
+   sources = []
+ }
+ 
++if (is_mac) {
++  # Ohm's host: its browser window, the engine it serves, and the protocols
++  # Ohm's Swift UI calls. It is built on the browser and depends on it, and
++  # //chrome:dependencies links it into the framework beside it.
++  source_set("ohm_host") {
++    sources = [
++      "ui/ohm/ohm_video_picture_in_picture.mm",
++      "ui/ohm/ohm_browser_window.h",
++      "ui/ohm/ohm_browser_window.mm",
++      "ui/ohm/ohm_chrome_hooks.h",
++      "ui/ohm/ohm_chrome_host.mm",
++      "ui/ohm/ohm_app.h",
++      "ui/ohm/ohm_core.h",
++      "ui/ohm/ohm_engine.h",
++      "ui/ohm/ohm_engine_agent.cc",
++      "ui/ohm/ohm_engine_agent.h",
++      "ui/ohm/ohm_engine_binding.cc",
++      "ui/ohm/ohm_engine_binding.h",
++      "ui/ohm/ohm_engine_browsers.cc",
++      "ui/ohm/ohm_engine_browsers.h",
++      "ui/ohm/ohm_engine_content.cc",
++      "ui/ohm/ohm_engine_content.h",
++      "ui/ohm/ohm_engine_contract.h",
++      "ui/ohm/ohm_engine_documents.cc",
++      "ui/ohm/ohm_engine_documents.h",
++      "ui/ohm/ohm_engine_downloads.cc",
++      "ui/ohm/ohm_engine_downloads.h",
++      "ui/ohm/ohm_engine_extensions.cc",
++      "ui/ohm/ohm_engine_extensions.h",
++      "ui/ohm/ohm_engine_infobars.cc",
++      "ui/ohm/ohm_engine_infobars.h",
++      "ui/ohm/ohm_engine_inspector.cc",
++      "ui/ohm/ohm_engine_inspector.h",
++      "ui/ohm/ohm_engine_media.cc",
++      "ui/ohm/ohm_engine_media.h",
++      "ui/ohm/ohm_engine_notifications.cc",
++      "ui/ohm/ohm_engine_notifications.h",
++      "ui/ohm/ohm_engine_page.cc",
++      "ui/ohm/ohm_engine_page.h",
++      "ui/ohm/ohm_engine_profiles.cc",
++      "ui/ohm/ohm_engine_profiles.h",
++      "ui/ohm/ohm_engine_prompts.cc",
++      "ui/ohm/ohm_engine_prompts.h",
++      "ui/ohm/ohm_engine_screen_sharing.cc",
++      "ui/ohm/ohm_engine_screen_sharing.h",
++      "ui/ohm/ohm_engine_store.cc",
++      "ui/ohm/ohm_engine_store.h",
++      "ui/ohm/ohm_engine_tab_groups.cc",
++      "ui/ohm/ohm_engine_tab_groups.h",
++      "ui/ohm/OhmChromiumHost.h",
++    ]
++
++    deps = [
++      ":browser",
++      "//media/mojo/mojom",
++      "//services/audio/public/mojom",
++      "//services/media_session/public/mojom",
++      "//cc",
++      "//components/viz/common",
++      "//content/public/browser",
++      "//ui/accelerated_widget_mac",
++      "//ui/base/mojom:ui_base_types",
++      "//ui/compositor",
++      "//ui/display",
++      "//ui/gfx",
++    ]
++
++    # A method missing from a protocol the Swift UI calls must fail the
++    # build, not raise an unrecognized selector at run time.
++    cflags_objcc = [
++      "-Werror=protocol",
++      "-Werror=objc-method-access",
++    ]
++  }
++}
++
+ # Any source files may be added to primitives. The only requirement is that
+ # there are no dependencies on //chrome/browser.
+ source_set("primitives") {
+--- a/chrome/browser/ui/tabs/tab_features.cc
++++ b/chrome/browser/ui/tabs/tab_features.cc
+@@ -12,6 +12,10 @@
+ #include "base/memory/ptr_util.h"
+ #include "base/no_destructor.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ #include "base/time/default_tick_clock.h"
+ #include "chrome/browser/actor/actor_keyed_service.h"
+ #include "chrome/browser/actor/actor_surface_tab_helper.h"
+@@ -819,9 +823,18 @@
+               tab, tab, tab.GetContents(),
+               EnterpriseProxyErrorServiceFactory::GetForProfile(profile));
+ 
+-  read_anything_controller_ =
+-      GetUserDataFactory().CreateInstance<ReadAnythingController>(
+-          tab, &tab, side_panel_registry_.get());
++  // Ohm owns its native reader UI and does not instantiate a Views
++  // SidePanelCoordinator. Do not register Chrome's side-panel lifecycle hooks
++  // against that absent coordinator (including activated-tab detachment).
++  bool has_chrome_reader_ui = true;
++#if BUILDFLAG(IS_MAC)
++  has_chrome_reader_ui = !ohm::IsEnabled();
++#endif
++  if (has_chrome_reader_ui) {
++    read_anything_controller_ =
++        GetUserDataFactory().CreateInstance<ReadAnythingController>(
++            tab, &tab, side_panel_registry_.get());
++  }
+ 
+   // Create the HttpAuthCacheStatus to start observing resource load
+   // completions.
+--- a/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -36,6 +36,9 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/branding_buildflags.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+ #include "chrome/browser/apps/app_service/app_service_proxy.h"
+ #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
+@@ -1502,6 +1505,12 @@
+   } else  // NOLINT
+ #endif
+   {
++#if BUILDFLAG(IS_MAC)
++    // Ohm's shell decides which window a launch brings forward. The last
++    // used profile's Browser has no window, so activating it would raise the
++    // Ohm window standing in for it, over the one the launch opened.
++    if (ohm::IsEnabled()) return;
++#endif
+     ProfileLaunchObserver::set_profile_to_activate(last_used_profile);
+   }
+ }
+@@ -1642,6 +1651,17 @@
+     bool ignore_profile_picker) {
+   ProfileManager* profile_manager = g_browser_process->profile_manager();
+   const base::FilePath& user_data_dir = profile_manager->user_data_dir();
++#if BUILDFLAG(IS_MAC)
++  // Ohm's core restores its Spaces and owns profile selection. The bootstrap
++  // profile never presents Chrome's profile picker or restores Chrome tabs.
++  // This is keyed on the host itself, not on the switch, because a product
++  // bundle is launched with no switches at all.
++  if (ohm::IsEnabled()) {
++    return {.path = profiles::GetDefaultProfileDir(user_data_dir),
++            .mode = StartupProfileMode::kBrowserWindow};
++  }
++#endif
++
+ // If the browser is launched due to activation on Windows native notification,
+ // the profile id encoded in the notification launch id should be chosen over
+ // all others.
+--- a/components/os_crypt/common/keychain_password_mac.mm
++++ b/components/os_crypt/common/keychain_password_mac.mm
+@@ -6,7 +6,11 @@
+ 
+ #import <Security/Security.h>
+ 
++#include <string>
++#include <string_view>
++
+ #include "base/apple/osstatus_logging.h"
++#include "base/apple/foundation_util.h"
+ #include "base/apple/scoped_cftyperef.h"
+ #include "base/base64.h"
+ #include "base/containers/span.h"
+@@ -38,6 +42,48 @@
+ const char kDefaultServiceName[] = "Chromium Safe Storage";
+ const char kDefaultAccountName[] = "Chromium";
+ #endif
++
++// A profile directory does not namespace OSCrypt's macOS keychain item, and a
++// keychain item's ACL trusts the signatures that created it. Every Ohm bundle
++// therefore takes a Ohm-owned item of its own, keyed on its bundle ID:
++// sharing Chromium's item is what makes macOS ask for the login password when a
++// differently signed Ohm build opens it. A Ohm bundle never falls through
++// to the shared Chromium name. Normal Chromium builds keep their upstream ones.
++//
++// These names are frozen. OSCrypt's key is derived from this keychain item, and
++// every profile's tracked-preference validators — `protection.macs.*_encrypted_hash`
++// and `protection.super_encrypted_hash` in `Secure Preferences` — are encrypted
++// with it. Renaming an item rotates the key, every encrypted validator then
++// fails to decrypt, and `PrefHashStoreImpl` treats a stale encrypted hash as
++// CHANGED_ENCRYPTED without ever consulting the legacy HMAC beside it: the
++// enforced tracked preferences are reset on first launch. `extensions.settings`
++// is one of them, so a rename silently uninstalls every extension in every
++// Space while leaving the pinned tiles behind. This happened once, in 0.6.96.
++//
++// Adoption retires the encrypted validators of the profiles it moves, which
++// makes that one migration safe, but nothing repairs a rename outside adoption.
++// Add a new bundle ID rather than renaming a shipped one.
++std::string OhmKeychainName(bool service) {
++  const std::string bundle(base::apple::BaseBundleID());
++  constexpr std::string_view kOhm = "com.pauldavis.ohm";
++  if (bundle != kOhm && !bundle.starts_with("com.pauldavis.ohm.")) {
++    return service ? kDefaultServiceName : kDefaultAccountName;
++  }
++  if (!service) {
++    return bundle;
++  }
++  if (bundle == kOhm) {
++    return "Ohm Safe Storage";
++  }
++  const std::string suffix = bundle.substr(kOhm.size() + 1);
++  if (suffix == "control-plane.chromium") {
++    return "Ohm Review Safe Storage";
++  }
++  if (suffix == "chromium-baseline") {
++    return "Ohm Chromium Baseline Safe Storage";
++  }
++  return "Ohm " + suffix + " Safe Storage";
++}
+ 
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+@@ -73,13 +119,13 @@
+ 
+ // static
+ KeychainPassword::KeychainNameType& KeychainPassword::GetServiceName() {
+-  static KeychainNameContainerType service_name(kDefaultServiceName);
++  static KeychainNameContainerType service_name(OhmKeychainName(true));
+   return *service_name;
+ }
+ 
+ // static
+ KeychainPassword::KeychainNameType& KeychainPassword::GetAccountName() {
+-  static KeychainNameContainerType account_name(kDefaultAccountName);
++  static KeychainNameContainerType account_name(OhmKeychainName(false));
+   return *account_name;
+ }
+ 
+--- a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
++++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
+@@ -39,6 +39,12 @@
+ #include "third_party/blink/public/common/features_generated.h"
+ #include "url/origin.h"
+ 
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#include "chrome/browser/ui/ohm/ohm_permission_prompt.h"
++#endif
++
+ namespace {
+ 
+ BrowserWindowInterface* GetBrowser(content::WebContents* web_contents) {
+@@ -314,6 +320,9 @@
+ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
+     content::WebContents* web_contents,
+     permissions::PermissionPrompt::Delegate* delegate) {
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled()) return ohm::CreatePermissionPrompt(web_contents, delegate);
++#endif
+   if (delegate->ShouldDropCurrentRequestIfCannotShowQuietly() &&
+       IsFullScreenMode(web_contents)) {
+     return nullptr;
+--- a/chrome/browser/profiles/profile.cc
++++ b/chrome/browser/profiles/profile.cc
+@@ -121,6 +121,14 @@
+     : profile_id_(profile_id) {}
+ 
+ bool Profile::OTRProfileID::AllowsBrowserWindows() const {
++#if BUILDFLAG(IS_MAC)
++  // Ohm private workspaces retain independent OTR contexts under the source
++  // Space's profile instead of sharing Chromium's primary incognito context.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane") &&
++      base::StartsWith(profile_id_, "Ohm::Private::", base::CompareCase::SENSITIVE)) {
++    return true;
++  }
++#endif
+   // Non-Primary OTR profiles are not supposed to create Browser windows.
+   // DevTools::BrowserContext, MediaRouter::Presentation, and
+   // CaptivePortal::Signin are exceptions to this ban.
+--- a/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
++++ b/chrome/browser/ui/views/extensions/extension_install_dialog_view.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#include "chrome/browser/ui/ohm/ohm_extension_prompt.h"
++#endif
+ 
+ #include <memory>
+ #include <string>
+@@ -87,6 +91,12 @@
+     ExtensionInstallPrompt::DoneCallback done_callback,
+     std::unique_ptr<InstallPromptData> prompt) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled()) {
++    ohm::ShowExtensionPrompt(std::move(show_params), std::move(done_callback), std::move(prompt));
++    return;
++  }
++#endif
+ 
+   // If the dialog has to be parented to WebContents, force activate the
+   // contents. See crbug.com/40059470.
+--- a/chrome/browser/extensions/api/messaging/launch_context_posix.cc
++++ b/chrome/browser/extensions/api/messaging/launch_context_posix.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_util.h"
+@@ -49,6 +50,35 @@
+     result = FindManifestInDir(chrome::DIR_NATIVE_MESSAGING, host_name);
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // Companion apps — Apple's Passwords helper, ChatGPT, 1Password, Claude —
++  // register their hosts for Chrome or Chromium and do not know Ohm's
++  // directories. Fall back to their per-user registrations, for every Chrome
++  // channel since a Mac may have only a beta or none at all, then to Chrome's
++  // global ones. The folders are fixed, the host name was validated, and
++  // Chromium still validates the manifest and the extension origins it
++  // allows, so a host answers only the extensions its app registered.
++  if (result.empty() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    const std::string file = host_name + ".json";
++    std::vector<base::FilePath> candidates;
++    if (allow_user_level_hosts) {
++      const base::FilePath support = base::GetHomeDir().Append("Library/Application Support");
++      for (const char* folder : {"Google/Chrome", "Google/Chrome Beta", "Google/Chrome Dev",
++                                 "Google/Chrome Canary", "Chromium"}) {
++        candidates.push_back(support.Append(folder).Append("NativeMessagingHosts").Append(file));
++      }
++    }
++    candidates.push_back(base::FilePath("/Library/Google/Chrome/NativeMessagingHosts").Append(file));
++    for (const auto& candidate : candidates) {
++      if (base::PathExists(candidate)) {
++        result = candidate;
++        break;
++      }
++    }
++  }
++#endif
++
+   if (result.empty()) {
+     error_message = "Can't find native messaging host " + host_name;
+   }
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/unload_controller.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ 
+ #include <algorithm>
+ 
+@@ -249,6 +253,12 @@
+ void UnloadController::BeforeUnloadFired(content::WebContents* web_contents,
+                                          bool proceed,
+                                          bool* proceed_to_fire_unload) {
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled() && ohm::CompletePageClosePreparation(web_contents, proceed)) {
++    *proceed_to_fire_unload = false;
++    return;
++  }
++#endif
+   if ((browser_->GetType() == BrowserWindowInterface::Type::TYPE_DEVTOOLS) &&
+       DevToolsWindow::HandleBeforeUnload(web_contents, proceed,
+                                          proceed_to_fire_unload)) {
+--- a/chrome/browser/download/download_ui_controller.cc
++++ b/chrome/browser/download/download_ui_controller.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/download/download_ui_controller.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_download_hooks.h"
++#endif
+ 
+ #include <memory>
+ #include <utility>
+@@ -218,6 +222,9 @@
+ 
+ void DownloadUIController::OnDownloadUpdated(content::DownloadManager* manager,
+                                              download::DownloadItem* item) {
++#if BUILDFLAG(IS_MAC)
++  if (ohm::OwnsDownload(item)) ohm::PublishDownload(item);
++#endif
+   DownloadItemModel item_model(item);
+ 
+   bool needs_to_render = false;
+@@ -285,5 +292,8 @@
+   }
+ 
+   DownloadItemModel(item).SetWasUINotified(true);
++#if BUILDFLAG(IS_MAC)
++  if (ohm::OwnsDownload(item)) return;
++#endif
+   delegate_->OnNewDownloadReady(item);
+ }
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/download/chrome_download_manager_delegate.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_download_hooks.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -1608,6 +1612,12 @@
+     DownloadTargetDeterminerDelegate::ConfirmationCallback callback) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+   CHECK(!download->IsTransient(), base::NotFatalUntil::M161);
++#if BUILDFLAG(IS_MAC)
++  if (ohm::OwnsDownload(download)) {
++    ohm::ChooseDownloadDestination(download, suggested_path, reason, std::move(callback));
++    return;
++  }
++#endif
+ 
+ // TODO(xingliu): We should abstract a DownloadFilePicker interface and make all
+ // platform use it.
+--- a/chrome/browser/download/download_target_determiner.cc
++++ b/chrome/browser/download/download_target_determiner.cc
+@@ -3,6 +3,10 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/download/download_target_determiner.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_download_hooks.h"
++#endif
+ 
+ #include <optional>
+ #include <string>
+@@ -658,7 +662,14 @@
+ #endif
+ 
+     // If there is a non-neutral confirmation reason, prompt the user.
+-    if (confirmation_reason_ != DownloadConfirmationReason::NONE) {
++    bool choose_destination = confirmation_reason_ != DownloadConfirmationReason::NONE;
++#if BUILDFLAG(IS_MAC)
++    // Ohm resolves ordinary transfers using the owning Space preferences.
++    // Do not manufacture a confirmation reason or bypass managed/forced paths.
++    choose_destination |= !is_resumption_ && !download_prefs_->IsDownloadPathManaged() &&
++        download_->GetForcedFilePath().empty() && ohm::OwnsDownload(download_);
++#endif
++    if (choose_destination) {
+       base::FilePath sanitized_path = virtual_path_;
+ #if BUILDFLAG(IS_WIN)
+       // Windows prompt dialog will resolve all env variables in the file name,
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
+@@ -14,6 +14,8 @@
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/task/current_thread.h"
+ #include "chrome/browser/headless/headless_mode_util.h"
++#include "chrome/app/chrome_command_ids.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #import "components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/cocoa/menu_utils.h"
+@@ -78,16 +80,56 @@
+   views::Widget* widget = views::Widget::GetTopLevelWidgetForNativeView(
+       source_web_contents_->GetNativeView());
+ 
+-  if (!widget || headless::IsHeadlessMode()) {
++  if (headless::IsHeadlessMode() || (!widget && (!ohm::IsEnabled() || !parent_view_.window))) {
+     return;
+   }
+ 
+-  menu_controller_delegate_ = [[MenuControllerCocoaDelegateImpl alloc]
+-      initWithParams:MenuControllerParamsForWidget(widget)];
++  if (ohm::IsEnabled()) {
++    // These destinations require Chrome profile/Views UI. Ohm owns Space and
++    // window routing; never expose an engine-only window or profile here.
++    for (size_t i = menu_model_.GetItemCount(); i > 0; --i) {
++      switch (menu_model_.GetCommandIdAt(i - 1)) {
++        case IDC_CONTENT_CONTEXT_OPENLINKNEWWINDOW:
++        case IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD:
++        case IDC_CONTENT_CONTEXT_OPENLINKINPROFILE:
++        // With one other profile, Chromium offers it as a row of its own
++        // instead of the submenu above.
++        case IDC_OPEN_LINK_IN_PROFILE_FIRST:
++        case IDC_CONTENT_CONTEXT_OPENLINKBOOKMARKAPP:
++        case IDC_CONTENT_CONTEXT_OPENLINKSPLITVIEW:
++        // These open Views surfaces this build never creates, or depend on a
++        // default search engine and sync the product does not have.
++        case IDC_CONTENT_CONTEXT_GENERATE_QR_CODE:
++        case IDC_CONTENT_CONTEXT_OPEN_IN_READING_MODE:
++        case IDC_CONTENT_CONTEXT_LISTEN_TO_THIS_PAGE:
++        case IDC_CONTENT_CONTEXT_SEARCHWEBFOR:
++        case IDC_SEND_TAB_TO_SELF:
++          menu_model_.RemoveItemAt(i - 1);
++          break;
++      }
++    }
++    // Removing items can leave separators doubled or at either end.
++    for (size_t i = menu_model_.GetItemCount(); i > 0; --i) {
++      const size_t index = i - 1;
++      if (menu_model_.GetTypeAt(index) != ui::MenuModel::TYPE_SEPARATOR) continue;
++      const bool at_edge = index == 0 || index + 1 == menu_model_.GetItemCount();
++      const bool doubled = index + 1 < menu_model_.GetItemCount() &&
++          menu_model_.GetTypeAt(index + 1) == ui::MenuModel::TYPE_SEPARATOR;
++      if (at_edge || doubled) menu_model_.RemoveItemAt(index);
++    }
++  }
++
++  if (widget) {
++    menu_controller_delegate_ = [[MenuControllerCocoaDelegateImpl alloc]
++        initWithParams:MenuControllerParamsForWidget(widget)];
++  }
+   menu_controller_ =
+       [[MenuControllerCocoa alloc] initWithModel:&menu_model_
+                                    isContextMenu:YES
+                                         delegate:menu_controller_delegate_];
++
++  ohm::AppendLinkMenuItem(menu_controller_.menu, source_web_contents_, params_.link_url,
++                            params_.selection_text);
+ 
+   NSPoint position =
+       NSMakePoint(params_.x, NSHeight(parent_view_.bounds) - params_.y);
+@@ -97,7 +139,8 @@
+ 
+   ui::ShowContextMenu(menu_controller_.menu, clickEvent, parent_view_,
+                       /*allow_nested_tasks=*/true,
+-                      views::ElementTrackerViews::GetContextForWidget(widget));
++                      widget ? views::ElementTrackerViews::GetContextForWidget(widget)
++                             : ui::ElementContext());
+ }
+ 
+ void RenderViewContextMenuMacCocoa::CancelToolkitMenu() {
+--- a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.h
++++ b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.h
+@@ -49,6 +49,8 @@
+       content::RenderWidgetHost* render_widget_host,
+       bool is_popup) override;
+   content::WebDragDestDelegate* GetDragDestDelegate() override;
++  bool HandleDragStart(const content::DropData& data) override;
++  bool ReportsPageAsWindow() override;
+   void ShowContextMenu(content::RenderFrameHost& render_frame_host,
+                        const content::ContextMenuParams& params) override;
+   void StoreFocus() override;
+--- a/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
++++ b/chrome/browser/ui/views/tab_contents/chrome_web_contents_view_delegate_views_mac.mm
+@@ -10,6 +10,7 @@
+ #import "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h"
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_remote_cocoa.h"
+ #include "chrome/browser/ui/cocoa/tab_contents/web_drag_bookmark_handler_mac.h"
+@@ -76,6 +77,16 @@
+                      weak_ptr_factory_.GetWeakPtr()));
+ }
+ 
++bool ChromeWebContentsViewDelegateViewsMac::HandleDragStart(const content::DropData& data) {
++  return ohm::BeginLinkDrag(web_contents_, data);
++}
++
++// Ohm insets each page beside its sidebar and toolbar, which a page would
++// otherwise count as part of its window.
++bool ChromeWebContentsViewDelegateViewsMac::ReportsPageAsWindow() {
++  return ohm::IsEnabled();
++}
++
+ void ChromeWebContentsViewDelegateViewsMac::BuildMenuAsync(
+     content::RenderFrameHost& render_frame_host,
+     const content::ContextMenuParams& params,
+--- a/content/browser/renderer_host/render_widget_host_view_mac.h
++++ b/content/browser/renderer_host/render_widget_host_view_mac.h
+@@ -531,6 +531,12 @@
+   // |cocoa_view_|.
+   void SetParentAccessibilityElement(id parent_accessibility_element);
+ 
++  // Reports the view's own frame as the window its page sees, for an embedder
++  // that insets its pages inside a larger window. The page's outerWidth,
++  // outerHeight, screenX and screenY then describe the page, not the
++  // embedder's window around it.
++  void SetReportsViewAsWindow(bool reports_view_as_window);
++
+   RenderWidgetHostViewMac* PopupChildHostView() {
+     return popup_child_host_view_;
+   }
+@@ -655,6 +661,10 @@
+   // (where the origin is the upper-left corner of Screen::GetPrimaryDisplay).
+   gfx::Rect window_frame_in_screen_dip_;
+ 
++  // Whether the view's own frame stands for its window (see
++  // SetReportsViewAsWindow).
++  bool reports_view_as_window_ = false;
++
+   // Whether or not the NSView's NSWindow is the key window.
+   bool is_window_key_ = false;
+ 
+--- a/content/browser/renderer_host/render_widget_host_view_mac.mm
++++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -434,6 +434,11 @@
+       setAccessibilityParentElement:parent_accessibility_element];
+ }
+ 
++void RenderWidgetHostViewMac::SetReportsViewAsWindow(
++    bool reports_view_as_window) {
++  reports_view_as_window_ = reports_view_as_window;
++}
++
+ RenderWidgetHostViewCocoa* RenderWidgetHostViewMac::GetInProcessNSView() const {
+   if (in_process_ns_view_bridge_)
+     return in_process_ns_view_bridge_->GetNSView();
+@@ -1552,6 +1557,11 @@
+ }
+ 
+ gfx::Rect RenderWidgetHostViewMac::GetBoundsInScreen() {
++  // A page inset in a larger window would otherwise count the embedder's
++  // window around it as its own, which pages read as docked developer tools.
++  if (reports_view_as_window_) {
++    return GetViewBounds();
++  }
+   return window_frame_in_screen_dip_;
+ }
+ 
+@@ -2072,6 +2082,14 @@
+ 
+   if (view_size_changed)
+     UpdateScreenInfo();
++
++  // The view moving inside its window moves the window its page sees.
++  if (reports_view_as_window_ && attached_to_window && !destroy_pending()) {
++    if (host()->delegate())
++      host()->delegate()->SendScreenRects();
++    else
++      host()->SendScreenRects();
++  }
+ }
+ 
+ void RenderWidgetHostViewMac::OnWindowFrameInScreenChanged(
+--- a/content/browser/web_contents/web_contents_view_mac.mm
++++ b/content/browser/web_contents/web_contents_view_mac.mm
+@@ -265,6 +265,11 @@
+ 
+   NSDragOperation mask = static_cast<NSDragOperation>(allowed_operations);
+ 
++  if (delegate_ && delegate_->HandleDragStart(drop_data)) {
++    web_contents_->SystemDragEnded(source_rwh);
++    return;
++  }
++
+   [drag_dest_ initiateDragWithRenderWidgetHost:source_rwh dropData:drop_data];
+   drag_source_start_rwh_ = source_rwh->GetWeakPtr();
+ 
+@@ -465,6 +470,7 @@
+   if (delegate()) {
+     view->SetDelegate(
+         delegate()->GetDelegateForHost(render_widget_host, /*is_popup=*/false));
++    view->SetReportsViewAsWindow(delegate()->ReportsPageAsWindow());
+   }
+ 
+   // Add the RenderWidgetHostView to the ui::Layer hierarchy.
+@@ -692,10 +698,16 @@
+ void WebContentsViewMac::EndDrag(uint32_t drag_operation,
+                                  const gfx::PointF& local_point,
+                                  const gfx::PointF& screen_point) {
++  // Ohm: an aborted drop ends the drag as cancelled, so the page doesn't
++  // act on the move or copy the system reported.
+   [drag_dest_
+-      endDrag:base::BindOnce(&WebContentsViewMac::PerformEndDrag,
+-                             deferred_close_weak_ptr_factory_.GetWeakPtr(),
+-                             drag_operation, local_point, screen_point)];
++            endDrag:base::BindOnce(&WebContentsViewMac::PerformEndDrag,
++                                   deferred_close_weak_ptr_factory_.GetWeakPtr(),
++                                   drag_operation, local_point, screen_point)
++      ifDropAborted:base::BindOnce(&WebContentsViewMac::PerformEndDrag,
++                                   deferred_close_weak_ptr_factory_.GetWeakPtr(),
++                                   static_cast<uint32_t>(NSDragOperationNone),
++                                   local_point, screen_point)];
+ }
+ 
+ void WebContentsViewMac::PerformEndDrag(uint32_t drag_operation,
+--- a/content/public/browser/web_contents_view_delegate.h
++++ b/content/public/browser/web_contents_view_delegate.h
+@@ -51,6 +51,15 @@
+ 
+   // Returns a delegate to process drags not handled by content.
+   virtual WebDragDestDelegate* GetDragDestDelegate();
++
++  // Lets a native embedder consume an approved renderer drag without starting
++  // an OS drag session. The default preserves the normal Chromium path.
++  virtual bool HandleDragStart(const DropData& data) { return false; }
++
++  // Whether a native embedder that insets its pages inside a larger window
++  // reports each page's own frame as the window the page sees. The default
++  // reports the NSWindow, as Chromium does.
++  virtual bool ReportsPageAsWindow() { return false; }
+ 
+   // Shows a context menu.
+   //
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ 
+ #include <algorithm>
+ #include <iterator>
+@@ -3128,6 +3131,10 @@
+ 
+   std::string process_type =
+       command_line->GetSwitchValueASCII(switches::kProcessType);
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled() && process_type == switches::kRendererProcess)
++    command_line->AppendSwitch("ohm-control-plane");
++#endif
+   const base::CommandLine& browser_command_line =
+       *base::CommandLine::ForCurrentProcess();
+ 
+@@ -5729,6 +5736,9 @@
+ void ChromeContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+   CreateAndAddChromeThrottlesForNavigation(registry);
++#if BUILDFLAG(IS_MAC)
++  ohm::AddNavigationThrottle(registry);
++#endif
+ }
+ 
+ void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -120,6 +120,7 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "ui/display/display.h"
+ #include "ui/display/screen.h"
+ #include "ui/display/types/display_constants.h"
+@@ -339,6 +340,10 @@
+ content::PictureInPictureResult
+ BrowserWebContentsDelegate::EnterPictureInPicture(
+     content::WebContents* web_contents) {
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled() && !ohm::SupportsSystemVideoPictureInPicture())
++    return content::PictureInPictureResult::kNotSupported;
++#endif
+   return PictureInPictureWindowManager::GetInstance()
+       ->EnterVideoPictureInPicture(web_contents);
+ }
+@@ -565,9 +570,10 @@
+ 
+ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+     content::WebContents* source,
+-    const content::OpenURLParams& params,
++    const content::OpenURLParams& requested_params,
+     base::OnceCallback<void(content::NavigationHandle&)>
+         navigation_handle_callback) {
++  content::OpenURLParams params(requested_params);
+   TRACE_EVENT1("navigation", "BrowserWebContentsDelegate::OpenURLFromTab",
+                "source", source);
+ #if DCHECK_IS_ON()
+@@ -580,6 +586,10 @@
+     return window->OpenURLFromTab(source, params,
+                                   std::move(navigation_handle_callback));
+   }
++
++#if BUILDFLAG(IS_MAC)
++  if (ohm::RouteModifiedLink(source, params)) return nullptr;
++#endif
+ 
+   // If the source is already split, navigate the other pane instead of
+   // creating a new tab. Return |source| so that WebContentsImpl::OpenURL()
+@@ -820,6 +830,16 @@
+   unload_controller_->CloseContents(source);
+ }
+ 
++bool BrowserWebContentsDelegate::OhmPageAskedToClose(
++    content::WebContents* source) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm decides whether a page it shows may close itself, and closes it.
++  return ohm::IsEnabled() && ohm::RequestPageClose(source);
++#else
++  return false;
++#endif
++}
++
+ void BrowserWebContentsDelegate::SetContentsBounds(content::WebContents* source,
+                                                    const gfx::Rect& bounds) {
+   if ((browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL)) {
+@@ -843,6 +863,14 @@
+ 
+ void BrowserWebContentsDelegate::UpdateTargetURL(content::WebContents* source,
+                                                  const GURL& url) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm shows the hovered link itself; this build has no Views status
++  // bubble to cast to.
++  if (ohm::IsEnabled()) {
++    ohm::UpdateTargetURL(source, url);
++    return;
++  }
++#endif
+   std::vector<StatusBubble*> status_bubbles =
+       browser_ui_controller_->GetStatusBubbles();
+   for (StatusBubble* status_bubble : status_bubbles) {
+@@ -1160,6 +1188,9 @@
+ content::JavaScriptDialogManager*
+ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+     content::WebContents* source) {
++#if BUILDFLAG(IS_MAC)
++  if (auto* manager = ohm::JavaScriptDialogManagerFor(source)) return manager;
++#endif
+   return javascript_dialogs::TabModalDialogManager::FromWebContents(source);
+ }
+ 
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+@@ -129,6 +129,7 @@
+   void LoadingStateChanged(content::WebContents* source,
+                            bool should_show_loading_ui) override;
+   void CloseContents(content::WebContents* source) override;
++  bool OhmPageAskedToClose(content::WebContents* source) override;
+   void SetContentsBounds(content::WebContents* source,
+                          const gfx::Rect& bounds) override;
+   void UpdateTargetURL(content::WebContents* source, const GURL& url) override;
+--- a/third_party/blink/public/web/web_navigation_params.h
++++ b/third_party/blink/public/web/web_navigation_params.h
+@@ -107,6 +107,9 @@
+ 
+   // The navigation policy. See WebNavigationPolicy.
+   WebNavigationPolicy navigation_policy = kWebNavigationPolicyCurrentTab;
++  // Ohm trusted anchor input: Command=1, Option=2, Shift=4, middle button=8.
++  // Zero for scripts, forms, download attributes and ordinary Chromium.
++  int ohm_link_modifiers = 0;
+ 
+   // Whether the frame had a transient user activation
+   // at the time this request was issued.
+--- a/third_party/blink/public/mojom/frame/remote_frame.mojom
++++ b/third_party/blink/public/mojom/frame/remote_frame.mojom
+@@ -135,6 +135,10 @@
+   // TODO(crbug.com/1315802): Refactor _unfencedTop handling.
+   bool is_unfenced_top_navigation = false;
+ 
++  // Ohm trusted anchor input; browser validation and ownership still apply.
++  // Command=1, Option=2, Shift=4, middle button=8. Not an authorization grant.
++  uint32 ohm_link_modifiers = 0;
++
+   // Extra information about the triggering of the OpenURL.
+   blink.mojom.TriggeringEventInfo triggering_event_info;
+   pending_remote<blink.mojom.BlobURLToken>? blob_url_token;
+--- a/third_party/blink/renderer/core/frame/local_frame_client_impl.h
++++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.h
+@@ -150,7 +150,8 @@
+       mojo::PendingReceiver<
+           mojom::blink::NavigationResumeDeferredCommitListener>,
+       std::optional<ToolInvocationToken> script_tool_invocation_id,
+-      const String& script_injector_host) override;
++      const String& script_injector_host,
++      int ohm_link_modifiers = 0) override;
+   void DispatchWillSendSubmitEvent(HTMLFormElement*) override;
+   void DidStartLoading() override;
+   void DidStopLoading() override;
+--- a/third_party/blink/renderer/core/frame/local_frame_client.h
++++ b/third_party/blink/renderer/core/frame/local_frame_client.h
+@@ -206,7 +206,8 @@
+           mojom::blink::NavigationResumeDeferredCommitListener>
+           resume_defer_commit_listener,
+       std::optional<ToolInvocationToken> script_tool_invocation_id,
+-      const String& script_injector_host) = 0;
++      const String& script_injector_host,
++      int ohm_link_modifiers = 0) = 0;
+ 
+   virtual void DispatchWillSendSubmitEvent(HTMLFormElement*) = 0;
+ 
+--- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+@@ -639,7 +639,8 @@
+     mojo::PendingReceiver<mojom::blink::NavigationResumeDeferredCommitListener>
+         resume_defer_commit_listener,
+     std::optional<ToolInvocationToken> script_tool_invocation_id,
+-    const String& script_injector_host) {
++    const String& script_injector_host,
++    int ohm_link_modifiers) {
+   if (!web_frame_->Client()) {
+     return;
+   }
+@@ -668,6 +669,7 @@
+       should_check_main_world_content_security_policy;
+   navigation_info->blob_url_token = std::move(blob_url_token);
+   navigation_info->input_start = input_start_time;
++  navigation_info->ohm_link_modifiers = ohm_link_modifiers;
+   navigation_info->actual_navigation_start = actual_navigation_start;
+   navigation_info->initiator_state_token = initiator_state_token;
+   navigation_info->initiator_document_token = initiator_document_token;
+--- a/third_party/blink/renderer/core/html/html_anchor_element.h
++++ b/third_party/blink/renderer/core/html/html_anchor_element.h
+@@ -122,7 +122,7 @@
+                            NavigationPolicy,
+                            bool is_trusted,
+                            base::TimeTicks platform_time_stamp,
+-                           KURL);
++                           KURL, int ohm_link_modifiers);
+   void HandleClick(MouseEvent&);
+ 
+   unsigned link_relations_ : 31;
+--- a/third_party/blink/renderer/core/html/html_anchor_element.cc
++++ b/third_party/blink/renderer/core/html/html_anchor_element.cc
+@@ -399,7 +399,7 @@
+     NavigationPolicy navigation_policy,
+     bool is_trusted,
+     base::TimeTicks platform_time_stamp,
+-    KURL completed_url) {
++    KURL completed_url, int ohm_link_modifiers) {
+   LocalDOMWindow* window = GetDocument().domWindow();
+   if (!window) {
+     return;
+@@ -429,6 +429,7 @@
+       is_trusted ? mojom::blink::TriggeringEventInfo::kFromTrustedEvent
+                  : mojom::blink::TriggeringEventInfo::kFromUntrustedEvent);
+   frame_request.SetInputStartTime(platform_time_stamp);
++  frame_request.SetOhmLinkModifiers(ohm_link_modifiers);
+ 
+   Frame* target_frame =
+       frame->Tree().FindOrCreateFrameForNavigation(frame_request, target).frame;
+@@ -536,12 +537,23 @@
+     return;
+   }
+ 
++  // Ohm carries the actual trusted link event, never global modifier state.
++  // Download attributes keep the normal download pipeline even when modified.
++  int ohm_link_modifiers = 0;
++#if BUILDFLAG(IS_MAC)
++  if (event.isTrusted() && completed_url.ProtocolIsInHttpFamily() &&
++      !FastHasAttribute(html_names::kDownloadAttr) &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    ohm_link_modifiers = (event.metaKey() ? 1 : 0) | (event.altKey() ? 2 : 0) |
++                           (event.shiftKey() ? 4 : 0) | (event.button() == 1 ? 8 : 0);
++  }
++#endif
+   base::OnceClosure navigate_closure = blink::BindOnce(
+       &HTMLAnchorElementBase::NavigateToHyperlink, WrapWeakPersistent(this),
+       std::move(request), navigation_policy, event.isTrusted(),
+-      event.PlatformTimeStamp(), std::move(completed_url));
+-
+-  if (navigation_policy == kNavigationPolicyDownload) {
++      event.PlatformTimeStamp(), std::move(completed_url), ohm_link_modifiers);
++
++  if (navigation_policy == kNavigationPolicyDownload && !(ohm_link_modifiers & 11)) {
+     // We distinguish single/double click with some modifiers.
+     // See the comment of `EventHandler.delayed_navigation_task_handle_`.
+     auto task_handle = PostDelayedCancellableTask(
+--- a/third_party/blink/renderer/core/svg/svg_a_element.cc
++++ b/third_party/blink/renderer/core/svg/svg_a_element.cc
+@@ -22,6 +22,8 @@
+ 
+ #include "third_party/blink/renderer/core/svg/svg_a_element.h"
+ 
++#include "base/command_line.h"
++#include "build/build_config.h"
+ #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_union_string_trustedscripturl.h"
+ #include "third_party/blink/renderer/core/dom/attr.h"
+@@ -206,6 +208,21 @@
+           event.isTrusted()
+               ? mojom::blink::TriggeringEventInfo::kFromTrustedEvent
+               : mojom::blink::TriggeringEventInfo::kFromUntrustedEvent);
++#if BUILDFLAG(IS_MAC)
++      // Ohm carries the trusted click's keys and button, as an HTML link
++      // does, so the browser decides a modified click on an SVG link the same
++      // way.
++      const auto* mouse_event = DynamicTo<MouseEvent>(event);
++      if (mouse_event && event.isTrusted() &&
++          resolved_url.ProtocolIsInHttpFamily() &&
++          base::CommandLine::ForCurrentProcess()->HasSwitch(
++              "ohm-control-plane")) {
++        frame_request.SetOhmLinkModifiers(
++            (mouse_event->metaKey() ? 1 : 0) | (mouse_event->altKey() ? 2 : 0) |
++            (mouse_event->shiftKey() ? 4 : 0) |
++            (mouse_event->button() == 1 ? 8 : 0));
++      }
++#endif
+ 
+       Frame* target_frame =
+           frame->Tree()
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -41,6 +41,7 @@
+ #include "net/storage_access_api/status.h"
+ #include "third_party/blink/public/common/dom/dom_node_id.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/input/web_mouse_event.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/mojom/devtools/inspector_issue.mojom-blink.h"
+ #include "third_party/blink/public/mojom/frame/frame.mojom-blink.h"
+@@ -80,6 +81,7 @@
+ #include "third_party/blink/renderer/core/editing/ime/input_method_controller.h"
+ #include "third_party/blink/renderer/core/editing/spellcheck/spell_checker.h"
+ #include "third_party/blink/renderer/core/editing/suggestion/text_suggestion_controller.h"
++#include "third_party/blink/renderer/core/events/current_input_event.h"
+ #include "third_party/blink/renderer/core/events/hash_change_event.h"
+ #include "third_party/blink/renderer/core/events/message_event.h"
+ #include "third_party/blink/renderer/core/events/page_transition_event.h"
+@@ -122,6 +124,7 @@
+ #include "third_party/blink/renderer/core/layout/layout_view.h"
+ #include "third_party/blink/renderer/core/loader/document_loader.h"
+ #include "third_party/blink/renderer/core/loader/frame_load_request.h"
++#include "third_party/blink/renderer/core/loader/navigation_policy.h"
+ #include "third_party/blink/renderer/core/navigation_api/navigation_api.h"
+ #include "third_party/blink/renderer/core/origin_trials/origin_trial_context.h"
+ #include "third_party/blink/renderer/core/page/chrome_client.h"
+@@ -2566,6 +2569,40 @@
+     has_user_gesture = true;
+   }
+   frame_request.GetResourceRequest().SetHasUserGesture(has_user_gesture);
++
++#if BUILDFLAG(IS_MAC)
++  // A noopener window that a person's modified click opens, as a page that
++  // turns a Command-click into window.open does, goes to the browser as a
++  // modified link does: the current frame hands it over with the click's keys
++  // and button, so Ohm decides where it opens.
++  if (window_features.noopener && !window_features.is_popup &&
++      has_user_gesture && completed_url.ProtocolIsInHttpFamily() &&
++      (target.empty() || EqualIgnoringAsciiCase(target, "_blank")) &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "ohm-control-plane")) {
++    const WebInputEvent* input = CurrentInputEvent::Get();
++    if (input && input->GetType() == WebInputEvent::Type::kMouseUp) {
++      const int keys = input->GetModifiers();
++      const int ohm_link_modifiers =
++          ((keys & WebInputEvent::kMetaKey) ? 1 : 0) |
++          ((keys & WebInputEvent::kAltKey) ? 2 : 0) |
++          ((keys & WebInputEvent::kShiftKey) ? 4 : 0) |
++          (static_cast<const WebMouseEvent*>(input)->button ==
++                   WebMouseEvent::Button::kMiddle
++               ? 8
++               : 0);
++      const NavigationPolicy policy =
++          NavigationPolicyForCreateWindow(window_features);
++      if (ohm_link_modifiers && policy != kNavigationPolicyNewPopup) {
++        frame_request.SetNavigationPolicy(policy);
++        frame_request.SetTriggeringEventInfo(
++            mojom::blink::TriggeringEventInfo::kFromTrustedEvent);
++        // Distinguish this script-opened window from a trusted link click.
++        frame_request.SetOhmLinkModifiers(ohm_link_modifiers | 16);
++      }
++    }
++  }
++#endif
+ 
+   FrameTree::FindResult result =
+       GetFrame()->Tree().FindOrCreateFrameForNavigation(
+--- a/third_party/blink/renderer/core/loader/empty_clients.cc
++++ b/third_party/blink/renderer/core/loader/empty_clients.cc
+@@ -131,7 +131,8 @@
+     bool has_rel_opener,
+     mojo::PendingReceiver<mojom::blink::NavigationResumeDeferredCommitListener>,
+     std::optional<ToolInvocationToken> script_tool_invocation_id,
+-    const String&) {}
++    const String&,
++    int ohm_link_modifiers) {}
+ 
+ void EmptyLocalFrameClient::DispatchWillSendSubmitEvent(HTMLFormElement*) {}
+ 
+--- a/third_party/blink/renderer/core/loader/frame_loader.cc
++++ b/third_party/blink/renderer/core/loader/frame_loader.cc
+@@ -1029,7 +1029,8 @@
+       request.IsContainerInitiated(),
+       request.GetWindowFeatures().explicit_opener,
+       request.TakeResumeDeferredCommitListener(),
+-      request.GetScriptToolInvocationId(), script_injector_host);
++      request.GetScriptToolInvocationId(), script_injector_host,
++      request.GetOhmLinkModifiers());
+ }
+ 
+ static void FillStaticResponseIfNeeded(WebNavigationParams* params,
+--- a/third_party/blink/renderer/core/loader/empty_clients.h
++++ b/third_party/blink/renderer/core/loader/empty_clients.h
+@@ -377,7 +377,8 @@
+       mojo::PendingReceiver<
+           mojom::blink::NavigationResumeDeferredCommitListener>,
+       std::optional<ToolInvocationToken> script_tool_invocation_id,
+-      const String& script_injector_host) override;
++      const String& script_injector_host,
++      int ohm_link_modifiers = 0) override;
+ 
+   void DispatchWillSendSubmitEvent(HTMLFormElement*) override;
+ 
+--- a/third_party/blink/renderer/core/loader/frame_load_request.h
++++ b/third_party/blink/renderer/core/loader/frame_load_request.h
+@@ -156,6 +156,8 @@
+   }
+ 
+   base::TimeTicks GetInputStartTime() const { return input_start_time_; }
++  void SetOhmLinkModifiers(int modifiers) { ohm_link_modifiers_ = modifiers; }
++  int GetOhmLinkModifiers() const { return ohm_link_modifiers_; }
+ 
+   base::TimeTicks GetCreationTime() const { return creation_time_; }
+ 
+@@ -261,6 +263,7 @@
+   const DOMWrapperWorld* world_ = nullptr;
+   scoped_refptr<base::RefCountedData<mojo::Remote<mojom::blink::BlobURLToken>>>
+       blob_url_token_;
++  int ohm_link_modifiers_ = 0;
+   base::TimeTicks input_start_time_;
+   base::TimeTicks creation_time_;
+   mojom::RequestContextFrameType frame_type_ =
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -5811,6 +5811,16 @@
+   // process: DownloadURL handles downloads, OpenURL handles all navigations
+   // that will end up in a different tab/window, and BeginNavigation handles
+   // everything else.
++  // Keep the full renderer request on the existing navigation IPC. The browser
++  // applies Ohm's policy after the usual origin/header/disposition checks.
++  if ((info->ohm_link_modifiers & 11) &&
++      info->navigation_type == blink::kWebNavigationTypeLinkClicked &&
++      info->triggering_event_info == blink::mojom::TriggeringEventInfo::kFromTrustedEvent &&
++      url.SchemeIsHTTPOrHTTPS() &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    OpenURL(std::move(info));
++    return;
++  }
+   if (info->navigation_policy == blink::kWebNavigationPolicyDownload) {
+     mojo::PendingRemote<blink::mojom::BlobURLToken> blob_url_token =
+         CloneBlobURLToken(info->blob_url_token);
+@@ -6113,6 +6123,7 @@
+       blink::WebStringToGURL(info->url_request.ReferrerString()),
+       info->url_request.GetReferrerPolicy());
+   params->disposition = NavigationPolicyToDisposition(policy);
++  params->ohm_link_modifiers = info->ohm_link_modifiers;
+   params->triggering_event_info = info->triggering_event_info;
+   params->blob_url_token = CloneBlobURLToken(info->blob_url_token);
+   params->should_replace_current_entry =
+@@ -6461,8 +6472,10 @@
+        info->navigation_type == blink::kWebNavigationTypeFormResubmittedReload);
+ 
+   bool was_initiated_by_link_click =
+-      info->navigation_type == blink::kWebNavigationTypeLinkClicked;
++      info->navigation_type == blink::kWebNavigationTypeLinkClicked &&
++      (!base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane") ||
++       info->triggering_event_info == blink::mojom::TriggeringEventInfo::kFromTrustedEvent);
+ 
+   GURL searchable_form_url;
+   std::string searchable_form_encoding;
+   if (!info->form.IsNull()) {
+--- a/content/public/browser/page_navigator.h
++++ b/content/public/browser/page_navigator.h
+@@ -14,6 +14,7 @@
+ #include <vector>
+ 
+ #include "base/functional/callback.h"
++#include "base/memory/ref_counted.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "content/common/content_export.h"
+ #include "content/public/browser/child_process_host.h"
+@@ -167,6 +168,10 @@
+   // Indicates whether this navigation was triggered while processing a user
+   // gesture if the navigation was initiated by the renderer.
+   bool user_gesture;
++  uint32_t ohm_link_modifiers = 0;
++  // Native-only one-shot fallback for Option's original download disposition.
++  // Shared ownership preserves OpenURLParams copyability without replaying it.
++  scoped_refptr<base::RefCountedData<base::OnceClosure>> ohm_download_fallback;
+ 
+   // Indicates whether this navigation was started by an ad.
+   bool started_by_ad = false;
+--- a/content/browser/renderer_host/navigator.cc
++++ b/content/browser/renderer_host/navigator.cc
+@@ -1085,7 +1085,9 @@
+     const std::string& href_translate,
+     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
+     bool has_rel_opener,
+-    bool started_by_ad) {
++    bool started_by_ad,
++    uint32_t ohm_link_modifiers,
++    scoped_refptr<base::RefCountedData<base::OnceClosure>> ohm_download_fallback) {
+   // Note: This can be called for subframes (even when OOPIFs are not possible)
+   // if the disposition calls for a different window.
+ 
+@@ -1135,6 +1137,8 @@
+   params.should_replace_current_entry = should_replace_current_entry;
+   params.user_gesture = user_gesture;
+   params.triggering_event_info = triggering_event_info;
++  params.ohm_link_modifiers = ohm_link_modifiers;
++  params.ohm_download_fallback = std::move(ohm_download_fallback);
+   params.initiator_origin = initiator_origin;
+   params.initiator_base_url = initiator_base_url;
+   params.initiator_frame_token = base::OptionalFromPtr(initiator_frame_token);
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -225,6 +225,7 @@
+ #include "content/public/browser/surface_embed_connector.h"
+ #include "content/public/browser/tracing_support.h"
+ #include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents_delegate.h"
+ #include "content/public/browser/web_ui_url_loader_factory.h"
+ #include "content/public/common/alternative_error_page_override_info.mojom.h"
+ #include "content/public/common/bindings_policy.h"
+@@ -3885,7 +3886,10 @@
+     int32_t world_id) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI);
+   CHECK_GT(world_id, ISOLATED_WORLD_ID_GLOBAL);
+-  CHECK_LE(world_id, ISOLATED_WORLD_ID_MAX);
++  // Ohm's content-bridge world and its agent world sit at the top of the
++  // embedder range, above every world Chromium or its extensions allocate.
++  CHECK(world_id <= ISOLATED_WORLD_ID_MAX || world_id == (1 << 29) - 1 ||
++        world_id == (1 << 29) - 2);
+   AssertFrameWasCommitted();
+ 
+   const bool wants_result = !callback.is_null();
+@@ -6690,6 +6694,16 @@
+   commit_state_resetter.disable();
+ }
+ 
++// Ohm: only an active document may ask, so a page moving to another engine
++// is always the one the person sees.
++void RenderFrameHostImpl::OhmKeySystemUnavailable(
++    const std::string& key_system) {
++  if (!IsActive()) {
++    return;
++  }
++  delegate_->OhmKeySystemUnavailable(this, key_system);
++}
++
+ void RenderFrameHostImpl::DidOpenDocumentInputStream(const GURL& url) {
+   // Check if the URL can actually be committed to the current origin. When
+   // checking, the restrictions should be the same as a same-document navigation
+@@ -7856,6 +7870,18 @@
+   if (!IsActive() && source == ClosePageSource::kRenderer) {
+     page_close_state_ = PageCloseState::kNotClosing;
+     return;
++  }
++
++  // Ohm: the page's own script asked to close its window. The embedder may
++  // take the request, and then decides itself whether the page closes.
++  if (source == ClosePageSource::kRenderer) {
++    WebContents* contents = WebContents::FromRenderFrameHost(this);
++    if (contents && contents->GetPrimaryMainFrame() == this &&
++        contents->GetDelegate() &&
++        contents->GetDelegate()->OhmPageAskedToClose(contents)) {
++      page_close_state_ = PageCloseState::kNotClosing;
++      return;
++    }
+   }
+ 
+   page_close_state_ = PageCloseState::kReadyToBeClosed;
+@@ -10453,6 +10479,18 @@
+ 
+   // TODO(crbug.com/385170155): Consider whether to pass actual_navigation_start
+   // through this path as well, which may involve a lot of plumbing.
++  scoped_refptr<base::RefCountedData<base::OnceClosure>> ohm_download_fallback;
++  if (params->ohm_link_modifiers && params->disposition == WindowOpenDisposition::kSaveToDisk &&
++      validated_url.SchemeIsHTTPOrHTTPS()) {
++    auto download = blink::mojom::DownloadURLParams::New();
++    download->url = validated_url;
++    download->referrer = params->referrer.Clone();
++    download->initiator_origin = params->initiator_origin;
++    download->cross_origin_redirects = network::mojom::RedirectMode::kFollow;
++    download->has_user_gesture = params->user_gesture;
++    ohm_download_fallback = base::MakeRefCounted<base::RefCountedData<base::OnceClosure>>(
++        base::BindOnce(&RenderFrameHostImpl::DownloadURL, GetWeakPtr(), std::move(download)));
++  }
+   CHECK(owner_);
+   owner_->GetCurrentNavigator().RequestOpenURL(
+       this, validated_url, base::OptionalToPtr(params->initiator_frame_token),
+@@ -10462,7 +10500,8 @@
+       params->disposition, params->should_replace_current_entry,
+       params->user_gesture, params->triggering_event_info,
+       params->href_translate, std::move(blob_url_loader_factory),
+-      params->has_rel_opener, params->started_by_ad);
++      params->has_rel_opener, params->started_by_ad, params->ohm_link_modifiers,
++      std::move(ohm_download_fallback));
+ }
+ 
+ void RenderFrameHostImpl::GetAssociatedInterface(
+--- a/content/public/browser/web_contents_delegate.h
++++ b/content/public/browser/web_contents_delegate.h
+@@ -239,6 +239,12 @@
+   // it needs to do.
+   virtual void CloseContents(WebContents* source) {}
+ 
++  // Ohm: the page's own script asked to close its window, as
++  // `window.close()` does, once its document agreed to go. Returns true when
++  // the delegate took the request, which then decides whether the page closes
++  // and closes it itself; false leaves the close to `CloseContents`.
++  virtual bool OhmPageAskedToClose(WebContents* source) { return false; }
++
+   // Request the delegate to resize this WebContents to the specified size in
+   // screen coordinates. The embedder is free to ignore the request.
+   virtual void SetContentsBounds(WebContents* source, const gfx::Rect& bounds) {
+--- a/content/browser/renderer_host/navigator.h
++++ b/content/browser/renderer_host/navigator.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/memory/ref_counted.h"
+ #include "content/browser/renderer_host/navigation_controller_impl.h"
+ #include "content/common/content_export.h"
+ #include "content/common/navigation_client.mojom.h"
+@@ -141,7 +142,9 @@
+       const std::string& href_translate,
+       scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
+       bool has_rel_opener,
+-      bool started_by_ad);
++      bool started_by_ad,
++      uint32_t ohm_link_modifiers = 0,
++      scoped_refptr<base::RefCountedData<base::OnceClosure>> ohm_download_fallback = nullptr);
+ 
+   // Called when a document requests a navigation in another document through a
+   // `blink::RemoteFrame`. If `method` is "POST", then `post_body` needs to
+--- a/chrome/browser/ui/extensions/extension_side_panel_utils.cc
++++ b/chrome/browser/ui/extensions/extension_side_panel_utils.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/ui/extensions/extension_side_panel_utils.h"
+ 
++#include <string>
++
++#include "build/build_config.h"
+ #include "chrome/browser/tab_list/tab_list_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/side_panel/side_panel_entry.h"
+@@ -20,6 +23,38 @@
+ #include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++// Declared in chrome/browser/ui/ohm/ohm_chrome_hooks.h. Ohm hosts an
++// extension side panel as a card in its own page row and never creates the
++// Views side-panel UI below, so every entry point that reaches these helpers
++// is routed to that card instead. The declarations are repeated here rather
++// than included because this target cannot depend on the one that owns that
++// header: //chrome/browser/ui:ui already depends on this target.
++namespace ohm {
++bool IsEnabled();
++bool OpenExtensionSidePanel(content::WebContents* contents,
++                            const std::string& extension_id);
++bool CloseExtensionSidePanel(content::WebContents* contents,
++                             const std::string& extension_id);
++}  // namespace ohm
++
++namespace {
++
++// The contents whose Ohm card owns `browser_window`'s panel. A window-wide
++// request has no tab of its own, so it belongs to the active tab's card.
++content::WebContents* OhmPanelContents(BrowserWindowInterface* browser_window,
++                                         content::WebContents* web_contents) {
++  if (web_contents) {
++    return web_contents;
++  }
++  tabs::TabInterface* active_tab =
++      browser_window ? browser_window->GetActiveTabInterface() : nullptr;
++  return active_tab ? active_tab->GetContents() : nullptr;
++}
++
++}  // namespace
++#endif
++
+ namespace extensions::side_panel_util {
+ 
+ namespace {
+@@ -59,6 +94,13 @@
+ // Defined in extension_side_panel_utils.h
+ void ToggleExtensionSidePanel(BrowserWindowInterface* browser_window,
+                               const ExtensionId& extension_id) {
++#if BUILDFLAG(IS_MAC)
++  if (::ohm::IsEnabled()) {
++    ::ohm::OpenExtensionSidePanel(
++        OhmPanelContents(browser_window, nullptr), extension_id);
++    return;
++  }
++#endif
+   if (!browser_window) {
+     return;
+   }
+@@ -88,6 +130,13 @@
+ void OpenGlobalExtensionSidePanel(BrowserWindowInterface& browser_window,
+                                   content::WebContents* web_contents,
+                                   const ExtensionId& extension_id) {
++#if BUILDFLAG(IS_MAC)
++  if (::ohm::IsEnabled()) {
++    ::ohm::OpenExtensionSidePanel(
++        OhmPanelContents(&browser_window, web_contents), extension_id);
++    return;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   auto* organizer_controller =
+       organizer_panel::IsShowExtensionsSidePanelUiInOrganizerPanelEnabled()
+@@ -172,6 +221,12 @@
+ void OpenContextualExtensionSidePanel(BrowserWindowInterface& browser_window,
+                                       content::WebContents& web_contents,
+                                       const ExtensionId& extension_id) {
++#if BUILDFLAG(IS_MAC)
++  if (::ohm::IsEnabled()) {
++    ::ohm::OpenExtensionSidePanel(&web_contents, extension_id);
++    return;
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+   auto* organizer_controller =
+       organizer_panel::IsShowExtensionsSidePanelUiInOrganizerPanelEnabled()
+@@ -210,6 +265,13 @@
+ // Declared in extension_side_panel_utils.h
+ void CloseGlobalExtensionSidePanel(BrowserWindowInterface* browser_window,
+                                    const ExtensionId& extension_id) {
++#if BUILDFLAG(IS_MAC)
++  if (::ohm::IsEnabled()) {
++    ::ohm::CloseExtensionSidePanel(
++        OhmPanelContents(browser_window, nullptr), extension_id);
++    return;
++  }
++#endif
+   if (!browser_window) {
+     return;
+   }
+@@ -258,6 +320,13 @@
+ void CloseContextualExtensionSidePanel(BrowserWindowInterface* browser_window,
+                                        content::WebContents* web_contents,
+                                        const ExtensionId& extension_id) {
++#if BUILDFLAG(IS_MAC)
++  if (::ohm::IsEnabled()) {
++    ::ohm::CloseExtensionSidePanel(
++        OhmPanelContents(browser_window, web_contents), extension_id);
++    return;
++  }
++#endif
+   if (!browser_window || !web_contents) {
+     return;
+   }
+--- a/chrome/browser/devtools/devtools_window.cc
++++ b/chrome/browser/devtools/devtools_window.cc
+@@ -123,6 +123,9 @@
+ #else
+ #include "chrome/browser/devtools/devtools_policy_dialog.h"
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck crbug.com/40147906
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"  // nogncheck crbug.com/40147906
+@@ -523,6 +526,11 @@
+ 
+   base::RecordAction(base::UserMetricsAction("DevTools_Close"));
+ 
++#if BUILDFLAG(IS_MAC)
++  // Reported before the withdrawal below, which cannot tell a closing
++  // inspector from one the user has merely undocked.
++  ohm::OnDevToolsClosing(GetInspectedWebContents());
++#endif
+   UpdateBrowserWindow();
+   UpdateBrowserToolbar();
+ 
+@@ -1078,8 +1086,13 @@
+         FROM_HERE, base::BindOnce(&DevToolsWindow::ActivateInspectedTab,
+                                   weak_factory_.GetWeakPtr()));
+ 
++    bool updated_devtools = false;
++#if BUILDFLAG(IS_MAC)
++    updated_devtools = ohm::UpdateDockedDevTools(inspected_web_contents);
++#endif
+     if (auto* devtools_ui_controller =
+-            DevtoolsUIController::From(inspected_browser)) {
++            !updated_devtools ? DevtoolsUIController::From(inspected_browser)
++                              : nullptr) {
+       devtools_ui_controller->UpdateDevtools(inspected_web_contents);
+     }
+     main_web_contents_->SetInitialFocus();
+@@ -1418,7 +1431,15 @@
+ #endif  // BUILDFLAG(IS_MAC)
+     DevtoolsUIController* devtools_ui_controller =
+         browser ? DevtoolsUIController::From(browser) : nullptr;
+-    if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {
++    bool can_dock_in_embedder = false;
++#if BUILDFLAG(IS_MAC)
++    // Ohm has a card to dock into wherever it owns the inspected page, and
++    // never creates the Views contents container the controller needs.
++    can_dock_in_embedder = ohm::CanDockDevTools(inspected_web_contents);
++#endif
++    if (!can_dock_in_embedder &&
++        (!devtools_ui_controller ||
++         !devtools_ui_controller->CanDockDevtools())) {
+       can_dock = false;
+     }
+   }
+--- a/chrome/browser/devtools/devtools_window_views.cc
++++ b/chrome/browser/devtools/devtools_window_views.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "chrome/browser/devtools/devtools_ui_controller.h"
+ #include "chrome/browser/devtools/devtools_window.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/browser/ui/browser_window.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+@@ -137,6 +140,13 @@
+   if (!inspected_browser) {
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  // Ohm mounts a docked frontend inside the page card it inspects, and never
++  // creates the Views contents container this controller drives.
++  if (ohm::UpdateDockedDevTools(inspected_web_contents)) {
++    return;
++  }
++#endif
+   if (auto* devtools_ui_controller =
+           DevtoolsUIController::From(inspected_browser)) {
+     devtools_ui_controller->UpdateDevtools(inspected_web_contents);
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -32,6 +32,9 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ #include "chrome/browser/ui/navigator/browser_navigator.h"
+ #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+ #include "chrome/browser/web_applications/web_app_helpers.h"
+@@ -650,6 +653,16 @@
+       BrowserWindowInterface::CreationStatus::kOk) {
+     return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
+   }
++
++#if BUILDFLAG(IS_MAC)
++  // Ohm composes every browsing window, so this request is only possible
++  // where a Ohm Space can host it. Reporting the refusal here settles the
++  // promise instead of leaving an unowned window running with tabs nothing
++  // will adopt.
++  if (!ohm::CanCreateEngineBrowser(window_profile)) {
++    return RespondNow(Error(ExtensionTabUtil::kBrowserWindowNotAllowed));
++  }
++#endif
+   BrowserWindowCreateParams create_params(window_type, *window_profile,
+                                           user_gesture());
+ 
+--- a/chrome/browser/ui/views/profiles/profile_picker_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_picker_view.cc
+@@ -20,6 +20,9 @@
+ #include "base/time/time.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/feature_engagement/tracker_factory.h"
+@@ -161,6 +164,16 @@
+ 
+ // static
+ void ProfilePicker::Show(Params&& params) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm is a single-window browser whose core owns Space and profile
++  // selection, so Chrome's profile picker has nothing to choose and no window
++  // to live in. Every route to it — startup, Dock reopen, the profile menu —
++  // is refused here rather than at each caller.
++  if (ohm::IsEnabled()) {
++    return;
++  }
++#endif
++
+   // Re-open with new params if necessary.
+   if (g_profile_picker_view && g_profile_picker_view->MaybeReopen(params)) {
+     return;
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -122,6 +122,8 @@
+ #if BUILDFLAG(IS_MAC)
+ #include "base/apple/foundation_util.h"
+ #include "chrome/app/chrome_main_mac.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#include "chrome/app/ohm_profile_adoption.h"
+ #include "chrome/browser/mac/code_sign_clone_manager.h"
+ #include "chrome/browser/mac/relauncher.h"
+ #include "components/crash/core/common/objc_zombie.h"
+@@ -1192,6 +1194,20 @@
+ }
+ 
+ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
++#if BUILDFLAG(IS_MAC)
++  // A product bundle hosts Ohm for launches that carry no switches at all,
++  // so the switch the browser-process Ohm gates test is not on its command
++  // line. Declare it once, at the earliest browser-process callback, rather
++  // than teaching each gate about the bundle marker: several of them are in
++  // components that may not include //chrome headers.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++          switches::kProcessType) &&
++      ohm::IsEnabled() &&
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "ohm-control-plane")) {
++    base::CommandLine::ForCurrentProcess()->AppendSwitch("ohm-control-plane");
++  }
++#endif
+   crash_reporter::InitializeCrashKeys();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1587,7 +1603,45 @@
+   // Initialize the user data dir for any process type that needs it.
+   if (chrome::ProcessNeedsProfileDir(process_type)) {
+     InitializeUserDataDir(base::CommandLine::ForCurrentProcess());
++  }
++
++#if BUILDFLAG(IS_MAC)
++  if (process_type.empty()) {
++    // A Ohm browser opens the engine profile folder its launch named: the
++    // product's own, which the browser executable resolves in `main`, or an
++    // experiment's explicit one. Chromium's default folder is shared with
++    // every other Chromium on this Mac, and opening it would start every Space
++    // empty, so a launch that named none, or one Chromium could not use, stops
++    // here, before any profile is read.
++    if (ohm::IsEnabled() &&
++        (!command_line.GetSwitchValuePath(switches::kUserDataDir)
++              .IsAbsolute() ||
++         !chrome::GetInvalidSpecifiedUserDataDir().empty())) {
++      fprintf(stderr,
++              "Ohm: the browser has no usable engine profile folder and "
++              "does not open Chromium's default one.\n");
++      exit(EXIT_FAILURE);
++    }
++    // Finish the engine profile adoption the executable's `main` recorded, if
++    // it recorded one. Moving the directories is all that step could do
++    // without the framework; registering an adopted profile in `Local State`
++    // and retiring its encrypted tracked-preference validators are JSON edits
++    // and belong here. This is the first point at which the user data
++    // directory is settled and `base` is usable, and it is still before the
++    // local-state `PrefService` is built, let alone `ProfileManager`.
++    const base::FilePath user_data_dir =
++        base::PathService::CheckedGet(chrome::DIR_USER_DATA);
++    ohm::CompleteProfileAdoption(user_data_dir);
++    // Packaging launches a product bundle with this switch and no profile
++    // folder, and compares the folder it prints with the one Ohm's launch
++    // must choose. Nothing is read from a profile before it stops.
++    if (command_line.HasSwitch("ohm-print-user-data-dir")) {
++      printf("%s\n", user_data_dir.value().c_str());
++      fflush(stdout);
++      exit(EXIT_SUCCESS);
++    }
+   }
++#endif
+ 
+   // Register component_updater PathProvider after DIR_USER_DATA overridden by
+   // command line flags. Maybe move the chrome PathProvider down here also?
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -17,6 +17,7 @@
+ 
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+@@ -1388,6 +1389,12 @@
+   if (preference.has_value()) {
+     return *preference;
+   }
++  // Ohm creates passkeys in the system's iCloud Keychain, like Safari, rather
++  // than in a browser-owned store. Chromium's staged rollout features do not
++  // apply.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return true;
++  }
+   // Requests for google.com and users with iCloud Keychain configured have
+   // defaulted to iCloud Keychain since M118.
+   if (request_is_for_google_com || is_icloud_keychain_configured) {
+@@ -1420,6 +1427,19 @@
+       web_contents->GetNativeView());
+   if (widget) {
+     const gfx::NativeWindow window = widget->GetNativeWindow();
++    if (window) {
++      discovery_factory->set_nswindow(window);
++      return;
++    }
++  }
++
++  // Ohm hosts page contents directly in its own AppKit window, so there is
++  // no views::Widget to walk up to. Without an NSWindow the FidoDiscoveryFactory
++  // silently drops the iCloud Keychain discovery and the request falls through
++  // to the hybrid/QR flow. Take the window the contents actually live in, which
++  // is the window the system passkey sheet must be presented from.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    const gfx::NativeWindow window = web_contents->GetTopLevelNativeWindow();
+     if (window) {
+       discovery_factory->set_nswindow(window);
+     }
+--- a/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
++++ b/chrome/browser/webauthn/authenticator_request_dialog_controller.cc
+@@ -20,6 +20,7 @@
+ 
+ #include "base/check.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -796,6 +797,11 @@
+ void AuthenticatorRequestDialogController::TransitionToModalWebAuthnRequest() {
+   FIDO_LOG(EVENT) << "TransitionToModalWebAuthnRequest from step: "
+                   << model_->step();
++#if BUILDFLAG(IS_MAC)
++  // The person asked for a passkey on another device or a security key, which
++  // the system sheet doesn't offer.
++  ohm_dispatched_icloud_keychain_ = true;
++#endif
+ 
+   // Dispatch requests to any plugged in authenticators.
+   for (auto& authenticator : ephemeral_state_.saved_authenticators_) {
+@@ -816,6 +822,21 @@
+   if (pending_step_) {
+     SetCurrentStep(*pending_step_);
+     pending_step_.reset();
++#if BUILDFLAG(IS_MAC)
++  } else if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++                 "ohm-control-plane") &&
++             !ohm_dispatched_icloud_keychain_ && allow_icloud_keychain_ &&
++             transport_availability_.has_icloud_keychain) {
++    // Ohm sends passkeys to the system sheet first, the way Safari does:
++    // the macOS sheet reaches the passkeys of every provider on this Mac. It
++    // offers no phone or security key, which Chromium's mechanism list does,
++    // so a sheet that ends with no passkey for the site (`OnNoPasskeys`), or
++    // one the person cancels (`OnUserConsentDenied`), starts over on that
++    // list. This runs once per request.
++    ohm_dispatched_icloud_keychain_ = true;
++    ephemeral_state_.did_invoke_platform_despite_no_priority_mechanism_ = true;
++    StartICloudKeychain();
++#endif
+   } else if (model_->mechanisms.empty()) {
+     if (transport_availability_.request_type ==
+             device::FidoRequestType::kMakeCredential &&
+@@ -1388,6 +1409,26 @@
+ }
+ 
+ bool AuthenticatorRequestDialogController::OnNoPasskeys() {
++#if BUILDFLAG(IS_MAC)
++  // The system sheet Ohm opened first ends without showing anything when
++  // this Mac has no passkey for the site. A passkey on a phone or a security
++  // key may still sign in, so offer Chromium's own mechanisms instead.
++  if (ohm_dispatched_icloud_keychain_ &&
++      ephemeral_state_.did_invoke_platform_despite_no_priority_mechanism_ &&
++      ui_presentation() == UIPresentation::kModal &&
++      std::ranges::any_of(model_->mechanisms, [](const Mechanism& mechanism) {
++        if (std::holds_alternative<Mechanism::ICloudKeychain>(mechanism.type)) {
++          return false;
++        }
++        const auto* credential =
++            std::get_if<Mechanism::Credential>(&mechanism.type);
++        return !credential ||
++               credential->value().source != AuthenticatorType::kICloudKeychain;
++      })) {
++    StartOver();
++    return true;
++  }
++#endif
+   SetCurrentStep(Step::kErrorNoPasskeys);
+   return true;
+ }
+--- a/chrome/browser/webauthn/authenticator_request_dialog_controller.h
++++ b/chrome/browser/webauthn/authenticator_request_dialog_controller.h
+@@ -502,6 +502,14 @@
+   // profile authenticator.
+   bool should_create_in_icloud_keychain_ = false;
+ 
++#if BUILDFLAG(IS_MAC)
++  // Set once Ohm has sent this request straight to the macOS system passkey
++  // sheet, or the person asked for a passkey on another device, so that the
++  // request goes on in Chromium's own mechanism list instead of reopening the
++  // system sheet.
++  bool ohm_dispatched_icloud_keychain_ = false;
++#endif
++
+   // enclave_enabled_status_ determines whether Google Password Manager entries
+   // should be offered both for `makeCredential` or `getAssertion`. If reauth
+   // needed, instead of offering the actual passkeys or creating a passkey,
+--- a/chrome/browser/ui/toasts/toast_controller.cc
++++ b/chrome/browser/ui/toasts/toast_controller.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/toasts/toast_controller.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ 
+ #include <memory>
+ #include <optional>
+@@ -139,6 +144,26 @@
+ }
+ 
+ bool ToastController::MaybeShowToast(ToastParams params) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm has no Views browser frame to anchor a toast in. The message becomes
++  // a Ohm notice; toast actions and menus are not offered there.
++  if (ohm::IsEnabled()) {
++    const ToastSpecification* spec =
++        toast_registry_->GetToastSpecification(params.toast_id);
++    if (!params.body_string_override.has_value() &&
++        (!spec || spec->body_string_id() == 0)) {
++      return false;
++    }
++    ohm::ShowEngineNotice(
++        params.body_string_override.has_value()
++            ? params.body_string_override.value()
++            : FormatString(spec->body_string_id(),
++                           params.body_string_replacement_params,
++                           params.body_string_cardinality_param),
++        params.toast_id);
++    return true;
++  }
++#endif
+   if (!CanShowToast(params.toast_id)) {
+     RecordToastFailedToShow(params.toast_id);
+     return false;
+--- a/chrome/browser/ui/sad_tab_controller.cc
++++ b/chrome/browser/ui/sad_tab_controller.cc
+@@ -29,7 +29,11 @@
+     return nullptr;
+   }
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+-  CHECK(browser_view, base::NotFatalUntil::M162);
++  // A browser hosted by Ohm has a native window and no BrowserView. Ohm
++  // presents a terminated renderer itself.
++  if (!browser_view) {
++    return nullptr;
++  }
+ 
+   for (auto* contents_view : browser_view->GetAllVisibleContentsWebViews()) {
+     if (contents_view->web_contents() == web_contents) {
+--- a/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_mojo_handler.cc
+@@ -999,7 +999,12 @@
+       wants_result
+           ? mojom::blink::WantResultOption::kWantResultDateAndRegExpAllowed
+           : mojom::blink::WantResultOption::kNoResult,
+-      mojom::blink::PromiseResultOption::kDoNotWait,
++      // Ohm's content-bridge world, ohm::kContentWorldID, delivers its
++      // messages by resolving a promise the browser is waiting on, and an
++      // agent's scripts, in ohm::kAgentWorldID, answer when they settle.
++      world_id == (1 << 29) - 1 || world_id == (1 << 29) - 2
++          ? mojom::blink::PromiseResultOption::kAwait
++          : mojom::blink::PromiseResultOption::kDoNotWait,
+       /*script_injector_id=*/String());
+ }
+ 
+--- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
++++ b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+@@ -75,6 +75,12 @@
+     }
+   }
+ 
++  // A browser hosted in a native window has no Views frame to anchor to; the
++  // bubble falls back to GetPageInfoAnchorRect().
++  if (!browser_view) {
++    return {};
++  }
++
+   if (anchor == Anchor::kLocationBar && browser_view->GetIsFloatingType()) {
+     auto* frame_view = static_cast<PictureInPictureBrowserFrameView*>(
+         browser_view->browser_widget()->GetFrameView());
+@@ -191,6 +197,13 @@
+         base::NotFatalUntil::M162);
+ 
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
++  if (!browser_view) {
++    // A native window: place the bubble just inside its top-leading corner.
++    const gfx::Rect bounds = BrowserWindow::FromBrowser(browser)->GetBounds();
++    return gfx::Rect(bounds.origin() +
++                         gfx::Vector2d(bubble_anchor_util::kNoToolbarLeftOffset, 0),
++                     gfx::Size());
++  }
+   // Get position in view (taking RTL UI into account).
+   int x_within_browser_view = browser_view->GetMirroredXInView(
+       bubble_anchor_util::kNoToolbarLeftOffset);
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -1514,8 +1514,10 @@
+   }
+ 
+   // If all selected tabs are pinned, show a confirmation toast if one isn't
+-  // already shown.
++  // already shown. A browser hosted in a native window has no Views
++  // accelerators to name in the toast; the tab closes directly.
+   if (all_selected_tabs_pinned &&
++      BrowserView::GetBrowserViewForBrowser(browser) &&
+       toast_controller->GetCurrentToastId() != ToastId::kClosePinnedTab) {
+     BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+     CHECK(browser_view);
+--- a/chrome/browser/ui/views/translate/translate_bubble_controller.cc
++++ b/chrome/browser/ui/views/translate/translate_bubble_controller.cc
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/ui/views/translate/translate_bubble_controller.h"
++
++#include "build/build_config.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ 
+ #include <memory>
+ 
+@@ -167,6 +172,13 @@
+     const std::string& source_language,
+     const std::string& target_language,
+     const std::u16string& text_selection) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm translates a selection with the system's own translation panel.
++  if (ohm::IsEnabled()) {
++    ohm::TranslateSelection(text_selection);
++    return;
++  }
++#endif
+   tabs::TabInterface* active_tab = browser_window_->GetActiveTabInterface();
+   if (!active_tab) {
+     return;
+--- a/chrome/browser/ui/views/login_handler_views.cc
++++ b/chrome/browser/ui/views/login_handler_views.cc
+@@ -5,10 +5,12 @@
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/blocked_content/popunder_preventer.h"
+ #include "chrome/browser/ui/dialogs/browser_dialogs.h"
+ #include "chrome/browser/ui/login/login_handler.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "chrome/browser/ui/views/login_view.h"
+ #include "components/constrained_window/constrained_window_views.h"
+ #include "components/password_manager/core/browser/password_manager.h"
+@@ -50,6 +52,7 @@
+  private:
+   raw_ptr<LoginHandlerViewsDialog> dialog_ = nullptr;
+   std::unique_ptr<PopunderPreventer> popunder_preventer_;
++  base::WeakPtrFactory<LoginHandlerViews> weak_factory_{this};
+ };
+ 
+ }  // namespace
+@@ -117,6 +120,14 @@
+                                       LoginModelData* login_model_data) {
+   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+   CHECK(!dialog_, base::NotFatalUntil::M162);
++
++  if (ohm::PresentHTTPAuthentication(web_contents(), auth_info(),
++          [weak = weak_factory_.GetWeakPtr()](bool accepted,
++              const std::u16string& username, const std::u16string& password) {
++            if (!weak) return;
++            if (accepted) weak->SetAuth(username, password);
++            else weak->CancelAuth(false);
++          })) return true;
+ 
+   // A WebContentsModalDialogManager is necessary to show the Dialog. A manager
+   // may not be available during the shutdown process of the WebContents, which
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -24,6 +24,9 @@
+ #include "chrome/browser/picture_in_picture/video_overlay_window.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_init_state.h"
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#endif
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+@@ -423,6 +426,10 @@
+ // static
+ std::unique_ptr<content::VideoOverlayWindow> CreateVideoOverlayWindow(
+     content::VideoPictureInPictureWindowController* controller) {
++#if BUILDFLAG(IS_MAC)
++  if (ohm::IsEnabled())
++    return ohm::CreateSystemVideoPictureInPicture(controller);
++#endif
+   return VideoOverlayWindowViews::Create(controller);
+ }
+ 
+--- a/third_party/blink/public/platform/media/key_system_config_selector.h
++++ b/third_party/blink/public/platform/media/key_system_config_selector.h
+@@ -42,6 +42,10 @@
+     // Delegate to `WebContentSettingsClient` within `WebLocalFrame`.
+     virtual bool AllowStorageAccessSync(
+         WebContentSettingsClient::StorageType storage_type) = 0;
++
++    // Ohm: the frame asked for `key_system`, which this browser does not
++    // have, so the embedder may play it in another engine.
++    virtual void KeySystemUnavailable(const std::string& key_system) {}
+   };
+ 
+   KeySystemConfigSelector(
+@@ -79,6 +83,11 @@
+ 
+   void SetIsSupportedMediaTypeCBForTesting(IsSupportedMediaTypeCB cb) {
+     is_supported_media_type_cb_ = std::move(cb);
++  }
++
++  // Ohm: the frame this selector chooses configurations for.
++  WebLocalFrameDelegate* web_frame_delegate() const {
++    return web_frame_delegate_.get();
+   }
+ 
+  private:
+--- a/third_party/blink/renderer/platform/media/web_encrypted_media_client_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_encrypted_media_client_impl.cc
+@@ -309,6 +309,12 @@
+   // Handle unsupported cases first.
+   switch (status) {
+     case KeySystemConfigSelector::Status::kUnsupportedKeySystem:
++      // Ohm: tell the embedder which key system the frame lacks.
++      if (auto* frame = key_system_config_selector_.web_frame_delegate();
++          frame && request.KeySystem().ContainsOnlyAscii()) {
++        frame->KeySystemUnavailable(request.KeySystem().Ascii());
++      }
++      [[fallthrough]];
+     case KeySystemConfigSelector::Status::kUnsupportedConfigs:
+       request.RequestNotSupported(kUnsupportedKeySystemOrConfigMessage);
+       GetPerProcessReporter(request.KeySystem())->ReportRejectTime();
+--- a/content/renderer/media/media_factory.cc
++++ b/content/renderer/media/media_factory.cc
+@@ -294,6 +294,13 @@
+     return web_frame_->AllowStorageAccessSyncAndNotify(storage_type);
+   }
+ 
++  // Ohm: the browser may move the page to an engine that has it.
++  void KeySystemUnavailable(const std::string& key_system) override {
++    if (auto* frame = content::RenderFrameImpl::FromWebFrame(&*web_frame_)) {
++      frame->GetFrameHost()->OhmKeySystemUnavailable(key_system);
++    }
++  }
++
+   ~LocalFrameDelegate() override = default;
+ 
+  private:
+--- a/content/common/frame.mojom
++++ b/content/common/frame.mojom
+@@ -805,6 +805,10 @@
+   // must drop state that is tied to the replaced document in the renderer.
+   DidCommitDocumentReplacement();
+ 
++  // Ohm: sent by the renderer when the frame asked for a protected media
++  // key system this browser does not have.
++  OhmKeySystemUnavailable(string key_system);
++
+   // Sent by the renderer to request a navigation.
+   // |blob_url_token| should be non-null when this is a navigation to a blob:
+   // URL. The token will then be used to look up the blob associated with the
+--- a/content/browser/renderer_host/render_frame_host_impl.h
++++ b/content/browser/renderer_host/render_frame_host_impl.h
+@@ -3535,6 +3535,7 @@
+       override;
+   void DidOpenDocumentInputStream(const GURL& url) override;
+   void DidCommitDocumentReplacement() override;
++  void OhmKeySystemUnavailable(const std::string& key_system) override;
+   // |initiator_navigation_state_keep_alive_handle| is needed to ensure that the
+   // NavigationStateKeepAlive of the initiator RenderFrameHost can still be
+   // retrieved even if the RenderFrameHost has been deleted.
+--- a/content/browser/renderer_host/render_frame_host_delegate.h
++++ b/content/browser/renderer_host/render_frame_host_delegate.h
+@@ -269,6 +269,11 @@
+   // The DOMContentLoaded handler in the frame has completed.
+   virtual void DOMContentLoaded(RenderFrameHostImpl* render_frame_host) {}
+ 
++  // Ohm: the frame asked for a protected media key system this browser
++  // does not have.
++  virtual void OhmKeySystemUnavailable(RenderFrameHostImpl* render_frame_host,
++                                         const std::string& key_system) {}
++
+   // The onload handler in the frame has completed. Only called for the main
+   // frames.
+   virtual void DocumentOnLoadCompleted(RenderFrameHostImpl* render_frame_host) {
+--- a/content/browser/web_contents/web_contents_impl.h
++++ b/content/browser/web_contents/web_contents_impl.h
+@@ -760,6 +760,8 @@
+   void FrameSizeChanged(RenderFrameHostImpl* render_frame_host,
+                         const gfx::Size& frame_size) override;
+   void DOMContentLoaded(RenderFrameHostImpl* render_frame_host) override;
++  void OhmKeySystemUnavailable(RenderFrameHostImpl* render_frame_host,
++                                 const std::string& key_system) override;
+   void DocumentOnLoadCompleted(RenderFrameHostImpl* render_frame_host) override;
+   void UpdateTitle(RenderFrameHostImpl* render_frame_host,
+                    const std::u16string& title) override;
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -9116,6 +9116,13 @@
+                              render_frame_host);
+ }
+ 
++void WebContentsImpl::OhmKeySystemUnavailable(
++    RenderFrameHostImpl* render_frame_host,
++    const std::string& key_system) {
++  observers_.NotifyObservers(&WebContentsObserver::OhmKeySystemUnavailable,
++                             render_frame_host, key_system);
++}
++
+ void WebContentsImpl::OnDidFinishLoad(RenderFrameHostImpl* render_frame_host,
+                                       const GURL& url) {
+   OPTIONAL_TRACE_EVENT2("content", "WebContentsImpl::OnDidFinishLoad",
+--- a/content/public/browser/web_contents_observer.h
++++ b/content/public/browser/web_contents_observer.h
+@@ -496,6 +496,11 @@
+   // content scripts marked "document_end" get injected into the frame.
+   virtual void DOMContentLoaded(RenderFrameHost* render_frame_host) {}
+ 
++  // Ohm: a frame of this WebContents asked for a protected media key system
++  // this browser does not have, such as Widevine.
++  virtual void OhmKeySystemUnavailable(RenderFrameHost* render_frame_host,
++                                         const std::string& key_system) {}
++
+   // This method is invoked when the load is done for the document represented
+   // by `render_frame_host` on the renderer side, e.g. the onload event was
+   // dispatched. Note that this function is not related to
+--- a/extensions/browser/extension_util.cc
++++ b/extensions/browser/extension_util.cc
+@@ -101,6 +101,14 @@
+   }
+ #endif
+ 
++  // Ohm: a private window starts from nothing each time it opens, so no
++  // extension a person installed runs in one, whatever its own setting says.
++  // Chromium's component extensions, such as the PDF viewer, were allowed
++  // before this point.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return false;
++  }
++
+   // The ultimate fallback database check.
+   return ExtensionPrefs::Get(context)->IsIncognitoEnabled(extension_id);
+ }
+--- a/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
++++ b/chrome/browser/notifications/mac/notification_platform_bridge_mac.cc
+@@ -19,6 +19,8 @@
+ #include "chrome/browser/notifications/notification_display_service_impl.h"
+ #include "chrome/browser/notifications/platform_notification_service_impl.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
++#include "chrome/browser/ui/ohm/ohm_engine_notifications.h"
+ #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
+ #include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
+ #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
+@@ -45,6 +47,12 @@
+ // static
+ std::unique_ptr<NotificationPlatformBridge>
+ NotificationPlatformBridge::Create() {
++  // Ohm shows web notifications as its own app's, through the system's
++  // UNUserNotificationCenter. The system refuses this bridge's
++  // NSUserNotificationCenter client in an app that also uses that center.
++  if (ohm::IsEnabled()) {
++    return ohm::CreateNotificationBridge();
++  }
+   auto banner_dispatcher = std::make_unique<NotificationDispatcherMojo>(
+       std::make_unique<MacNotificationProviderFactory>(
+           mac_notifications::NotificationStyle::kBanner));
+--- a/content/public/browser/notification_event_dispatcher.h
++++ b/content/public/browser/notification_event_dispatcher.h
+@@ -16,6 +16,7 @@
+ namespace content {
+ 
+ class BrowserContext;
++class RenderFrameHost;
+ enum class PersistentNotificationStatus;
+ 
+ // This is the dispatcher to be used for firing events related to notifications.
+@@ -65,6 +66,12 @@
+       const std::string& notification_id,
+       base::OnceClosure completed_closure) = 0;
+ 
++  // The live document that created the non-persistent notification
++  // |notification_id|, or null when a worker created it or the document is
++  // gone or in the back/forward cache, as for its events.
++  virtual RenderFrameHost* GetNonPersistentNotificationDocument(
++      const std::string& notification_id) = 0;
++
+  protected:
+   virtual ~NotificationEventDispatcher() {}
+ };
+--- a/content/browser/notifications/notification_event_dispatcher_impl.h
++++ b/content/browser/notifications/notification_event_dispatcher_impl.h
+@@ -57,6 +57,8 @@
+   void DispatchNonPersistentCloseEvent(
+       const std::string& notification_id,
+       base::OnceClosure completed_closure) override;
++  RenderFrameHost* GetNonPersistentNotificationDocument(
++      const std::string& notification_id) override;
+ 
+   // Registers the associated document weak pointer and the listener to receive
+   // the show, click and close events of the non-persistent notification
+--- a/content/browser/notifications/notification_event_dispatcher_impl.cc
++++ b/content/browser/notifications/notification_event_dispatcher_impl.cc
+@@ -584,6 +584,14 @@
+   }
+ }
+ 
++RenderFrameHost*
++NotificationEventDispatcherImpl::GetNonPersistentNotificationDocument(
++    const std::string& notification_id) {
++  auto listener = GetListenerIfNotifiable(notification_id);
++  return listener.has_value() ? listener->document.AsRenderFrameHostIfValid()
++                              : nullptr;
++}
++
+ void NotificationEventDispatcherImpl::OnNonPersistentCloseComplete(
+     const std::string& notification_id,
+     base::OnceClosure completed_closure) {
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -46,6 +46,10 @@
+ #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
++
+ namespace resource_coordinator {
+ 
+ namespace {
+@@ -362,6 +366,13 @@
+   if (IsDiscardBlockedByFeature(reason)) {
+     return false;
+   }
++#if BUILDFLAG(IS_MAC)
++  // Ohm decides when a page it shows unloads. A discard would replace the
++  // tab's WebContents and leave that page without one.
++  if (ohm::IsEnabled() && ohm::KeepsPageResident(web_contents())) {
++    return false;
++  }
++#endif
+ 
+   const base::TimeTicks discard_start_time = NowTicks();
+ 
+--- a/chrome/browser/ui/cocoa/dock_icon.mm
++++ b/chrome/browser/ui/cocoa/dock_icon.mm
+@@ -10,6 +10,7 @@
+ #include "base/apple/foundation_util.h"
+ #include "base/check_op.h"
+ #include "base/time/time.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #include "content/public/browser/browser_thread.h"
+ #include "ui/gfx/scoped_ns_graphics_context_save_gstate_mac.h"
+ 
+@@ -191,7 +192,12 @@
+ 
+ + (DockIcon*)sharedDockIcon {
+   static DockIcon* icon = [] {
+-    NSApp.dockTile.contentView = [[DockTileView alloc] init];
++    // Ohm draws its own Dock tile: the icon the person picked and the
++    // downloads its core keeps. Without this view, the download setters below
++    // change nothing.
++    if (!ohm::IsEnabled()) {
++      NSApp.dockTile.contentView = [[DockTileView alloc] init];
++    }
+     return [[DockIcon alloc] init];
+   }();
+ 
+--- a/chrome/browser/chrome_browser_field_trials.cc
++++ b/chrome/browser/chrome_browser_field_trials.cc
+@@ -55,6 +55,13 @@
+ #include "ui/gl/gl_switches.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "chrome/common/chrome_features.h"
++#include "components/lens/lens_features.h"
++#include "components/security_interstitials/core/features.h"
++#include "media/base/media_switches.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/common/channel_info.h"
+ #include "chromeos/ash/services/multidevice_setup/public/cpp/first_run_field_trial.h"
+@@ -127,6 +134,28 @@
+     base::FeatureList* feature_list) {
+   variations::FeatureOverrides feature_overrides(*feature_list);
+ 
++#if BUILDFLAG(IS_MAC)
++  // Ohm shares a page's screen through the system's own picker, which asks
++  // the person what to share and needs no Screen Recording access. As in
++  // Chrome, a page may ask without a click of its own, since sites built for
++  // Chrome ask from a timer or from a click in another of their windows. A
++  // command line can still turn the picker off.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    feature_overrides.EnableFeature(media::kUseSCContentSharingPicker);
++    // An http:// address that can't be upgraded to HTTPS loads over HTTP
++    // without a warning, as in Safari. HTTPS-First's warning is a tab-scoped
++    // dialog, which needs a Views host that Ohm's pages don't have.
++    feature_overrides.DisableFeature(features::kHttpsFirstBalancedMode);
++    feature_overrides.DisableFeature(features::kHttpsFirstModeIncognito);
++    feature_overrides.DisableFeature(
++        security_interstitials::features::kHttpsFirstDialogUi);
++    // Google Lens needs Chrome's side panel, which Ohm's windows don't
++    // have, so a page's menu offers a plain image search instead.
++    feature_overrides.DisableFeature(lens::features::kLensOverlay);
++    feature_overrides.DisableFeature(lens::features::kLensStandalone);
++  }
++#endif  // BUILDFLAG(IS_MAC)
++
+ #if BUILDFLAG(IS_ANDROID)
+ #if BUILDFLAG(IS_DESKTOP_ANDROID)
+   // Nota bene: Anything here is expected to be short-lived, unless deemed too
+--- a/chrome/browser/media/webrtc/display_media_access_handler.cc
++++ b/chrome/browser/media/webrtc/display_media_access_handler.cc
+@@ -53,6 +53,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/media/webrtc/system_media_capture_permissions_mac.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+@@ -340,8 +341,17 @@
+     WebContents* web_contents,
+     const content::MediaStreamRequest& request,
+     content::MediaResponseCallback callback) {
+-  std::unique_ptr<DesktopMediaPicker> picker =
+-      picker_factory_->CreatePicker(&request);
++  std::unique_ptr<DesktopMediaPicker> picker;
++#if BUILDFLAG(IS_MAC)
++  // Ohm asks the system's own sharing picker, after its core lets the
++  // page's site ask.
++  if (ohm::SharesScreenThroughSystem(request)) {
++    picker = ohm::CreateScreenSharingPicker(request);
++  }
++#endif  // BUILDFLAG(IS_MAC)
++  if (!picker) {
++    picker = picker_factory_->CreatePicker(&request);
++  }
+   if (!picker) {
+     std::move(callback).Run(blink::mojom::StreamDevicesSet(),
+                             MediaStreamRequestResult::NOT_SUPPORTED,
+@@ -569,8 +579,16 @@
+         std::move(includable_web_contents_filter), web_contents);
+   }
+ 
+-  auto source_lists = picker_factory_->CreateMediaList(
+-      media_types, web_contents, includable_web_contents_filter);
++  std::vector<std::unique_ptr<DesktopMediaList>> source_lists;
++#if BUILDFLAG(IS_MAC)
++  // The system's picker lists what can be shared itself, so Ohm lists and
++  // captures nothing before the person picks.
++  if (!ohm::SharesScreenThroughSystem(pending_request.request))
++#endif  // BUILDFLAG(IS_MAC)
++  {
++    source_lists = picker_factory_->CreateMediaList(
++        media_types, web_contents, includable_web_contents_filter);
++  }
+ 
+   // base::Unretained(this) is safe because DisplayMediaAccessHandler is owned
+   // by MediaCaptureDevicesDispatcher, which is a lazy singleton which is
+@@ -685,12 +703,22 @@
+       (media_id.type == DesktopMediaID::TYPE_WEB_CONTENTS) &&
+       media_id.web_contents_id.disable_local_echo;
+ 
++  bool display_notification = display_notification_;
++#if BUILDFLAG(IS_MAC)
++  // The system shows the window or display Ohm shares and offers to stop
++  // it, and Ohm opens no window of its own for that. A tab the engine
++  // captures itself carries Ohm's own bars instead.
++  display_notification =
++      display_notification &&
++      (media_id.type == DesktopMediaID::TYPE_WEB_CONTENTS ||
++       !ohm::SharesScreenThroughSystem(pending_request.request));
++#endif  // BUILDFLAG(IS_MAC)
+   GetDevicesForDesktopCapture(
+       web_contents, media_id, pending_request.request.video_type,
+       pending_request.request.audio_type,
+       pending_request.request.security_origin, media_id.audio_share,
+       disable_local_echo, pending_request.request.suppress_local_audio_playback,
+-      pending_request.request.restrict_own_audio, display_notification_,
++      pending_request.request.restrict_own_audio, display_notification,
+       GetApplicationTitle(web_contents),
+       pending_request.request.captured_surface_control_active,
+       base::BindOnce(&DisplayMediaAccessHandler::
+@@ -778,11 +806,17 @@
+   // presence of the window_id indicates the window to be captured is a Chromium
+   // window which will be captured internally, the macOS screen capture APIs
+   // will not be used.
+-  if (system_media_permissions::ScreenCaptureNeedsSystemLevelPermissions() &&
+-      (media_id.type == DesktopMediaID::TYPE_SCREEN ||
+-       (media_id.type == DesktopMediaID::TYPE_WINDOW && !media_id.window_id)) &&
+-      system_media_permissions::CheckSystemScreenCapturePermission() !=
+-          system_permission_settings::SystemPermission::kAllowed) {
++  //
++  // Ohm asks the system for Screen Recording access once, and only for a
++  // source that needs it; what the system's picker chose never does.
++  if (ohm::IsEnabled()
++          ? !ohm::AllowsScreenCapture(web_contents.get(), media_id)
++          : system_media_permissions::ScreenCaptureNeedsSystemLevelPermissions() &&
++                (media_id.type == DesktopMediaID::TYPE_SCREEN ||
++                 (media_id.type == DesktopMediaID::TYPE_WINDOW &&
++                  !media_id.window_id)) &&
++                system_media_permissions::CheckSystemScreenCapturePermission() !=
++                    system_permission_settings::SystemPermission::kAllowed) {
+     RejectRequest(web_contents.get(),
+                   MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM);
+     return;
+--- a/chrome/browser/media/webrtc/desktop_capture_devices_util.cc
++++ b/chrome/browser/media/webrtc/desktop_capture_devices_util.cc
+@@ -49,6 +49,7 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #include "third_party/webrtc/modules/desktop_capture/mac/window_list_utils.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+@@ -372,6 +373,16 @@
+         web_contents, media_id, app_preferred_current_tab);
+   }
+ #else
++#if BUILDFLAG(IS_MAC)
++  // Ohm shows a shared tab in its own bars, in the shared tab and in the
++  // page that captures it.
++  if (display_notification && ohm::IsEnabled() &&
++      media_id.type == content::DesktopMediaID::TYPE_WEB_CONTENTS) {
++    notification_ui = ohm::CreateTabSharingIndicator(web_contents, media_id,
++                                                       application_title);
++    display_notification = false;
++  }
++#endif  // BUILDFLAG(IS_MAC)
+   // If required, register to display the notification for stream capture.
+   if (display_notification) {
+     if (media_id.type == content::DesktopMediaID::TYPE_WEB_CONTENTS) {
+--- a/chrome/browser/media/webrtc/desktop_capture_access_handler.cc
++++ b/chrome/browser/media/webrtc/desktop_capture_access_handler.cc
+@@ -68,6 +68,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/media/webrtc/system_media_capture_permissions_mac.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
+ #endif  // BUILDFLAG(IS_MAC)
+ 
+ using ::blink::mojom::MediaStreamRequestResult;
+@@ -410,9 +411,17 @@
+       return;
+     }
+ #if BUILDFLAG(IS_MAC)
+-    if (system_media_permissions::ScreenCaptureNeedsSystemLevelPermissions() &&
+-        system_media_permissions::CheckSystemScreenCapturePermission() !=
+-            system_permission_settings::SystemPermission::kAllowed) {
++    // Ohm asks the system for Screen Recording access once per launch.
++    if (ohm::IsEnabled()
++            ? !ohm::AllowsScreenCapture(
++                  web_contents,
++                  content::DesktopMediaID(content::DesktopMediaID::TYPE_SCREEN,
++                                          webrtc::kFullDesktopScreenId))
++            : system_media_permissions::
++                      ScreenCaptureNeedsSystemLevelPermissions() &&
++                  system_media_permissions::
++                          CheckSystemScreenCapturePermission() !=
++                      system_permission_settings::SystemPermission::kAllowed) {
+       std::move(pending_request->callback)
+           .Run(blink::mojom::StreamDevicesSet(),
+                MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM,
+@@ -476,9 +485,14 @@
+     return;
+   }
+ #if BUILDFLAG(IS_MAC)
+-  if (media_id.type != content::DesktopMediaID::TYPE_WEB_CONTENTS &&
+-      system_media_permissions::CheckSystemScreenCapturePermission() !=
+-          system_permission_settings::SystemPermission::kAllowed) {
++  // Ohm asks the system for Screen Recording access once per launch, and
++  // only for a source that needs it.
++  if (ohm::IsEnabled()
++          ? !ohm::AllowsScreenCapture(web_contents, media_id)
++          : media_id.type != content::DesktopMediaID::TYPE_WEB_CONTENTS &&
++                system_media_permissions::
++                        CheckSystemScreenCapturePermission() !=
++                    system_permission_settings::SystemPermission::kAllowed) {
+     std::move(pending_request->callback)
+         .Run(blink::mojom::StreamDevicesSet(),
+              MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM,
+--- a/chrome/browser/media/webrtc/thumbnail_capturer_mac.mm
++++ b/chrome/browser/media/webrtc/thumbnail_capturer_mac.mm
+@@ -198,6 +198,22 @@
+   return window_id;
+ }
+ 
++// Whether ScreenCaptureKit refused a call because Ohm lacks Screen Recording
++// access. Asking again cannot succeed until the person allows it, and each ask
++// can raise the system's prompt, so the capturer stops rather than retry.
++bool DeclinedAccess(NSError* error) {
++  if (!error) {
++    return false;
++  }
++  if (@available(macOS 13.0, *)) {
++    if ([error.domain isEqualToString:SCStreamErrorDomain] &&
++        error.code == SCStreamErrorUserDeclined) {
++      return true;
++    }
++  }
++  return !CGPreflightScreenCaptureAccess();
++}
++
+ class ScreenshotManagerCapturer {
+  public:
+   using ContentFilterCallback = base::RepeatingCallback<
+@@ -208,15 +224,19 @@
+       int max_frame_rate,
+       ContentFilterCallback get_display_content_filter_callback,
+       ContentFilterCallback get_window_content_filter_callback,
+-      SampleCallback sample_callback);
++      SampleCallback sample_callback,
++      base::RepeatingClosure declined_callback);
+   void SelectSources(const std::vector<ThumbnailCapturer::SourceId>& ids,
+                      gfx::Size thumbnail_size);
++  // Stops capturing for good: the system declined access.
++  void Stop();
+ 
+  private:
+   void API_AVAILABLE(macos(14.0)) OnRecurrentCaptureTimer();
+   void API_AVAILABLE(macos(14.0))
+       OnCapturedFrame(base::apple::ScopedCFTypeRef<CGImageRef> cg_image,
+-                      ThumbnailCapturer::SourceId source_id);
++                      ThumbnailCapturer::SourceId source_id,
++                      bool declined);
+   void API_AVAILABLE(macos(14.0))
+       CaptureSource(ThumbnailCapturer::SourceId source_id);
+ 
+@@ -238,6 +258,12 @@
+ 
+   // Callback that is used whenever a thumbnail is captured.
+   SampleCallback sample_callback_;
++
++  // Called when the system declines a capture for lack of access.
++  base::RepeatingClosure declined_callback_;
++
++  // Set once the system declined access; nothing is captured after.
++  bool stopped_ = false;
+ 
+   // The number of calls to SCScreenshotManager for which we have not yet
+   // received the corresponding callback with a captured frame (or potentially
+@@ -266,12 +292,14 @@
+     int max_frame_rate,
+     ContentFilterCallback get_display_content_filter_callback,
+     ContentFilterCallback get_window_content_filter_callback,
+-    SampleCallback sample_callback)
++    SampleCallback sample_callback,
++    base::RepeatingClosure declined_callback)
+     : task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()),
+       type_(type),
+       get_display_content_filter_callback_(get_display_content_filter_callback),
+       get_window_content_filter_callback_(get_window_content_filter_callback),
+-      sample_callback_(sample_callback) {
++      sample_callback_(sample_callback),
++      declined_callback_(std::move(declined_callback)) {
+   if (@available(macOS 14.0, *)) {
+     capture_frame_timer_.Start(
+         FROM_HERE, base::Milliseconds(1000.0 / max_frame_rate), this,
+@@ -283,6 +311,9 @@
+     const std::vector<ThumbnailCapturer::SourceId>& ids,
+     gfx::Size thumbnail_size) {
+   CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
++  if (stopped_) {
++    return;
++  }
+ 
+   thumbnail_size_ = thumbnail_size;
+ 
+@@ -309,9 +340,16 @@
+   }
+ }
+ 
++void ScreenshotManagerCapturer::Stop() {
++  DCHECK(task_runner_->RunsTasksInCurrentSequence());
++  stopped_ = true;
++  capture_frame_timer_.Stop();
++  capture_queue_.clear();
++}
++
+ void ScreenshotManagerCapturer::OnRecurrentCaptureTimer() {
+   CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
+-  if (capture_queue_.empty()) {
++  if (stopped_ || capture_queue_.empty()) {
+     return;
+   }
+ 
+@@ -358,12 +396,19 @@
+ 
+ void ScreenshotManagerCapturer::OnCapturedFrame(
+     base::apple::ScopedCFTypeRef<CGImageRef> cg_image,
+-    ThumbnailCapturer::SourceId source_id) {
+-  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
+-
+-  // Schedule a new capture of this window since we got a callback.
++    ThumbnailCapturer::SourceId source_id,
++    bool declined) {
++  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
++
+   CHECK_GT(capture_calls_in_flight_, 0u);
+   --capture_calls_in_flight_;
++  if (declined) {
++    declined_callback_.Run();
++  }
++  if (stopped_) {
++    return;
++  }
++  // Schedule a new capture of this window since we got a callback.
+   capture_queue_.push_back(source_id);
+ 
+   if (cg_image) {
+@@ -403,7 +448,8 @@
+   auto handler = ^(CGImageRef sampleBuffer, NSError* error) {
+     base::apple::ScopedCFTypeRef<CGImageRef> scopedImage(
+         error ? nil : sampleBuffer, base::scoped_policy::RETAIN);
+-    captured_frame_callback.Run(scopedImage, source_id);
++    captured_frame_callback.Run(scopedImage, source_id,
++                                DeclinedAccess(error));
+   };
+   ++capture_calls_in_flight_;
+   [SCScreenshotManager captureImageWithFilter:filter
+@@ -418,6 +464,8 @@
+            std::optional<content::DesktopMediaID::Id>>
+       pip_ids;
+   SCShareableContent* __strong content;
++  // The system declined the shareable content for lack of access.
++  bool declined = false;
+ 
+  private:
+   friend class base::RefCountedThreadSafe<UpdateContext>;
+@@ -483,6 +531,8 @@
+   NSArray<SCWindow*>* FilterOutUnshareable(NSArray<SCWindow*>* windows);
+   void OnCapturedFrame(base::apple::ScopedCFTypeRef<CGImageRef> image,
+                        ThumbnailCapturer::SourceId source_id);
++  // The system declined access: stops listing and capturing for good.
++  void OnAccessDeclined();
+ 
+   scoped_refptr<base::SingleThreadTaskRunner> task_runner_;
+   DesktopMediaList::Type type_;
+@@ -509,6 +559,7 @@
+   // Used for testing to disable the sorting of windows using CGWindowList.
+   bool sort_window_list_ = true;
+   bool update_in_progress_ = false;
++  bool access_declined_ = false;
+ 
+   std::unique_ptr<ScreenshotManagerCapturer> screenshot_manager_capturer_;
+ 
+@@ -567,6 +618,8 @@
+       base::BindRepeating(&ThumbnailCapturerMac::GetWindowContentFilter,
+                           base::Unretained(this)),
+       base::BindRepeating(&ThumbnailCapturerMac::OnCapturedFrame,
++                          weak_factory_.GetWeakPtr()),
++      base::BindRepeating(&ThumbnailCapturerMac::OnAccessDeclined,
+                           weak_factory_.GetWeakPtr()));
+ }
+ 
+@@ -638,10 +691,22 @@
+   }
+ }
+ 
++void ThumbnailCapturerMac::OnAccessDeclined() {
++  DCHECK(task_runner_->RunsTasksInCurrentSequence());
++  if (access_declined_) {
++    return;
++  }
++  access_declined_ = true;
++  refresh_timer_.Stop();
++  if (screenshot_manager_capturer_) {
++    screenshot_manager_capturer_->Stop();
++  }
++}
++
+ void ThumbnailCapturerMac::UpdateWindowsList() {
+   CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
+ 
+-  if (update_in_progress_) {
++  if (update_in_progress_ || access_declined_) {
+     return;
+   }
+   update_in_progress_ = true;
+@@ -699,6 +764,7 @@
+         if (content && !error) {
+           context->content = content;
+         }
++        context->declined = DeclinedAccess(error);
+         barrier.Run();
+       },
+       context, barrier));
+@@ -721,6 +787,11 @@
+   SCShareableContent* content = context->content;
+ 
+   ++shareable_content_callbacks_;
++  if (context->declined) {
++    ++shareable_content_errors_;
++    OnAccessDeclined();
++    return;
++  }
+   if (!content) {
+     DVLOG(2) << "Could not get shareable content.";
+     ++shareable_content_errors_;
+--- a/content/browser/media/capture/native_screen_capture_picker_mac.mm
++++ b/content/browser/media/capture/native_screen_capture_picker_mac.mm
+@@ -413,8 +413,10 @@
+     base::OnceCallback<void(DesktopMediaID::Id)> stop_audio_callback) {
+   CHECK(device_task_runner_->RunsTasksInCurrentSequence(),
+         base::NotFatalUntil::M160);
++  // TYPE_NONE lets the person choose a window or a display in one picker.
+   CHECK(type == DesktopMediaID::Type::TYPE_SCREEN ||
+-        type == DesktopMediaID::Type::TYPE_WINDOW);
++        type == DesktopMediaID::Type::TYPE_WINDOW ||
++        type == DesktopMediaID::Type::TYPE_NONE);
+   if (@available(macOS 14.0, *)) {
+     if (picker_callback_) {
+       // The system picker is already showing for another request; reject this
+@@ -486,6 +488,15 @@
+       VLOG(1) << "NSCPM::Open: Show screen-sharing picker for source id = "
+               << active_picker_source_id_;
+       LogToUma(SCContentSharingPickerOperation::kPresentScreen_Start);
++    } else if (type == DesktopMediaID::Type::TYPE_NONE) {
++      config.allowedPickerModes = SCContentSharingPickerModeSingleWindow |
++                                  SCContentSharingPickerModeSingleDisplay;
++      picker.defaultConfiguration = config;
++      picker.maximumStreamCount = max_stream_count;
++      [picker present];
++      VLOG(1) << "NSCPM::Open: Show window or screen picker for source id = "
++              << active_picker_source_id_;
++      LogToUma(SCContentSharingPickerOperation::kPresentWindow_Start);
+     } else {
+       config.allowedPickerModes = SCContentSharingPickerModeSingleWindow;
+       picker.defaultConfiguration = config;
+@@ -617,6 +628,19 @@
+       source.display_id = filter.includedDisplays.firstObject.displayID;
+     }
+   }
++  // A picker that offered both kinds says which the person chose: a display
++  // carries its ID, and a window none.
++  if (active_picker_type_ == DesktopMediaID::Type::TYPE_NONE) {
++    source.display_id = webrtc::kInvalidDisplayId;
++    if (filter.style == SCShareableContentStyleDisplay) {
++      source.display_id = CGMainDisplayID();
++      if (@available(macOS 15.2, *)) {
++        if (SCDisplay* display = filter.includedDisplays.firstObject) {
++          source.display_id = display.displayID;
++        }
++      }
++    }
++  }
+   std::move(picker_callback_).Run(source);
+ }
+ 
+--- a/components/performance_manager/freezing/freezer.cc
++++ b/components/performance_manager/freezing/freezer.cc
+@@ -7,9 +7,14 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/task/task_traits.h"
++#include "build/build_config.h"
+ #include "components/performance_manager/public/graph/page_node.h"
+ #include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
++
++#if BUILDFLAG(IS_MAC)
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"  // nogncheck
++#endif
+ 
+ namespace performance_manager {
+ 
+@@ -23,6 +28,14 @@
+   if (contents->GetVisibility() == content::Visibility::VISIBLE) {
+     return;
+   }
++#if BUILDFLAG(IS_MAC)
++  // Ohm keeps a page running media loaded however long nobody looks at
++  // it: a video in Picture in Picture, playing or paused, sound, or a
++  // capture. Freezing would stop it as surely as unloading it.
++  if (ohm::IsEnabled() && ohm::KeepsPageLoaded(contents.get())) {
++    return;
++  }
++#endif
+ 
+   contents->SetPageFrozen(true);
+ }
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -155,11 +155,17 @@
+   }
+ 
+   // Create the app delegate by requesting the shared AppController.
+-  CHECK_EQ(nil, NSApp.delegate);
++  const bool app_owned = base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host");
++  if (!app_owned) CHECK_EQ(nil, NSApp.delegate);
+   AppController* app_controller = AppController.sharedController;
+   CHECK_NE(nil, NSApp.delegate);
++  if (app_owned) {
++    [[NSNotificationCenter defaultCenter] addObserver:app_controller
++        selector:@selector(applicationWillTerminate:)
++        name:NSApplicationWillTerminateNotification object:NSApp];
++  }
+ 
+-  chrome::BuildMainMenu(NSApp, app_controller,
++  if (!app_owned) chrome::BuildMainMenu(NSApp, app_controller,
+                         l10n_util::GetStringUTF16(IDS_PRODUCT_NAME),
+                         /*is_pwa=*/false,
+                         /*is_rtl=*/base::i18n::IsRTL());
+@@ -179,6 +185,11 @@
+ void ChromeBrowserMainPartsMac::PostProfileInit(Profile* profile,
+                                                 bool is_initial_profile) {
+   ChromeBrowserMainPartsPosix::PostProfileInit(profile, is_initial_profile);
++  if (is_initial_profile &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host")) {
++    [AppController.sharedController applicationDidFinishLaunching:
++        [NSNotification notificationWithName:NSApplicationDidFinishLaunchingNotification object:NSApp]];
++  }
+ }
+ 
+ void ChromeBrowserMainPartsMac::DidEndMainMessageLoop() {
+--- a/chrome/browser/chrome_browser_application_mac.mm
++++ b/chrome/browser/chrome_browser_application_mac.mm
+@@ -5,6 +5,7 @@
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ 
+ #include <Carbon/Carbon.h>  // for <HIToolbox/Events.h>
++#import "chrome/browser/ui/ohm/OhmChromiumHost.h"
+ 
+ #include "base/apple/call_with_eh_frame.h"
+ #include "base/apple/foundation_util.h"
+@@ -34,9 +35,21 @@
+ // Used as a killswitch if this has unintended consequences.
+ BASE_FEATURE(kForwardCmdKeyUpEventsToWindow, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
++namespace {
++void AttachOhmApplicationEvents();
++}
++
+ namespace chrome_browser_application_mac {
+ 
+ void RegisterBrowserCrApp() {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host")) {
++    CHECK(NSApp);
++    CHECK(NSApp.delegate);
++    CHECK([NSApp respondsToSelector:@selector(isHandlingSendEvent)]);
++    CHECK([NSApp respondsToSelector:@selector(setHandlingSendEvent:)]);
++    AttachOhmApplicationEvents();
++    return;
++  }
+   [BrowserCrApplication sharedApplication];
+ 
+   // If there was an invocation to NSApp prior to this method, then the NSApp
+@@ -50,7 +63,10 @@
+ }
+ 
+ void CancelTerminate() {
+-  [NSApp cancelTerminate:nil];
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-app-owned-host"))
++    [AppController.sharedController stopTryingToTerminateApplication];
++  else
++    [NSApp cancelTerminate:nil];
+ }
+ 
+ }  // namespace chrome_browser_application_mac
+@@ -515,3 +531,105 @@
+ }
+ 
+ @end
++
++// The browser runtime integrates with an application that already exists. Its
++// observer and accessibility state belongs to this adapter, never to another
++// NSApplication or delegate.
++@interface OhmApplicationEvents : NSObject <OhmEngineApplicationEvents>
++@end
++
++@implementation OhmApplicationEvents {
++  base::ObserverList<content::NativeEventProcessorObserver>::Unchecked _observers;
++  std::unique_ptr<content::ScopedAccessibilityMode> _voiceover_mode;
++  std::unique_ptr<content::ScopedAccessibilityMode> _general_mode;
++  BOOL _accessibility_ready;
++  BOOL _voiceover_enabled;
++  int _enhanced_requests;
++}
++
++- (void)processEvent:(NSEvent*)event forwarding:(void (NS_NOESCAPE ^)(void))forwarding {
++  base::apple::CallWithEHFrame(^{
++    base::mac::ScopedSendingEvent sending_event;
++    content::ScopedNotifyNativeEventProcessorObserver notify(&self->_observers, event);
++    const bool jis_key = event.type == NSEventTypeKeyDown &&
++        (event.keyCode == kVK_JIS_Eisu || event.keyCode == kVK_JIS_Kana);
++    const bool command_key_up = event.type == NSEventTypeKeyUp &&
++        (event.modifierFlags & NSEventModifierFlagCommand) &&
++        base::FeatureList::IsEnabled(kForwardCmdKeyUpEventsToWindow);
++    if (jis_key || command_key_up)
++      [NSApp.keyWindow sendEvent:event];
++    else
++      forwarding();
++  });
++}
++
++- (void)addObserver:(void*)observer {
++  _observers.AddObserver(static_cast<content::NativeEventProcessorObserver*>(observer));
++}
++
++- (void)removeObserver:(void*)observer {
++  _observers.RemoveObserver(static_cast<content::NativeEventProcessorObserver*>(observer));
++}
++
++- (BOOL)observeKey:(NSString*)key value:(id)value context:(void*)context {
++  if (![key isEqualToString:@"voiceOverEnabled"] ||
++      context != content::BrowserAccessibilityState::GetInstance())
++    return NO;
++  _accessibility_ready = YES;
++  _voiceover_enabled = [value boolValue];
++  [self enableCompleteMode:_voiceover_enabled];
++  return YES;
++}
++
++- (void)enableCompleteMode:(BOOL)enabled {
++  if (enabled) {
++    if (!_voiceover_mode)
++      _voiceover_mode = content::BrowserAccessibilityState::GetInstance()
++          ->CreateScopedModeForProcess(ui::kAXModeComplete |
++                                       ui::AXMode::kFromPlatform |
++                                       ui::AXMode::kScreenReader);
++  } else {
++    _voiceover_mode.reset();
++  }
++}
++
++- (void)prepareAccessibility {
++  if (!_accessibility_ready || _general_mode || _voiceover_mode) return;
++  const ui::AXMode mode = base::FeatureList::IsEnabled(
++      features::kSonomaAccessibilityActivationRefinements)
++      ? ui::AXMode::kNativeAPIs : ui::kAXModeBasic;
++  _general_mode = content::BrowserAccessibilityState::GetInstance()
++      ->CreateScopedModeForProcess(mode | ui::AXMode::kFromPlatform);
++}
++
++- (void)setEnhancedAccessibility:(BOOL)enabled {
++  if (!_accessibility_ready || _voiceover_enabled) return;
++  if (!enabled && _enhanced_requests == 0) {
++    [self enableCompleteMode:NO];
++    return;
++  }
++  _enhanced_requests += enabled ? 1 : -1;
++  [NSObject cancelPreviousPerformRequestsWithTarget:self
++      selector:@selector(enableCompleteModeAfterDelay) object:nil];
++  if (_enhanced_requests > 0)
++    [self performSelector:@selector(enableCompleteModeAfterDelay)
++               withObject:nil afterDelay:2.0];
++}
++
++- (void)enableCompleteModeAfterDelay {
++  _enhanced_requests = 0;
++  [self enableCompleteMode:YES];
++}
++
++- (id)focusedAccessibilityElement {
++  return ui::AccessibilityFocusOverrider::GetFocusedUIElement();
++}
++@end
++
++namespace {
++void AttachOhmApplicationEvents() {
++  CHECK([NSApp conformsToProtocol:@protocol(OhmEngineApplicationHosting)]);
++  [(id<OhmEngineApplicationHosting>)NSApp attachApplicationEvents:
++      [[OhmApplicationEvents alloc] init]];
++}
++}
+--- a/content/browser/webid/request_handler.cc
++++ b/content/browser/webid/request_handler.cc
+@@ -326,7 +326,10 @@
+ 
+   FederatedApiPermissionStatus permission_status = GetApiPermissionStatus();
+ 
+-  if (!CanBypassPermissionStatusCheck(req_->rp_mode(),
++  // A click lifts embargo and site settings, but not FedCM being unavailable,
++  // as it is in Ohm, which has no account chooser to show.
++  if (permission_status == FederatedApiPermissionStatus::BLOCKED_VARIATIONS ||
++      !CanBypassPermissionStatusCheck(req_->rp_mode(),
+                                       req_->mediation_requirement())) {
+     if (permission_status != FederatedApiPermissionStatus::GRANTED) {
+       std::pair<FederatedRequestResult, TokenStatus> resultAndTokenStatus =
+--- a/chrome/browser/mac/code_sign_clone_manager.mm
++++ b/chrome/browser/mac/code_sign_clone_manager.mm
+@@ -22,6 +22,7 @@
+ #include <vector>
+ 
+ #include "base/apple/foundation_util.h"
++#include "base/command_line.h"
+ #include "base/containers/fixed_flat_set.h"
+ #include "base/feature_list.h"
+ #include "base/files/file_enumerator.h"
+@@ -342,6 +343,19 @@
+       UniqueTempDirSuffixArg(unique_suffix),
+   };
+ 
++  // Like the browser's other child processes, the helper uses the user data
++  // directory the browser was given. Without it, the helper resolves and
++  // creates the default one, which belongs to any other Chromium on this Mac.
++  const base::CommandLine& browser_command_line =
++      *base::CommandLine::ForCurrentProcess();
++  if (browser_command_line.HasSwitch(switches::kUserDataDir)) {
++    code_sign_clone_cleanup_args.push_back(base::StringPrintf(
++        "--%s=%s", switches::kUserDataDir,
++        browser_command_line.GetSwitchValuePath(switches::kUserDataDir)
++            .value()
++            .c_str()));
++  }
++
+   // The child helper process should outlive its parent.
+   base::LaunchOptions options;
+   options.new_process_group = true;
+--- a/chrome/browser/ui/autofill/chrome_autofill_client.cc
++++ b/chrome/browser/ui/autofill/chrome_autofill_client.cc
+@@ -1079,6 +1079,14 @@
+ }
+ 
+ bool ChromeAutofillClient::IsAutofillProfileEnabled() const {
++#if BUILDFLAG(IS_MAC)
++  // Ohm fills, imports and offers to save no addresses, whatever the
++  // setting: the save and update prompts need a Views browser window, which
++  // Ohm's pages don't have.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return false;
++  }
++#endif
+   if (!prefs::IsAutofillProfileEnabled(GetPrefs())) {
+     return false;
+   }
+--- a/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
++++ b/chrome/browser/ui/autofill/payments/chrome_payments_autofill_client.cc
+@@ -9,6 +9,7 @@
+ #include <vector>
+ 
+ #include "base/check_deref.h"
++#include "base/command_line.h"
+ #include "base/containers/span.h"
+ #include "base/functional/callback.h"
+ #include "base/notimplemented.h"
+@@ -873,6 +874,14 @@
+ }
+ 
+ bool ChromePaymentsAutofillClient::IsAutofillPaymentMethodsEnabled() const {
++#if BUILDFLAG(IS_MAC)
++  // Ohm fills, imports and offers to save no cards or IBANs, whatever the
++  // setting: the save prompts need a Views browser window, which Ohm's
++  // pages don't have.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return false;
++  }
++#endif
+   if (!autofill_payment_methods_supported_ ||
+       !prefs::IsAutofillPaymentMethodsEnabled(
+           Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -60,6 +60,17 @@
+ using content::WebContents;
+ using extensions::browser_window_util::GetLastActiveBrowserWithProfile;
+ 
++#if BUILDFLAG(IS_MAC)
++// Declared in chrome/browser/ui/ohm/ohm_chrome_hooks.h, repeated here
++// because this target cannot depend on the one that owns that header.
++namespace ohm {
++bool IsEnabled();
++bool OpenExtensionActionPopup(BrowserWindowInterface& browser,
++                              const extensions::Extension& extension,
++                              ShowPopupCallback shown);
++}  // namespace ohm
++#endif
++
+ namespace extensions {
+ 
+ namespace {
+@@ -122,8 +133,14 @@
+ bool HasPopupOnActiveTab(BrowserWindowInterface& browser,
+                          content::BrowserContext* browser_context,
+                          const Extension& extension) {
+-  content::WebContents* web_contents =
+-      TabListInterface::From(&browser)->GetActiveTab()->GetContents();
++  // Ohm: a Browser can have no tabs, as the one a page-less extension click
++  // opens its popup against, so it can have no active tab either.
++  tabs::TabInterface* active_tab =
++      TabListInterface::From(&browser)->GetActiveTab();
++  if (!active_tab) {
++    return false;
++  }
++  content::WebContents* web_contents = active_tab->GetContents();
+   ExtensionAction* extension_action =
+       ExtensionActionManager::Get(browser_context)
+           ->GetExtensionAction(extension);
+@@ -140,6 +157,18 @@
+                         const Extension& extension,
+                         std::string* error,
+                         ShowPopupCallback callback) {
++#if BUILDFLAG(IS_MAC)
++  // Ohm: Ohm draws its own toolbar, so its windows have none of Chrome's
++  // and no ExtensionsContainer. Ohm opens the popup over the window's page.
++  if (::ohm::IsEnabled()) {
++    if (!::ohm::OpenExtensionActionPopup(browser, extension,
++                                           std::move(callback))) {
++      *error = kFailedToOpenPopupGenericError;
++      return false;
++    }
++    return true;
++  }
++#endif
+ #if !BUILDFLAG(IS_ANDROID)
+   // On Android, the extension toolbar exists if and only if ExtensionsContainer
+   // exists, so the check below is sufficient.
+--- a/chrome/browser/extensions/extension_tab_util.cc
++++ b/chrome/browser/extensions/extension_tab_util.cc
+@@ -1034,7 +1034,8 @@
+         if (browser_profile == profile ||
+             browser_profile == incognito_profile) {
+           TabListInterface* tab_list = TabListInterface::From(browser);
+-          if (tab_list) {
++          // Ohm: a Browser can have no tabs, and so no active tab.
++          if (tab_list && tab_list->GetActiveTab()) {
+             content::WebContents* tab_contents =
+                 tab_list->GetActiveTab()->GetContents();
+             CHECK(tab_contents);
+--- a/chrome/browser/extensions/api/identity/web_auth_flow.cc
++++ b/chrome/browser/extensions/api/identity/web_auth_flow.cc
+@@ -100,12 +100,12 @@
+ 
+ WebAuthFlow::~WebAuthFlow() {
+   CHECK(!delegate_, base::NotFatalUntil::M161);
+-  BrowserWindowInterface* popup_browser =
+-      web_contents()
+-          ? browser_window_util::GetBrowserForTabContents(*web_contents())
+-          : nullptr;
+-  if (popup_browser) {
+-    popup_browser->GetWindow()->Close();
++  // Ohm: closes only the page, never the window that shows it. Ohm shows
++  // the page as a tab beside the person's own, in the same Browser, which
++  // closing the window would close with it. Chrome's popup holds nothing
++  // else, so closing its only tab closes it too.
++  if (web_contents()) {
++    web_contents()->Close();
+   }
+ 
+   CloseInfoBar();
+@@ -520,12 +520,9 @@
+   // already observe Profile destruction, so we can just be silent here.
+   delegate_ = nullptr;
+ 
+-  BrowserWindowInterface* popup_browser =
+-      web_contents()
+-          ? browser_window_util::GetBrowserForTabContents(*web_contents())
+-          : nullptr;
+-  if (popup_browser) {
+-    popup_browser->GetWindow()->Close();
++  // Ohm: closes only the page, as the destructor does.
++  if (web_contents()) {
++    web_contents()->Close();
+   }
+ 
+   WebContentsObserver::Observe(nullptr);
+--- a/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
++++ b/chrome/browser/ui/webui/new_tab_page/new_tab_page_handler.cc
+@@ -882,7 +882,11 @@
+ 
+   auto* footer_controller =
+       new_tab_footer::NewTabFooterController::From(browser);
+-  CHECK(footer_controller);
++  // Ohm: a Browser hosted by Ohm has no BrowserView, which is what creates
++  // the footer controller, so its new tab page has no footer.
++  if (!footer_controller) {
++    return;
++  }
+   OnFooterVisibilityUpdated(footer_controller->GetFooterVisible(web_contents_));
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ }
+@@ -1212,7 +1216,11 @@
+ 
+   auto* footer_controller =
+       new_tab_footer::NewTabFooterController::From(browser);
+-  CHECK(footer_controller);
++  // Ohm: a Browser hosted by Ohm has no BrowserView, which is what creates
++  // the footer controller, so its new tab page has no footer.
++  if (!footer_controller) {
++    return;
++  }
+   footer_controller_observation_.Observe(footer_controller);
+ #endif  // !BUILDFLAG(IS_ANDROID)
+ }
+--- a/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
++++ b/chrome/browser/new_tab_page/feature_promo_helper/new_tab_page_feature_promo_helper.cc
+@@ -198,9 +198,12 @@
+     content::WebContents* web_contents) {
+ #if !BUILDFLAG(IS_ANDROID)
+   auto* browser_interface = webui::GetBrowserWindowInterface(web_contents);
+-  if (!browser_interface || SidePanelUI::From(browser_interface)
+-                                ->IsSidePanelEntryShowing(SidePanelEntryKey(
+-                                    SidePanelEntryId::kCustomizeChrome))) {
++  // Ohm: a Browser hosted by Ohm has no BrowserView, which is what creates
++  // the side panel UI, so its new tab page never offers the promo.
++  SidePanelUI* side_panel =
++      browser_interface ? SidePanelUI::From(browser_interface) : nullptr;
++  if (!side_panel || side_panel->IsSidePanelEntryShowing(SidePanelEntryKey(
++                         SidePanelEntryId::kCustomizeChrome))) {
+     return;
+   }
+ 
+--- a/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
++++ b/chrome/browser/webauthn/chrome_web_authentication_delegate.cc
+@@ -81,7 +81,9 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_MAC)
++#include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
+ #include "device/fido/mac/credential_metadata.h"
++#include "device/fido/mac/icloud_keychain.h"
+ #endif
+ 
+ namespace {
+@@ -267,6 +269,7 @@
+                      web_authentication_delegate,
+                  base::WeakPtr<content::BrowserContext> browser_context,
+                  const bool is_google,
++                 const url::Origin& caller_origin,
+                  base::OnceCallback<void(std::optional<bool>)> callback,
+                  std::optional<bool> testing_api_override) {
+                 if (!browser_context || !web_authentication_delegate) {
+@@ -288,6 +291,26 @@
+                   std::move(callback).Run(false);
+                   return;
+                 }
++
++#if BUILDFLAG(IS_MAC)
++                // Ohm creates and uses passkeys through the macOS system
++                // sheet, not Chromium's own Touch ID store, so it answers for
++                // the sheet when this Mac can keep passkeys. While an
++                // extension proxies the origin's requests, as remote desktop
++                // tools do, they never reach the sheet and Chromium answers,
++                // which keeps conditional mediation unavailable because it
++                // can't be proxied. Otherwise the answer falls through, which
++                // keeps the platform transport for create() and get().
++                if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++                        "ohm-control-plane") &&
++                    !web_authentication_delegate->MaybeGetRequestProxy(
++                        browser_context.get(), caller_origin) &&
++                    device::fido::icloud_keychain::IsSupported() &&
++                    IsICloudKeychainConfiguredForPasskeys()) {
++                  std::move(callback).Run(true);
++                  return;
++                }
++#endif
+ 
+                 // The enclave won't allow credentials for an account to be
+                 // stored in GPM _in_ that account. So we don't want to tell
+@@ -317,6 +340,7 @@
+               },
+               weak_ptr_factory_.GetWeakPtr(),
+               render_frame_host->GetBrowserContext()->GetWeakPtr(), is_google,
++              render_frame_host->GetLastCommittedOrigin(),
+               std::move(callback)));
+ }
+ 
+--- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+@@ -242,7 +242,15 @@
+                         image:(NSImage*)image
+                        offset:(NSPoint)offset
+                  isPrivileged:(BOOL)isPrivileged {
+-  if (!_host || !ui::IsDragSessionInitiationAllowed()) {
++  if (!_host) {
++    return;
++  }
++  // Ohm: a refused session ends the page's drag as a cancelled one. The
++  // page ignores input until the drag it began ends, so returning without
++  // ending it would leave the page unusable until it reloads.
++  if (!ui::IsDragSessionInitiationAllowed()) {
++    [self endDragAtScreenPoint:NSEvent.mouseLocation
++                     operation:NSDragOperationNone];
+     return;
+   }
+ 
+@@ -341,6 +349,16 @@
+     return;
+   }
+ 
++  [self endDragAtScreenPoint:screenPoint operation:operation];
++
++  // The drag is complete. Disconnect the drag source.
++  [_dragSource webContentsIsGone];
++  _dragSource = nil;
++}
++
++// Tells the host the drag this view started ended at `screenPoint`.
++- (void)endDragAtScreenPoint:(NSPoint)screenPoint
++                   operation:(NSDragOperation)operation {
+   NSPoint localPoint = NSZeroPoint;
+   if (self.window) {
+     NSPoint basePoint = [self.window convertPointFromScreen:screenPoint];
+@@ -358,10 +376,6 @@
+       GetSanitizedFlippedPoint(screenPoint, screenFrame.size.height);
+ 
+   _host->EndDrag(operation, local_point_f, screen_point_f);
+-
+-  // The drag is complete. Disconnect the drag source.
+-  [_dragSource webContentsIsGone];
+-  _dragSource = nil;
+ }
+ 
+ // NSDraggingDestination methods
+--- a/content/browser/web_contents/web_drag_dest_mac.mm
++++ b/content/browser/web_contents/web_drag_dest_mac.mm
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <optional>
++#include <utility>
+ 
+ #include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
+@@ -155,6 +156,12 @@
+   // `completeDropAsync` after the "drop" event has fired.
+   base::ScopedClosureRunner _endDragRunner;
+ 
++  // Ohm: what ends this view's drag instead of `_endDragRunner` when the
++  // pending drop is aborted, and whether a drop was aborted before this view's
++  // drag ended.
++  base::OnceClosure _abortedEndDrag;
++  bool _dropAborted;
++
+   // Store DraggingInfo for async callbacks.
+   std::unique_ptr<remote_cocoa::mojom::DraggingInfo> _pendingDragEnteredInfo;
+   std::unique_ptr<remote_cocoa::mojom::DraggingInfo> _pendingDragUpdatedInfo;
+@@ -196,6 +203,7 @@
+ // This ensures all state is properly reset when a drag operation fails or
+ // needs to abort, preventing state leaks and inconsistencies.
+ - (void)cleanupDragState {
++  const bool abortsDrop = _dropInProgress;
+   _currentRWHForDrag.reset();
+ 
+   _dropDataUnfiltered.reset();
+@@ -212,9 +220,19 @@
+   ++_dragUpdatedSequenceNumber;
+   ++_dropSequenceNumber;
+ 
+-  // Release any pending endDrag closure without running it.
+-  // This is an abort/error path - we don't want to fire dragend events.
+-  std::ignore = _endDragRunner.Release();
++  // Ohm: a pending endDrag closure means the drag this view started has
++  // ended, and the page ignores input until it hears so. No drop happened, so
++  // the drag ends as cancelled where an aborted end was given; a drag that
++  // hasn't ended yet ends as cancelled when it does.
++  base::OnceClosure aborted = std::move(_abortedEndDrag);
++  if (_endDragRunner && aborted) {
++    std::ignore = _endDragRunner.Release();
++    std::move(aborted).Run();
++  } else if (_endDragRunner) {
++    base::ScopedClosureRunner endDragRunner(std::move(_endDragRunner));
++  } else if (abortsDrop) {
++    _dropAborted = true;
++  }
+ }
+ 
+ // Call to set whether or not we should allow the drop. Takes effect the
+@@ -738,10 +756,21 @@
+ - (void)initiateDragWithRenderWidgetHost:(content::RenderWidgetHostImpl*)rwhi
+                                 dropData:(const content::DropData&)dropData {
+   _dragSecurityInfo.OnDragInitiated(rwhi, dropData);
++  _dropAborted = false;
+ }
+ 
+ - (bool)didInitiateDrag {
+   return _dragSecurityInfo.did_initiate();
++}
++
++- (void)endDrag:(base::OnceClosure)closure
++    ifDropAborted:(base::OnceClosure)aborted {
++  if (std::exchange(_dropAborted, false) && !_dropInProgress) {
++    [self endDrag:std::move(aborted)];
++    return;
++  }
++  _abortedEndDrag = _dropInProgress ? std::move(aborted) : base::OnceClosure();
++  [self endDrag:std::move(closure)];
+ }
+ 
+ - (void)endDrag:(base::OnceClosure)closure {
+--- a/content/browser/web_contents/web_drag_dest_mac.h
++++ b/content/browser/web_contents/web_drag_dest_mac.h
+@@ -113,6 +113,11 @@
+ // since it should be fired first.
+ - (void)endDrag:(base::OnceClosure)closure;
+ 
++// Ohm: as `endDrag:`, except that if the "drop" still pending is aborted
++// instead, or a drop was aborted since the drag began, `aborted` runs in place
++// of `closure`, so the drag ends as cancelled.
++- (void)endDrag:(base::OnceClosure)closure ifDropAborted:(base::OnceClosure)aborted;
++
+ // Async drag callbacks (called from async helpers).
+ - (void)dragEnterHitTestDidCompleteForView:
+             (base::WeakPtr<content::RenderWidgetHostViewBase>)targetView
+--- a/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
++++ b/chrome/browser/ui/views/storage/storage_pressure_bubble_view.cc
+@@ -45,6 +45,11 @@
+   }
+ 
+   auto* browser_view = BrowserView::GetBrowserViewForBrowser(bwi);
++  // A browser hosted by Ohm has a native window and no BrowserView to
++  // anchor the bubble to, so the notice is skipped.
++  if (!browser_view) {
++    return;
++  }
+   auto* control = browser_view->toolbar_button_provider()->GetAppMenuControl();
+   views::BubbleAnchor anchor =
+       control ? control->GetAnchor() : views::BubbleAnchor();
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -289,6 +289,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "base/types/expected.h"
++#include "chrome/app/ohm_user_data_dir.h"
+ #include "chrome/common/chrome_paths_internal.h"
+ #include "components/os_crypt/async/browser/key_provider.h"
+ #include "components/os_crypt/async/browser/keychain_key_provider.h"
+@@ -1691,10 +1692,25 @@
+ #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
+ 
+ #if BUILDFLAG(IS_MAC)
++  // Ohm keeps its engine profiles in its own folder, which its launch names
++  // on every start instead of Chromium's default one. That folder is Ohm's
++  // default, so it keeps the default ("v10") key every profile there was
++  // encrypted with: without it, each Space's cookies and the validators that
++  // keep its extensions installed would be unreadable. Any other folder gets
++  // upstream's separate key.
++  const char* home = getenv("HOME");
++  const bool ohm_default_data_directory =
++      home && *home &&
++      base::CommandLine::ForCurrentProcess()
++              ->GetSwitchValuePath(switches::kUserDataDir)
++              .StripTrailingSeparators() ==
++          base::FilePath(ohm::ProductUserDataDirectory(home))
++              .StripTrailingSeparators();
+   if (base::FeatureList::IsEnabled(features::kUseKeychainKeyProvider)) {
+     if (!base::FeatureList::IsEnabled(
+             features::kKeychainKeyProviderUserDataDirProtection) ||
+-        chrome::IsUsingDefaultDataDirectory().value_or(false)) {
++        chrome::IsUsingDefaultDataDirectory().value_or(false) ||
++        ohm_default_data_directory) {
+       providers.emplace_back(
+           /*precedence=*/10u,
+           std::make_unique<os_crypt_async::KeychainKeyProvider>());
+--- a/chrome/browser/password_manager/chrome_password_manager_client.cc
++++ b/chrome/browser/password_manager/chrome_password_manager_client.cc
+@@ -283,6 +283,14 @@
+ bool ChromePasswordManagerClient::IsSavingAndFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
++#if BUILDFLAG(IS_MAC)
++  // Ohm saves and fills passwords itself, whatever the setting: the
++  // engine's own prompts need a Views browser window, which Ohm's pages
++  // don't have, and would compete with Ohm's.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return false;
++  }
++#endif
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kEnableAutomation)) {
+     // Disable the password saving UI for automated tests. It obscures the
+@@ -300,6 +308,14 @@
+ bool ChromePasswordManagerClient::IsFillingEnabled(
+     const url::Origin& origin,
+     base::optional_ref<const GURL> url) const {
++#if BUILDFLAG(IS_MAC)
++  // Ohm saves and fills passwords itself, whatever the setting: the
++  // engine's own prompts need a Views browser window, which Ohm's pages
++  // don't have, and would compete with Ohm's.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return false;
++  }
++#endif
+   if (origin.opaque() &&
+       base::FeatureList::IsEnabled(
+           password_manager::features::kPasswordBlockOpaqueOrigins)) {
+--- a/content/public/browser/video_picture_in_picture_window_controller.h
++++ b/content/public/browser/video_picture_in_picture_window_controller.h
+@@ -15,11 +15,27 @@
+ #include "ui/gfx/geometry/rect.h"
+ 
+ namespace content {
++class RenderFrameHost;
++struct MediaPlayerId;
+ class VideoOverlayWindow;
++class WebContents;
+ 
+ class VideoPictureInPictureWindowController
+     : public PictureInPictureWindowController {
+  public:
++  // Returns the frame containing the active Video Picture-in-Picture session.
++  static CONTENT_EXPORT RenderFrameHost* GetSourceFrame(
++      WebContents* web_contents);
++
++  // Asks the player `player_id` to enter Video Picture-in-Picture, as the
++  // media session asks its own player, when its page allows that player
++  // Picture-in-Picture. A player paused because its page is hidden resumes as
++  // it enters. Returns false when the page does not allow it, or the player is
++  // gone.
++  static CONTENT_EXPORT bool RequestPlayerPictureInPicture(
++      WebContents* web_contents,
++      const MediaPlayerId& player_id);
++
+   virtual VideoOverlayWindow* GetWindowForTesting() = 0;
+   virtual void UpdateLayerBounds() = 0;
+   virtual bool IsPlayerActive() = 0;
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.h
+@@ -93,6 +93,7 @@
+   std::optional<gfx::Rect> GetWindowBoundsInScreen() override;
+ 
+   std::optional<url::Origin> GetOrigin() override;
++  RenderFrameHost* GetSourceFrame();
+ 
+   // Called by the MediaSessionImpl when the MediaSessionInfo changes.
+   void MediaSessionInfoChanged(
+--- a/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
++++ b/content/browser/picture_in_picture/video_picture_in_picture_window_controller_impl.cc
+@@ -34,6 +34,29 @@
+       web_contents);
+ }
+ 
++// static
++RenderFrameHost* VideoPictureInPictureWindowController::GetSourceFrame(
++    WebContents* web_contents) {
++  auto* controller =
++      VideoPictureInPictureWindowControllerImpl::FromWebContents(web_contents);
++  return controller ? controller->GetSourceFrame() : nullptr;
++}
++
++// static
++bool VideoPictureInPictureWindowController::RequestPlayerPictureInPicture(
++    WebContents* web_contents,
++    const MediaPlayerId& player_id) {
++  MediaWebContentsObserver* observer =
++      static_cast<WebContentsImpl*>(web_contents)->media_web_contents_observer();
++  if (!observer->IsMediaPlayerRemoteAvailable(player_id) ||
++      !observer->IsPictureInPictureAvailable(player_id)) {
++    return false;
++  }
++  observer->GetMediaPlayerRemote(player_id)->RequestEnterPictureInPicture(
++      std::nullopt);
++  return true;
++}
++
+ VideoPictureInPictureWindowControllerImpl::
+     ~VideoPictureInPictureWindowControllerImpl() = default;
+ 
+@@ -184,15 +207,19 @@
+ 
+ std::optional<url::Origin>
+ VideoPictureInPictureWindowControllerImpl::GetOrigin() {
+-  if (!active_session_ || !active_session_->player_id().has_value()) {
++  auto* frame = GetSourceFrame();
++  if (!frame) {
+     return std::nullopt;
+   }
+-  RenderFrameHost* rfh =
+-      RenderFrameHost::FromID(active_session_->player_id()->frame_routing_id);
+-  if (!rfh) {
+-    return std::nullopt;
++  return frame->GetLastCommittedOrigin();
++}
++
++RenderFrameHost* VideoPictureInPictureWindowControllerImpl::GetSourceFrame() {
++  if (!active_session_ || !active_session_->player_id().has_value()) {
++    return nullptr;
+   }
+-  return rfh->GetLastCommittedOrigin();
++  return RenderFrameHost::FromID(
++      active_session_->player_id()->frame_routing_id);
+ }
+ 
+ void VideoPictureInPictureWindowControllerImpl::UpdatePlaybackState() {
+--- a/chrome/browser/webid/federated_identity_api_permission_context.cc
++++ b/chrome/browser/webid/federated_identity_api_permission_context.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/webid/federated_identity_api_permission_context.h"
+ 
++#include "base/command_line.h"
+ #include "chrome/browser/browser_features.h"
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+@@ -38,6 +39,14 @@
+     const url::Origin& relying_party_embedder) {
+   if (!base::FeatureList::IsEnabled(features::kFedCm))
+     return PermissionStatus::BLOCKED_VARIATIONS;
++  // Ohm has no account chooser to show, so it refuses every FedCM request,
++  // a click included, as a build with the feature off does. Pages keep the
++  // API, as every Chromium build ships it: fingerprinting scripts read a
++  // browser without it as tampered, and fraud checks then turn away the
++  // person's sign-ins and payments.
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ohm-control-plane")) {
++    return PermissionStatus::BLOCKED_VARIATIONS;
++  }
+ 
+   const GURL rp_embedder_url = relying_party_embedder.GetURL();
+ 
+--- a/content/browser/media/session/media_session_controllers_manager.h
++++ b/content/browser/media/session/media_session_controllers_manager.h
+@@ -83,6 +83,10 @@
+   void OnPictureInPictureAvailabilityChanged(const MediaPlayerId& id,
+                                              bool available);
+ 
++  // Whether the page allows the player `id` Picture-in-Picture, as it last
++  // reported.
++  bool IsPictureInPictureAvailable(const MediaPlayerId& id) const;
++
+   // Called when the audio output device for the player |id| has changed.
+   void OnAudioOutputSinkChanged(const MediaPlayerId& id,
+                                 const std::string& raw_device_id);
+--- a/content/browser/media/session/media_session_controllers_manager.cc
++++ b/content/browser/media/session/media_session_controllers_manager.cc
+@@ -135,6 +135,13 @@
+   controller->OnPictureInPictureAvailabilityChanged(available);
+ }
+ 
++bool MediaSessionControllersManager::IsPictureInPictureAvailable(
++    const MediaPlayerId& id) const {
++  auto it = controllers_map_.find(id);
++  return it != controllers_map_.end() &&
++         it->second->picture_in_picture_available();
++}
++
+ void MediaSessionControllersManager::OnAudioOutputSinkChanged(
+     const MediaPlayerId& id,
+     const std::string& raw_device_id) {
+--- a/content/browser/media/session/media_session_controller.h
++++ b/content/browser/media/session/media_session_controller.h
+@@ -96,6 +96,12 @@
+   // Test helpers.
+   int get_player_id_for_testing() const { return player_id_; }
+ 
++  // Whether the page allows this player Picture-in-Picture, as it last
++  // reported.
++  bool picture_in_picture_available() const {
++    return is_picture_in_picture_available_;
++  }
++
+   // Called when entering/leaving Picture-in-Picture for the given media
+   // player.
+   void PictureInPictureStateChanged(bool is_picture_in_picture);
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -158,6 +158,13 @@
+   // Returns whether or not the given player id is active.
+   bool IsPlayerActive(const MediaPlayerId& player_id) const;
+ 
++  // Returns whether the page allows the given player Picture-in-Picture, as
++  // it last reported.
++  bool IsPictureInPictureAvailable(const MediaPlayerId& player_id) {
++    return session_controllers_manager()->IsPictureInPictureAvailable(
++        player_id);
++  }
++
+   bool has_audio_wake_lock_for_testing() const {
+     return has_audio_wake_lock_for_testing_;
+   }
+--- a/third_party/blink/renderer/core/html/media/html_video_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_video_element.cc
+@@ -48,6 +48,7 @@
+ #include "third_party/blink/renderer/core/dom/attribute.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
++#include "third_party/blink/renderer/core/dom/dom_token_list.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/execution_context/agent.h"
+ #include "third_party/blink/renderer/core/fileapi/blob.h"
+@@ -423,8 +424,14 @@
+     return;
+   }
+ 
++  // Ohm: the browser enters Picture-in-Picture on its own only for a video
++  // whose controls list does not ask for no Picture-in-Picture. The page's own
++  // request is unchanged.
++  const bool available =
++      SupportsPictureInPicture() &&
++      !controlsList()->contains(AtomicString("nopictureinpicture"));
+   for (auto& observer : GetMediaPlayerObserverRemoteSet()) {
+-    observer->OnPictureInPictureAvailabilityChanged(SupportsPictureInPicture());
++    observer->OnPictureInPictureAvailabilityChanged(available);
+   }
+ }
+ 
+@@ -736,6 +743,14 @@
+ 
+ void HTMLVideoElement::RequestEnterPictureInPicture(
+     const std::optional<gfx::Size>& min_size) {
++  // Ohm: the browser floats a video only while it plays. One paused only
++  // because its page or frame is hidden resumes as it enters; one the page
++  // paused stays.
++  if (paused() && !(GetWebMediaPlayer() &&
++                    GetWebMediaPlayer()->IsPausedBecauseHidden())) {
++    return;
++  }
++
+   bool meets_constraint =
+       MeetsRequestEnterPictureInPictureSizeConstraint(min_size);
+ 
+@@ -1289,6 +1304,11 @@
+     const AttributeModificationParams& params) {
+   HTMLElement::AttributeChanged(params);
+ 
++  if (params.name == html_names::kControlslistAttr) {
++    UpdatePictureInPictureAvailability();
++    return;
++  }
++
+   if (params.name != html_names::kDisablepictureinpictureAttr) {
+     return;
+   }
+--- a/third_party/blink/public/platform/web_media_player.h
++++ b/third_party/blink/public/platform/web_media_player.h
+@@ -283,6 +283,9 @@
+ 
+   // Getters of playback state.
+   virtual bool Paused() const = 0;
++  // Ohm: whether the player is paused only because its page or frame is
++  // hidden, a pause it undoes as it enters Picture-in-Picture.
++  virtual bool IsPausedBecauseHidden() const { return false; }
+   virtual bool Seeking() const = 0;
+   // MSE allows authors to assign double values for duration.
+   // Here, we return double rather than TimeDelta to ensure
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.h
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.h
+@@ -237,6 +237,7 @@
+ 
+   // Getters of playback state.
+   bool Paused() const override;
++  bool IsPausedBecauseHidden() const override;
+   bool Seeking() const override;
+   double Duration() const override;
+   virtual double timelineOffset() const;
+--- a/third_party/blink/renderer/platform/media/web_media_player_impl.cc
++++ b/third_party/blink/renderer/platform/media/web_media_player_impl.cc
+@@ -1397,6 +1397,11 @@
+   return paused_;
+ }
+ 
++bool WebMediaPlayerImpl::IsPausedBecauseHidden() const {
++  DCHECK(main_task_runner_->BelongsToCurrentThread());
++  return IsPausedBecausePageHidden() || IsPausedBecauseFrameHidden();
++}
++
+ bool WebMediaPlayerImpl::Seeking() const {
+   DCHECK(main_task_runner_->BelongsToCurrentThread());
+ 

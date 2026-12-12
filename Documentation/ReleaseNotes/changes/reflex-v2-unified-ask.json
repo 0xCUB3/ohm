@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "reflex-v2-unified-ask-bar",
+      "category": "new",
+      "message": "Unified Search and Ask in the command bar with an explicit Ask switch, dot-anchored Reflex Glance cards, per-tab docked Ask companion with native LaTeX math rendering, factual receipts, and host-confined mid-turn workspace folders.",
+      "platforms": ["mac"]
+    }
+  ]
+}

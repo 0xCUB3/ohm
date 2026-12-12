@@ -1,0 +1,546 @@
+import Foundation
+import OhmCore
+
+// MARK: - Authenticated LinkSession & Single Authorization Choke Point
+
+/// Authenticated RPC session layered directly over `SecureChannel`.
+/// Every incoming `LinkCall` passes through ONE single authorization choke point (`DeviceLinkGate`)
+/// before dispatching to a modular `LinkCapability`.
+public actor LinkSession {
+    public let channel: SecureChannel
+    public private(set) var gate: DeviceLinkGate
+    private var capabilities: [String: any LinkCapability] = [:]
+    private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
+    private var receiveTask: Task<Void, Never>?
+    private var isClosed = false
+
+    public init(
+        channel: SecureChannel,
+        grantedScope: DeviceLinkScope,
+        hostTrustDial: TrustDialMode = .ask
+    ) {
+        self.channel = channel
+        var g = DeviceLinkGate()
+        let ceiling: Int
+        switch hostTrustDial {
+        case .look: ceiling = 1
+        case .ask: ceiling = 2
+        case .handsFree: ceiling = 3
+        }
+        _ = g.attemptPairing(codeMatches: true, initialScope: grantedScope.rank)
+        g.updateScope(newScope: grantedScope.rank, hostCeiling: ceiling)
+        self.gate = g
+    }
+
+    public func register(_ capability: any LinkCapability) {
+        capabilities[capability.id] = capability
+    }
+
+    public func updateScope(_ newScope: DeviceLinkScope, hostTrustDial: TrustDialMode) {
+        let ceiling: Int
+        switch hostTrustDial {
+        case .look: ceiling = 1
+        case .ask: ceiling = 2
+        case .handsFree: ceiling = 3
+        }
+        gate.updateScope(newScope: newScope.rank, hostCeiling: ceiling)
+    }
+
+    /// Starts the receive loop for incoming RPC calls and replies.
+    public func start() {
+        guard receiveTask == nil, !isClosed else { return }
+        receiveTask = Task { [weak self] in
+            await self?.runReceiveLoop()
+        }
+    }
+
+    /// Sends a typed RPC call to the remote peer and awaits its authenticated reply.
+    public func invoke(
+        capability: String,
+        method: String,
+        payload: Data = Data(),
+        timeoutSeconds: Double = 10.0
+    ) async throws -> LinkReply {
+        guard !isClosed, !gate.peerRevoked else {
+            throw DeviceLinkError.peerRevoked
+        }
+        let call = LinkCall(capability: capability, method: method, payload: payload)
+        return try await withCheckedThrowingContinuation { cont in
+            pendingReplies[call.callID] = cont
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                await self?.failPendingCall(id: call.callID, error: DeviceLinkError.timeout)
+            }
+            Task { [weak self] in
+                do {
+                    try await self?.channel.send(.call(call))
+                } catch {
+                    await self?.failPendingCall(id: call.callID, error: error)
+                }
+            }
+        }
+    }
+
+    /// Instant one-click revoke: marks the gate revoked, notifies peer best-effort, cancels all pending calls, and closes the pipe.
+    public func revokeAndClose(reason: String = "Revoked by host") async {
+        gate.revokePeer()
+        try? await channel.send(.goodbye(reason: reason))
+        await close()
+    }
+
+    public func close() async {
+        guard !isClosed else { return }
+        isClosed = true
+        receiveTask?.cancel()
+        receiveTask = nil
+        for (_, cont) in pendingReplies {
+            cont.resume(throwing: DeviceLinkError.transportClosed)
+        }
+        pendingReplies.removeAll()
+        await channel.close()
+    }
+
+    private func failPendingCall(id: UUID, error: Error) {
+        if let cont = pendingReplies.removeValue(forKey: id) {
+            cont.resume(throwing: error)
+        }
+    }
+
+    private func runReceiveLoop() async {
+        while !Task.isCancelled && !isClosed {
+            do {
+                let message = try await channel.receive()
+                switch message {
+                case .call(let call):
+                    let reply = await handleIncomingCall(call)
+                    try? await channel.send(.reply(reply))
+                case .reply(let reply):
+                    if let cont = pendingReplies.removeValue(forKey: reply.callID) {
+                        cont.resume(returning: reply)
+                    }
+                case .ping(let date):
+                    try? await channel.send(.pong(date))
+                case .pong:
+                    break
+                case .goodbye:
+                    await close()
+                    return
+                }
+            } catch {
+                await close()
+                return
+            }
+        }
+    }
+
+    /// Single authorization choke point for EVERY remote RPC.
+    private func handleIncomingCall(_ call: LinkCall) async -> LinkReply {
+        guard let handler = capabilities[call.capability] else {
+            return .failure(callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
+        }
+        let required = handler.minimumScope(for: call.method)
+        let allowed = gate.authorizeCapability(requiredScope: required.rank, targetIsPrivate: false)
+        guard allowed else {
+            if gate.peerRevoked || !gate.peerLinked {
+                return .failure(callID: call.callID, message: DeviceLinkError.peerRevoked.localizedDescription)
+            }
+            let currentScope: DeviceLinkScope = {
+                switch gate.grantedScope {
+                case 3: return .fullControl
+                case 2: return .approve
+                default: return .tabsOnly
+                }
+            }()
+            return .failure(
+                callID: call.callID,
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: currentScope).localizedDescription
+            )
+        }
+
+        let effectiveScope: DeviceLinkScope = {
+            let eff = min(gate.grantedScope, gate.hostCeiling)
+            switch eff {
+            case 3: return .fullControl
+            case 2: return .approve
+            default: return .tabsOnly
+            }
+        }()
+        let peerCtx = PeerContext(
+            peerID: channel.peer.deviceID,
+            peerName: channel.peer.name,
+            peerKind: channel.peer.kind,
+            publicKeyFingerprint: channel.peer.fingerprint,
+            effectiveScope: effectiveScope
+        )
+        do {
+            return try await handler.serve(call, peer: peerCtx)
+        } catch {
+            return .failure(callID: call.callID, message: error.localizedDescription)
+        }
+    }
+}
+
+// MARK: - Shared RPC DTOs (Used by Both Client & Mac Host Capabilities)
+
+public struct SendTabRequest: Codable, Sendable, Equatable {
+    public let urlString: String
+    public let title: String?
+
+    public init(urlString: String, title: String?) {
+        self.urlString = urlString
+        self.title = title
+    }
+}
+
+public struct RemoteAskRequest: Codable, Sendable, Equatable {
+    public let prompt: String
+    public let activeTabURL: String?
+    public let activeTabTitle: String?
+    public let workspacePath: String?
+
+    public init(prompt: String, activeTabURL: String? = nil, activeTabTitle: String? = nil, workspacePath: String? = nil) {
+        self.prompt = prompt
+        self.activeTabURL = activeTabURL
+        self.activeTabTitle = activeTabTitle
+        self.workspacePath = workspacePath
+    }
+}
+
+public struct RemoteAskResponse: Codable, Sendable, Equatable {
+    public let accepted: Bool
+    public let threadLabel: String
+    public let summary: String
+
+    public init(accepted: Bool, threadLabel: String, summary: String) {
+        self.accepted = accepted
+        self.threadLabel = threadLabel
+        self.summary = summary
+    }
+}
+
+public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatable, Hashable {
+    public let id: UUID
+    public let title: String
+    public let spaceName: String
+    public let preview: String
+    public let modelLabel: String?
+    public let workspaceName: String?
+    public let workspacePath: String?
+    public let updatedAt: Date
+    public let isRunning: Bool
+    public let messageCount: Int
+
+    public init(
+        id: UUID,
+        title: String,
+        spaceName: String,
+        preview: String,
+        modelLabel: String? = nil,
+        workspaceName: String? = nil,
+        workspacePath: String? = nil,
+        updatedAt: Date = Date(),
+        isRunning: Bool = false,
+        messageCount: Int = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.spaceName = spaceName
+        self.preview = preview
+        self.modelLabel = modelLabel
+        self.workspaceName = workspaceName
+        self.workspacePath = workspacePath
+        self.updatedAt = updatedAt
+        self.isRunning = isRunning
+        self.messageCount = messageCount
+    }
+}
+
+/// One memory note the host's agent received for a reply, as the paired
+/// device shows it under Memory Used.
+public struct RemoteChatMemoryReceipt: Identifiable, Codable, Sendable, Equatable, Hashable {
+    /// The note's block ID.
+    public let id: String
+    public let title: String
+    /// The note's path inside the host's memory vault.
+    public let filePath: String
+    public let scopeLabel: String
+    /// Why the note matched the turn, ready to show.
+    public let matchReason: String
+    public let score: Double
+    /// The exact text the agent received.
+    public let excerpt: String
+    public let tokenCost: Int
+
+    public init(
+        id: String, title: String, filePath: String, scopeLabel: String, matchReason: String, score: Double,
+        excerpt: String, tokenCost: Int
+    ) {
+        self.id = id
+        self.title = title
+        self.filePath = filePath
+        self.scopeLabel = scopeLabel
+        self.matchReason = matchReason
+        self.score = score
+        self.excerpt = excerpt
+        self.tokenCost = tokenCost
+    }
+}
+
+public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Hashable {
+    public let id: UUID
+    public let summary: String
+    public let site: String
+    public let toolName: String
+    public let kind: String
+    public let candidatePath: String?
+    public let detail: String?
+
+    public init(
+        id: UUID, summary: String, site: String, toolName: String,
+        kind: String = "action", candidatePath: String? = nil, detail: String? = nil
+    ) {
+        self.id = id
+        self.summary = summary
+        self.site = site
+        self.toolName = toolName
+        self.kind = kind
+        self.candidatePath = candidatePath
+        self.detail = detail
+    }
+}
+
+public struct RemoteChatActionReceipt: Identifiable, Codable, Sendable, Equatable, Hashable {
+    public let id: UUID
+    public let outcome: String
+    public let summary: String
+    public let detail: String?
+    public let folderPath: String?
+    public let timestamp: Date
+
+    public init(
+        id: UUID, outcome: String, summary: String, detail: String? = nil,
+        folderPath: String? = nil, timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.outcome = outcome
+        self.summary = summary
+        self.detail = detail
+        self.folderPath = folderPath
+        self.timestamp = timestamp
+    }
+}
+
+public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Hashable {
+    public let id: UUID
+    public let role: String
+    public let text: String
+    public let timestamp: Date
+    public let isStreaming: Bool
+    public let routeLabel: String?
+    /// Why the host's turn for this reply failed, or nil when it didn't.
+    /// Optional on the wire, so a host or client that predates it still
+    /// decodes the message.
+    public let errorMessage: String?
+    /// Whether the host's turn for this reply was stopped before it
+    /// finished. Nil from a host that predates it.
+    public let wasStopped: Bool?
+    /// The memory notes the host's agent received for this reply. Nil when
+    /// it used none, and from a host that predates it.
+    public let memoryReceipts: [RemoteChatMemoryReceipt]?
+    /// Pending approvals awaiting review on the host for this reply.
+    public let pendingApprovals: [RemoteChatApproval]?
+    /// Confirmed factual receipts for resolved actions and bound workspaces.
+    public let actionReceipts: [RemoteChatActionReceipt]?
+
+    public init(
+        id: UUID = UUID(),
+        role: String,
+        text: String,
+        timestamp: Date = Date(),
+        isStreaming: Bool = false,
+        routeLabel: String? = nil,
+        errorMessage: String? = nil,
+        wasStopped: Bool? = nil,
+        memoryReceipts: [RemoteChatMemoryReceipt]? = nil,
+        pendingApprovals: [RemoteChatApproval]? = nil,
+        actionReceipts: [RemoteChatActionReceipt]? = nil
+    ) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.timestamp = timestamp
+        self.isStreaming = isStreaming
+        self.routeLabel = routeLabel
+        self.errorMessage = errorMessage
+        self.wasStopped = wasStopped
+        self.memoryReceipts = memoryReceipts
+        self.pendingApprovals = pendingApprovals
+        self.actionReceipts = actionReceipts
+    }
+}
+
+public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
+    public let session: RemoteChatSessionSummary
+    public let messages: [RemoteChatMessage]
+
+    public init(session: RemoteChatSessionSummary, messages: [RemoteChatMessage]) {
+        self.session = session
+        self.messages = messages
+    }
+}
+
+public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
+    public let sessionID: UUID
+
+    public init(sessionID: UUID) {
+        self.sessionID = sessionID
+    }
+}
+
+public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
+    public let sessionID: UUID?
+    public let prompt: String
+    public let steer: Bool
+    public let activeTabURL: String?
+    public let activeTabTitle: String?
+    public let workspacePath: String?
+    public let clearWorkspace: Bool
+
+    public init(
+        sessionID: UUID? = nil,
+        prompt: String,
+        steer: Bool = false,
+        activeTabURL: String? = nil,
+        activeTabTitle: String? = nil,
+        workspacePath: String? = nil,
+        clearWorkspace: Bool = false
+    ) {
+        self.sessionID = sessionID
+        self.prompt = prompt
+        self.steer = steer
+        self.activeTabURL = activeTabURL
+        self.activeTabTitle = activeTabTitle
+        self.workspacePath = workspacePath
+        self.clearWorkspace = clearWorkspace
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decodeIfPresent(UUID.self, forKey: .sessionID)
+        prompt = try c.decode(String.self, forKey: .prompt)
+        steer = try c.decodeIfPresent(Bool.self, forKey: .steer) ?? false
+        activeTabURL = try c.decodeIfPresent(String.self, forKey: .activeTabURL)
+        activeTabTitle = try c.decodeIfPresent(String.self, forKey: .activeTabTitle)
+        workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
+        clearWorkspace = try c.decodeIfPresent(Bool.self, forKey: .clearWorkspace) ?? false
+    }
+}
+
+public struct RemoteApprovalDecisionRequest: Codable, Sendable, Equatable {
+    public let approvalID: UUID
+    public let approved: Bool
+    public let chosenWorkspacePath: String?
+    public let signedAt: Date
+
+    public init(approvalID: UUID, approved: Bool, chosenWorkspacePath: String? = nil, signedAt: Date = Date()) {
+        self.approvalID = approvalID
+        self.approved = approved
+        self.chosenWorkspacePath = chosenWorkspacePath
+        self.signedAt = signedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        approvalID = try c.decode(UUID.self, forKey: .approvalID)
+        approved = try c.decode(Bool.self, forKey: .approved)
+        chosenWorkspacePath = try c.decodeIfPresent(String.self, forKey: .chosenWorkspacePath)
+        signedAt = try c.decodeIfPresent(Date.self, forKey: .signedAt) ?? Date()
+    }
+}
+
+public struct RemoteVitalsSnapshot: Codable, Sendable, Equatable {
+    public let memoryFootprintMB: Int
+    public let reclaimableMB: Int
+    public let activeAgentCount: Int
+
+    public init(memoryFootprintMB: Int, reclaimableMB: Int, activeAgentCount: Int) {
+        self.memoryFootprintMB = memoryFootprintMB
+        self.reclaimableMB = reclaimableMB
+        self.activeAgentCount = activeAgentCount
+    }
+}
+
+/// Thin ergonomic client facade used by both OhmMac and OhmMobile over any `LinkSession`.
+public struct DeviceLinkClient: Sendable {
+    private let session: LinkSession
+
+    public init(session: LinkSession) {
+        self.session = session
+    }
+
+    public func listShareableTabs() async throws -> [ShareableTab] {
+        let reply = try await session.invoke(capability: "tabs", method: "list")
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "tabs.list failed") }
+        return try JSONDecoder().decode([ShareableTab].self, from: reply.payload)
+    }
+
+    public func sendTab(urlString: String, title: String?) async throws {
+        let data = try JSONEncoder().encode(SendTabRequest(urlString: urlString, title: title))
+        let reply = try await session.invoke(capability: "tabs", method: "send", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "tabs.send failed") }
+    }
+
+    public func runRemoteAsk(_ req: RemoteAskRequest) async throws -> RemoteAskResponse {
+        let data = try JSONEncoder().encode(req)
+        let reply = try await session.invoke(capability: "agents", method: "run", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.run failed") }
+        return try JSONDecoder().decode(RemoteAskResponse.self, from: reply.payload)
+    }
+
+    public func listChatSessions() async throws -> [RemoteChatSessionSummary] {
+        let reply = try await session.invoke(capability: "agents", method: "sessions")
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.sessions failed") }
+        return try JSONDecoder().decode([RemoteChatSessionSummary].self, from: reply.payload)
+    }
+
+    public func fetchChatSession(_ sessionID: UUID) async throws -> RemoteChatSessionDetail {
+        let data = try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID))
+        let reply = try await session.invoke(capability: "agents", method: "session", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.session failed") }
+        return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
+    }
+
+    public func sendChatMessage(_ req: RemoteChatSendRequest) async throws -> RemoteChatSessionDetail {
+        let data = try JSONEncoder().encode(req)
+        let reply = try await session.invoke(capability: "agents", method: "send", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.send failed") }
+        return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
+    }
+
+    public func stopChatSession(_ sessionID: UUID) async throws -> Bool {
+        let data = try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID))
+        let reply = try await session.invoke(capability: "agents", method: "stop", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.stop failed") }
+        return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true
+    }
+
+    public func respondApproval(approvalID: UUID, approved: Bool, chosenWorkspacePath: String? = nil) async throws {
+        let data = try JSONEncoder().encode(
+            RemoteApprovalDecisionRequest(
+                approvalID: approvalID, approved: approved, chosenWorkspacePath: chosenWorkspacePath))
+        let reply = try await session.invoke(capability: "approvals", method: "respond", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "approvals.respond failed") }
+    }
+
+    public func readVitals() async throws -> RemoteVitalsSnapshot {
+        let reply = try await session.invoke(capability: "vitals", method: "read")
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "vitals.read failed") }
+        return try JSONDecoder().decode(RemoteVitalsSnapshot.self, from: reply.payload)
+    }
+
+    public func reclaimMemory() async throws -> Int {
+        let reply = try await session.invoke(capability: "vitals", method: "reclaim")
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "vitals.reclaim failed") }
+        return try JSONDecoder().decode(Int.self, from: reply.payload)
+    }
+}

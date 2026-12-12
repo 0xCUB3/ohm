@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
+    <ProjectReference Include="../../src/OhmKernel/OhmKernel.csproj" />
+    <ProjectReference Include="../../src/OhmKernel.Native/OhmKernel.Native.csproj" />
+    <ProjectReference Include="../../tools/OhmKernel.Generator/OhmKernel.Generator.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Session/Fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Storage/Fixtures/*.sqlite" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Portability/Fixtures/**/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Without Native AOT the content filter is loaded as a dynamic library from
+       beside the tests: linked from the prebuilt static library on a Mac, and
+       compiled from source elsewhere. -->
+  <Target Name="OhmContentFilterTestLibrary" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <OhmContentFilterPathFile>$(IntermediateOutputPath)content-filter.path</OhmContentFilterPathFile>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Exec Command="$(OhmPython) &quot;$(MSBuildThisFileDirectory)../../../Scripts/control-plane/fetch-content-filter.py&quot; --runtime host &gt; &quot;$(OhmContentFilterPathFile)&quot;"
+        IgnoreStandardErrorWarningFormat="true" />
+    <ReadLinesFromFile File="$(OhmContentFilterPathFile)">
+      <Output TaskParameter="Lines" PropertyName="OhmContentFilterLibraryPath" />
+    </ReadLinesFromFile>
+    <ItemGroup>
+      <None Include="$(OhmContentFilterLibraryPath)" Link="$([System.IO.Path]::GetFileName('$(OhmContentFilterLibraryPath)'))"
+          CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

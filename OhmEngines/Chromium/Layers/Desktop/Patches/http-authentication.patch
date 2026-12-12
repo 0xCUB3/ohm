@@ -1,0 +1,496 @@
+--- a/services/network/public/mojom/url_loader_network_service_observer.mojom
++++ b/services/network/public/mojom/url_loader_network_service_observer.mojom
+@@ -107,6 +107,13 @@
+   // Called in response to an authentication request. See
+   // URLLoaderNetworkServiceObserver::OnAuthRequired.
+   OnAuthCredentials(AuthCredentials? credentials);
++
++  // Private to the browser process. This describes the outstanding challenge.
++  GetSecureTransport() => (bool secure, bool supports_proof);
++
++  // Answers this challenge and reports whether these Basic credentials were
++  // sent on its one HTTPS retry and the network completed a direct 2xx response.
++  OnAuthCredentialsWithProof(AuthCredentials credentials) => (bool accepted);
+ };
+ 
+ // This interface is used by an URLLoaderFactory to provide notification
+--- a/content/public/browser/login_delegate.h
++++ b/content/public/browser/login_delegate.h
+@@ -22,6 +22,13 @@
+   using LoginAuthRequiredCallback =
+       base::OnceCallback<void(const std::optional<net::AuthCredentials>&)>;
+ 
++  using QuerySecureTransport = base::OnceCallback<void(base::OnceCallback<void(bool, bool)>)>;
++  using SubmitWithProof = base::OnceCallback<void(
++      const net::AuthCredentials&, base::OnceCallback<void(bool)>)>;
++
++  virtual void SetAuthenticationTransport(bool first_attempt,
++                                           QuerySecureTransport query,
++                                           SubmitWithProof submit) {}
+   virtual ~LoginDelegate() = default;
+ };
+ 
+--- a/content/browser/storage_partition_impl.cc
++++ b/content/browser/storage_partition_impl.cc
+@@ -572,6 +572,30 @@
+       OnAuthCredentials(std::nullopt);
+       return;
+     }
++
++    login_delegate_->SetAuthenticationTransport(
++        first_auth_attempt_,
++        base::BindOnce(&LoginHandlerDelegate::GetSecureTransport,
++                       weak_factory_.GetWeakPtr()),
++        base::BindOnce(&LoginHandlerDelegate::SubmitWithProof,
++                       weak_factory_.GetWeakPtr()));
++  }
++
++  void GetSecureTransport(base::OnceCallback<void(bool, bool)> reply) {
++    auth_challenge_responder_->GetSecureTransport(std::move(reply));
++  }
++
++  void SubmitWithProof(const net::AuthCredentials& credentials,
++                       base::OnceCallback<void(bool)> reply) {
++    auth_challenge_responder_->OnAuthCredentialsWithProof(
++        credentials,
++        base::BindOnce(&LoginHandlerDelegate::OnProof,
++                       weak_factory_.GetWeakPtr(), std::move(reply)));
++  }
++
++  void OnProof(base::OnceCallback<void(bool)> reply, bool accepted) {
++    std::move(reply).Run(accepted);
++    delete this;
+   }
+ 
+   void OnAuthCredentials(
+--- a/services/network/url_loader.h
++++ b/services/network/url_loader.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <map>
++#include <array>
+ #include <memory>
+ #include <optional>
+ #include <string>
+@@ -238,6 +239,12 @@
+   }
+ 
+   // mojom::AuthChallengeResponder:
++  void GetSecureTransport(GetSecureTransportCallback reply) override;
++  void OnAuthCredentialsWithProof(const net::AuthCredentials& credentials,
++                                  OnAuthCredentialsWithProofCallback reply) override;
++  bool HasSecureAuthenticationTransport() const;
++  bool SupportsAuthenticationProof() const;
++  void FinishAuthenticationProof(bool accepted);
+   void OnAuthCredentials(
+       const std::optional<net::AuthCredentials>& credentials) override;
+ 
+@@ -507,6 +514,16 @@
+   const bool do_not_prompt_for_login_;
+   std::unique_ptr<net::URLRequest> url_request_;
+   mojo::Receiver<mojom::URLLoader> receiver_;
++  bool challenged_with_basic_ = false;
++  struct AuthenticationProof {
++    OnAuthCredentialsWithProofCallback reply;
++    std::array<uint8_t, 32> expected_header;
++    bool sent = false;
++    bool received = false;
++    bool failed = false;
++  };
++  std::optional<AuthenticationProof> authentication_proof_;
++
+   mojo::Receiver<mojom::AuthChallengeResponder>
+       auth_challenge_responder_receiver_{this};
+   mojo::Receiver<mojom::ClientCertificateResponder>
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -14,6 +14,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/base64.h"
+ #include "base/byte_size.h"
+ #include "base/command_line.h"
+ #include "base/containers/fixed_flat_set.h"
+@@ -31,6 +32,8 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "base/sequence_checker.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/strings/string_view_util.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -41,6 +44,7 @@
+ #include "base/trace_event/typed_macros.h"
+ #include "base/unguessable_token.h"
+ #include "build/build_config.h"
++#include "crypto/hash.h"
+ #include "mojo/public/cpp/bindings/shared_remote.h"
+ #include "mojo/public/cpp/system/simple_watcher.h"
+ #include "net/base/auth.h"
+@@ -68,7 +72,9 @@
+ #include "net/device_bound_sessions/session.h"
+ #include "net/dns/public/secure_dns_policy.h"
+ #include "net/filter/filter_source_stream.h"
++#include "net/http/http_auth.h"
+ #include "net/http/http_connection_info.h"
++#include "net/http/http_raw_request_headers.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/http/http_util.h"
+@@ -135,7 +141,9 @@
+ #include "services/network/url_loader_factory.h"
+ #include "services/network/url_loader_util.h"
+ #include "third_party/abseil-cpp/absl/container/inlined_vector.h"
++#include "third_party/boringssl/src/include/openssl/mem.h"
+ #include "url/origin.h"
++#include "url/scheme_host_port.h"
+ 
+ namespace network {
+ 
+@@ -571,7 +579,8 @@
+         &URLLoader::IsSharedDictionaryReadAllowed, base::Unretained(this)));
+   }
+ 
+-  if (devtools_request_id()) {
++  if (devtools_request_id() ||
++      url_request_->isolation_info().IsMainFrameRequest()) {
+     url_request_->SetResponseHeadersCallback(base::BindRepeating(
+         &URLLoader::SetRawResponseHeaders, base::Unretained(this)));
+   }
+@@ -969,6 +978,7 @@
+   DCHECK(!deferred_redirect_url_);
+   deferred_redirect_url_ = std::make_unique<GURL>(redirect_info.new_url);
+ 
++  FinishAuthenticationProof(false);
+   TRACE_EVENT("loading", "URLLoader::OnReceivedRedirect",
+               net::NetLogWithSourceToFlow(url_request_->net_log()), "new_url",
+               deferred_redirect_url_);
+@@ -1068,6 +1078,10 @@
+ 
+ void URLLoader::OnAuthRequired(net::URLRequest* url_request,
+                                const net::AuthChallengeInfo& auth_info) {
++  FinishAuthenticationProof(false);
++  challenged_with_basic_ = !auth_info.is_proxy &&
++      auth_info.scheme == net::HttpAuth::SchemeToString(net::HttpAuth::AUTH_SCHEME_BASIC) &&
++      auth_info.challenger == url::SchemeHostPort(url_request_->url());
+   if (has_fetch_streaming_upload_body_) {
+     NotifyCompleted(net::ERR_FAILED);
+     // |this| may have been deleted.
+@@ -1148,7 +1162,7 @@
+                                       int net_error,
+                                       const net::SSLInfo& ssl_info,
+                                       bool fatal) {
+-  if (!url_loader_network_observer_) {
++  if (authentication_proof_ || !url_loader_network_observer_) {
+     OnSSLCertificateErrorResponse(ssl_info, net_error);
+     return;
+   }
+@@ -1927,6 +1941,63 @@
+   return pointer->get();
+ }
+ 
++bool URLLoader::HasSecureAuthenticationTransport() const {
++  const auto& ssl = url_request_->ssl_info();
++  return url_request_->url().SchemeIs(url::kHttpsScheme) && ssl.cert &&
++         !net::IsCertStatusError(ssl.cert_status);
++}
++
++bool URLLoader::SupportsAuthenticationProof() const {
++  return challenged_with_basic_ &&
++         url_request_->isolation_info().IsMainFrameRequest() &&
++         url_request_->method() == "GET";
++}
++
++void URLLoader::GetSecureTransport(GetSecureTransportCallback reply) {
++  const bool secure = HasSecureAuthenticationTransport();
++  std::move(reply).Run(secure, secure && SupportsAuthenticationProof());
++}
++
++void URLLoader::OnAuthCredentialsWithProof(
++    const net::AuthCredentials& credentials,
++    OnAuthCredentialsWithProofCallback reply) {
++  std::string username;
++  std::string password;
++  const bool supported = SupportsAuthenticationProof() &&
++      HasSecureAuthenticationTransport() &&
++      base::UTF16ToUTF8(credentials.username().data(), credentials.username().size(), &username) &&
++      username.find(':') == std::string::npos &&
++      base::UTF16ToUTF8(credentials.password().data(), credentials.password().size(), &password);
++  if (!supported || authentication_proof_) {
++    OPENSSL_cleanse(password.data(), password.size());
++    std::move(reply).Run(false);
++    OnAuthCredentials(std::nullopt);
++    return;
++  }
++
++  username.append(":").append(password);
++  auto encoded = base::Base64Encode(username);
++  auto header = base::StrCat({"Basic ", encoded});
++  authentication_proof_.emplace(AuthenticationProof{
++      std::move(reply), crypto::hash::Sha256(header)});
++  OPENSSL_cleanse(username.data(), username.size());
++  OPENSSL_cleanse(password.data(), password.size());
++  OPENSSL_cleanse(encoded.data(), encoded.size());
++  OPENSSL_cleanse(header.data(), header.size());
++
++  // This is the outstanding URLRequest, not a reload with an auth cache entry.
++  ReportFlaggedResponseCookies(false);
++  url_request_->SetAuth(credentials);
++}
++
++void URLLoader::FinishAuthenticationProof(bool accepted) {
++  if (!authentication_proof_) return;
++  auto proof = std::move(*authentication_proof_);
++  authentication_proof_.reset();
++  std::move(proof.reply).Run(accepted && proof.sent && proof.received && !proof.failed);
++  auth_challenge_responder_receiver_.reset();
++}
++
+ void URLLoader::OnAuthCredentials(
+     const std::optional<net::AuthCredentials>& credentials) {
+   auth_challenge_responder_receiver_.reset();
+@@ -1964,6 +2035,12 @@
+ }
+ 
+ void URLLoader::NotifyCompleted(int error_code) {
++  if (authentication_proof_) {
++    const auto* headers = url_request_->response_headers();
++    FinishAuthenticationProof(error_code == net::OK && HasSecureAuthenticationTransport() &&
++        !url_request_->was_cached() && headers &&
++        headers->response_code() >= 200 && headers->response_code() < 300);
++  }
+   // Ensure sending the final upload progress message here, since
+   // OnResponseCompleted can be called without OnResponseStarted on cancellation
+   // or error cases.
+@@ -2118,7 +2195,14 @@
+ 
+ void URLLoader::SetRawResponseHeaders(
+     scoped_refptr<const net::HttpResponseHeaders> headers) {
+-  raw_response_headers_ = headers;
++  if (auto& proof = authentication_proof_) {
++    const int status = headers->response_code();
++    proof->failed |= !proof->sent || proof->received || status < 200 || status >= 300;
++    proof->received = true;
++  }
++  if (devtools_request_id()) {
++    raw_response_headers_ = std::move(headers);
++  }
+ }
+ 
+ void URLLoader::NotifyEarlyResponse(
+@@ -2162,6 +2246,18 @@
+ 
+ void URLLoader::SetRawRequestHeadersAndNotify(
+     net::HttpRawRequestHeaders headers) {
++  if (auto& proof = authentication_proof_) {
++    size_t matches = 0;
++    size_t authorization_fields = 0;
++    for (const auto& [key, value] : headers.headers()) {
++      if (!base::EqualsCaseInsensitiveASCII(key, net::HttpRequestHeaders::kAuthorization))
++        continue;
++      ++authorization_fields;
++      if (crypto::hash::Sha256(value) == proof->expected_header) ++matches;
++    }
++    proof->failed |= proof->sent || authorization_fields != 1 || matches != 1;
++    proof->sent = true;
++  }
+   // If we have emitted_devtools_raw_request_, don't notify DevTools
+   // to prevent duplicate ExtraInfo events.
+   if (!emitted_devtools_raw_request_ && devtools_observer_ &&
+--- a/chrome/browser/ui/login/http_auth_coordinator.h
++++ b/chrome/browser/ui/login/http_auth_coordinator.h
+@@ -9,6 +9,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
+ #include "content/public/browser/global_request_id.h"
+ #include "content/public/browser/login_delegate.h"
+ #include "net/base/auth.h"
+@@ -111,6 +112,12 @@
+     // will result in destruction of the Flow. However, the Flow will persist in
+     // (3b) and (5b). See HttpAuthCoordinator class comment.
+     void WrapperDestroyed();
++#if BUILDFLAG(IS_WIN)
++    void SetAuthenticationTransport(
++        bool first_attempt,
++        content::LoginDelegate::QuerySecureTransport query,
++        content::LoginDelegate::SubmitWithProof submit);
++#endif
+ 
+     // Gives the extension subsystem the chance to respond to http auth. Returns
+     // true if the extension subsystem is responding.
+@@ -135,6 +142,13 @@
+ 
+     // Called by LoginHandler when credentials are obtained or cancelled.
+     void OnCredentials(const std::optional<net::AuthCredentials>& credentials);
++
++#if BUILDFLAG(IS_WIN)
++    bool first_attempt_ = false;
++    content::LoginDelegate::QuerySecureTransport query_transport_;
++    content::LoginDelegate::SubmitWithProof submit_with_proof_;
++    std::unique_ptr<content::LoginDelegate> desktop_prompt_;
++#endif
+ 
+     // The previous implementation of HttpAuth that is being refactored.
+     std::unique_ptr<content::LoginDelegate> login_handler_;
+@@ -167,6 +181,12 @@
+    public:
+     explicit LoginDelegateWrapper(Flow* flow);
+     ~LoginDelegateWrapper() override;
++#if BUILDFLAG(IS_WIN)
++    void SetAuthenticationTransport(
++        bool first_attempt,
++        QuerySecureTransport query,
++        SubmitWithProof submit) override;
++#endif
+     LoginDelegateWrapper(const LoginDelegateWrapper&) = delete;
+     LoginDelegateWrapper& operator=(const LoginDelegateWrapper&) = delete;
+ 
+--- a/chrome/browser/ui/login/http_auth_coordinator.cc
++++ b/chrome/browser/ui/login/http_auth_coordinator.cc
+@@ -17,6 +17,10 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/common/content_features.h"
+ #include "extensions/buildflags/buildflags.h"
++
++#if BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/ohm/ohm_desktop_http_authentication.h"
++#endif
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ #include "content/public/browser/guest_page_holder.h"
+@@ -227,6 +231,17 @@
+     return;
+   }
+ 
++#if BUILDFLAG(IS_WIN)
++  if (is_request_for_primary_main_frame_navigation_ && !did_cancel_from_extension_ &&
++      query_transport_ && submit_with_proof_) {
++    desktop_prompt_ = ohm::PresentDesktopHttpAuthentication(
++        *web_contents_, auth_info_, request_id_, url_, first_attempt_,
++        &query_transport_, &submit_with_proof_,
++        base::BindOnce(&Flow::OnCredentials, GetWeakPtr()));
++    if (desktop_prompt_) return;
++  }
++#endif
++
+   if (is_request_for_primary_main_frame_navigation_) {
+     // For main frame resources, create a login tab helper. The login tab helper
+     // will take care of flows (3b) and (5b), see class comment.
+@@ -320,6 +335,24 @@
+   flow->WrapperDestroyed();
+ }
+ 
++#if BUILDFLAG(IS_WIN)
++void HttpAuthCoordinator::Flow::SetAuthenticationTransport(
++    bool first_attempt,
++    content::LoginDelegate::QuerySecureTransport query,
++    content::LoginDelegate::SubmitWithProof submit) {
++  first_attempt_ = first_attempt;
++  query_transport_ = std::move(query);
++  submit_with_proof_ = std::move(submit);
++}
++
++void HttpAuthCoordinator::LoginDelegateWrapper::SetAuthenticationTransport(
++    bool first_attempt,
++    QuerySecureTransport query,
++    SubmitWithProof submit) {
++  flow_->SetAuthenticationTransport(first_attempt, std::move(query), std::move(submit));
++}
++#endif
++
+ void HttpAuthCoordinator::FlowFinished(Flow* flow) {
+   flows_.erase(flow);
+ }
+--- a/services/network/url_loader_unittest.cc
++++ b/services/network/url_loader_unittest.cc
+@@ -4722,6 +4722,85 @@
+   EXPECT_EQ(auth_required_headers->response_code(), 401);
+ }
+ 
++class AuthenticationProofObserver : public TestURLLoaderNetworkObserver {
++ public:
++  explicit AuthenticationProofObserver(bool correct) : correct_(correct) {}
++
++  void OnAuthRequired(
++      const std::optional<base::UnguessableToken>& window_id,
++      int32_t request_id,
++      const GURL& url,
++      bool first_auth_attempt,
++      bool do_not_prompt_for_login,
++      const net::AuthChallengeInfo& auth_info,
++      const scoped_refptr<net::HttpResponseHeaders>& head_headers,
++      mojo::PendingRemote<mojom::AuthChallengeResponder> responder) override {
++    if (!first_auth_attempt) {
++      mojo::Remote<mojom::AuthChallengeResponder> retry(std::move(responder));
++      retry->OnAuthCredentials(std::nullopt);
++      return;
++    }
++    responder_.Bind(std::move(responder));
++    responder_->GetSecureTransport(base::BindOnce(
++        &AuthenticationProofObserver::Answer, base::Unretained(this)));
++  }
++
++  std::optional<bool> accepted;
++
++ private:
++  void Answer(bool secure, bool supported) {
++    EXPECT_TRUE(secure);
++    EXPECT_TRUE(supported);
++    responder_->OnAuthCredentialsWithProof(
++        net::AuthCredentials(u"USER", correct_ ? u"PASS" : u"FAIL"),
++        base::BindOnce([](AuthenticationProofObserver* observer, bool accepted) {
++          observer->accepted = accepted;
++        }, base::Unretained(this)));
++  }
++
++  const bool correct_;
++  mojo::Remote<mojom::AuthChallengeResponder> responder_;
++};
++
++class URLLoaderAuthenticationProofTest
++    : public URLLoaderTest,
++      public testing::WithParamInterface<bool> {};
++
++TEST_P(URLLoaderAuthenticationProofTest, ProofFollowsTheExactBasicRetry) {
++  net::EmbeddedTestServer https(net::EmbeddedTestServer::TYPE_HTTPS);
++  https.AddDefaultHandlers(base::FilePath(FILE_PATH_LITERAL("services/test/data")));
++  ASSERT_TRUE(https.Start());
++  const GURL url = https.GetURL(kTestAuthURL);
++  SetUpContext(url, /*is_trusted=*/true);
++  ResourceRequest request = CreateResourceRequest("GET", url);
++  context().mutable_factory_params().isolation_info = {};
++  const auto origin = url::Origin::Create(url);
++  request.trusted_params->isolation_info = net::IsolationInfo::Create(
++      net::IsolationInfo::RequestType::kMainFrame, origin, origin,
++      net::SiteForCookies::FromOrigin(origin));
++
++  AuthenticationProofObserver observer(GetParam());
++  base::RunLoop deleted;
++  mojo::Remote<mojom::URLLoader> loader;
++  URLLoaderOptions options;
++  options.url_loader_network_observer = observer.Bind();
++  std::unique_ptr<URLLoader> url_loader = options.MakeURLLoader(
++      context(), DeleteLoaderCallback(&deleted, &url_loader),
++      loader.BindNewPipeAndPassReceiver(), request, client()->CreateRemote());
++
++  client()->RunUntilComplete();
++  deleted.Run();
++  base::RunLoop().RunUntilIdle();
++  ASSERT_TRUE(observer.accepted.has_value());
++  EXPECT_EQ(GetParam(), *observer.accepted);
++  ASSERT_TRUE(client()->has_received_response());
++  EXPECT_EQ(GetParam() ? 200 : 401,
++            client()->response_head()->headers->response_code());
++}
++
++INSTANTIATE_TEST_SUITE_P(AcceptedAndRejected,
++                         URLLoaderAuthenticationProofTest, testing::Bool());
++
+ // Tests that `did_use_server_http_auth` is present on the response when a
+ // request receives and responds to an authentication challenge.
+ TEST_F(URLLoaderTest, ServerHttpAuthFlagSet) {

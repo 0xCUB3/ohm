@@ -1,0 +1,304 @@
+import Darwin
+import Foundation
+import OhmMemory
+import Synchronization
+
+/// Safe JSON text for tool replies: every reply goes through `JSONSerialization`, never string interpolation.
+public enum OhmJSON {
+    /// Compact, key-sorted JSON for any `JSONSerialization` object (or fragment); `fallback` when it can't encode.
+    public static func string(_ object: Any, fallback: String = "{}") -> String {
+        guard JSONSerialization.isValidJSONObject(object) || object is String || object is NSNumber || object is NSNull,
+              let data = try? JSONSerialization.data(
+                withJSONObject: object,
+                options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]
+              ) else {
+            return fallback
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// `Encodable` value as a `JSONSerialization` object, so typed results can nest inside dictionary replies.
+    public static func object<T: Encodable>(_ value: T) -> Any {
+        guard let data = try? JSONEncoder().encode(value),
+              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            return NSNull()
+        }
+        return object
+    }
+
+    public static func parseObject(_ text: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+    }
+}
+
+/// Who is driving Ohm over one authenticated socket connection.
+public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
+    /// Unique per socket connection; pass to `OhmUnixMCPServer.disconnectClient(id:)`.
+    public let connectionID: UUID
+    /// `clientInfo.name` from the MCP `initialize` request, or the detected parent app name.
+    public let clientName: String?
+    public let clientVersion: String?
+    /// PID of the MCP client app (the bridge's parent), as reported by the bridge.
+    public let clientPID: Int32?
+    /// Kernel-verified PID of the process on the other end of the socket (usually `ohm mcp`).
+    public let peerPID: Int32
+
+    public init(
+        connectionID: UUID = UUID(),
+        clientName: String? = nil,
+        clientVersion: String? = nil,
+        clientPID: Int32? = nil,
+        peerPID: Int32 = 0
+    ) {
+        self.connectionID = connectionID
+        self.clientName = clientName
+        self.clientVersion = clientVersion
+        self.clientPID = clientPID
+        self.peerPID = peerPID
+    }
+
+    /// Human name for UI ("Claude Code", "Codex", "Cursor", ...).
+    public var displayName: String {
+        clientName.map(Self.displayName(forClientName:)) ?? "Another app"
+    }
+
+    /// Maps MCP `clientInfo.name` values and process names to the product names people know.
+    public static func displayName(forClientName raw: String) -> String {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = name.lowercased()
+        let known: [(String, String)] = [
+            ("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("opencode", "OpenCode"),
+            ("antigravity", "Antigravity"), ("agy", "Antigravity"), ("gemini", "Gemini CLI"), ("windsurf", "Windsurf"),
+            ("zed", "Zed"), ("vscode", "VS Code"), ("visual studio code", "VS Code"), ("ohm", "Ohm CLI")
+        ]
+        let match = known.first { key, _ in
+            lower == key || lower.hasPrefix(key + "-") || lower.hasPrefix(key + " ") || (key.count >= 5 && lower.contains(key))
+        }
+        if let match {
+            return match.1
+        }
+        return name.isEmpty ? "Another app" : name
+    }
+
+    /// Name of the nearest ancestor process that looks like an AI client, else the parent's name.
+    /// Walks past shells and Node so `zsh -> node -> claude` still reads as Claude Code.
+    public static func detectAncestorClientName(startingAt pid: pid_t = getppid()) -> String? {
+        let passThrough: Set<String> = ["zsh", "bash", "sh", "fish", "dash", "node", "bun", "env", "login", "sudo", "npx", "uv", "python3"]
+        var current = pid
+        var firstName: String?
+        for _ in 0..<5 where current > 1 {
+            guard let name = processName(pid: current) else { break }
+            firstName = firstName ?? name
+            if !passThrough.contains(name.lowercased()) {
+                return name
+            }
+            guard let parent = parentPID(of: current), parent != current else { break }
+            current = parent
+        }
+        return firstName
+    }
+
+    static func processName(pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        let path = String(cString: buffer)
+        // `/Applications/Cursor.app/Contents/MacOS/Cursor Helper` -> "Cursor"
+        if let appRange = path.range(of: ".app/", options: .backwards) {
+            return URL(fileURLWithPath: String(path[..<appRange.lowerBound])).lastPathComponent
+        }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    static func parentPID(of pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+}
+
+public enum MCPClientAuthDecision: Sendable, Equatable {
+    case allow
+    /// Refuses the connection; `reason` is shown to the agent as the auth error message.
+    case deny(reason: String)
+}
+
+/// An authenticated connection, for "Claude Code is using Ohm" UI and per-client Stop buttons.
+public struct MCPConnectedClient: Sendable, Equatable, Identifiable {
+    public var id: UUID { identity.connectionID }
+    public let identity: MCPClientIdentity
+    public let connectedAt: Date
+
+    public init(identity: MCPClientIdentity, connectedAt: Date) {
+        self.identity = identity
+        self.connectedAt = connectedAt
+    }
+}
+
+/// MCP protocol pieces shared by `OhmUnixMCPServer` and the `ohm mcp` stdio bridge, so the bridge can answer
+/// `initialize`, `tools/list`, and `resources/list` before Ohm is even running.
+public enum OhmMCPProtocol {
+    public static let latestProtocolVersion = "2025-03-26"
+    public static let supportedProtocolVersions: Set<String> = ["2025-03-26", "2024-11-05"]
+    public static let serverName = "ohm"
+    public static let serverVersion = "1.0.0"
+
+    public static let instructions = """
+        Ohm is the user's own Mac browser. Fast loop: call browser_fetch(urls: [...]) first for public pages, \
+        sitemaps, and XML/JSON APIs (up to 10 parallel URLs, 0 tabs). For JS/cookie pages use browser_open(urls: [...], \
+        returnRead: true) or browser_snapshot -> browser_act / browser_batch; act results carry the post-action diff. \
+        Use browser_repl for multi-step JS (fetchAll, openAll, page.locator(ref).fill). For localhost debugging read \
+        browser_console and browser_network; arrange windows with browser_split and browser_space. Private Space tabs \
+        are off-limits. If a call returns kind "stopped_by_user", stop immediately.
+        """
+
+    public static let stoppedByUserKind = "stopped_by_user"
+    public static let accessOffMessage =
+        "Ohm external agent access is turned off. Open Ohm Settings -> AI Apps -> Other Apps and enable 'Let other AI apps use Ohm'."
+
+    public static func negotiateProtocolVersion(_ requested: String?) -> String {
+        guard let requested, supportedProtocolVersions.contains(requested) else { return latestProtocolVersion }
+        return requested
+    }
+
+    public static func initializeResult(params: [String: Any]?) -> [String: Any] {
+        [
+            "protocolVersion": negotiateProtocolVersion(params?["protocolVersion"] as? String),
+            "serverInfo": ["name": serverName, "version": serverVersion],
+            "capabilities": [
+                "tools": ["listChanged": false],
+                "resources": ["listChanged": false, "subscribe": false]
+            ],
+            "instructions": instructions
+        ]
+    }
+
+    /// `includeWorkspaceTools` adds the `workspace_*` tools that only Ohm's own Ask harnesses may call.
+    public static func toolsListResult(includeWorkspaceTools: Bool = false) -> [String: Any] {
+        let catalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
+        let tools: [[String: Any]] = catalog.map { def in
+            let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
+            return [
+                "name": def.name,
+                "description": def.description,
+                "inputSchema": schema,
+                "annotations": [
+                    "readOnlyHint": def.isReadOnly,
+                    "destructiveHint": def.isDestructive,
+                    "idempotentHint": def.isIdempotent,
+                    "openWorldHint": false
+                ]
+            ]
+        }
+        return ["tools": tools]
+    }
+
+    public static func resourcesListResult() -> [String: Any] {
+        var resources: [[String: Any]] = [
+            ["uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
+             "description": "Open non-private tabs with Space and split info."],
+            ["uri": "ohm://spaces", "name": "Spaces", "mimeType": "application/json",
+             "description": "Non-private Spaces and their tab counts."]
+        ]
+        for skill in SkillsCatalog.list() {
+            resources.append([
+                "uri": "ohm://skills/\(skill.name)", "name": "Skill: \(skill.name)", "mimeType": "text/markdown",
+                "description": skill.summary
+            ])
+        }
+        return ["resources": resources]
+    }
+
+    public static func resourceTemplatesListResult() -> [String: Any] {
+        [
+            "resourceTemplates": [
+                ["uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
+                 "description": "Clean readable text of a non-private tab (ids from ohm://tabs)."],
+                ["uriTemplate": "ohm://skills/{name}", "name": "Site skill", "mimeType": "text/markdown",
+                 "description": "Markdown site skill by name."]
+            ]
+        ]
+    }
+
+    public static func stoppedPayload(kind: String = stoppedByUserKind) -> [String: Any] {
+        [
+            "kind": kind,
+            "message": "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
+        ]
+    }
+
+    /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text
+    /// block, never base64 stuffed in a string.
+    public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
+        if !result.isError, result.toolName == "browser_screenshot",
+           var meta = OhmJSON.parseObject(result.contentJSON),
+           let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
+           let base64 = meta.removeValue(forKey: key) as? String {
+            let mimeType = (meta["mimeType"] as? String) ?? (key == "base64JPEG" ? "image/jpeg" : "image/png")
+            meta["mimeType"] = mimeType
+            return [
+                "content": [
+                    ["type": "image", "data": base64, "mimeType": mimeType],
+                    ["type": "text", "text": OhmJSON.string(meta)]
+                ],
+                "isError": false
+            ]
+        }
+        return toolTextResult(result.contentJSON, isError: result.isError)
+    }
+
+    public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {
+        ["content": [["type": "text", "text": text]], "isError": isError]
+    }
+
+    static func result(id: Any, _ result: Any) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": id, "result": result]
+    }
+
+    static func error(id: Any, code: Int, message: String, data: Any? = nil) -> [String: Any] {
+        var err: [String: Any] = ["code": code, "message": message]
+        if let data { err["data"] = data }
+        return ["jsonrpc": "2.0", "id": id, "error": err]
+    }
+}
+
+/// A JSON-RPC request id that can key dictionaries and cross concurrency domains.
+enum MCPRequestID: Sendable, Hashable {
+    case int(Int)
+    case string(String)
+    case null
+
+    init(raw: Any?) {
+        if let i = raw as? Int { self = .int(i) }
+        else if let s = raw as? String { self = .string(s) }
+        else { self = .null }
+    }
+
+    var foundationValue: Any {
+        switch self {
+        case .int(let i): return i
+        case .string(let s): return s
+        case .null: return NSNull()
+        }
+    }
+}
+
+/// Serializes whole frames onto one descriptor so concurrent replies never interleave bytes.
+final class MCPFrameWriter: Sendable {
+    let fd: Int32
+    private let lock = Mutex(())
+
+    init(fd: Int32) { self.fd = fd }
+
+    @discardableResult
+    func send(_ obj: [String: Any], useContentLength: Bool) -> Bool {
+        guard let body = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return false }
+        return sendPayload(body, useContentLength: useContentLength)
+    }
+
+    @discardableResult
+    func sendPayload(_ payload: Data, useContentLength: Bool) -> Bool {
+        let frame = MCPJSONRPCFraming.encodeFrame(payload: payload, useContentLength: useContentLength)
+        return lock.withLock { _ in OhmMCPStdioBridge.writeAll(fd: fd, data: frame) }
+    }
+}

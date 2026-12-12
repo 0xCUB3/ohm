@@ -1,0 +1,35 @@
+{
+  "name": "ohm-desktop-ui",
+  "private": true,
+  "description": "Ohm's Windows and Linux interface, rendered by Ohm's own Chromium.",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "app",
+    "lint"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace app",
+    "build": "npm run build --workspace app",
+    "typecheck": "tsc -b && npm run check --workspace app",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "lint:prune": "eslint . --prune-suppressions",
+    "lint:test": "node --test \"lint/rules/*.test.js\" \"app/tests/*.test.js\""
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.16.0",
+    "eslint-plugin-simple-import-sort": "14.0.0",
+    "eslint-plugin-svelte": "3.24.1",
+    "globals": "17.14.0",
+    "prettier": "3.10.1",
+    "prettier-plugin-svelte": "4.2.0",
+    "svelte-eslint-parser": "1.13.0",
+    "typescript": "7.1.0-beta"
+  },
+  "overrides": {
+    "svelte": "5.57.3"
+  }
+}

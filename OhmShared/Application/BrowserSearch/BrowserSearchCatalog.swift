@@ -1,0 +1,134 @@
+import Foundation
+import Observation
+
+/// This device's search providers, which the core keeps in its device store
+/// and never syncs: every built-in, on or off with the person's shortcuts and
+/// options, the providers the person added, and the default search. The
+/// catalog reads them as the core publishes them and sends each edit as an
+/// intent; a refused edit throws the core's rejection.
+@MainActor
+@Observable
+final class BrowserSearchCatalog {
+    // MARK: - Variables
+
+    @ObservationIgnored private let core: OhmKernel
+
+    private var published: SearchCatalogChanged? { core.state.searchCatalog }
+
+    /// Every provider as the device searches with it, the built-ins first.
+    var providers: [SearchProvider] { published?.providers ?? [] }
+
+    /// What a Space that follows the default searches with.
+    var defaultProvider: SearchProvider? { published?.default }
+
+    /// What a private window's Space that follows the default searches with.
+    var privateDefaultProvider: SearchProvider? { published?.privateDefault }
+
+    /// Whether the default search suggests searches as a person types.
+    var suggestionsEnabled: Bool { published?.catalog.suggestionsEnabled ?? false }
+
+    /// The providers Settings and setup offer as a default, as the core
+    /// lists them.
+    var defaultChoices: [SearchProvider] { published?.defaultChoices ?? [] }
+
+    // MARK: - Initializers
+
+    /// A catalog over `core`, which has the core publish the catalog when it
+    /// has not yet.
+    init(core: OhmKernel) {
+        self.core = core
+        if core.state.searchCatalog == nil { Self.restore(into: core) }
+    }
+
+    // MARK: - Actions - Launch
+
+    /// Has `core` keep the device's catalog for this device's language and
+    /// region and publish it; the first time it starts from the built-ins and
+    /// what the Spaces chose. A launch does this before any window opens.
+    static func restore(into core: OhmKernel, locale: Locale = .current) {
+        _ = try? core.send(
+            RestoreSearchCatalog(language: locale.language.languageCode?.identifier, region: locale.region?.identifier))
+    }
+
+    // MARK: - Actions - Reading
+
+    /// The providers of `kind`, in the order Settings lists them.
+    func providers(of kind: SearchProviderKind) -> [SearchProvider] {
+        providers.filter { $0.kind == kind }
+    }
+
+    /// Whether the palette offers the provider of `provider`'s identity to
+    /// Tab, as the core keeps it.
+    func isEnabled(_ provider: SearchProvider) -> Bool {
+        published?.enabled.contains { $0.name == provider.name } == true
+    }
+
+    /// How the device keeps the built-in `provider`.
+    func settings(_ provider: BuiltInSearchProvider) -> SearchProviderSettings? {
+        published?.catalog.builtIns.first { $0.provider == provider }
+    }
+
+    /// The value the person set for `option` of `provider`, or nil for its default.
+    func value(of option: SearchProviderOption, for provider: BuiltInSearchProvider) -> String? {
+        settings(provider)?.options.first { $0.option == option }?.value
+    }
+
+    /// The provider a person added with identity `id`, as they typed it.
+    func custom(_ id: UUID) -> CustomSearchProvider? {
+        published?.catalog.custom.first { $0.id == id }
+    }
+
+    /// The default a Space follows: the private one in a private window.
+    func defaultProvider(isPrivate: Bool) -> SearchProvider? {
+        isPrivate ? privateDefaultProvider : defaultProvider
+    }
+
+    /// What the Space `spaceID` of the workspace `workspaceID` searches with
+    /// and whether it suggests searches, as the core answers for its address
+    /// bar, or nil once the core no longer holds it.
+    func search(of spaceID: UUID, in workspaceID: UUID) -> SpaceSearchAnswer? {
+        try? core.query(SpaceSearch(workspaceID: workspaceID, spaceID: spaceID))
+    }
+
+    // MARK: - Actions - Edits
+
+    func setDefault(_ provider: SearchProvider) throws {
+        try core.send(SetDefaultSearch(provider: provider.seed))
+    }
+
+    func setPrivateDefault(_ provider: SearchProvider) throws {
+        try core.send(SetPrivateSearch(provider: provider.seed))
+    }
+
+    func setSuggestionsEnabled(_ enabled: Bool) {
+        _ = try? core.send(SetSearchSuggestions(enabled: enabled))
+    }
+
+    func setEnabled(_ provider: BuiltInSearchProvider, _ enabled: Bool) {
+        _ = try? core.send(SetSearchProviderEnabled(provider: provider, isEnabled: enabled))
+    }
+
+    /// Gives `provider` its own `shortcuts`, or its own built-in ones for nil.
+    func setShortcuts(_ provider: BuiltInSearchProvider, _ shortcuts: [String]?) throws {
+        try core.send(SetSearchShortcuts(provider: provider, shortcuts: shortcuts))
+    }
+
+    /// Sets `option` of `provider` to `value`, or back to its default for nil or blank.
+    func setOption(_ option: SearchProviderOption, of provider: BuiltInSearchProvider, to value: String?) {
+        _ = try? core.send(SetSearchOption(provider: provider, option: option, value: value))
+    }
+
+    /// Saves `provider` in place of the one of its identity, or after the others.
+    func save(_ provider: CustomSearchProvider) throws {
+        try core.send(SaveSearchProvider(provider: provider))
+    }
+
+    func remove(_ id: UUID) {
+        _ = try? core.send(RemoveSearchProvider(id: id))
+    }
+
+    /// Returns every built-in to how it ships.
+    func reset() {
+        _ = try? core.send(ResetSearchProviders())
+    }
+}

@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "picture-in-picture-window-drag",
+      "category": "fixed",
+      "message": "The Picture in Picture window follows the pointer as you drag it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "picture-in-picture-window-resize-edges",
+      "category": "fixed",
+      "message": "Picture in Picture is easier to resize from its edges and corners.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "picture-in-picture-controls-layout",
+      "category": "fixed",
+      "message": "Picture in Picture controls stay stable as playback changes and the window resizes.",
+      "platforms": ["mac"]
+    }
+  ]
+}

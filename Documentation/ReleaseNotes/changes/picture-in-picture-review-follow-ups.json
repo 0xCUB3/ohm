@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "chromium-pip-honours-site-choices",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Chromium pages now also honour controlslist nopictureinpicture, keeping that video out of automatic Picture in Picture, and a muted video the page paused as you switched desktops no longer floats."
+    },
+    {
+      "id": "pip-muted-video-follow-ups",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "In Chromium Spaces, a muted tab whose video plays again shows it is playing, a video with sound floats ahead of a muted one when muted videos may float, and pressing the Picture in Picture timeline twice while the video plays lands where you pressed."
+    },
+    {
+      "id": "share-request-during-peek",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "A request to share your screen from a tab you are not on now appears while a Peek is open, instead of waiting for the Peek to close."
+    }
+  ]
+}

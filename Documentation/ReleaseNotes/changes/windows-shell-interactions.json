@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "site-controls-keep-address-slots",
+      "category": "fixed",
+      "message": "Site Controls and the security icon no longer overlap the address or open the address editor as you switch Spaces.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "floating-sidebar-stays-open-during-tab-drag",
+      "category": "fixed",
+      "message": "The floating sidebar stays open while you drag a tab, so you can bring it back and drop it into Saved.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "pin-preview-matches-destination-tile",
+      "category": "fixed",
+      "message": "A tab you drag into the pinned grid settles into its tile without stretching its icon.",
+      "platforms": ["windows", "linux"]
+    }
+  ]
+}

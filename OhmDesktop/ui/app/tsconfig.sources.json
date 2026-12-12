@@ -1,0 +1,20 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "../node_modules/.cache/tsc/app",
+    "tsBuildInfoFile": "../node_modules/.cache/tsc/app.tsbuildinfo",
+    "emitDeclarationOnly": true,
+    // The app turns these on once its colour mathematics has moved to the core.
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false,
+    "verbatimModuleSyntax": true,
+    "types": ["vite/client", "svelte"]
+  },
+  "include": ["src/**/*.ts"],
+  "references": [
+    { "path": "../packages/contracts" },
+    { "path": "../packages/core-client" },
+    { "path": "../packages/design" }
+  ]
+}

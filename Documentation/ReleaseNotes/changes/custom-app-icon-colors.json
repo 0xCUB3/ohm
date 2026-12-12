@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "custom-app-icon-colors",
+      "category": "new",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Choose Custom under App icon to give Ohm's banners your own colors. Pick each one on the color wheel, which shows the icon as you go, or shuffle for a new set. The Dock shows the new icon right away and keeps it while Ohm is closed. Thanks to Kevin van der Burg (@KevinvdBurg)."
+    },
+    {
+      "id": "app-icon-appearance",
+      "category": "new",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Keep Ohm's app icon light or dark whatever the system's appearance, with the new Appearance choice under App icon. Thanks to Kevin van der Burg (@KevinvdBurg)."
+    },
+    {
+      "id": "settings-header-follows-app-icon",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "The icon at the top of Settings now changes with the app icon you pick. Thanks to Kevin van der Burg (@KevinvdBurg)."
+    }
+  ]
+}

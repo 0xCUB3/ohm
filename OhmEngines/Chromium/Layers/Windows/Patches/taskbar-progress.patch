@@ -1,0 +1,16 @@
+--- a/chrome/browser/download/download_status_updater_win.cc
++++ b/chrome/browser/download/download_status_updater_win.cc
+@@ -16,4 +16,5 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/ohm/ohm_chrome_hooks.h"
+ #include "ui/base/base_window.h"
+ #include "ui/views/win/hwnd_util.h"
+@@ -62,4 +63,7 @@
+ void DownloadStatusUpdater::UpdateAppIconDownloadProgress(
+     download::DownloadItem* download) {
++  // Ohm's taskbar follows the core's download ledger.
++  if (ohm::IsEnabled())
++    return;
+   // Always update overall progress.
+   float progress = 0;

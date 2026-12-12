@@ -1,0 +1,10 @@
+{
+    "entries": [
+        {
+            "id": "windows-peek-and-split-motion",
+            "category": "improved",
+            "message": "Peek carries its page into the tab when you choose Open In, and Split View pages resize as you drag the divider.",
+            "platforms": ["windows"]
+        }
+    ]
+}

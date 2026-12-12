@@ -1,0 +1,35 @@
+using OhmKernel.Application;
+using OhmKernel.Domain;
+
+namespace OhmKernel.Contracts;
+
+/// Deletes a tab from any section and keeps it in the archive as an open tab.
+/// The window that asked returns to the tab it showed before, or to the tab
+/// its Space falls back to.
+public sealed record DeleteTab(Guid WorkspaceId, Guid WindowId, Guid SpaceId, Guid TabId) : SessionIntent(WorkspaceId) {
+    #region Actions - Routing
+
+    internal override void Commit(OhmApp app, ChangeFeed changes) =>
+        CommitDismissing(app, changes, WindowId, _ => [TabId]);
+
+    #endregion
+
+    #region Actions - Session
+
+    /// Deletes the tab into the archive as an open tab. The issuing window
+    /// shows the tab it showed before, or the one its Space falls back to.
+    internal override SessionEdit? Edit(NativeSessionAuthority workspace, SessionTurn turn) {
+        var space = workspace.Editable(turn.Basis, SpaceId);
+        var edited = BrowserTabCollection.Restore(space);
+        _ = edited.Tab(TabId);
+        var followUp = new WindowFollowUp(workspace.IssuingWindow(WindowId));
+        var fallback = followUp.FallbackAfterDismissing(space.Id, TabId, space.Tabs.Select(tab => tab.Id).ToHashSet());
+        var selected = edited.DismissTabs([TabId], followUp.Window?.Tab(space.Id), fallback, turn.Now, ArchiveReason.Deleted,
+            ensureSelection: true);
+        edited.PruneSplitMetadata();
+        followUp.ShowTab(space.Id, selected);
+        return new(turn.Basis.Replacing(edited.Capture(space)), SyncStaging.Deletion, followUp);
+    }
+
+    #endregion
+}

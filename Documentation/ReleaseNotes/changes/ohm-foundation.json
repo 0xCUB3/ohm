@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ohm-rebrand-copper",
+      "category": "new",
+      "message": "The browser is now Ohm, with its copper coil icon and copper accent, and it no longer checks Ohm's update server.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-ask-device-link-foundation",
+      "category": "internal",
+      "message": "Ask and Device Link have their tab, Settings pages and commands, with Ohm's runtime made only when first used.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

@@ -1,0 +1,436 @@
+{
+  "entries": [
+    {
+      "id": "windows-host-windows-menus-files-and-recovery",
+      "category": "internal",
+      "message": "The Windows host can now open Quick and private windows, show a page's context menu, hold a closing window and reach files, printing and session recovery, ready for the interface to use them.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-tab-audio-indicator",
+      "category": "improved",
+      "message": "A tab playing sound shows the audio badge and moving bars in the sidebar, and clicking the badge mutes or unmutes it, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-engine-info-bars",
+      "category": "improved",
+      "message": "Notices a page raises, such as a tab being shared, appear in bars across the top of the page that you can answer or hide, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-tab-sharing-status",
+      "category": "improved",
+      "message": "A tab that's being shared, or that shares another tab, says so in the sidebar and offers Stop Sharing, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-navigation-failure-page",
+      "category": "improved",
+      "message": "A page that can't load, or that stops responding, shows what happened, what to try and a Try Again button, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-session-recovery",
+      "category": "improved",
+      "message": "When Ohm can't open your saved session, it says so and offers to retry, restore the last recovery checkpoint or show the saved files, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-page-context-menu-ohm-rows",
+      "category": "improved",
+      "message": "Right-clicking a page on Windows shows Ohm's menu, with Open Link in Peek, Open Link in Split View and Search with your Space's engine beside the page's own commands, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-app-menu-from-ohm-mark",
+      "category": "improved",
+      "message": "Ohm's mark at the top left of a Windows window, or Alt, opens a menu with everything the Mac's menu bar holds, including Settings, About, Check for Updates and Getting Started.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "desktop-undo-clear-tabs",
+      "category": "improved",
+      "message": "Clearing a Space's tabs now shows a notice with Undo that brings the cleared tabs back, as the Mac does.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "desktop-retention-sweeps-while-open",
+      "category": "improved",
+      "message": "Each Space's tab cleanup and data retention now run at launch and every 15 minutes while a window is in use, as the Mac does, not only when a retention choice changes.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "desktop-protected-video-notice",
+      "category": "improved",
+      "message": "A site that asks for protected video now shows a notice that Ohm for Windows can't play it yet.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-print-export-and-web-archive",
+      "category": "improved",
+      "message": "Print, Export as PDF and Save Web Archive now work on Windows, saving where you choose with the page's name suggested, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-page-qr-code",
+      "category": "improved",
+      "message": "Show QR Code now shows the page's link as a QR code in Site Controls on Windows, with Copy Link beneath it, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-block-element",
+      "category": "improved",
+      "message": "Block Element now lets you pick something on a page to hide on Windows, and filter lists hide page elements there as they do on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-ask-before-quitting",
+      "category": "improved",
+      "message": "Closing the last window on Windows can ask Quit Ohm? first, with Ask before quitting in General settings, and asks before cancelling downloads in progress, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-open-file",
+      "category": "improved",
+      "message": "Open File now opens web pages, PDFs, text, images and web archives from your computer in new tabs on Windows, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-paste-and-go",
+      "category": "improved",
+      "message": "Paste and Go now offers the address you copied when the command palette opens on Windows, with its switch in Search settings, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-favicon-returns-to-saved-address",
+      "category": "improved",
+      "message": "Clicking a saved tab's icon now returns it to its saved address on Windows when you turn that on in Tabs settings, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-space-download-folder",
+      "category": "improved",
+      "message": "Each Space can choose the folder its downloads go to, and whether to ask where to save each one, in its Browsing settings.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-appearance-parity",
+      "category": "improved",
+      "message": "Appearance shows a live preview and offers tab borders and fills, tab status badges and the audio visualizer, address field styling, and folder and group styling.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-search-provider-editor",
+      "category": "improved",
+      "message": "Search settings list every search provider, with its options and shortcuts, and let you add your own and restore the built-in ones.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-back-forward-history-menus",
+      "category": "improved",
+      "message": "Right-click Back or Forward on Windows to pick a page from that tab's history, as on the Mac, or hold it down as in other Windows apps.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-link-hover-preview",
+      "category": "improved",
+      "message": "Resting the pointer on a link on Windows shows where it leads at the bottom of the page, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-folder-close-all-tabs",
+      "category": "improved",
+      "message": "A folder's header on Windows closes its tabs together: a saved folder unloads its open pages, and a group or open folder archives its tabs, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-drag-space-ohms",
+      "category": "improved",
+      "message": "Drag a Space's ohm in the Space switcher on Windows to reorder Spaces, or right-click it to move it left or right, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-quick-windows",
+      "category": "improved",
+      "message": "Quick Windows open on Windows as they do on the Mac: from links in other apps, the command palette with Alt+Return, New Quick Window and sign-in popups, with Open In to keep the page in a Space.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-private-windows",
+      "category": "improved",
+      "message": "Private windows open on Windows, starting fresh each time and keeping no history or session once they close.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-app-menu-quit-ohm",
+      "category": "improved",
+      "message": "Ohm's menu at the top left of the window ends its first section with Quit Ohm, which asks first where you chose to be asked, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-quick-window-print-and-save",
+      "category": "improved",
+      "message": "A Quick Window prints its page and saves it as a PDF or web archive, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-block-element-right-clicked",
+      "category": "improved",
+      "message": "Block Element in a page's right-click menu starts on the element you right-clicked, as on the Mac.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-private-window-asks-before-quitting",
+      "category": "improved",
+      "message": "Quitting from the private window asks first when Ask before quitting is on, as it does from any other window.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-respect-page-dismissal",
+      "category": "fixed",
+      "message": "Closing a tab, clearing open tabs, or unloading a saved folder now lets pages with unsaved work ask before they close.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-wait-for-quit-confirmation",
+      "category": "fixed",
+      "message": "The last window stays open while you answer the quit confirmation.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-save-private-quit-preference",
+      "category": "fixed",
+      "message": "Don’t ask again also takes effect when you quit from a private window.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keep-download-prompt-setting",
+      "category": "fixed",
+      "message": "Choosing a downloads folder preserves changes you make to Ask where to save while the folder picker is open.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-retry-page-failures",
+      "category": "fixed",
+      "message": "Try Again stays available if reloading a page fails.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-retry-cosmetic-filtering",
+      "category": "fixed",
+      "message": "Element blocking can recover from a temporary error while preparing the page.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-show-current-startup-error",
+      "category": "fixed",
+      "message": "If startup fails again after you retry or restore a checkpoint, Ohm shows the latest error.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-restore-quick-window-page-focus",
+      "category": "fixed",
+      "message": "Dismissing the address palette returns keyboard focus to the Quick Window page.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keep-quick-window-page-state",
+      "category": "fixed",
+      "message": "Keeping a Quick Window preserves its live page even if you click Close while it is being moved.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keep-queued-palette-activation",
+      "category": "fixed",
+      "message": "Pressing Return in the address palette still opens your choice when clipboard text arrives while results are loading.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-cancel-pending-app-menu",
+      "category": "fixed",
+      "message": "Pressing Alt again closes the app menu even while it is still loading.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keep-qr-copy-in-sync",
+      "category": "fixed",
+      "message": "Copy Link copies the address shown in the QR code, and you can close the code while a site permission request is waiting.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-report-site-controls-failure",
+      "category": "fixed",
+      "message": "Ohm shows a notice if a connection error prevents it from opening Site Controls.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-respect-saved-icon-modifiers",
+      "category": "fixed",
+      "message": "Ctrl-clicking or Shift-clicking a saved tab’s icon leaves its current page in place.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keyboard-tab-status-actions",
+      "category": "fixed",
+      "message": "Use Tab, then Enter or Space, to mute, unmute, or stop sharing from a tab’s status badge.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keep-space-reorder-on-target",
+      "category": "fixed",
+      "message": "Dragging a Space follows the pointer that started it and stops any scrolling already in progress.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-preserve-queued-open-links",
+      "category": "fixed",
+      "message": "Links arriving before a window is ready are kept until it can open them.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-background-page-quit-confirmation",
+      "category": "fixed",
+      "message": "A background tab with unsaved work can ask you whether to leave it before Ohm quits.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-recover-sign-in-popups",
+      "category": "fixed",
+      "message": "Sign-in popups can still appear if the browser interface reloads while they are opening.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-end-interrupted-private-sessions",
+      "category": "fixed",
+      "message": "Reopening a private window cleans up the previous private session even if its close was interrupted.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-archive-opening-quick-windows",
+      "category": "fixed",
+      "message": "Closing a sign-in popup can send its page to the archive even while the Quick Window is still loading.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-keep-quick-window-on-reload",
+      "category": "fixed",
+      "message": "Quick Windows keep their pages if the window interface reloads while you browse.",
+      "platforms": [
+        "windows"
+      ]
+    },
+    {
+      "id": "windows-update-with-quick-window-open",
+      "category": "fixed",
+      "message": "Ohm can finish updating while a Quick Window is being kept as a tab.",
+      "platforms": [
+        "windows"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "ntlm-sign-in-prompt",
+      "category": "fixed",
+      "message": "Sites that sign in with NTLM, such as many company intranet sites, now ask for a username and password instead of showing a blank page. This includes sites that also offer Kerberos when you don't have a Kerberos ticket."
+    }
+  ]
+}

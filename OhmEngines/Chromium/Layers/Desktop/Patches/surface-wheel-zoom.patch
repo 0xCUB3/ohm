@@ -1,0 +1,57 @@
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -146,6 +146,7 @@
+ #include "content/public/browser/color_chooser.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/context_menu_params.h"
++#include "content/public/browser/ohm_surface_wheel_zoom.h"
+ #include "content/public/browser/device_service.h"
+ #include "content/public/browser/disallow_activation_reason.h"
+ #include "content/public/browser/document_picture_in_picture_window_controller.h"
+@@ -288,6 +289,16 @@
+
+ namespace {
+
++const char kOhmSurfaceWheelZoom[] = "ohm_surface_wheel_zoom";
++
++struct SurfaceWheelZoom : base::SupportsUserData::Data {
++  explicit SurfaceWheelZoom(
++      base::RepeatingCallback<void(WebContents*, bool)> step)
++      : step(std::move(step)) {}
++
++  base::RepeatingCallback<void(WebContents*, bool)> step;
++};
++
+ // These values are persisted to logs. Entries should not be renumbered and
+ // numeric values should never be reused.
+ //
+@@ -4913,6 +4924,13 @@
+   return delegate_ && delegate_->HandleKeyboardEvent(this, event);
+ }
+
++void SetOhmSurfaceWheelZoom(
++    WebContents* contents,
++    base::RepeatingCallback<void(WebContents*, bool)> step) {
++  contents->SetUserData(kOhmSurfaceWheelZoom,
++                        std::make_unique<SurfaceWheelZoom>(std::move(step)));
++}
++
+ bool WebContentsImpl::HandleWheelEvent(const blink::WebMouseWheelEvent& event) {
+   OPTIONAL_TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("content.verbose"),
+                         "WebContentsImpl::HandleWheelEvent");
+@@ -4931,7 +4949,14 @@
+     int whole_zoom_scroll_remainder_ = std::lround(zoom_scroll_remainder_);
+     zoom_scroll_remainder_ -= whole_zoom_scroll_remainder_;
+     if (whole_zoom_scroll_remainder_ != 0) {
+-      delegate_->ContentsZoomChange(whole_zoom_scroll_remainder_ > 0);
++      const bool zoom_in = whole_zoom_scroll_remainder_ > 0;
++      if (auto* ohm_zoom = static_cast<SurfaceWheelZoom*>(
++              GetUserData(kOhmSurfaceWheelZoom))) {
++        auto step = ohm_zoom->step;
++        step.Run(this, zoom_in);
++      } else {
++        delegate_->ContentsZoomChange(zoom_in);
++      }
+     }
+     return true;
+   }

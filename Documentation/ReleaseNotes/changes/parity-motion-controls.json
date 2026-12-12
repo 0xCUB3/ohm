@@ -1,0 +1,10 @@
+{
+    "entries": [
+        {
+            "id": "windows-control-feedback-and-sidebar-scrolling",
+            "category": "improved",
+            "message": "Windows controls give clearer press and keyboard focus feedback, and the sidebar has a draggable scrollbar.",
+            "platforms": ["windows"]
+        }
+    ]
+}

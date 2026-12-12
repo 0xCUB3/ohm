@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "quick-windows-float",
+      "category": "fixed",
+      "message": "Quick Windows stay untiled with compatible Mac window managers. Thanks to Jacob Kjellerstedt (@kjellerstedt).",
+      "platforms": ["mac"]
+    }
+  ]
+}

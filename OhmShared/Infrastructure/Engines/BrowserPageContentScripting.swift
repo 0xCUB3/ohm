@@ -1,0 +1,70 @@
+import Foundation
+
+/// The document a content-bridge message came from. Only the adapter that
+/// produced it can resolve `handle`; shared code keeps it to address an
+/// evaluation back to the same document.
+struct BrowserContentFrame {
+    let isMainFrame: Bool
+    let securityProtocol: String
+    let host: String
+    let port: Int
+    let handle: AnyObject
+    /// The engine's name for the frame's document, where the engine names
+    /// one: every message from the document carries the same name, and no
+    /// other document's does.
+    var document: String? = nil
+    /// Where the frame's own viewport's corner sits in the top page's, in
+    /// CSS pixels, where the engine draws the frame in a view of its own and
+    /// says so; nil otherwise.
+    var viewportOffset: (x: Double, y: Double)? = nil
+}
+
+struct BrowserContentMessage {
+    // MARK: - Static Variables
+
+    /// The longest identity, in UTF-8 bytes, a bridge's message may name a
+    /// document, request or notification by: the longest Ohm's bridges
+    /// issue.
+    static let maximumIdentityBytes = 128
+
+    // MARK: - Variables
+
+    let handlerName: String
+    let body: Any
+    let frame: BrowserContentFrame
+
+    // MARK: - Actions - Validation
+
+    /// Whether `identity`, a document's, a request's or a notification's, is
+    /// one a bridge accepts.
+    static func isValidIdentity(_ identity: String) -> Bool {
+        !identity.isEmpty && identity.utf8.count <= maximumIdentityBytes
+    }
+}
+
+/// A script one of Ohm's content bridges runs in every document of a page.
+/// Bridges post through `webkit.messageHandlers.<handlerName>` on both engines.
+struct BrowserContentScript {
+    let source: String
+    let handlerName: String
+    let mainFrameOnly: Bool
+}
+
+/// Content bridges on an engine that runs them itself. The bridges live in an
+/// isolated world the page cannot see. WebKit pages still install their
+/// bridges through their own user content controller.
+@MainActor
+protocol BrowserPageContentScripting: AnyObject {
+    func install(_ script: BrowserContentScript, receive: @escaping @MainActor (BrowserContentMessage) -> Void) -> Bool
+    /// Runs `body` as the body of an async function with `arguments` bound as
+    /// constants, in the document `frame` names. Answers nil when that
+    /// document is gone.
+    func callAsyncJavaScript(
+        _ body: String,
+        arguments: [String: Any],
+        in frame: BrowserContentFrame
+    ) async throws -> Any?
+    /// Runs `body` as `callAsyncJavaScript` does, in the page's current main
+    /// document. Answers nil when the page has none.
+    func callAsyncJavaScriptInMainFrame(_ body: String, arguments: [String: Any]) async throws -> Any?
+}

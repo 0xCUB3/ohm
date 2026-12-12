@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "desktop-setup-guide-settings-motion",
+      "category": "improved",
+      "message": "Setup, the Getting Started guide, and Settings have smoother transitions, steadier controls, and a more faithful sidebar preview.",
+      "platforms": ["windows"]
+    }
+  ]
+}

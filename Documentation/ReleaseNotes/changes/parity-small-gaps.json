@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "windows-drag-pinned-extensions",
+      "category": "improved",
+      "message": "Drag pinned extensions to rearrange them in the sidebar.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-return-to-saved-location-from-sidebar",
+      "category": "improved",
+      "message": "Double-click a pinned or saved tab to return to its saved URL, and look for the slash beside a saved tab when it’s away.",
+      "platforms": ["windows"]
+    }
+  ]
+}

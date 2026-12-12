@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "roadmap-at-ohm-browser",
+      "category": "internal",
+      "message": "The Roadmap link in Settings › About and the project docs open Ohm's roadmap at its new home in the ohm-browser organization, and Xcode Cloud builds now accept only the ohm-browser repository address."
+    }
+  ]
+}

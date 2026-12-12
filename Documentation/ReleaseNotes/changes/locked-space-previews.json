@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "locked-space-previews",
+      "category": "fixed",
+      "message": "Locked Spaces keep tab, folder, and pinned tile details hidden when you hover."
+    }
+  ]
+}

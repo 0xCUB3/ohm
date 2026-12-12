@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "swipe-back-to-opener",
+      "category": "fixed",
+      "message": "Swiping back from the first page of a tab opened by another tab closes it and returns you to the opener.",
+      "platforms": ["mac"]
+    }
+  ]
+}

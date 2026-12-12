@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": "windows-password-file-transfer",
+      "category": "internal",
+      "message": "Added password import with account review and verified CSV export to the Windows development vault.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-password-one-time-codes",
+      "category": "internal",
+      "message": "Added one-time code setup, viewing, copying and form fill to the Windows development vault.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-development-vault-addresses",
+      "category": "internal",
+      "message": "The Windows development vault can save and fill addresses shared across Spaces.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-development-vault-payment-cards",
+      "category": "internal",
+      "message": "The Windows development vault can save and fill payment cards with device verification.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-development-vault-http-authentication",
+      "category": "internal",
+      "message": "The Windows development vault can save and reuse passwords for secure website sign-in prompts.",
+      "platforms": ["windows"]
+    }
+  ]
+}

@@ -1,0 +1,391 @@
+.sidebar-outline,
+.navigation-toolbar,
+.settings-nav-list,
+.settings-nav-item {
+    display: contents;
+}
+
+.spoken-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+:root {
+    --keyboard-focus: light-dark(rgb(var(--ohm-accent-text-light)), rgb(var(--ohm-accent-text-dark)));
+    --keyboard-focus-width: var(--ohm-layout-focus-ring);
+}
+
+:is(.title-bar, .sidebar, .address-area, .space-page, .space-strip-utilities).reads-light {
+    --keyboard-focus: rgb(var(--ohm-accent-text-dark));
+}
+
+:is(.title-bar, .sidebar, .address-area, .space-page, .space-strip-utilities).reads-dark {
+    --keyboard-focus: rgb(var(--ohm-accent-text-light));
+}
+
+:focus-visible {
+    outline: var(--keyboard-focus-width) solid var(--keyboard-focus) !important;
+    outline-offset: calc(-1 * var(--keyboard-focus-width)) !important;
+}
+
+/* Plain editors use the caret. Any ring belongs to the shape that draws the field. */
+:is(
+    input:not([type]),
+    input:is(
+        [type="email"],
+        [type="number"],
+        [type="password"],
+        [type="search"],
+        [type="tel"],
+        [type="text"],
+        [type="url"]
+    ),
+    textarea
+):focus {
+    outline: var(--text-field-focus, none) !important;
+    outline-offset: -2px;
+}
+
+.address-summary:focus-visible {
+    outline: none !important;
+}
+
+/* A page shows focus inside itself. The surface that hosts it draws no ring. */
+embed:focus-visible {
+    outline: none !important;
+}
+
+@media (forced-colors: none) {
+    :where(.settings-segmented button.chosen, .settings-switch.on) {
+        --keyboard-focus: light-dark(var(--ohm-paper), var(--ohm-ink));
+    }
+
+    :where(.sheet-button.primary:not(.destructive), .permission-button.primary) {
+        --keyboard-focus: currentColor;
+    }
+
+    :root {
+        --field-surface-focus: 3px solid rgb(var(--ohm-accent-light) / 0.32);
+    }
+
+    :root[data-appearance="dark"] {
+        --field-surface-focus: 3px solid rgb(var(--ohm-accent-dark) / 0.32);
+    }
+
+    /* OhmFieldSurface draws its ring around the field, including its glyph. */
+    :is(
+        .folder-preview-search,
+        .settings-search,
+        .settings-search-field,
+        .utility-search,
+        .ohm-emblem .settings-text-field
+    ):has(> input:focus) {
+        outline: var(--field-surface-focus);
+        outline-offset: -1.5px;
+    }
+
+    /* These search inputs already draw the whole field, including its corners. */
+    :is(input.symbol-picker-search, .symbol-picker > input.emoji-field):focus {
+        --text-field-focus: var(--field-surface-focus);
+    }
+}
+
+.sidebar-row:focus-within .row-close,
+.row-close:focus-visible,
+.split-header:focus-within .split-header-actions {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+@media (prefers-contrast: more) {
+    :is(
+        .tab-row.selected,
+        .pinned-tile.selected,
+        .palette-row.selected,
+        .context-menu-item.highlighted,
+        .space-segment[aria-selected="true"]
+    ) {
+        outline: 1px solid currentColor;
+        outline-offset: -1px;
+    }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+    :is(
+        .context-menu,
+        .ohm-popover,
+        .notice,
+        .recent-tabs-panel,
+        .tab-preview,
+        .site-control-frame,
+        .sidebar-slot.floating
+    ) {
+        backdrop-filter: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    :is(.pinned-tile.shaken, .space-access-spinner, .extension-spinner, .setup-spinner, .settings-spinner) {
+        animation: none;
+    }
+}
+
+@media (forced-colors: active) {
+    :root,
+    :is(.title-bar, .sidebar, .address-area, .space-page, .space-strip-utilities):is(.reads-light, .reads-dark) {
+        --keyboard-focus: Highlight;
+    }
+
+    :root,
+    :root[data-appearance="dark"],
+    .reads-dark {
+        --text-field-focus: 2px solid Highlight;
+    }
+
+    :is(.browser-window, .quick-window, .sidebar-slot, .sidebar, .settings, .setup-window, .getting-started) {
+        background: Canvas;
+        color: CanvasText;
+    }
+
+    :is(
+        .space-banner,
+        .sidebar-card-sheen,
+        .setup-room,
+        .palette-glass,
+        .row-selection,
+        .pin-fill,
+        .pin-ring,
+        .space-picker-selection,
+        .space-picker-outline,
+        .ohm-popover-arrow,
+        .site-control-arrow
+    ) {
+        visibility: hidden;
+    }
+
+    :is(
+        .sidebar-slot.floating,
+        .palette-card,
+        .sheet,
+        .ohm-popover,
+        .context-menu,
+        .site-control-frame,
+        .find-bar,
+        .notice,
+        .tab-preview,
+        .folder-preview,
+        .peek-bar,
+        .peek-card,
+        .recent-tabs-panel,
+        .engine-info-bar,
+        .setup-sheet-paper,
+        .guide-instructions,
+        .page-failure .card
+    ) {
+        background: Canvas;
+        color: CanvasText;
+        outline: 1px solid CanvasText;
+        outline-offset: -1px;
+    }
+
+    :is(
+        .address-field,
+        .utility-search,
+        .settings-search,
+        .folder-preview-search,
+        .settings-search-field,
+        .settings-text-field,
+        .sheet-field,
+        .settings-card,
+        .settings-select,
+        .color-wheel,
+        .space-picker-lane,
+        .split-card,
+        .pinned-tile,
+        .space-segment,
+        .page-columns.several .page-card,
+        .tab-status-badge
+    ) {
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+    }
+
+    :is(button, [role="button"], [role="switch"], [role="radio"], input, select, textarea) {
+        color: ButtonText;
+    }
+
+    :is(
+        .sheet-button,
+        .setup-button,
+        .permission-button,
+        .site-control-action,
+        .site-permission-answer,
+        .peek-close,
+        .peek-destination,
+        .utility-fan-button,
+        .notice-action,
+        .bar-button,
+        .settings-button,
+        .settings-segmented button
+    ) {
+        background: ButtonFace;
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+    }
+
+    :is(
+        .sidebar-row,
+        .pinned-tile,
+        .space-segment,
+        .chrome-button,
+        .window-control,
+        .palette-row,
+        .context-menu-item,
+        .utility-row,
+        .download-row,
+        .settings-nav-row,
+        .site-control-action,
+        .sheet-button
+    ):hover {
+        outline: 1px solid Highlight;
+        outline-offset: -1px;
+    }
+
+    :is(
+        .tab-row.selected,
+        .unit-selected,
+        .pinned-tile.selected,
+        .palette-row.selected,
+        .context-menu-item.highlighted,
+        .space-segment[aria-selected="true"],
+        .settings-nav-row.selected,
+        .guide-chapter.selected,
+        .settings-segmented [aria-checked="true"],
+        .utility-fan-button.selected,
+        .recent-tabs-card[aria-current="true"],
+        .page-column.focused .page-card,
+        .sheet-button.primary,
+        .setup-button.primary
+    ) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+
+    /* The panel and field surfaces have room for an inset ring at their own radius. */
+    :is(
+        .find-bar,
+        .folder-preview-search,
+        .settings-search,
+        .settings-search-field,
+        .settings-text-field,
+        .sidebar-row,
+        .utility-search
+    ):has(> input:focus),
+    .palette-card:has(.palette-input > input:focus),
+    .address-field:has(> .address-summary:focus-visible) {
+        --text-field-focus: none;
+        outline: 3px solid Highlight !important;
+        outline-offset: -3px !important;
+    }
+
+    :is([aria-selected="true"], [aria-current="page"], .context-menu-item.highlighted):focus-visible {
+        outline-style: double !important;
+        outline-width: 4px !important;
+        outline-offset: -4px !important;
+    }
+
+    button:disabled,
+    [aria-disabled="true"] {
+        color: GrayText;
+    }
+
+    a[href] {
+        color: LinkText;
+    }
+
+    :is(
+        .outline,
+        .settings-divider,
+        .current-tabs-divider,
+        .context-menu-separator,
+        .site-control-divider,
+        .palette-divider
+    ) {
+        border-color: CanvasText;
+    }
+
+    .context-menu-separator,
+    .site-control-divider,
+    .palette-divider {
+        border-top: 1px solid CanvasText;
+    }
+
+    [role="switch"] {
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+    }
+
+    [role="switch"][aria-checked="true"] {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+
+    :is(.settings-switch-knob, .site-blocking-knob) {
+        border: 1px solid ButtonText;
+    }
+
+    .address-field.loading .address-progress::before,
+    .extension-progress-track > span,
+    .setup-progress {
+        border-block-end: 2px solid Highlight;
+    }
+
+    .progress-ring-track {
+        stroke: GrayText;
+    }
+
+    .progress-ring-value {
+        stroke: Highlight;
+    }
+
+    .pinned-tile.unloaded,
+    .tab-row.unloaded :is(.row-title, .tab-icon) {
+        opacity: 1;
+    }
+
+    .tab-row.unloaded:not(.selected) .row-title {
+        color: GrayText;
+    }
+
+    :is(
+        .tab-icon:is(img),
+        .tab-emoji,
+        .space-ohm,
+        .space-identity-emoji,
+        .space-dot-mark,
+        .color-well,
+        .color-swatch,
+        .color-wheel-surface,
+        .color-spectrum button,
+        .color-slider-track,
+        .page-still,
+        .tab-preview-picture
+    ) {
+        forced-color-adjust: none;
+    }
+
+    :is(.color-well, .color-swatch, .space-dot-mark) {
+        outline: 1px solid CanvasText;
+        outline-offset: -1px;
+    }
+
+    :is(.color-well.selected, .color-swatch.chosen) {
+        outline: 2px solid Highlight;
+        outline-offset: 1px;
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@ohm/design",
+  "private": true,
+  "description": "Ohm's design tokens for the desktop interface, the same values OhmShared/DesignSystem/Tokens names.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts"
+}

@@ -1,0 +1,151 @@
+import Foundation
+
+/// Downloads the filter lists the core says are due, the catalog's and the ones
+/// the person added, and hands each one back to the core, which keeps it,
+/// converts it and decides when it is due again. The
+/// updater only fetches, with the validators the core gives, so a list that has
+/// not changed costs a conditional request. It first asks a minute after the
+/// app starts, so a launch opens no connection and converts no list while the
+/// first window settles, then every hour while it runs, and whenever the lists
+/// change, so a list the person adds or turns on arrives at once. It sends no cookies or stored credentials,
+/// follows redirects to https addresses alone, and stops a download that
+/// grows past what the core keeps.
+@MainActor
+final class BrowserFilterListUpdater {
+    // MARK: - Types
+
+    /// Follows a redirect only to another https address, so no one on the
+    /// network can change a list on its way.
+    private final class SecureRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(request.url?.webScheme?.isSecure == true ? request : nil)
+        }
+    }
+
+    // MARK: - Static Variables
+
+    private static let interval: Duration = .seconds(60 * 60)
+    /// How long after launch the first check waits.
+    private static let launchDelay: Duration = .seconds(60)
+    /// How long a list's server may go silent before the update gives up.
+    private static let requestTimeout: TimeInterval = 60
+    /// The most a list may hold, as the core keeps it.
+    nonisolated private static let maximumBytes = CapacityLimits.current.filterListBytes
+
+    // MARK: - Variables
+
+    private let core: OhmKernel
+    private let session: URLSession
+    private var schedule: Task<Void, Never>?
+    private var isChecking = false
+    /// Whether a check came in while one ran.
+    private var checksAgain = false
+
+    // MARK: - Initializers
+
+    init(core: OhmKernel) {
+        self.core = core
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = Self.requestTimeout
+        session = URLSession(configuration: configuration)
+    }
+
+    // MARK: - Actions - Scheduling
+
+    /// Checks a minute from now, then every hour and whenever the lists or
+    /// Super Copy change, until the updater goes away.
+    func start() {
+        guard schedule == nil else { return }
+        schedule = Task { [weak self] in
+            try? await Task.sleep(for: Self.launchDelay)
+            self?.checkWhenListsChange()
+            while !Task.isCancelled {
+                await self?.check()
+                try? await Task.sleep(for: Self.interval)
+            }
+        }
+    }
+
+    /// Checks again once the core's lists change, or Super Copy, which keeps
+    /// a list of its own, watching again first so a change during the check
+    /// is not missed. The core answers only what is due, so a change a
+    /// download made asks for nothing more.
+    private func checkWhenListsChange() {
+        withObservationTracking {
+            _ = core.state.filterLists
+            _ = core.state.linkPreferences?.cleansCopiedLinks
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.schedule?.isCancelled == false else { return }
+                self.checkWhenListsChange()
+                await self.check()
+            }
+        }
+    }
+
+    /// Downloads each list due now, one at a time, and asks again when a check
+    /// came in meanwhile.
+    func check() async {
+        guard !isChecking else {
+            checksAgain = true
+            return
+        }
+        isChecking = true
+        defer { isChecking = false }
+        repeat {
+            checksAgain = false
+            for fetch in (try? core.query(DueFilterDownloads())) ?? [] {
+                await download(fetch)
+            }
+        } while checksAgain
+    }
+
+    // MARK: - Actions - Downloading
+
+    private func download(_ fetch: FilterDownload) async {
+        _ = try? core.send(await Self.outcome(of: fetch, in: session))
+    }
+
+    /// What the download of `fetch` brought, as the intent that tells the
+    /// core. The body goes to a temporary file off the main actor, and one
+    /// past `maximumBytes` is given up.
+    nonisolated private static func outcome(of fetch: FilterDownload, in session: URLSession) async -> any Intent {
+        guard let url = URL(string: fetch.url) else { return FilterDownloadFailed(id: fetch.id) }
+        var request = URLRequest(url: url)
+        if let entityTag = fetch.entityTag { request.setValue(entityTag, forHTTPHeaderField: "If-None-Match") }
+        if let lastModified = fetch.lastModified {
+            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+        }
+        do {
+            let (file, response) = try await session.download(for: request, delegate: SecureRedirects())
+            defer { try? FileManager.default.removeItem(at: file) }
+            guard let response = response as? HTTPURLResponse else { return FilterDownloadFailed(id: fetch.id) }
+            if response.statusCode == 304 { return FilterDownloadNotModified(id: fetch.id) }
+            guard response.statusCode == 200 else { return FilterDownloadFailed(id: fetch.id) }
+            let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard response.expectedContentLength <= maximumBytes, size <= maximumBytes else {
+                return FilterDownloadTooLarge(id: fetch.id)
+            }
+            guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else {
+                return FilterDownloadFailed(id: fetch.id)
+            }
+            return FilterDownloadFetched(
+                id: fetch.id, text: text,
+                entityTag: response.value(forHTTPHeaderField: "ETag"),
+                lastModified: response.value(forHTTPHeaderField: "Last-Modified"))
+        } catch {
+            return FilterDownloadFailed(id: fetch.id)
+        }
+    }
+}

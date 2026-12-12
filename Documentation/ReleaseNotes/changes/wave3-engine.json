@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "id": "windows-apply-content-blocking-to-loaded-pages",
+      "category": "improved",
+      "message": "On Windows, cosmetic blocking and the element picker work on pages that have already loaded when Ohm shows them.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-usable-suggested-file-names",
+      "category": "improved",
+      "message": "Windows downloads and exports get usable suggested file names when the original name is reserved by Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-remember-page-zoom",
+      "category": "improved",
+      "message": "Ohm for Windows remembers zoom for each site in its profile and follows your default zoom on other pages.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-native-address-focus",
+      "category": "improved",
+      "message": "Windows focuses the address field when a page's initial focus or a native command asks for it.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-fullscreen",
+      "category": "improved",
+      "message": "Videos and other fullscreen content fill the window on Windows and briefly show the requesting site and how to exit.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-open-next-extension",
+      "category": "improved",
+      "message": "Use Open Next Extension on Windows to step through extension popups, starting with the ones you pinned.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-peek-link-origin",
+      "category": "improved",
+      "message": "Peek grows from the link you open and returns to it when dismissed on Windows.",
+      "platforms": ["windows"]
+    },
+    {
+      "id": "windows-page-notifications",
+      "category": "improved",
+      "message": "Pages that have permission can show Windows notifications from Ohm.",
+      "platforms": ["windows"]
+    }
+  ]
+}

@@ -1,0 +1,330 @@
+import SwiftUI
+import UIKit
+
+/// Top-level Orbit Browser mobile shell switching cleanly between `OrbitIPadShellView`
+/// (`.regular` width) and `OrbitIPhoneShellView` (`.compact` width) while preserving
+/// all Core lifecycle, content blocking, downloads, Settings, private browsing,
+/// onboarding handoff, and hardware keyboard command integration.
+struct OrbitMobileShellView: View {
+    let model: MobileBrowserRootModel
+    let dataDeleter: any BrowserSpaceDataDeleting
+    let transientBrowsing: BrowserTransientBrowsingCoordinator
+    let suspendsCompactPagePresentation: Bool
+    let holdsStartup: Bool
+    let togglePrivateBrowsing: () -> Void
+    let closePrivateBrowsing: () -> Void
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.mobileOpenInPrivateBrowsing) private var openInPrivateBrowsing
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var paletteRequest: OrbitCommandPaletteRequest?
+    @State private var downloadsAssignment: BrowserSpaceRuntimeAssignment?
+    @State private var isAddressEditing = false
+    @State private var storedSidebarWidth: Double = Double(OrbitMobileTokens.ipadSidebarWidth)
+    @State private var availableRootSize = CGSize.zero
+    @State private var ipadLayoutMode: OrbitMobileTokens.IPadLayoutMode
+    @State private var hasSyncedInitialIPadLayout = false
+
+    init(
+        model: MobileBrowserRootModel,
+        dataDeleter: any BrowserSpaceDataDeleting,
+        transientBrowsing: BrowserTransientBrowsingCoordinator,
+        suspendsCompactPagePresentation: Bool,
+        holdsStartup: Bool,
+        togglePrivateBrowsing: @escaping () -> Void,
+        closePrivateBrowsing: @escaping () -> Void
+    ) {
+        self.model = model
+        self.dataDeleter = dataDeleter
+        self.transientBrowsing = transientBrowsing
+        self.suspendsCompactPagePresentation = suspendsCompactPagePresentation
+        self.holdsStartup = holdsStartup
+        self.togglePrivateBrowsing = togglePrivateBrowsing
+        self.closePrivateBrowsing = closePrivateBrowsing
+        _ipadLayoutMode = State(
+            initialValue: model.windowState?.sidebarIsPresented == true ? .sidebar : .topbar
+        )
+    }
+
+    private var browser: BrowserStore { model.browser }
+    private var pages: MobileBrowserPageStore { model.pages }
+    private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
+
+    private var isCompact: Bool {
+        horizontalSizeClass != .regular
+    }
+
+    private var presentation: MobileBrowserPresentation {
+        MobileBrowserPresentation.fitting(availableWidth: availableRootSize.width)
+    }
+
+    private var hasActiveOrRecentDownloads: Bool {
+        !model.selectedUtilityDownloads.isEmpty
+    }
+
+    var body: some View {
+        let commandContext = buildCommandContext()
+        shellStack
+            .animation(reduceMotion ? nil : OrbitMobileTokens.paletteSpring, value: paletteRequest != nil)
+            .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
+            .environment(\.mobileBrowserCommandContext, commandContext)
+            .sheet(isPresented: settingsSheetBinding) {
+                OrbitSettingsView(
+                    browser: browser,
+                    spaceAccess: spaceAccess,
+                    dataDeleter: dataDeleter,
+                    initialSection: model.settings.initialSection,
+                    onDismiss: { model.showsSettings = false }
+                )
+                .presentationSizing(.page)
+            }
+            .onAppear {
+                guard !hasSyncedInitialIPadLayout else { return }
+                hasSyncedInitialIPadLayout = true
+                if ipadLayoutMode == .sidebar {
+                    model.navigation.dockRegularSidebar()
+                } else {
+                    model.navigation.hideRegularSidebar()
+                }
+            }
+            .sheet(item: $downloadsAssignment) { assignment in
+                MobileDownloadsView(
+                    browser: browser,
+                    pages: pages,
+                    assignment: assignment,
+                    spaceAccess: spaceAccess
+                )
+            }
+            .modifier(
+                MobileDownloadRiskConfirmationModifier(
+                    confirmation: pages.downloadRiskConfirmation,
+                    profileIDs: Set(browser.spaceModels.map(\.profileID)),
+                    asks: true
+                )
+            )
+            .modifier(
+                MobileBrowserRootLifecycleModifier(
+                    model: model,
+                    presentation: presentation,
+                    openNewTab: { paletteRequest = .newTab },
+                    holdsStartup: holdsStartup,
+                    isAddressEditing: $isAddressEditing,
+                    storedSidebarWidth: $storedSidebarWidth
+                )
+            )
+            .modifier(shellObservers)
+    }
+
+    private var shellStack: some View {
+        ZStack {
+            if isCompact {
+                OrbitIPhoneShellView(
+                    model: model,
+                    transientBrowsing: transientBrowsing,
+                    hasActiveDownloads: hasActiveOrRecentDownloads,
+                    isPalettePresented: paletteRequest != nil,
+                    onOpenPalette: { paletteRequest = $0 },
+                    onOpenSettings: { model.openSettings() },
+                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
+                    onOpenDownloads: { presentDownloads() },
+                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                    onToggleAdBlockerForTab: { tab in toggleAdBlocker(for: tab) }
+                )
+            } else {
+                OrbitIPadShellView(
+                    model: model,
+                    transientBrowsing: transientBrowsing,
+                    hasActiveDownloads: hasActiveOrRecentDownloads,
+                    layoutMode: ipadLayoutMode,
+                    onToggleLayout: { toggleIPadLayout() },
+                    onOpenPalette: { paletteRequest = $0 },
+                    onOpenSettings: { model.openSettings() },
+                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
+                    onOpenDownloads: { presentDownloads() },
+                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                    onToggleAdBlockerForTab: { tab in toggleAdBlocker(for: tab) }
+                )
+            }
+
+            if let request = paletteRequest {
+                OrbitMobileCommandPalette(
+                    request: request,
+                    browser: browser,
+                    pages: pages,
+                    isCompact: isCompact,
+                    supportsSplit: !isCompact,
+                    pageContext: model.askPageContext,
+                    onDismiss: { paletteRequest = nil },
+                    onOpenSettings: { model.openSettings() },
+                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
+                    onToggleLayout: isCompact ? nil : { toggleIPadLayout() },
+                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                    onToggleAdBlocker: { await toggleAdBlockerForActivePage() },
+                    onDidNavigate: { model.activateSelectedTab() },
+                    onPromoteAskToTab: { model.openAskTab() },
+                    onPromoteAskToSplit: { promoteAskToSplit() }
+                )
+                .zIndex(30)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private var shellObservers: some ViewModifier {
+        OrbitMobileShellObservers(
+            model: model,
+            browser: browser,
+            pages: pages,
+            transientBrowsing: transientBrowsing,
+            suspendsCompactPagePresentation: suspendsCompactPagePresentation,
+            paletteRequest: $paletteRequest,
+            availableRootSize: $availableRootSize
+        )
+    }
+
+    // MARK: - Actions
+
+    private var settingsSheetBinding: Binding<Bool> {
+        Binding(
+            get: { model.showsSettings },
+            set: { model.showsSettings = $0 }
+        )
+    }
+
+    private func toggleIPadLayout() {
+        let next = ipadLayoutMode.toggled
+        withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+            ipadLayoutMode = next
+        }
+        if next == .sidebar {
+            model.navigation.dockRegularSidebar()
+        } else {
+            model.navigation.hideRegularSidebar()
+        }
+        model.windowState?.captureSidebar(isPresented: next == .sidebar)
+    }
+
+    private func presentDownloads() {
+        guard let space = browser.shownSpace, !spaceAccess.isLocked(space) else { return }
+        _ = pages.downloadCenter.acknowledgeItems(for: space.profileID)
+        downloadsAssignment = BrowserSpaceRuntimeAssignment(space: space)
+    }
+
+    private func toggleAdBlockerForActivePage() async {
+        guard let space = browser.shownSpace,
+            let url = pages.activePage?.live.documentURL ?? browser.shownTab?.url.flatMap(URL.init(string:)),
+            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url),
+            (try? browser.core.send(blockingSwitch.intent)) != nil
+        else { return }
+        await pages.reconcileContentBlocking()
+        pages.activePage?.reload()
+    }
+
+    private func toggleAdBlocker(for tab: TabStateModel) {
+        guard let space = browser.shownSpace,
+            let url = tab.url.flatMap(URL.init(string:)),
+            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url),
+            (try? browser.core.send(blockingSwitch.intent)) != nil
+        else { return }
+        Task {
+            await pages.reconcileContentBlocking()
+            if browser.shownTab?.id == tab.id {
+                pages.activePage?.reload()
+            }
+        }
+    }
+
+    private func promoteAskToSplit() {
+        guard let space = browser.shownSpace else {
+            model.openAskTab()
+            return
+        }
+        let previousTabID = browser.shownTab?.id
+        guard let askTabID = browser.openAsk() else { return }
+        if let previousTabID, previousTabID != askTabID {
+            let assignment = BrowserSpaceRuntimeAssignment(space: space)
+            if browser.canSplitTabWithSelectedTab(previousTabID, matching: assignment) {
+                _ = browser.splitTabWithSelectedTab(previousTabID, matching: assignment)
+                model.prepareSplitCardPages()
+                return
+            }
+        }
+        pages.select()
+    }
+
+    private func buildCommandContext() -> MobileBrowserCommandContext {
+        model.commandContext(
+            transientBrowsing: transientBrowsing,
+            layoutDirection: layoutDirection,
+            usesPageToolbars: false,
+            togglePrivateBrowsing: togglePrivateBrowsing,
+            openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
+            openNewTab: { paletteRequest = .newTab },
+            openLocation: {
+                let address = pages.activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
+                paletteRequest = .editLocation(address)
+            },
+            prepareForSelectionSynchronization: {},
+            toggleSidebar: {
+                if !isCompact { toggleIPadLayout() }
+            },
+            presentHistory: { paletteRequest = .newTab },
+            presentArchive: { paletteRequest = .newTab },
+            presentDownloads: presentDownloads
+        )
+    }
+}
+
+private struct OrbitMobileShellObservers: ViewModifier {
+    let model: MobileBrowserRootModel
+    let browser: BrowserStore
+    let pages: MobileBrowserPageStore
+    let transientBrowsing: BrowserTransientBrowsingCoordinator
+    let suspendsCompactPagePresentation: Bool
+    @Binding var paletteRequest: OrbitCommandPaletteRequest?
+    @Binding var availableRootSize: CGSize
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(
+                of: model.hasPreparedBrowser
+                    && (browser.shownTab?.surface.showsPage == true || paletteRequest != nil),
+                initial: true
+            ) { _, wantsRules in
+                guard wantsRules else { return }
+                Task { await model.prepareContentBlockingIfNeeded() }
+            }
+            .onChange(of: model.selectionSnapshot, initial: true) { _, _ in
+                model.settings.reconcile()
+                model.routeSelectedSettingsAction()
+            }
+            .onChange(of: suspendsCompactPagePresentation) { _, isSuspended in
+                if isSuspended { model.settings.dismissSheet() }
+            }
+            .onChange(of: model.lockedSpaceIDs) {
+                model.settings.reconcile()
+            }
+            .onChange(of: model.ask.isPresented) { _, isPresented in
+                guard isPresented else { return }
+                let attachesPage = model.ask.attachesPage
+                model.ask.isPresented = false
+                paletteRequest = .ask(attachingPage: attachesPage)
+            }
+            .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {
+                transientBrowsing.reconcilePeeks(in: browser)
+            }
+            .onChange(of: transientBrowsing.peekRequests, initial: true) {
+                pages.retainPeekPages(for: transientBrowsing.peekRequests)
+            }
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { size in
+                availableRootSize = size
+                guard size.width > 0 else { return }
+                model.presentationChanged(to: MobileBrowserPresentation.fitting(availableWidth: size.width))
+            }
+    }
+}
