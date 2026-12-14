@@ -244,8 +244,10 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private func refreshBindings() {
         for (command, item, _) in commandItems {
             let shortcut = shortcuts.shortcut(for: command)
-            item.keyEquivalent = shortcut.map { String($0.key.keyEquivalent.character) } ?? ""
-            item.keyEquivalentModifierMask = shortcut?.modifiers.appKitModifierFlags ?? []
+            let modifiers = shortcut?.modifiers.appKitModifierFlags ?? []
+            let rawKey = shortcut.map { String($0.key.keyEquivalent.character) } ?? ""
+            item.keyEquivalent = modifiers.contains(.shift) ? rawKey.uppercased() : rawKey
+            item.keyEquivalentModifierMask = modifiers
         }
         refreshAlternates()
     }

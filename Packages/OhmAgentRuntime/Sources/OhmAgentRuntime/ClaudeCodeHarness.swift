@@ -59,6 +59,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private var turnGeneration = 0
     private var warmSession: WarmSession?
     private var idleReapTask: Task<Void, Never>?
+    /// Persisted Claude Code session IDs that already have a session file on disk and must use `--resume`.
+    private var startedSessionIDs: Set<UUID> = []
     public private(set) var warmSessionReuseCount: Int = 0
     public private(set) var spawnCount: Int = 0
 
@@ -79,7 +81,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
         ohmPath: String,
         baseMCPArgs: [String],
         request: HarnessRequest,
-        key: WarmKey
+        key: WarmKey,
+        overrideResumeID: String? = nil
     ) -> WarmSession? {
         var tempDir: URL?
         var mcpConfigPath: String?
@@ -98,7 +101,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
             executablePath: execPath,
             request: request,
             mcpConfigPath: mcpConfigPath,
-            inputFormatStreamJSON: true
+            inputFormatStreamJSON: true,
+            overrideResumeID: overrideResumeID
         )
         let envPairs = Self.environment(for: request)
         switch SubprocessLifecycle.spawnPersistentChild(
@@ -245,6 +249,13 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
 
         let resumed = reusableWarm
+        let effectiveResumeID: String? = {
+            if let explicit = request.resumeSessionID, !explicit.isEmpty { return explicit }
+            if request.persistSession && startedSessionIDs.contains(request.sessionID) {
+                return request.sessionID.uuidString
+            }
+            return nil
+        }()
 
         return AsyncStream { continuation in
             let task = Task.detached { [weak self] in
@@ -263,7 +274,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         ohmPath: ohmPath,
                         baseMCPArgs: baseMCPArgs,
                         request: request,
-                        key: requestedKey
+                        key: requestedKey,
+                        overrideResumeID: effectiveResumeID
                     ) {
                         await self.recordSpawn(pid: spawned.child.pid)
                         persistentCandidate = spawned
@@ -326,6 +338,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         }
                         watchdog.cancel()
 
+                        if sawResult && !sawFailure && !Task.isCancelled && request.persistSession {
+                            await self.markSessionStarted(request.sessionID)
+                        }
                         if sawResult && !sawFailure && !Task.isCancelled && request.persistSession
                             && SubprocessLifecycle.isRunning(warm.child.pid) {
                             let parked = await self.parkWarmSession(warm)
@@ -347,6 +362,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                                 let terminalMsg = rawTail.isEmpty
                                     ? warm.child.stderr.annotate("claude exited without a result")
                                     : rawTail
+                                if request.persistSession && terminalMsg.localizedCaseInsensitiveContains("already in use") {
+                                    await self.markSessionStarted(request.sessionID)
+                                }
                                 continuation.yield(.failed(message: terminalMsg))
                             }
                         }
@@ -529,6 +547,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
     }
 
+    private func markSessionStarted(_ id: UUID) {
+        startedSessionIDs.insert(id)
+    }
+
     private func cleanupTempDir() {
         if let dir = mcpConfigTempDir {
             SubprocessLifecycle.removePrivateTempDir(dir)
@@ -559,7 +581,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
         executablePath: String,
         request: HarnessRequest,
         mcpConfigPath: String?,
-        inputFormatStreamJSON: Bool = false
+        inputFormatStreamJSON: Bool = false,
+        overrideResumeID: String? = nil
     ) -> [String] {
         var args: [String] = [
             executablePath,
@@ -575,7 +598,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
             "--effort", request.reasoningEffort.claudeFlag,
             "--settings", request.fastMode ? #"{"fastMode":true}"# : #"{"fastMode":false}"#
         ])
-        if let resume = request.resumeSessionID, !resume.isEmpty {
+        if let resume = overrideResumeID ?? request.resumeSessionID, !resume.isEmpty {
             args.append(contentsOf: ["--resume", resume])
         } else {
             args.append(contentsOf: ["--session-id", request.sessionID.uuidString])

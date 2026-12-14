@@ -26,7 +26,10 @@ struct MockACPAgent {
             if method == "initialize":
                 print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}}), flush=True)
             elif method == "session/new":
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "warm-sess-1"}}), flush=True)
+                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "warm-sess-1", "configOptions": [{"category": "model", "currentValue": "pi/first"}]}}), flush=True)
+            elif method == "session/set_model":
+                result = {"error": {"code": -32602, "message": "unknown model"}} if req["params"]["modelId"] == "missing" else {"result": {}}
+                print(json.dumps({"jsonrpc": "2.0", "id": rid, **result}), flush=True)
             elif method == "session/prompt":
                 text = req["params"]["prompt"][0]["text"]
                 print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"Echo({rid}): {text}"}}}}), flush=True)
@@ -102,6 +105,28 @@ struct HarnessSupervisorFinishChildTests {
         // The single slot was released, so a second supervised turn still runs.
         _ = try await router.runSupervised(transport: transport, request: HarnessRequest(prompt: "again"))
         #expect(await transport.stopCount == 0)
+    }
+
+    @Test("A warm ACP switch can return to its initial model and rejects invalid choices before prompting")
+    func warmModelSelection() async throws {
+        let agent = try MockACPAgent()
+        defer { agent.remove() }
+        let harness = agent.makeHarness()
+        var resolved: [String] = []
+        var completed = 0
+        var failed = 0
+        for model in ["pi/second", "default", "missing"] {
+            let request = HarnessRequest(prompt: "test", model: model, persistSession: true)
+            for await event in await harness.start(request: request) {
+                if case .modelResolved(let id) = event { resolved.append(id) }
+                if case .completed = event { completed += 1 }
+                if case .failed = event { failed += 1 }
+            }
+        }
+        await harness.stop()
+        #expect(resolved == ["pi/second", "pi/first"])
+        #expect(completed == 2)
+        #expect(failed == 1)
     }
 
     @Test("A warm ACP agent survives supervised turns and is reused without respawning")

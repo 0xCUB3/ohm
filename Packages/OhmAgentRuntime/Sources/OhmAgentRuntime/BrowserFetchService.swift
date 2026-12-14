@@ -1,11 +1,15 @@
 import Foundation
 import OhmPageProbe
+#if canImport(Compression)
+import Compression
+#endif
 #if canImport(PDFKit)
 import PDFKit
 #endif
 
 /// Fast, SSRF-safe parallel HTTP/2 fetcher for public web pages, sitemaps, XML/RSS/Atom feeds,
-/// JSON/CSV APIs, and PDFs (native PDFKit extraction + optional multi-term `grep` across every page)
+/// JSON/CSV APIs, PDFs (native PDFKit extraction + optional multi-term `grep` across every page), and ZIP
+/// archives (inventory + bounded previews), turning HTML spec tables and `<dl>` lists into clean Markdown,
 /// without spawning WebKit renderer processes.
 public enum BrowserFetchService {
     public struct FetchedPage: Sendable, Codable {
@@ -20,12 +24,14 @@ public enum BrowserFetchService {
         public let error: String?
     }
 
+    /// One ephemeral session for every fetch, so batches reuse its warm keep-alive and HTTP/2 connections.
+    /// Twelve connections per host lets a full `fetchMany` batch (10 URLs) on one HTTP/1.1 host run at once.
     private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = 12
         cfg.timeoutIntervalForResource = 18
-        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.httpMaximumConnectionsPerHost = 12
         cfg.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,application/pdf;q=0.8,*/*;q=0.7",
@@ -33,6 +39,69 @@ public enum BrowserFetchService {
         ]
         return URLSession(configuration: cfg)
     }()
+
+    // MARK: - Compiled patterns
+
+    // Every pattern compiles once per process; extraction never builds an `NSRegularExpression` per call.
+    private static let horizontalSpaceRx = pattern(#"[ \t]+"#, options: [])
+    private static let lineSpaceRx = pattern(#"[ \t\r]+"#, options: [])
+    private static let whitespaceRx = pattern(#"\s+"#, options: [])
+    private static let blankLinesRx = pattern(#"\n{3,}"#, options: [])
+    private static let tagRx = pattern(#"<[^>]+>"#, options: [])
+    private static let titleRx = pattern(#"<title[^>]*>([\s\S]*?)</title>"#)
+    private static let xmlRootTagRx = pattern(#"<([A-Za-z_][A-Za-z0-9_.:-]*)\b(?![?!])"#)
+    private static let xmlLocRx = pattern(#"<loc>\s*([^<\s]+)\s*</loc>"#)
+    private static let xmlLocTagRx = pattern(#"<loc>"#)
+    private static let xmlLastmodRx = pattern(#"<lastmod>\s*([^<\s]+)\s*</lastmod>"#)
+    private static let anchorRx = pattern(#"<a\b[^>]*\bhref\s*=\s*["']([^"'#][^"']*)["'][^>]*>([\s\S]*?)</a>"#)
+    /// Non-content chrome (scripts, styles, nav, header, footer, aside) stripped so article and table text starts at char 0.
+    private static let chromeRxs = [
+        #"<script\b[^>]*>[\s\S]*?</script>"#,
+        #"<style\b[^>]*>[\s\S]*?</style>"#,
+        #"<noscript\b[^>]*>[\s\S]*?</noscript>"#,
+        #"<svg\b[^>]*>[\s\S]*?</svg>"#,
+        #"<nav\b[^>]*>[\s\S]*?</nav>"#,
+        #"<header\b[^>]*>[\s\S]*?</header>"#,
+        #"<footer\b[^>]*>[\s\S]*?</footer>"#,
+        #"<!--[\s\S]*?-->"#,
+    ].map { pattern($0) }
+    private static let mainBodyRxs = [
+        #"<main\b[^>]*>([\s\S]*?)</main>"#,
+        #"<article\b[^>]*>([\s\S]*?)</article>"#,
+    ].map { pattern($0) }
+    private static let blockTagRx = pattern(
+        #"</?(?:p|div|li|tr|h[1-6]|br|section|article|header|main|blockquote|pre|dt|dd)\b[^>]*>"#)
+    /// A case-insensitive `<table` or `<dl` opener, the cheap gate before any table or spec-list pattern runs.
+    private static let structuredTagRx = pattern(#"<(?:table|dl)\b"#)
+    private static let tableRx = pattern(#"<table\b([^>]*)>((?:(?!<table\b)[\s\S])*?)</table\s*>"#)
+    private static let presentationRoleRx = pattern(#"role\s*=\s*["']?(presentation|none)"#, options: [])
+    private static let captionRx = pattern(#"<caption\b[^>]*>([\s\S]*?)</caption\s*>"#)
+    private static let theadRx = pattern(#"<thead\b[^>]*>[\s\S]*?(?:</thead\s*>|(?=<tbody\b)|$)"#)
+    private static let rowRx = pattern(#"<tr\b[^>]*>([\s\S]*?)(?=<tr\b|</tr\s*>|</t(?:head|body|foot)\b|$)"#)
+    private static let cellRx = pattern(#"<(t[hd])\b([^>]*)>([\s\S]*?)(?=<t[hd]\b|</t[hd]\s*>|</tr\b|$)"#)
+    private static let colspanRx = pattern(#"\bcolspan\s*=\s*["']?(\d+)"#)
+    private static let specListRx = pattern(#"<dl\b[^>]*>((?:(?!<dl\b)[\s\S])*?)</dl\s*>"#)
+    private static let specItemRx = pattern(#"<(dt|dd)\b[^>]*>([\s\S]*?)(?=<dt\b|<dd\b|</dt\s*>|</dd\s*>|$)"#)
+    private static let lineBreakRx = pattern(#"<br\s*/?>"#)
+    private static let driveLetterRx = pattern(#"^[A-Za-z]:"#, options: [])
+    private static let ddgResultLinkRx = pattern(#"<a\b[^>]*result-link[^>]*>[\s\S]*?</a>"#)
+    private static let ddgHrefRx = pattern(#"href=["']([^"']+)["']"#)
+    private static let ddgSnippetRx = pattern(#"<td\b[^>]*result-snippet[^>]*>([\s\S]*?)</td>"#)
+    private static let entityRx = pattern(
+        #"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"#, options: [])
+
+    /// A compiled constant pattern; the patterns above are fixed literals, so compiling never fails.
+    private static func pattern(_ source: String, options: NSRegularExpression.Options = .caseInsensitive)
+        -> NSRegularExpression
+    {
+        try! NSRegularExpression(pattern: source, options: options)
+    }
+
+    /// `text` with every match of `regex` replaced by `template`.
+    private static func replacing(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
+        regex.stringByReplacingMatches(
+            in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: template)
+    }
 
     public static func fetchMany(
         urls: [String],
@@ -111,6 +180,19 @@ public enum BrowserFetchService {
             // Native zero-tab PDF text extraction (arXiv papers, SEC filings, FAA/EASA ADs, BLS reports).
             if contentType.contains("application/pdf") || rawURL.lowercased().hasSuffix(".pdf") || data.starts(with: Data("%PDF-".utf8)) {
                 return extractPDF(data: data, rawURL: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType, budget: budget, grepTerms: grepTerms)
+            }
+
+            // Procurement bundles, datasets and attachment packs: inventory + bounded text previews, never written to disk.
+            if isZipPayload(contentType: contentType, paths: [url.path, finalURL.path], data: data) {
+                let title = finalURL.lastPathComponent.isEmpty ? "ZIP archive" : finalURL.lastPathComponent
+                guard let inspection = inspectZipArchive(data: data, budget: budget, grepTerms: grepTerms) else {
+                    return FetchedPage(url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType, title: title, text: "", links: [], truncated: false, error: "Could not parse ZIP archive")
+                }
+                return FetchedPage(
+                    url: rawURL, finalURL: finalURL.absoluteString, status: status,
+                    contentType: contentType, title: title, text: inspection.text,
+                    links: [], truncated: inspection.truncated, error: nil
+                )
             }
 
             let boundedData = data.count > 768_000 ? data.prefix(768_000) : data
@@ -208,16 +290,30 @@ public enum BrowserFetchService {
         guard let doc = PDFDocument(data: Data(cappedData)) else {
             return FetchedPage(url: rawURL, finalURL: finalURL, status: status, contentType: contentType, title: "", text: "", links: [], truncated: false, error: "Could not parse PDF")
         }
-        let pageCount = doc.pageCount
         let docTitle = (doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let extracted = pdfText(doc, budget: budget, grepTerms: grepTerms)
+        return FetchedPage(
+            url: rawURL, finalURL: finalURL, status: status, contentType: contentType,
+            title: docTitle.isEmpty ? (URL(string: finalURL)?.lastPathComponent ?? "PDF") : docTitle,
+            text: extracted.text, links: [], truncated: extracted.truncated, error: nil
+        )
+        #else
+        return FetchedPage(url: rawURL, finalURL: finalURL, status: status, contentType: contentType, title: "", text: "", links: [], truncated: false, error: "PDF extraction unavailable on this platform")
+        #endif
+    }
+
+    #if canImport(PDFKit)
+    /// Page text (or every-page grep matches) of `doc`, bounded to `budget` characters.
+    private static func pdfText(_ doc: PDFDocument, budget: Int, grepTerms: [String]) -> (text: String, truncated: Bool) {
+        let pageCount = doc.pageCount
         var out = "PDF (\(pageCount) pages)\n"
         var truncated = false
 
         if !grepTerms.isEmpty {
             // Always include Page 1 header/abstract, then scan EVERY page for grep matches!
             if let p0 = doc.page(at: 0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) {
-                let clean0 = p0.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+                let clean0 = replacing(horizontalSpaceRx, in: p0, with: " ")
                 out += "\n--- Page 1 (intro) ---\n" + String(clean0.prefix(min(2200, budget / 3)))
             }
             out += "\n\n=== PDF MATCHES (\(grepTerms.joined(separator: " | "))) ===\n"
@@ -229,8 +325,7 @@ public enum BrowserFetchService {
                     if grepTerms.contains(where: { lower.contains($0) }) {
                         let s = max(0, li - 1)
                         let e = min(lines.count - 1, li + 2)
-                        let ctx = lines[s...e].joined(separator: " ")
-                            .replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
+                        let ctx = replacing(horizontalSpaceRx, in: lines[s...e].joined(separator: " "), with: " ")
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         let entry = "[p.\(i + 1)] \(ctx)\n"
                         if out.count + entry.count > budget {
@@ -245,9 +340,8 @@ public enum BrowserFetchService {
         } else {
             for i in 0..<pageCount {
                 guard let pageText = doc.page(at: i)?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pageText.isEmpty else { continue }
-                let cleanPage = pageText
-                    .replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression)
-                    .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+                let spaced = replacing(horizontalSpaceRx, in: pageText, with: " ")
+                let cleanPage = replacing(blankLinesRx, in: spaced, with: "\n\n")
                 let chunk = "\n--- Page \(i + 1) ---\n" + cleanPage
                 if out.count + chunk.count > budget {
                     let rem = max(0, budget - out.count - 1)
@@ -260,34 +354,25 @@ public enum BrowserFetchService {
                 out += chunk
             }
         }
-        return FetchedPage(
-            url: rawURL, finalURL: finalURL, status: status, contentType: contentType,
-            title: docTitle.isEmpty ? (URL(string: finalURL)?.lastPathComponent ?? "PDF") : docTitle,
-            text: out, links: [], truncated: truncated, error: nil
-        )
-        #else
-        return FetchedPage(url: rawURL, finalURL: finalURL, status: status, contentType: contentType, title: "", text: "", links: [], truncated: false, error: "PDF extraction unavailable on this platform")
-        #endif
+        return (out, truncated)
     }
+    #endif
 
     private static func extractXML(_ xml: String, budget: Int, linkCap: Int, grepTerms: [String]) -> (String, String, [AgentPageLink], Bool) {
-        let rootTag = firstCapture(xml, pattern: #"<([A-Za-z_][A-Za-z0-9_.:-]*)\b(?![?!])"#) ?? "xml"
+        let rootTag = firstCapture(xml, xmlRootTagRx) ?? "xml"
         var links: [AgentPageLink] = []
         var seen: Set<String> = []
-        if let locRx = try? NSRegularExpression(pattern: #"<loc>\s*([^<\s]+)\s*</loc>"#, options: .caseInsensitive) {
-            let ns = xml as NSString
-            let matches = locRx.matches(in: xml, range: NSRange(location: 0, length: ns.length))
-            for m in matches {
-                if links.count >= linkCap { break }
-                let u = decodeEntities(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines))
-                if !grepTerms.isEmpty && !grepTerms.contains(where: { u.lowercased().contains($0) }) { continue }
-                if seen.insert(u).inserted {
-                    links.append(AgentPageLink(text: URL(string: u)?.lastPathComponent ?? u, url: u))
-                }
+        let ns = xml as NSString
+        for m in xmlLocRx.matches(in: xml, range: NSRange(location: 0, length: ns.length)) {
+            if links.count >= linkCap { break }
+            let u = decodeEntities(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines))
+            if !grepTerms.isEmpty && !grepTerms.contains(where: { u.lowercased().contains($0) }) { continue }
+            if seen.insert(u).inserted {
+                links.append(AgentPageLink(text: URL(string: u)?.lastPathComponent ?? u, url: u))
             }
         }
-        let latestLastmod = allCaptures(xml, pattern: #"<lastmod>\s*([^<\s]+)\s*</lastmod>"#, limit: 50).max()
-        let xmlTitle = firstCapture(xml, pattern: #"<title[^>]*>([\s\S]*?)</title>"#) ?? ""
+        let latestLastmod = allCaptures(xml, xmlLastmodRx, limit: 50).max()
+        let xmlTitle = firstCapture(xml, titleRx) ?? ""
         let resolvedTitle = xmlTitle.isEmpty ? "<\(rootTag)>" : decodeEntities(xmlTitle)
 
         let isFeed = xml.contains("<entry>") || xml.contains("<item>")
@@ -295,9 +380,7 @@ public enum BrowserFetchService {
         if isFeed {
             body = "XML <\(rootTag)>:\n" + stripTags(xml)
         } else if !links.isEmpty {
-            let totalLocs = (try? NSRegularExpression(pattern: #"<loc>"#, options: .caseInsensitive))?.numberOfMatches(
-                in: xml, range: NSRange(location: 0, length: (xml as NSString).length)
-            ) ?? links.count
+            let totalLocs = xmlLocTagRx.numberOfMatches(in: xml, range: NSRange(location: 0, length: ns.length))
             let modNote = latestLastmod.map { ", latest lastmod: \($0)" } ?? ""
             let preview = links.prefix(linkCap).map(\.url).joined(separator: "\n")
             body = "XML <\(rootTag)> (\(totalLocs) <loc> entries\(modNote)):\n" + preview
@@ -308,75 +391,61 @@ public enum BrowserFetchService {
         return (resolvedTitle, res.text, links, res.truncated)
     }
 
-    private static func extractHTML(_ html: String, baseURL: URL, budget: Int, linkCap: Int, grepTerms: [String]) -> (String, String, [AgentPageLink], Bool) {
-        let title = decodeEntities(firstCapture(html, pattern: #"<title[^>]*>([\s\S]*?)</title>"#) ?? "")
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    static func extractHTML(_ html: String, baseURL: URL, budget: Int, linkCap: Int, grepTerms: [String]) -> (String, String, [AgentPageLink], Bool) {
+        let title = replacing(whitespaceRx, in: decodeEntities(firstCapture(html, titleRx) ?? ""), with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var links: [AgentPageLink] = []
         var seen: Set<String> = []
-        if let aRx = try? NSRegularExpression(pattern: #"<a\b[^>]*\bhref\s*=\s*["']([^"'#][^"']*)["'][^>]*>([\s\S]*?)</a>"#, options: .caseInsensitive) {
-            let ns = html as NSString
-            let matches = aRx.matches(in: html, range: NSRange(location: 0, length: min(ns.length, 300_000)))
-            for m in matches {
-                if links.count >= linkCap { break }
-                let rawHref = decodeEntities(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines))
-                if rawHref.lowercased().hasPrefix("javascript:") || rawHref.lowercased().hasPrefix("mailto:") || rawHref.lowercased().hasPrefix("otpauth:") {
-                    continue
-                }
-                guard let resolved = URL(string: rawHref, relativeTo: baseURL)?.absoluteURL.absoluteString else { continue }
-                let label = stripTags(ns.substring(with: m.range(at: 2))).trimmingCharacters(in: .whitespacesAndNewlines)
-                if label.count < 2 { continue }
-                if seen.insert(resolved).inserted {
-                    links.append(AgentPageLink(text: String(label.prefix(120)), url: resolved))
-                }
+        let ns = html as NSString
+        for m in anchorRx.matches(in: html, range: NSRange(location: 0, length: min(ns.length, 300_000))) {
+            if links.count >= linkCap { break }
+            let rawHref = decodeEntities(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines))
+            let lowerHref = rawHref.lowercased()
+            if lowerHref.hasPrefix("javascript:") || lowerHref.hasPrefix("mailto:") || lowerHref.hasPrefix("otpauth:") {
+                continue
+            }
+            guard let resolved = URL(string: rawHref, relativeTo: baseURL)?.absoluteURL.absoluteString else { continue }
+            let label = stripTags(ns.substring(with: m.range(at: 2))).trimmingCharacters(in: .whitespacesAndNewlines)
+            if label.count < 2 { continue }
+            if seen.insert(resolved).inserted {
+                links.append(AgentPageLink(text: String(label.prefix(120)), url: resolved))
             }
         }
 
-        var cleaned = html
-        // Strip non-content chrome (scripts, styles, nav, header, footer, aside) so real article/table content starts at char 0!
-        for pat in [
-            #"<script\b[^>]*>[\s\S]*?</script>"#,
-            #"<style\b[^>]*>[\s\S]*?</style>"#,
-            #"<noscript\b[^>]*>[\s\S]*?</noscript>"#,
-            #"<svg\b[^>]*>[\s\S]*?</svg>"#,
-            #"<nav\b[^>]*>[\s\S]*?</nav>"#,
-            #"<header\b[^>]*>[\s\S]*?</header>"#,
-            #"<footer\b[^>]*>[\s\S]*?</footer>"#,
-            #"<!--[\s\S]*?-->"#
-        ] {
-            cleaned = cleaned.replacingOccurrences(of: pat, with: " ", options: [.regularExpression, .caseInsensitive])
-        }
+        var cleaned = chromeRxs.reduce(html) { replacing($1, in: $0, with: " ") }
+        // Spec tables often sit beside (not inside) <main>, so read them before narrowing to the article body.
+        let structured = extractStructuredTables(fromHTML: cleaned, maxChars: min(8_000, budget / 2), grepTerms: grepTerms)
         // Prefer <main> or <article> body when it holds substantial content (>= 250 chars after tag strip).
-        for mainPat in [#"<main\b[^>]*>([\s\S]*?)</main>"#, #"<article\b[^>]*>([\s\S]*?)</article>"#] {
-            if let rx = try? NSRegularExpression(pattern: mainPat, options: .caseInsensitive) {
-                let ns = cleaned as NSString
-                if let m = rx.firstMatch(in: cleaned, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1 {
-                    let candidate = ns.substring(with: m.range(at: 1))
-                    if stripTags(candidate).count >= 250 {
-                        cleaned = candidate
-                        break
-                    }
+        for mainRx in mainBodyRxs {
+            let cleanedNS = cleaned as NSString
+            if let m = mainRx.firstMatch(in: cleaned, range: NSRange(location: 0, length: cleanedNS.length)),
+                m.numberOfRanges > 1
+            {
+                let candidate = cleanedNS.substring(with: m.range(at: 1))
+                if stripTags(candidate).count >= 250 {
+                    cleaned = candidate
+                    break
                 }
             }
         }
-        cleaned = cleaned.replacingOccurrences(
-            of: #"</?(?:p|div|li|tr|h[1-6]|br|section|article|header|main|blockquote|pre|dt|dd)\b[^>]*>"#,
-            with: "\n",
-            options: [.regularExpression, .caseInsensitive]
-        )
+        cleaned = replacing(blockTagRx, in: cleaned, with: "\n")
+        // `stripTags` already folds every run of spaces and tabs into one space, so each line only needs trimming.
         let text = stripTags(cleaned)
             .components(separatedBy: .newlines)
-            .map { $0.replacingOccurrences(of: #"[ \t]+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
 
-        let res = applyGrepIfNeeded(text, terms: grepTerms, budget: budget)
-        return (title, res.text, links, res.truncated)
+        guard !structured.text.isEmpty else {
+            let res = applyGrepIfNeeded(text, terms: grepTerms, budget: budget)
+            return (title, res.text, links, res.truncated)
+        }
+        let res = applyGrepIfNeeded(text, terms: grepTerms, budget: max(500, budget - structured.text.count - 2))
+        return (title, res.text + "\n\n" + structured.text, links, res.truncated || structured.truncated)
     }
 
-    private static func firstCapture(_ text: String, pattern: String) -> String? {
-        guard let rx = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return nil }
+    private static func firstCapture(_ text: String, _ rx: NSRegularExpression) -> String? {
         let ns = text as NSString
         guard let m = rx.firstMatch(in: text, range: NSRange(location: 0, length: min(ns.length, 100_000))),
               m.numberOfRanges > 1
@@ -384,18 +453,474 @@ public enum BrowserFetchService {
         return ns.substring(with: m.range(at: 1))
     }
 
-    private static func allCaptures(_ text: String, pattern: String, limit: Int) -> [String] {
-        guard let rx = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return [] }
+    private static func allCaptures(_ text: String, _ rx: NSRegularExpression, limit: Int) -> [String] {
         let ns = text as NSString
         let matches = rx.matches(in: text, range: NSRange(location: 0, length: min(ns.length, 200_000)))
         return matches.prefix(limit).map { ns.substring(with: $0.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
     private static func stripTags(_ s: String) -> String {
-        decodeEntities(s.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression))
-            .replacingOccurrences(of: #"[ \t\r]+"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        let decoded = decodeEntities(replacing(tagRx, in: s, with: " "))
+        return replacing(blankLinesRx, in: replacing(lineSpaceRx, in: decoded, with: " "), with: "\n\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - Structured tables and spec lists
+
+    private static let maxStructuredTables = 12
+    private static let maxStructuredRows = 60
+    private static let maxStructuredColumns = 12
+    private static let maxStructuredCellChars = 200
+
+    /// One data `<table>` or `<dl>`: rows of clean cell text, header and section flags, in document order.
+    private struct StructuredBlock {
+        enum Kind { case table, specList }
+        struct Row {
+            var cells: [String]
+            var isHeader = false
+            var isSection = false
+        }
+
+        let kind: Kind
+        let location: Int
+        var caption = ""
+        var rows: [Row] = []
+    }
+
+    /// Every data `<table>` (as a Markdown table, or `Key: Value` lines for two-column spec tables) and every
+    /// `<dl>` spec list (as `Key: Value` lines) in `html`, in document order, within `maxChars`.
+    /// Layout-only tables are skipped, and every cell is kept, repeated values included. With `grepTerms`,
+    /// only rows that mention a term (plus header rows) are kept.
+    static func extractStructuredTables(
+        fromHTML html: String,
+        maxChars: Int = 6_000,
+        grepTerms: [String] = []
+    ) -> (text: String, truncated: Bool) {
+        // Most pages hold neither, so skip every table and list pattern unless one can match. One compiled scan:
+        // two case-insensitive `range(of:)` calls cost about 60 times as much on a 60 KB page.
+        guard structuredTagRx.firstMatch(in: html, range: NSRange(location: 0, length: html.utf16.count)) != nil
+        else { return ("", false) }
+        let source = html.utf16.count > 600_000 ? String(html.prefix(600_000)) : html
+        let blocks = (parseTables(source) + parseSpecLists(source)).sorted { $0.location < $1.location }
+        var rendered: [(kind: StructuredBlock.Kind, text: String)] = []
+        for block in blocks {
+            let ordinal = rendered.filter { $0.kind == block.kind }.count + 1
+            if let text = renderStructuredBlock(block, ordinal: ordinal, grepTerms: grepTerms) {
+                rendered.append((block.kind, text))
+            }
+            if rendered.count >= maxStructuredTables { break }
+        }
+        guard !rendered.isEmpty else { return ("", false) }
+
+        let tableCount = rendered.filter { $0.kind == .table }.count
+        let listCount = rendered.count - tableCount
+        var out = "=== STRUCTURED DATA (\(tableCount) table\(tableCount == 1 ? "" : "s"), \(listCount) spec list\(listCount == 1 ? "" : "s")) ==="
+        var truncated = blocks.count > rendered.count && rendered.count >= maxStructuredTables
+        for (index, block) in rendered.enumerated() {
+            let chunk = "\n" + block.text
+            if out.count + chunk.count > maxChars {
+                // Keep whole rows: cut the block at its last line that still fits.
+                var partial = ""
+                for line in chunk.split(separator: "\n", omittingEmptySubsequences: false) {
+                    if out.count + partial.count + line.count + 1 > maxChars - 40 { break }
+                    partial += line + "\n"
+                }
+                if partial.split(separator: "\n").count > 2 { out += partial.dropLast() }
+                out += "\n(\(rendered.count - index) structured block(s) cut to fit)"
+                truncated = true
+                break
+            }
+            out += chunk
+        }
+        return (out, truncated)
+    }
+
+    private static func parseTables(_ html: String) -> [StructuredBlock] {
+        // Innermost tables only (`tableRx`): an outer layout table that wraps data tables never matches as a whole.
+        let ns = html as NSString
+        var blocks: [StructuredBlock] = []
+        for table in tableRx.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            let attrs = ns.substring(with: table.range(at: 1)).lowercased()
+            if presentationRoleRx.firstMatch(in: attrs, range: NSRange(location: 0, length: attrs.utf16.count)) != nil {
+                continue
+            }
+            let inner = ns.substring(with: table.range(at: 2))
+            let innerNS = inner as NSString
+            let innerRange = NSRange(location: 0, length: innerNS.length)
+            var block = StructuredBlock(kind: .table, location: table.range.location)
+            if let caption = captionRx.firstMatch(in: inner, range: innerRange) {
+                block.caption = cleanCellText(innerNS.substring(with: caption.range(at: 1)))
+            }
+            let headRanges = theadRx.matches(in: inner, range: innerRange).map(\.range)
+            for row in rowRx.matches(in: inner, range: innerRange) {
+                let rowHTML = innerNS.substring(with: row.range(at: 1))
+                let rowNS = rowHTML as NSString
+                var cells: [String] = []
+                var allHeaderCells = true
+                var spansWholeRow = false
+                for cell in cellRx.matches(in: rowHTML, range: NSRange(location: 0, length: rowNS.length)) {
+                    if rowNS.substring(with: cell.range(at: 1)).lowercased() == "td" { allHeaderCells = false }
+                    let cellAttrs = rowNS.substring(with: cell.range(at: 2))
+                    let span = colspanRx.firstMatch(in: cellAttrs, range: NSRange(location: 0, length: (cellAttrs as NSString).length))
+                        .flatMap { Int((cellAttrs as NSString).substring(with: $0.range(at: 1))) } ?? 1
+                    cells.append(cleanCellText(rowNS.substring(with: cell.range(at: 3))))
+                    if span > 1 {
+                        spansWholeRow = true
+                        cells += Array(repeating: "", count: min(span, maxStructuredColumns) - 1)
+                    }
+                }
+                guard cells.contains(where: { !$0.isEmpty }) else { continue }
+                let inHead = headRanges.contains { NSLocationInRange(row.range.location, $0) }
+                let filled = cells.filter { !$0.isEmpty }.count
+                block.rows.append(StructuredBlock.Row(
+                    cells: Array(cells.prefix(maxStructuredColumns)),
+                    isHeader: (inHead || allHeaderCells) && filled >= 2,
+                    isSection: filled == 1 && (spansWholeRow || cells.count == 1)
+                ))
+            }
+            if isDataTable(block) { blocks.append(block) }
+        }
+        return blocks
+    }
+
+    /// A data table has at least one row with two filled cells, and short cells; layout tables wrap paragraphs.
+    private static func isDataTable(_ block: StructuredBlock) -> Bool {
+        let filledCells = block.rows.flatMap(\.cells).filter { !$0.isEmpty }
+        guard block.rows.contains(where: { $0.cells.filter { !$0.isEmpty }.count >= 2 }), !filledCells.isEmpty else { return false }
+        let averageLength = filledCells.reduce(0) { $0 + $1.count } / filledCells.count
+        return averageLength <= 150
+    }
+
+    private static func parseSpecLists(_ html: String) -> [StructuredBlock] {
+        let ns = html as NSString
+        var blocks: [StructuredBlock] = []
+        for list in specListRx.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
+            let inner = ns.substring(with: list.range(at: 1))
+            let innerNS = inner as NSString
+            var block = StructuredBlock(kind: .specList, location: list.range.location)
+            var key = ""
+            var values: [String] = []
+            func flush() {
+                if !key.isEmpty, !values.isEmpty { block.rows.append(StructuredBlock.Row(cells: [key, values.joined(separator: "; ")])) }
+                key = ""
+                values = []
+            }
+            for item in specItemRx.matches(in: inner, range: NSRange(location: 0, length: innerNS.length)) {
+                let text = cleanCellText(innerNS.substring(with: item.range(at: 2)))
+                if innerNS.substring(with: item.range(at: 1)).lowercased() == "dt" {
+                    flush()
+                    key = text
+                } else if !text.isEmpty {
+                    values.append(text)
+                }
+            }
+            flush()
+            if !block.rows.isEmpty { blocks.append(block) }
+        }
+        return blocks
+    }
+
+    private static func cleanCellText(_ html: String) -> String {
+        let text = replacing(whitespaceRx, in: stripTags(replacing(lineBreakRx, in: html, with: " ")), with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.count > maxStructuredCellChars ? String(text.prefix(maxStructuredCellChars)) + "…" : text
+    }
+
+    private static func renderStructuredBlock(_ block: StructuredBlock, ordinal: Int, grepTerms: [String]) -> String? {
+        var rows = block.rows
+        if !grepTerms.isEmpty {
+            rows = rows.filter { row in
+                row.isHeader || grepTerms.contains { term in row.cells.contains { $0.lowercased().contains(term) } }
+            }
+            guard rows.contains(where: { !$0.isHeader }) else { return nil }
+        }
+        let hiddenRows = max(0, rows.count - maxStructuredRows)
+        rows = Array(rows.prefix(maxStructuredRows))
+        let columns = rows.map(\.cells.count).max() ?? 0
+        let label = block.kind == .table ? "Table" : "Spec list"
+        var lines = ["", block.caption.isEmpty ? "\(label) \(ordinal):" : "\(label) \(ordinal): \(block.caption)"]
+
+        if block.kind == .specList || (columns == 2 && rows.first?.isHeader != true) {
+            for row in rows {
+                let filled = row.cells.filter { !$0.isEmpty }
+                if row.isSection || filled.count == 1 {
+                    lines.append(row.isSection ? "[\(filled[0])]" : filled[0])
+                } else {
+                    lines.append("\(filled[0]): \(filled.dropFirst().joined(separator: " | "))")
+                }
+            }
+        } else {
+            func markdownRow(_ cells: [String]) -> String {
+                let padded = cells + Array(repeating: "", count: max(0, columns - cells.count))
+                return "| " + padded.map { $0.replacingOccurrences(of: "|", with: "\\|") }.joined(separator: " | ") + " |"
+            }
+            var body = rows
+            let header: [String]
+            if let first = body.first, first.isHeader {
+                header = first.cells
+                body.removeFirst()
+            } else {
+                header = (1...columns).map { "Column \($0)" }
+            }
+            lines.append(markdownRow(header))
+            lines.append("|" + String(repeating: " --- |", count: columns))
+            lines += body.map { markdownRow($0.cells) }
+        }
+        if hiddenRows > 0 { lines.append("(+\(hiddenRows) more rows)") }
+        return lines.joined(separator: "\n")
+    }
+
+    // MARK: - ZIP archives
+
+    private static let zipMaxListedEntries = 50
+    private static let zipMaxScannedEntries = 10_000
+    private static let zipMaxArchiveBytes = 64 * 1024 * 1024
+    private static let zipMaxTextBytesPerFile = 256 * 1024
+    /// PDFKit needs the whole file, so PDFs get a larger (still bounded) inflate cap than text files.
+    private static let zipMaxPDFBytesPerFile = 8 * 1024 * 1024
+    private static let zipMaxTotalInflatedBytes = 24 * 1024 * 1024
+    private static let zipTextExtensions: Set<String> = ["txt", "md", "markdown", "csv", "tsv", "json", "xml", "html", "htm", "log"]
+
+    /// One central-directory record. Only the central directory is trusted for sizes and names.
+    private struct ZipEntry {
+        let name: String
+        let method: UInt16
+        let flags: UInt16
+        let compressedSize: Int
+        let uncompressedSize: Int
+        let localHeaderOffset: Int
+        let externalAttributes: UInt32
+
+        var isDirectory: Bool { name.hasSuffix("/") }
+        var isEncrypted: Bool { flags & 1 != 0 }
+        var isSymlink: Bool { (externalAttributes >> 16) & 0o170000 == 0o120000 }
+        var fileExtension: String { (name as NSString).pathExtension.lowercased() }
+
+        /// Why extracting this entry by name would escape its folder (zip-slip), or nil when the path is safe.
+        var unsafePathReason: String? {
+            let path = name.replacingOccurrences(of: "\\", with: "/")
+            if path.isEmpty { return "empty name" }
+            if path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) { return "control characters in name" }
+            if path.hasPrefix("/") { return "absolute path" }
+            if BrowserFetchService.driveLetterRx.firstMatch(
+                in: path, range: NSRange(location: 0, length: path.utf16.count)) != nil
+            {
+                return "drive-letter path"
+            }
+            if path.split(separator: "/", omittingEmptySubsequences: false).contains("..") { return "path traversal (zip-slip)" }
+            return nil
+        }
+    }
+
+    static func isZipPayload(contentType: String, paths: [String], data: Data) -> Bool {
+        guard data.starts(with: [0x50, 0x4B, 0x03, 0x04]) || data.starts(with: [0x50, 0x4B, 0x05, 0x06]) else { return false }
+        let type = contentType.lowercased()
+        return type.contains("application/zip") || type.contains("application/x-zip")
+            || paths.contains { $0.lowercased().hasSuffix(".zip") }
+    }
+
+    /// Inventory (name, uncompressed size) of every entry plus text previews of safe text, CSV, JSON, XML, HTML and
+    /// PDF entries, all inflated in memory under per-file and total caps. Nothing is written to disk. Nil when the
+    /// bytes are not a readable ZIP.
+    static func inspectZipArchive(data: Data, budget: Int, grepTerms: [String] = []) -> (text: String, truncated: Bool)? {
+        guard data.count <= zipMaxArchiveBytes else {
+            return ("ZIP archive too large to inspect (\(formatBytes(data.count)), limit \(formatBytes(zipMaxArchiveBytes))).", true)
+        }
+        let bytes = [UInt8](data)
+        guard let (entries, declaredCount) = readZipCentralDirectory(bytes) else { return nil }
+
+        let totalUncompressed = entries.reduce(0) { $0 + $1.uncompressedSize }
+        let unsafeCount = entries.filter { $0.unsafePathReason != nil }.count
+        var out = "ZIP archive (\(declaredCount) entr\(declaredCount == 1 ? "y" : "ies"), \(formatBytes(bytes.count)) compressed, \(formatBytes(totalUncompressed)) uncompressed)\n"
+        if unsafeCount > 0 {
+            out += "⚠ \(unsafeCount) entr\(unsafeCount == 1 ? "y" : "ies") rejected for unsafe paths and not previewed.\n"
+        }
+        out += "Files:\n"
+        let listed = entries.prefix(zipMaxListedEntries)
+        for entry in listed {
+            out += "- \(displayName(entry.name))"
+            if entry.isDirectory {
+                out += " (directory)\n"
+                continue
+            }
+            out += " (\(formatBytes(entry.uncompressedSize)))"
+            if let reason = entry.unsafePathReason {
+                out += " ⚠ REJECTED: \(reason)"
+            } else if entry.isSymlink {
+                out += " [symlink, not followed]"
+            } else if entry.isEncrypted {
+                out += " [encrypted]"
+            } else if entry.method != 0 && entry.method != 8 {
+                out += " [unsupported compression method \(entry.method)]"
+            }
+            out += "\n"
+        }
+        if declaredCount > listed.count {
+            out += "(+\(declaredCount - listed.count) more entries not listed)\n"
+        }
+
+        let previewable = listed.filter { entry in
+            !entry.isDirectory && !entry.isSymlink && !entry.isEncrypted && entry.unsafePathReason == nil
+                && (entry.method == 0 || entry.method == 8)
+                && (zipTextExtensions.contains(entry.fileExtension) || entry.fileExtension == "pdf")
+        }
+        guard !previewable.isEmpty else { return (out, out.count > budget) }
+
+        out += "\nPreviews:\n"
+        // Each preview also carries a header line and possibly a cap note, so leave room for both.
+        let perFileBudget = max(600, min(6_000, (budget - out.count) / previewable.count - 80))
+        var inflatedTotal = 0
+        var truncated = false
+        for entry in previewable {
+            let cap = entry.fileExtension == "pdf" ? zipMaxPDFBytesPerFile : zipMaxTextBytesPerFile
+            guard inflatedTotal + min(cap, entry.uncompressedSize) <= zipMaxTotalInflatedBytes else {
+                out += "(stopped previews: total inflate limit \(formatBytes(zipMaxTotalInflatedBytes)) reached)\n"
+                truncated = true
+                break
+            }
+            var preview: String
+            if let (content, capped) = inflateZipEntry(entry, in: bytes, limit: cap) {
+                inflatedTotal += content.count
+                let extracted = zipPreviewText(content, entry: entry, capped: capped, budget: perFileBudget, grepTerms: grepTerms)
+                preview = extracted.text
+                truncated = truncated || extracted.truncated || capped
+                if capped { preview += "\n(first \(formatBytes(cap)) only)" }
+            } else {
+                preview = "(could not decompress)"
+            }
+            let chunk = "--- \(displayName(entry.name)) ---\n\(preview)\n"
+            if out.count + chunk.count > budget {
+                let room = budget - out.count - 1
+                if room > 80 { out += String(chunk.prefix(room)) + "…" }
+                truncated = true
+                break
+            }
+            out += chunk
+        }
+        return (out, truncated)
+    }
+
+    private static func zipPreviewText(
+        _ content: Data, entry: ZipEntry, capped: Bool, budget: Int, grepTerms: [String]
+    ) -> (text: String, truncated: Bool) {
+        switch entry.fileExtension {
+        case "pdf":
+            #if canImport(PDFKit)
+            guard !capped, let doc = PDFDocument(data: content) else { return ("(PDF too large or unreadable)", false) }
+            return pdfText(doc, budget: budget, grepTerms: grepTerms)
+            #else
+            return ("(PDF extraction unavailable on this platform)", false)
+            #endif
+        case "html", "htm":
+            let page = extractHTML(String(decoding: content, as: UTF8.self), baseURL: URL(fileURLWithPath: "/"), budget: budget, linkCap: 5, grepTerms: grepTerms)
+            return (page.1, page.3)
+        default:
+            guard !content.contains(0) else { return ("(binary content, not previewed)", false) }
+            let text = String(decoding: content, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+            return applyGrepIfNeeded(text.trimmingCharacters(in: .whitespacesAndNewlines), terms: grepTerms, budget: budget)
+        }
+    }
+
+    /// Entries from the central directory, walked within the bytes the end-of-central-directory record claims.
+    private static func readZipCentralDirectory(_ bytes: [UInt8]) -> (entries: [ZipEntry], declaredCount: Int)? {
+        guard bytes.count >= 22 else { return nil }
+        // The end record sits in the last 22 bytes plus an optional comment of up to 65,535 bytes.
+        var eocd = -1
+        var i = bytes.count - 22
+        while i >= max(0, bytes.count - 22 - 65_535) {
+            if readUInt32(bytes, i) == 0x0605_4B50 {
+                eocd = i
+                break
+            }
+            i -= 1
+        }
+        guard eocd >= 0 else { return nil }
+        let declaredCount = Int(readUInt16(bytes, eocd + 10))
+        let directorySize = Int(readUInt32(bytes, eocd + 12))
+        let directoryOffset = Int(readUInt32(bytes, eocd + 16))
+        guard directoryOffset <= eocd, directoryOffset + directorySize <= eocd else { return nil }
+
+        var entries: [ZipEntry] = []
+        var p = directoryOffset
+        let end = directoryOffset + directorySize
+        while p + 46 <= end, entries.count < zipMaxScannedEntries, readUInt32(bytes, p) == 0x0201_4B50 {
+            let nameLength = Int(readUInt16(bytes, p + 28))
+            let extraLength = Int(readUInt16(bytes, p + 30))
+            let commentLength = Int(readUInt16(bytes, p + 32))
+            guard p + 46 + nameLength <= end else { break }
+            let flags = readUInt16(bytes, p + 8)
+            let nameBytes = bytes[(p + 46)..<(p + 46 + nameLength)]
+            // Bit 11 marks UTF-8 names; older archives use CP437, which only differs above ASCII.
+            let name = flags & 0x800 != 0
+                ? String(decoding: nameBytes, as: UTF8.self)
+                : String(bytes: nameBytes, encoding: .isoLatin1) ?? String(decoding: nameBytes, as: UTF8.self)
+            entries.append(ZipEntry(
+                name: name,
+                method: readUInt16(bytes, p + 10),
+                flags: flags,
+                compressedSize: Int(readUInt32(bytes, p + 20)),
+                uncompressedSize: Int(readUInt32(bytes, p + 24)),
+                localHeaderOffset: Int(readUInt32(bytes, p + 42)),
+                externalAttributes: readUInt32(bytes, p + 38)
+            ))
+            p += 46 + nameLength + extraLength + commentLength
+        }
+        guard !entries.isEmpty || declaredCount == 0 else { return nil }
+        return (entries, max(declaredCount, entries.count))
+    }
+
+    /// Up to `limit` inflated bytes of `entry`, and whether the entry held more. Nil for corrupt data.
+    private static func inflateZipEntry(_ entry: ZipEntry, in bytes: [UInt8], limit: Int) -> (Data, Bool)? {
+        let header = entry.localHeaderOffset
+        guard header + 30 <= bytes.count, readUInt32(bytes, header) == 0x0403_4B50 else { return nil }
+        let start = header + 30 + Int(readUInt16(bytes, header + 26)) + Int(readUInt16(bytes, header + 28))
+        guard start <= bytes.count, entry.compressedSize <= bytes.count - start else { return nil }
+        let compressed = Data(bytes[start..<(start + entry.compressedSize)])
+        if entry.method == 0 {
+            return (compressed.prefix(limit), compressed.count > limit)
+        }
+        #if canImport(Compression)
+        // `.zlib` is raw DEFLATE (RFC 1951), the ZIP method 8 stream. Reading at most limit + 1 bytes means a
+        // zip bomb never inflates past the cap, whatever size the directory claims.
+        var offset = 0
+        guard let filter = try? InputFilter(.decompress, using: .zlib, readingFrom: { (length: Int) -> Data? in
+            let end = min(offset + length, compressed.count)
+            defer { offset = end }
+            return end > offset ? compressed.subdata(in: offset..<end) : nil
+        }) else { return nil }
+        var output = Data()
+        do {
+            while output.count <= limit, let chunk = try filter.readData(ofLength: limit + 1 - output.count), !chunk.isEmpty {
+                output.append(chunk)
+            }
+        } catch {
+            return nil
+        }
+        return (output.prefix(limit), output.count > limit)
+        #else
+        return nil
+        #endif
+    }
+
+    private static func readUInt16(_ bytes: [UInt8], _ at: Int) -> UInt16 {
+        guard at >= 0, at + 2 <= bytes.count else { return 0 }
+        return UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8
+    }
+
+    private static func readUInt32(_ bytes: [UInt8], _ at: Int) -> UInt32 {
+        guard at >= 0, at + 4 <= bytes.count else { return 0 }
+        return UInt32(bytes[at]) | UInt32(bytes[at + 1]) << 8 | UInt32(bytes[at + 2]) << 16 | UInt32(bytes[at + 3]) << 24
+    }
+
+    private static func displayName(_ name: String) -> String {
+        let printable = String(name.unicodeScalars.map { $0.value < 0x20 || $0.value == 0x7F ? "?" : Character($0) })
+        return printable.count > 200 ? String(printable.prefix(200)) + "…" : printable
+    }
+
+    private static func formatBytes(_ count: Int) -> String {
+        if count < 1024 { return "\(count) B" }
+        if count < 1024 * 1024 { return String(format: "%.1f KB", Double(count) / 1024) }
+        return String(format: "%.1f MB", Double(count) / (1024 * 1024))
     }
 
     // MARK: - Parallel Zero-Tab Web Search (DDG Lite + optional parallel fetchTop)
@@ -470,21 +995,19 @@ public enum BrowserFetchService {
     }
 
     private static func parseDDGLite(html: String, limit: Int) -> [SearchHit] {
-        guard let aRx = try? NSRegularExpression(pattern: #"<a\b[^>]*result-link[^>]*>[\s\S]*?</a>"#, options: .caseInsensitive),
-              let hrefRx = try? NSRegularExpression(pattern: #"href=["']([^"']+)["']"#, options: .caseInsensitive),
-              let snipRx = try? NSRegularExpression(pattern: #"<td\b[^>]*result-snippet[^>]*>([\s\S]*?)</td>"#, options: .caseInsensitive)
-        else { return [] }
         let ns = html as NSString
         let fullRange = NSRange(location: 0, length: ns.length)
-        let anchors = aRx.matches(in: html, range: fullRange)
-        let snips = snipRx.matches(in: html, range: fullRange)
+        let anchors = ddgResultLinkRx.matches(in: html, range: fullRange)
+        let snips = ddgSnippetRx.matches(in: html, range: fullRange)
         var out: [SearchHit] = []
         var seen: Set<String> = []
         for (i, am) in anchors.enumerated() {
             if out.count >= limit { break }
             let aStr = ns.substring(with: am.range)
             let aNS = aStr as NSString
-            guard let hm = hrefRx.firstMatch(in: aStr, range: NSRange(location: 0, length: aNS.length)) else { continue }
+            guard let hm = ddgHrefRx.firstMatch(in: aStr, range: NSRange(location: 0, length: aNS.length)) else {
+                continue
+            }
             var u = decodeEntities(aNS.substring(with: hm.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines))
             if let r = u.range(of: "uddg=") {
                 let rest = String(u[r.upperBound...])
@@ -504,22 +1027,52 @@ public enum BrowserFetchService {
                 continue
             }
             guard seen.insert(u).inserted else { continue }
-            let title = stripTags(aStr).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = replacing(whitespaceRx, in: stripTags(aStr), with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             let snippet = i < snips.count
-                ? stripTags(ns.substring(with: snips[i].range(at: 1))).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+                ? replacing(whitespaceRx, in: stripTags(ns.substring(with: snips[i].range(at: 1))), with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 : ""
             out.append(SearchHit(title: title, url: u, snippet: snippet))
         }
         return out
     }
 
-    private static func decodeEntities(_ s: String) -> String {
-        s.replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: "&nbsp;", with: " ")
+    // MARK: - Entities
+
+    private static let namedEntities: [String: String] = [
+        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'",
+        "nbsp": " ", "ensp": " ", "emsp": " ", "thinsp": " ", "zwnj": "", "zwj": "", "shy": "",
+        "times": "×", "divide": "÷", "minus": "−", "plusmn": "±", "asymp": "≈", "le": "≤", "ge": "≥",
+        "ndash": "–", "mdash": "—", "hellip": "…", "middot": "·", "bull": "•",
+        "lsquo": "‘", "rsquo": "’", "ldquo": "“", "rdquo": "”", "laquo": "«", "raquo": "»",
+        "prime": "′", "Prime": "″", "deg": "°", "micro": "µ", "sup2": "²", "sup3": "³",
+        "frac12": "½", "frac14": "¼", "frac34": "¾",
+        "reg": "®", "copy": "©", "trade": "™", "euro": "€", "pound": "£", "yen": "¥", "cent": "¢", "sect": "§"
+    ]
+
+    /// Decodes named and numeric character references in one pass, so `&amp;lt;` stays the literal text `&lt;`.
+    static func decodeEntities(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        let ns = s as NSString
+        var out = ""
+        var cursor = 0
+        for m in entityRx.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            out += decodeEntity(ns.substring(with: m.range(at: 1))) ?? ns.substring(with: m.range)
+            cursor = m.range.location + m.range.length
+        }
+        out += ns.substring(from: cursor)
+        return out
+    }
+
+    private static func decodeEntity(_ name: String) -> String? {
+        guard name.hasPrefix("#") else { return namedEntities[name] }
+        let digits = name.dropFirst()
+        let value = digits.first == "x" || digits.first == "X" ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+        guard let value, value != 0, let scalar = Unicode.Scalar(value) else { return nil }
+        // Non-breaking and thin spaces read as plain spaces so spec values like "2.1&#160;kg" stay clean.
+        if [0xA0, 0x2009, 0x202F].contains(value) { return " " }
+        return String(Character(scalar))
     }
 }

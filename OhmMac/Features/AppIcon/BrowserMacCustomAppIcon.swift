@@ -1,11 +1,7 @@
 import Foundation
 
-/// Ohm's icon in colors a person picked: its three banners, top to bottom,
-/// as picked and as they lie on Ohm's light and dark tiles. Ohm draws it
-/// while it runs and the Dock tile plug-in draws it while Ohm is closed, so
-/// it keeps the colors for both tiles rather than working them out, which the
-/// plug-in has no color science for. Both are always worked out again from
-/// the picked colors, so fitting them never wears the picks down.
+/// The three stops of the folded omega. Keep the original keys so saved
+/// colors work in both the app and the Dock plug-in after an upgrade.
 struct BrowserMacCustomAppIcon: Codable, Hashable, Sendable {
     // MARK: - Static Variables
 
@@ -14,16 +10,34 @@ struct BrowserMacCustomAppIcon: Codable, Hashable, Sendable {
     /// Where the colors are kept, in the icon choice's own defaults.
     static let preferenceKey = "ohm.appearance.appIcon.custom"
 
+    static let standard = BrowserMacCustomAppIcon(
+        colors: Face(
+            top: Swatch(red: 1, green: 0.592, blue: 0.11),
+            middle: Swatch(red: 0.925, green: 0.082, blue: 0.224),
+            bottom: Swatch(red: 1, green: 0.388, blue: 0.133)))
+
     // MARK: - Types
 
-    /// A banner's color in sRGB, each component from 0 to 1.
+    /// A color in sRGB, each component from 0 to 1.
     struct Swatch: Codable, Hashable, Sendable {
         var red: Double
         var green: Double
         var blue: Double
+
+        /// Leave enough contrast for very pale or very dark picks on either tile.
+        func fitted(dark: Bool) -> Swatch {
+            let brightness = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+            let amount =
+                dark
+                ? max(0, (0.42 - brightness) / max(1 - brightness, 0.01))
+                : max(0, (brightness - 0.72) / max(brightness, 0.01))
+            let target = dark ? 1.0 : 0.0
+            func mix(_ component: Double) -> Double { component + (target - component) * amount }
+            return Swatch(red: mix(red), green: mix(green), blue: mix(blue))
+        }
     }
 
-    /// The banners' colors on one tile, top to bottom.
+    /// The crown, the arch ends and the two folded tips.
     struct Face: Codable, Hashable, Sendable {
         var top: Swatch
         var middle: Swatch
@@ -32,16 +46,29 @@ struct BrowserMacCustomAppIcon: Codable, Hashable, Sendable {
 
     // MARK: - Variables
 
-    /// The banners' colors as the person picked them.
+    /// The original colors before adjusting them for contrast.
     let picked: Face
     let light: Face
     let dark: Face
+
+    // MARK: - Initializers
+
+    init(colors: Face) {
+        picked = colors
+        func fitted(dark: Bool) -> Face {
+            Face(
+                top: colors.top.fitted(dark: dark), middle: colors.middle.fitted(dark: dark),
+                bottom: colors.bottom.fitted(dark: dark))
+        }
+        light = fitted(dark: false)
+        dark = fitted(dark: true)
+    }
 
     // MARK: - Actions - Persistence
 
     /// The icon kept in `defaults`, or nil when there is none or it can't be
     /// read. One kept with fields this icon no longer has, such as the
-    /// harmony an earlier build kept, reads as the same banners.
+    /// harmony an earlier build kept, keeps the same colors.
     static func stored(in defaults: UserDefaults) -> BrowserMacCustomAppIcon? {
         decoded(from: defaults.data(forKey: preferenceKey))
     }
@@ -59,7 +86,7 @@ struct BrowserMacCustomAppIcon: Codable, Hashable, Sendable {
     }
 
     /// Forgets the icon kept in `defaults`, so the next one starts from
-    /// Ohm's own banners.
+    /// Ohm's own colors.
     static func forget(in defaults: UserDefaults) {
         defaults.removeObject(forKey: preferenceKey)
     }

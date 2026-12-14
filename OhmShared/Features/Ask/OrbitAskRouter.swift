@@ -223,12 +223,12 @@ final class OrbitAskRouter {
             let threadTokens = Self.tokenize(thread.title + " " + thread.lastPrompt)
             let overlap = tokens.intersection(threadTokens).count
             let mem = memoryBoost(for: id, tokens: tokens, spaceID: input.spaceID)
-            guard overlap > 0 || mem > 0 else { continue }
+            guard overlap >= 2 || mem > 0 else { continue }
 
-            var score = 0.60 + Double(overlap) * 1.45 + mem
-            if let sID = input.spaceID, thread.spaceID == sID { score += 0.45 }
+            var score = 0.35 + Double(overlap) * 0.90 + mem
+            if let sID = input.spaceID, thread.spaceID == sID { score += 0.25 }
             let ageHours = max(0, now.timeIntervalSince(thread.updatedAt) / 3600)
-            score += max(0, 0.55 - ageHours * 0.015)
+            score += max(0, 0.30 - ageHours * 0.015)
 
             candidates.append(OrbitRouteCandidate(
                 id: id,

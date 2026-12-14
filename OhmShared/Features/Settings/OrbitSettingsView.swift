@@ -47,7 +47,7 @@ struct OrbitSettingsView: View {
             #if os(macOS)
                 case .extensions: "puzzlepiece.extension"
             #endif
-            case .aiAndMemory: "sparkles"
+            case .aiAndMemory: "circle.inset.filled"
             case .devices: "laptopcomputer.and.iphone"
             case .privacy: "hand.raised"
             }
@@ -243,6 +243,76 @@ struct OrbitSettingsView: View {
 
 // MARK: - General & Appearance & Engine
 
+#if os(macOS)
+    private struct OrbitAppIconPicker: View {
+        // MARK: - Variables
+
+        private let dock = BrowserMacDockTile.shared
+        @State private var selected =
+            BrowserMacDockTile.shared.defaults.string(forKey: BrowserMacAppIconAssets.preferenceKey) ?? ""
+        @State private var custom = BrowserMacCustomAppIcon.stored(in: BrowserMacDockTile.shared.defaults) ?? .standard
+
+        var body: some View {
+            HStack {
+                Image(nsImage: preview)
+                    .resizable()
+                    .frame(width: 52, height: 52)
+                    .accessibilityHidden(true)
+                Picker("App icon", selection: Binding(get: { selected }, set: select)) {
+                    Text("Ohm").tag("")
+                    ForEach(SpaceHouse.all, id: \.self) { house in
+                        if let name = house.appIconName {
+                            Text(house.title).tag(name)
+                        }
+                    }
+                    Text("Custom").tag(BrowserMacCustomAppIcon.name)
+                }
+            }
+            if selected == BrowserMacCustomAppIcon.name {
+                HStack {
+                    ForEach(Array([\BrowserMacCustomAppIcon.Face.top, \.middle, \.bottom].enumerated()), id: \.offset) {
+                        index, key in
+                        ColorPicker("Color \(index + 1)", selection: color(key), supportsOpacity: false)
+                    }
+                }
+            }
+        }
+
+        private var preview: NSImage {
+            if selected == BrowserMacCustomAppIcon.name, !BrowserMacAppIconAssets.usesSystemAppearance {
+                let mode = dock.defaults.string(forKey: BrowserMacAppIconAssets.appearancePreferenceKey)
+                let scheme = BrowserMacAppIconAssets.colorScheme(for: BrowserMacAppIconAssets.appearance(named: mode))
+                return custom.image(for: scheme, side: 52)
+            }
+            return BrowserMacAppIconAssets.image(named: selected, in: .main, defaults: dock.defaults)
+                ?? BrowserMacAppIconAssets.defaultIcon(in: .main)
+        }
+
+        // MARK: - Actions - Selection
+
+        private func select(_ name: String) {
+            if name == BrowserMacCustomAppIcon.name ? dock.wear(custom) : dock.select(name) {
+                selected = name
+            }
+        }
+
+        private func color(_ key: WritableKeyPath<BrowserMacCustomAppIcon.Face, BrowserMacCustomAppIcon.Swatch>)
+            -> Binding<Color>
+        {
+            Binding {
+                let swatch = custom.picked[keyPath: key]
+                return Color(.sRGB, red: swatch.red, green: swatch.green, blue: swatch.blue)
+            } set: { value in
+                guard let rgb = NSColor(value).usingColorSpace(.sRGB) else { return }
+                var face = custom.picked
+                face[keyPath: key] = .init(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
+                let replacement = BrowserMacCustomAppIcon(colors: face)
+                if dock.wear(replacement) { custom = replacement }
+            }
+        }
+    }
+#endif
+
 private struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
@@ -272,6 +342,7 @@ private struct OrbitGeneralSettingsPane: View {
                 }
                 .pickerStyle(.segmented)
                 #if os(macOS)
+                    OrbitAppIconPicker()
                     Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
                 #endif
             }
@@ -733,7 +804,9 @@ private struct OrbitAIMemorySettingsPane: View {
 
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
-    #if !os(macOS)
+    #if os(macOS)
+        @AppStorage("ohm.ask.autoLearnSiteSkills") private var autoLearnSiteSkills = true
+    #else
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
     #endif
@@ -847,6 +920,8 @@ private struct OrbitAIMemorySettingsPane: View {
                         set: { ask.grantsFullAccess = $0 }
                     )
                 )
+
+                Toggle("Auto-learn site skills", isOn: $autoLearnSiteSkills)
 
                 HStack {
                     Spacer()

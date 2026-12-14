@@ -3,14 +3,16 @@ import SwiftUI
 
 /// Orbit's self-contained Web Content Surface:
 /// - Hosts 1, 2, or 3 side-by-side Split Panes directly from `BrowserPagePool`
-///   and `BrowserPlatformWebView` (both WebKit & Chromium) inside exact `10.5 pt`
-///   continuous rounded cards separated by `5 pt` frosted glass gaps.
+///   and `BrowserPlatformWebView` (both WebKit & Chromium) inside concentric `9 pt`
+///   (`windowCornerRadius - bezel`) continuous rounded cards separated by `5 pt`
+///   frosted glass gaps.
 /// - ZERO legacy Ohm address bar / page card bar chrome stacked above pages.
 /// - Renders `OrbitEmptyWebView` for empty/Start Page states and `OrbitAskTabView`
 ///   for native Ask tabs.
 /// - Hosts Orbit's minimal floating Find pill (`⌘F`) tucked `8 pt` from top-right.
-/// - Hosts Orbit's **Peek Overlay** (`85% × 88%`, `12 pt` rounded floating card
-///   with 3 floating circular glass buttons `×`, `⤢`, `▯` on the outside top-right).
+/// - Hosts Orbit's **Peek Overlay** (calm `72% × 78%` floating card at
+///   `floatCornerRadius`, no dimming scrim, with 3 floating circular glass buttons
+///   `×`, `⤢` (`⌘↩`), `▯` on the outside top-right).
 struct OrbitWebContentSurface: View {
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
@@ -397,17 +399,10 @@ private struct OrbitFloatingFindPill: View {
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .frame(height: 32)
-        .background {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(colorScheme == .dark ? Color.black.opacity(0.32) : Color.white.opacity(0.55))
-                }
-        }
+        .orbitGlassSurface(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
         }
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .pill)
         .onKeyPress(.escape) {
@@ -424,7 +419,7 @@ private struct OrbitFloatingFindPill: View {
     }
 }
 
-// MARK: - Orbit Peek Overlay (85% × 88%, 12 pt card + 3 floating circular glass buttons)
+// MARK: - Orbit Peek Overlay (72% × 78% calm floating card + 3 floating circular glass buttons)
 
 private struct OrbitPeekOverlayView: View {
     let request: BrowserPeekRequest
@@ -456,17 +451,17 @@ private struct OrbitPeekOverlayView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let cardWidth = min(proxy.size.width * 0.85, max(360, proxy.size.width - 108))
-            let cardHeight = proxy.size.height * 0.88
+            let cardWidth = max(proxy.size.width * 0.72, min(360, proxy.size.width - 108))
+            let cardHeight = proxy.size.height * 0.78
 
             ZStack {
-                // Soft dimmed backdrop scrim; clicking outside dismisses Peek.
-                Color.black.opacity(0.28)
-                    .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
+                // Undimmed page behind; clicking outside the card dismisses Peek.
+                Color.clear
+                    .contentShape(Rectangle())
                     .onTapGesture { dismissPeek() }
 
                 HStack(alignment: .top, spacing: 10) {
-                    // Centered 85% × 88% floating Peek card (`12 pt` continuous radius).
+                    // Centered 72% × 78% floating Peek card (`floatCornerRadius`, continuous).
                     ZStack {
                         if let page = peekModel.page {
                             OrbitLiveWebPane(
@@ -485,12 +480,17 @@ private struct OrbitPeekOverlayView: View {
                         }
                     }
                     .frame(width: cardWidth, height: cardHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous))
+                    .clipShape(peekCard)
                     .overlay {
-                        RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                            .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme).opacity(0.55), lineWidth: 0.5)
+                        peekCard
+                            .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
                     }
-                    .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
+                    .background {
+                        OrbitCardShadow(shape: peekCard, reach: 140) {
+                            peekCard.fill(Color(nsColor: .windowBackgroundColor))
+                                .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
+                        }
+                    }
 
                     // 3 floating circular glass buttons flanking outside top-right: ×, ⤢, ▯
                     VStack(spacing: 8) {
@@ -504,6 +504,7 @@ private struct OrbitPeekOverlayView: View {
                             accessibilityLabel: "Expand to Tab",
                             action: expandToTab
                         )
+                        .keyboardShortcut(.return, modifiers: .command)
                         OrbitCircularGlassButton(
                             systemImage: "rectangle.split.2x1",
                             accessibilityLabel: "Open in Split",
@@ -525,6 +526,10 @@ private struct OrbitPeekOverlayView: View {
         .onDisappear {
             peekModel.releaseForDisappearance()
         }
+    }
+
+    private var peekCard: RoundedRectangle {
+        RoundedRectangle(cornerRadius: OrbitTokens.floatCornerRadius, style: .continuous)
     }
 
     private func dismissPeek() {
@@ -686,18 +691,60 @@ private struct OrbitLockedSpaceCard: View {
     }
 }
 
-// MARK: - Concentric 10.5 pt Card Styling (Zero Heavy Border)
+// MARK: - Concentric 9 pt Card Styling (Zero Heavy Border)
 
 private extension View {
     func orbitWebCardStyle(colorScheme: ColorScheme, showsFocusRim: Bool = false) -> some View {
-        clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
+        let card = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
+        return clipShape(card)
             .overlay {
                 if showsFocusRim {
-                    RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
+                    card
                         .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme).opacity(0.65), lineWidth: 0.5)
                         .allowsHitTesting(false)
                 }
             }
-            .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
+            .background {
+                OrbitCardShadow(shape: card, reach: 12) {
+                    card.fill(Color(nsColor: .windowBackgroundColor))
+                        .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
+                }
+            }
+    }
+}
+
+/// The shadow a card holding a live page casts, drawn from a still copy of the
+/// card's shape behind it. A `.shadow` on the card itself traces the page's own
+/// pixels, so Core Animation renders the whole page again offscreen on every
+/// frame the page draws. The copy draws once, and only its shadow outside the
+/// card shows, so a page that leaves its overscroll clear still shows what lies
+/// behind the card. The caster takes the window's background, which its sliver
+/// under the card's anti-aliased rim then blends like what lay there before.
+private struct OrbitCardShadow<CardShape: Shape, Caster: View>: View {
+    let shape: CardShape
+    /// How far past the card the shadow reaches: its radius and offset, with room to spare.
+    let reach: CGFloat
+    @ViewBuilder let caster: Caster
+
+    var body: some View {
+        caster
+            .mask {
+                OrbitCardSurround(shape: shape, reach: reach)
+                    .fill(style: FillStyle(eoFill: true))
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Everything within `reach` of a card except the card itself.
+private struct OrbitCardSurround<CardShape: Shape>: Shape {
+    let shape: CardShape
+    let reach: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect.insetBy(dx: -reach, dy: -reach))
+        path.addPath(shape.path(in: rect))
+        return path
     }
 }

@@ -70,13 +70,13 @@ struct OrbitAskTabView: View {
     /// with the full Ask tab's `ask.selectedThreadID`).
     var boundThreadID: Binding<UUID?>? = nil
     var isDrawerPresented: Bool = false
+    var isSourcePickerPresented: Binding<Bool>? = nil
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
     var onClearDone: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
@@ -85,6 +85,7 @@ struct OrbitAskTabView: View {
                     ask: ask,
                     boundThreadID: boundThreadID,
                     isDrawerPresented: isDrawerPresented,
+                    externalSourcePickerPresented: isSourcePickerPresented,
                     onOpenSettings: onOpenSettings,
                     onExpandToFullTab: onExpandToFullTab,
                     onCloseDrawer: onCloseDrawer,
@@ -102,7 +103,7 @@ struct OrbitAskTabView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(colorScheme == .dark ? Color(white: 0.09) : Color.white)
+        .background { if onCloseDrawer == nil { Color(nsColor: .textBackgroundColor) } }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             guard let ask = ohm?.activate().ask, ask.providers.isEmpty else { return }
@@ -115,11 +116,12 @@ struct OrbitAskTabView: View {
 // MARK: - Tab Content
 
 private struct OrbitAskTabContent: View {
-    static let readingWidth: CGFloat = 680
+    static let readingWidth = OrbitTokens.readingWidth
 
     let ask: AskSessionStore
     let boundThreadID: Binding<UUID?>?
     let isDrawerPresented: Bool
+    let externalSourcePickerPresented: Binding<Bool>?
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onExpandToFullTab: (() -> Void)?
     let onCloseDrawer: (() -> Void)?
@@ -133,26 +135,28 @@ private struct OrbitAskTabContent: View {
     @State private var reading = false
     @State private var sourceError = false
     @State private var changedSources: [String] = []
+    @State private var localShowsSourcePicker = false
 
-    private func comparisonActions(_ sources: [AskSource], turn: BrowserAskTurn) -> some View {
-        HStack {
-            if !changedSources.isEmpty {
-                Text("Changed: \(changedSources.joined(separator: ", "))").lineLimit(1).help(
-                    changedSources.joined(separator: "\n"))
+    private var showsSourcePicker: Bool {
+        get { externalSourcePickerPresented?.wrappedValue ?? localShowsSourcePicker }
+        nonmutating set {
+            if let externalSourcePickerPresented {
+                externalSourcePickerPresented.wrappedValue = newValue
+            } else {
+                localShowsSourcePicker = newValue
             }
-            Spacer()
-            Button("Edit tabs") {
-                chosen = sources
-                sourceError = false
-                if trimmedPrompt.isEmpty { ask.setDraft(turn.prompt, for: thread?.id) }
-            }
-            Button("Refresh", systemImage: "arrow.clockwise") {
-                chosen = sources
-                ask.setDraft(turn.prompt, for: thread?.id)
-                submitOrStop()
-            }.disabled(!trimmedPrompt.isEmpty || ask.sendBlocker(in: thread) != nil)
         }
-        .font(.caption).disabled(reading)
+    }
+
+    private func comparisonStatus(_ sources: [AskSource], turn: BrowserAskTurn) -> some View {
+        Group {
+            if !changedSources.isEmpty {
+                Label("Sources changed or unavailable", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption).foregroundStyle(.secondary).help(changedSources.joined(separator: "\n"))
+            } else {
+                Color.clear.frame(height: 0)
+            }
+        }
         .task(id: [turn.id, model?.browser.shownTab?.id, isDrawerPresented ? thread?.id : nil]) {
             changedSources = []
             guard isDrawerPresented || onCloseDrawer == nil else { return }
@@ -165,30 +169,122 @@ private struct OrbitAskTabContent: View {
     }
 
     private var sourceMenu: some View {
-        Menu {
-            ForEach(model?.browser.shownSpace?.tabs.models.compactMap { model?.askSource($0.id) } ?? []) { source in
-                let picked = chosen.contains { $0.id == source.id }
+        Button {
+            showsSourcePicker.toggle()
+        } label: {
+            Image(systemName: "rectangle.on.rectangle")
+                .foregroundStyle(chosen.isEmpty ? Color.secondary : Color.accentColor)
+                .frame(width: 22, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .disabled(reading)
+        .accessibilityLabel("Tabs")
+        .help("Choose up to six open pages to compare")
+    }
+
+    private var sourcePickerPopover: some View {
+        let openSources = model?.browser.shownSpace?.tabs.models.compactMap { model?.askSource($0.id) } ?? []
+        return VStack(alignment: .leading, spacing: 2) {
+            if chosen.isEmpty, let turn = thread?.turns.last, !turn.state.isRunning,
+                let sources = turn.attachedPage?.sources, !sources.isEmpty
+            {
                 Button {
+                    chosen = sources
                     sourceError = false
-                    if picked { chosen.removeAll { $0.id == source.id } } else { chosen.append(source) }
+                    showsSourcePicker = false
+                    isComposerFocused = true
+                    if trimmedPrompt.isEmpty { ask.setDraft(turn.prompt, for: thread?.id) }
                 } label: {
-                    Label(source.title, systemImage: picked ? "checkmark" : "rectangle.on.rectangle")
+                    Label("Edit compared tabs", systemImage: "pencil")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .disabled(!picked && chosen.count >= 6)
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+
+                Button {
+                    chosen = sources
+                    showsSourcePicker = false
+                    ask.setDraft(turn.prompt, for: thread?.id)
+                    submitOrStop()
+                } label: {
+                    Label("Refresh comparison", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .disabled(!trimmedPrompt.isEmpty || ask.sendBlocker(in: thread) != nil)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+
+                Divider().padding(.vertical, 4)
             }
+
+            if openSources.isEmpty {
+                Text("No open web pages to compare")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            } else {
+                let sourceRows = VStack(alignment: .leading, spacing: 2) {
+                    ForEach(openSources) { source in
+                        let picked = chosen.contains { $0.id == source.id }
+                        Button {
+                            sourceError = false
+                            if picked {
+                                chosen.removeAll { $0.id == source.id }
+                            } else if chosen.count < 6 {
+                                chosen.append(source)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: picked ? "checkmark" : "rectangle.on.rectangle")
+                                    .font(.system(size: 11, weight: picked ? .semibold : .regular))
+                                    .foregroundStyle(picked ? Color.accentColor : Color.secondary)
+                                    .frame(width: 14)
+                                Text(verbatim: source.title)
+                                    .font(.system(size: 12.5))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!picked && chosen.count >= 6)
+                    }
+                }
+                ViewThatFits(in: .vertical) {
+                    sourceRows
+                    ScrollView {
+                        sourceRows
+                    }
+                    .frame(maxHeight: 220)
+                }
+            }
+
             if !chosen.isEmpty {
-                Button("Clear tabs", systemImage: "xmark") {
+                Divider().padding(.vertical, 4)
+                Button {
                     chosen = []
                     sourceError = false
+                    showsSourcePicker = false
+                } label: {
+                    Label("Clear tabs", systemImage: "xmark")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
             }
-        } label: {
-            let title = chosen.count == 1 ? "1 tab" : "\(chosen.count) tabs"
-            Label(chosen.isEmpty ? "Tabs" : title, systemImage: "rectangle.on.rectangle")
-                .font(.caption)
         }
-        .menuStyle(.borderlessButton).fixedSize().disabled(reading)
-        .help("Choose up to six open pages to compare")
+        .font(.system(size: 12.5))
+        .padding(8)
+        .frame(width: 260)
     }
 
     private var activeThreadID: UUID? {
@@ -246,14 +342,40 @@ private struct OrbitAskTabContent: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            hairline
-            transcriptArea
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    composerBar
+        GeometryReader { proxy in
+            let width = min(proxy.size.width, Self.readingWidth + 2 * OrbitTokens.inset)
+            VStack(spacing: 0) {
+                header.frame(width: width)
+                ZStack(alignment: .bottomLeading) {
+                    transcriptArea(width: width).frame(width: width).frame(maxHeight: .infinity)
+                    if showsSourcePicker {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .onTapGesture { showsSourcePicker = false }
+                        sourcePickerPopover
+                            .orbitGlassSurface(
+                                in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                            }
+                            .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
+                            .padding(.leading, OrbitTokens.inset)
+                            .padding(.bottom, 6)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
+                .frame(width: width)
+                .frame(maxHeight: .infinity)
+                composerBar.frame(width: width)
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .onExitCommand {
+                if showsSourcePicker {
+                    showsSourcePicker = false
+                }
+            }
         }
         .onChange(of: thread?.hostDeviceID) {
             chosen = []
@@ -262,12 +384,22 @@ private struct OrbitAskTabContent: View {
         .task(id: thread?.id) {
             chosen = []
             sourceError = false
+            showsSourcePicker = false
             if let id = thread?.id {
                 await ask.refreshMemoryReceipts(in: id)
             }
-            if onCloseDrawer != nil && isDrawerPresented {
+            if onCloseDrawer == nil || isDrawerPresented {
                 try? await Task.sleep(for: .milliseconds(60))
-                if !Task.isCancelled && isDrawerPresented { isComposerFocused = true }
+                if !Task.isCancelled && (onCloseDrawer == nil || isDrawerPresented) {
+                    isComposerFocused = true
+                }
+            }
+        }
+        .onAppear {
+            if onCloseDrawer == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    isComposerFocused = true
+                }
             }
         }
         .onChange(of: isDrawerPresented, initial: true) { _, presented in
@@ -288,16 +420,10 @@ private struct OrbitAskTabContent: View {
         }
     }
 
-    // MARK: - Header (32 pt)
-
     private var header: some View {
         HStack(spacing: 8) {
             threadSwitcherMenu
-            if thread?.isRunning == true {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.75)
-            }
+                .layoutPriority(0)
             Spacer(minLength: 8)
             if let thread, thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                 Button {
@@ -316,6 +442,7 @@ private struct OrbitAskTabContent: View {
                             Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
             }
             if hasOnlineLinkedMac {
                 OrbitAskHostMenu(
@@ -326,58 +453,28 @@ private struct OrbitAskTabContent: View {
                     let active = ensureActiveThread()
                     ask.setHost(hostID, for: active.id)
                 }
+                .fixedSize()
             }
-            HStack(spacing: 4) {
-                // Full tab keeps `+` in header; compact Ask drawer keeps New Thread inside the title menu for restraint.
-                if onCloseDrawer == nil {
-                    Button {
-                        let created = ask.startThread(select: boundThreadID == nil)
-                        selectThread(created.id)
-                        isComposerFocused = true
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Thread")
-                    .accessibilityLabel("New Thread")
-                    .accessibilityIdentifier("orbit-ask-new-thread")
-                }
-
-                if let onExpandToFullTab {
-                    Button(action: onExpandToFullTab) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open as Full Tab")
-                    .accessibilityLabel("Open as Full Tab")
-                    .accessibilityIdentifier("orbit-ask-drawer-expand")
-                }
-
-                if let onCloseDrawer {
-                    Button(action: onCloseDrawer) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Close Ask (⇧⌘A)")
-                    .accessibilityLabel("Close Ask")
-                    .accessibilityIdentifier("orbit-ask-drawer-close")
-                }
+            if onCloseDrawer == nil {
+                Button("New Thread", systemImage: "plus") {
+                    let created = ask.startThread(select: boundThreadID == nil)
+                    selectThread(created.id)
+                    isComposerFocused = true
+                }.fixedSize().help("New Thread").accessibilityIdentifier("orbit-ask-new-thread")
+            }
+            if let onExpandToFullTab {
+                Button("Open as Full Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpandToFullTab)
+                    .fixedSize().help("Open as Full Tab").accessibilityIdentifier("orbit-ask-drawer-expand")
+            }
+            if let onCloseDrawer {
+                Button("Close Ask", systemImage: "xmark", action: onCloseDrawer)
+                    .fixedSize().help("Close Ask (⇧⌘A)").accessibilityIdentifier("orbit-ask-drawer-close")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
+        .buttonStyle(.borderless).labelStyle(.iconOnly)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, OrbitTokens.inset)
+        .frame(height: OrbitTokens.topbarHeight)
     }
 
     private var threadSwitcherMenu: some View {
@@ -406,10 +503,6 @@ private struct OrbitAskTabContent: View {
                 }
             }
 
-            if host?.isLocal != false {
-                Divider()
-                modelSubmenu
-            }
 
             if let onClearDone {
                 Divider()
@@ -432,98 +525,118 @@ private struct OrbitAskTabContent: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Text(verbatim: thread?.title ?? "New Thread")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.88))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .frame(maxWidth: 260, alignment: .leading)
-            .contentShape(Rectangle())
+            let headerTitle: String = {
+                guard let t = thread, !t.turns.isEmpty else { return "Ask" }
+                let trimmed = t.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty || trimmed == "New Thread" ? "Ask" : trimmed
+            }()
+            Text(verbatim: headerTitle)
+                .font(.system(size: OrbitTokens.prose, weight: .medium))
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
         .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize(horizontal: true, vertical: false)
+        .menuIndicator(.visible)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .accessibilityLabel("Ask conversations")
     }
 
     @ViewBuilder
-    private var modelSubmenu: some View {
+    private var modelControls: some View {
         let providerID = thread?.providerID ?? ask.defaultProviderID
         let modelID = thread?.modelID ?? ask.defaultModelID
         let provider = ask.provider(providerID)
         let model = provider?.models.first { $0.id == modelID } ?? provider?.defaultModel
         let effortID = thread?.effortID ?? ask.defaultEffortID ?? model?.defaultEffortID
-        let label = model?.title ?? provider?.title ?? "Agent"
+        let resolved = thread?.turns.last?.modelTitle
+        let actual = model?.id == "default" ? provider?.models.first { $0.id == resolved } : nil
+        let label = actual?.title ?? model?.title ?? provider?.title ?? "Model"
 
-        Menu {
-            if ask.providers.isEmpty {
-                Text(ask.readiness().title)
-            }
-            ForEach(ask.providers) { p in
-                Section(p.title) {
-                    if p.isReady {
-                        ForEach(p.models) { m in
-                            let chosen = p.id == providerID && m.id == model?.id
-                            Button {
-                                let active = ensureActiveThread()
-                                ask.setModel(
-                                    providerID: p.id,
-                                    modelID: m.id,
-                                    effortID: chosen ? effortID : m.defaultEffortID,
-                                    for: active.id
-                                )
-                            } label: {
-                                Label(m.title, systemImage: chosen ? "checkmark" : p.symbol)
+        HStack(spacing: 5) {
+            Menu {
+                ForEach(ask.providers) { p in
+                    Section(p.title) {
+                        if !p.isReady {
+                            Text(p.readiness.title)
+                        } else if p.id == "pi", p.models.count > 8 {
+                            modelChoices(p.models.filter(\.isDefault), provider: p, selected: model?.id)
+                            let groups = Dictionary(grouping: p.models.filter { !$0.isDefault }) {
+                                String($0.id.prefix { $0 != "/" })
                             }
-                        }
-                    } else {
-                        Text(p.readiness.title)
-                    }
-                }
-            }
-            if let provider, provider.isReady, let model, model.efforts.count > 1 {
-                Section("Effort") {
-                    ForEach(model.efforts) { effort in
-                        Button {
-                            let active = ensureActiveThread()
-                            ask.setModel(
-                                providerID: provider.id, modelID: model.id, effortID: effort.id, for: active.id)
-                        } label: {
-                            Label(effort.title, systemImage: effort.id == effortID ? "checkmark" : "circle")
+                            ForEach(groups.keys.sorted(), id: \.self) { group in
+                                Menu(group) { modelChoices(groups[group] ?? [], provider: p, selected: model?.id) }
+                            }
+                        } else {
+                            modelChoices(p.models, provider: p, selected: model?.id)
                         }
                     }
                 }
+                Divider()
+                Button("Refresh Agents") { Task { await ask.refreshProviders() } }
+                if let onOpenSettings { Button("Ask Settings…") { onOpenSettings(.ask) } }
+            } label: {
+                Label(label, systemImage: provider?.symbol ?? "cpu")
             }
-            Divider()
-            Button("Refresh Agents") {
-                Task { await ask.refreshProviders() }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .help("Change model")
+            .accessibilityLabel("Model: \(label)")
+            if let provider, provider.isReady, let model, model.efforts.count > 1,
+                let effort = model.efforts.first(where: { $0.id == effortID })
+            {
+                let effortSelection = Binding<String>(
+                    get: { effort.id },
+                    set: { newID in
+                        ask.setModel(
+                            providerID: provider.id,
+                            modelID: model.id,
+                            effortID: newID,
+                            for: ensureActiveThread().id
+                        )
+                    }
+                )
+                Menu {
+                    Picker("Reasoning effort", selection: effortSelection) {
+                        ForEach(model.efforts) { level in
+                            Text(verbatim: level.title).tag(level.id)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    Text(verbatim: effort.title)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.visible)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .help("Change reasoning effort")
+                .accessibilityLabel("Reasoning effort: \(effort.title)")
             }
-            if let onOpenSettings {
-                Button("Ask Settings…") { onOpenSettings(.ask) }
-            }
-        } label: {
-            Label("Model · \(label)", systemImage: "cpu")
         }
+        .font(.system(size: 12, weight: .medium)).lineLimit(1)
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
         .disabled(thread?.isRunning == true)
+    }
+
+    private func modelChoices(_ models: [BrowserAskModel], provider: BrowserAskProvider, selected: String?) -> some View {
+        ForEach(models) { model in
+            let chosen = provider.id == (thread?.providerID ?? ask.defaultProviderID) && model.id == selected
+            Button {
+                let active = ensureActiveThread()
+                let effort = active.effortID.flatMap { id in model.efforts.first { $0.id == id } }
+                ask.setModel(providerID: provider.id, modelID: model.id,
+                    effortID: effort?.id ?? model.defaultEffortID, for: active.id)
+            } label: {
+                Label(model.title, systemImage: chosen ? "checkmark" : provider.symbol)
+            }
+        }
     }
 
     // MARK: - Transcript
 
-    /// Hides the first turn's duplicate prompt line ONLY when the header title shows the exact
-    /// same single-line prompt without truncation; long, multi-line, or renamed threads keep it visible.
-    private func shouldHideFirstPrompt(for turn: BrowserAskTurn, in thread: BrowserAskThread) -> Bool {
-        guard turn.id == thread.turns.first?.id else { return false }
-        let cleanPrompt = turn.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanPrompt.contains("\n"), cleanPrompt.count <= 46 else { return false }
-        return thread.title.trimmingCharacters(in: .whitespacesAndNewlines) == cleanPrompt
-    }
-
     @ViewBuilder
-    private var transcriptArea: some View {
+    private func transcriptArea(width: CGFloat) -> some View {
         if let thread, !thread.turns.isEmpty {
             let opensAtTop = !thread.isRunning && thread.turns.count == 1
             ScrollView(showsIndicators: false) {
@@ -532,7 +645,6 @@ private struct OrbitAskTabContent: View {
                         OrbitAskTurnView(
                             turn: turn,
                             isRemoteHost: thread.hostDeviceID != nil,
-                            hidePromptText: shouldHideFirstPrompt(for: turn, in: thread),
                             answer: { approvalID, allowed, path in
                                 ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
                             },
@@ -542,10 +654,8 @@ private struct OrbitAskTabContent: View {
                         )
                     }
                 }
-                .padding(.horizontal, onCloseDrawer != nil ? 18 : 24)
-                .padding(.vertical, 16)
-                .frame(maxWidth: Self.readingWidth + 48, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                .frame(width: max(0, width - 2 * OrbitTokens.inset), alignment: .leading)
+                .padding(OrbitTokens.inset)
             }
             .id(thread.id)
             .transaction { $0.animation = nil }
@@ -612,7 +722,7 @@ private struct OrbitAskTabContent: View {
             if let turn = thread?.turns.last, let sources = turn.attachedPage?.sources,
                 thread?.hostDeviceID == nil, !turn.state.isRunning, chosen.isEmpty
             {
-                comparisonActions(sources, turn: turn).frame(maxWidth: Self.readingWidth)
+                comparisonStatus(sources, turn: turn).frame(maxWidth: Self.readingWidth)
             }
             if sourceError { Text("A tab changed or is unavailable. Choose tabs again.").font(.caption) }
             if !chosen.isEmpty {
@@ -626,61 +736,75 @@ private struct OrbitAskTabContent: View {
                                 Label(source.title, systemImage: "xmark.circle").lineLimit(1).frame(maxWidth: 160)
                             }.help("Remove from comparison without closing this tab")
                         }
-                    }.font(.caption).disabled(reading)
+                    }.font(.caption).buttonStyle(.plain).foregroundStyle(.secondary).disabled(reading)
                 }.frame(maxWidth: Self.readingWidth)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                if reading {
-                    ProgressView().controlSize(.small)
-                } else if model != nil && thread?.hostDeviceID == nil {
-                    sourceMenu
-                }
+            VStack(alignment: .leading, spacing: 12) {
                 TextField(
                     (thread?.turns.isEmpty ?? true) ? "Ask anything…" : "Follow up…",
                     text: draftBinding,
                     axis: .vertical
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
+                .font(.system(size: OrbitTokens.prose))
+                .frame(minWidth: 0, maxWidth: .infinity)
                 .lineLimit(1...5)
                 .focused($isComposerFocused)
                 .onSubmit(submitOrStop)
-
-                Button(action: submitOrStop) {
-                    let isStop = thread?.isRunning == true && trimmedPrompt.isEmpty && chosen.isEmpty && showsStop
-                    Image(systemName: isStop ? "stop.fill" : "arrow.up")
-                        .accessibilityLabel(isStop ? "Stop" : "Send")
-                        .font(.system(size: isStop ? 9 : 11, weight: .semibold))
-                        .foregroundStyle(
-                            isStop || canSend ? (colorScheme == .dark ? Color.black : Color.white) : .secondary
-                        )
-                        .frame(width: 24, height: 24)
-                        .background(
-                            isStop || canSend
-                                ? (colorScheme == .dark ? Color.white.opacity(0.9) : Color.black.opacity(0.85))
-                                : Color.primary.opacity(0.08),
-                            in: Circle()
-                        )
+                HStack(spacing: 8) {
+                    if reading {
+                        ProgressView().controlSize(.small)
+                    } else if model != nil && thread?.hostDeviceID == nil {
+                        sourceMenu
+                    }
+                    Spacer(minLength: 4)
+                    if host?.isLocal != false { modelControls }
+                    Button(action: submitOrStop) {
+                        let isStop = thread?.isRunning == true && trimmedPrompt.isEmpty && chosen.isEmpty && showsStop
+                        Image(systemName: isStop ? "stop.fill" : "arrow.up")
+                            .accessibilityLabel(isStop ? "Stop" : "Send")
+                            .font(.system(size: isStop ? 9 : 11.5, weight: .semibold))
+                            .foregroundStyle(
+                                isStop || canSend ? (colorScheme == .dark ? Color.black : Color.white) : .secondary
+                            )
+                            .frame(width: 26, height: 26)
+                            .background(
+                                isStop || canSend
+                                    ? (colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
+                                    : Color.primary.opacity(0.07),
+                                in: Circle()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(
+                        !(canSend || (thread?.isRunning == true && trimmedPrompt.isEmpty && chosen.isEmpty && showsStop)))
                 }
-                .buttonStyle(.plain)
-                .disabled(
-                    !(canSend || (thread?.isRunning == true && trimmedPrompt.isEmpty && chosen.isEmpty && showsStop)))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: Self.readingWidth)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
+            .frame(minWidth: 0, maxWidth: Self.readingWidth)
             .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                colorScheme == .dark
+                    ? Color.white.opacity(0.055)
+                    : Color(nsColor: .textBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(
-                        isComposerFocused
-                            ? Color.accentColor.opacity(colorScheme == .dark ? 0.55 : 0.45)
-                            : Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.10),
-                        lineWidth: isComposerFocused ? 1.0 : 0.5
+                        colorScheme == .dark
+                            ? Color.white.opacity(isComposerFocused ? 0.14 : 0.07)
+                            : Color.black.opacity(isComposerFocused ? 0.13 : 0.08),
+                        lineWidth: 1
                     )
+                    .allowsHitTesting(false)
+            }
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.05),
+                radius: 10,
+                x: 0,
+                y: 2
             )
             .background {
                 if thread?.isRunning == true {
@@ -694,17 +818,10 @@ private struct OrbitAskTabContent: View {
                 }
             }
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 12)
         .padding(.top, 8)
-        .padding(.bottom, 14)
-        .frame(maxWidth: .infinity)
-        .background(colorScheme == .dark ? Color(white: 0.09) : Color.white)
-    }
-
-    private var hairline: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.07))
-            .frame(height: 0.5)
+        .padding(.bottom, 12)
+        .frame(minWidth: 0, maxWidth: .infinity)
     }
 
     private func submitOrStop() {
@@ -754,14 +871,10 @@ private struct OrbitAskTabContent: View {
 
 // MARK: - Shared Orbit Ask Turn Components (used by both OrbitAskTabView & OrbitCommandPaletteOverlay)
 
-/// One Ask turn rendered with Typst/Orbit restraint: quiet leading-aligned user prompt line,
-/// collapsible `Worked for 3s ›` steps disclosure, bare `OrbitAskMarkdownView` LaTeX prose,
-/// quiet inline `Allow` / `Skip` approvals, and a subtle `Memory` footnote only when used.
 struct OrbitAskTurnView: View {
     let turn: BrowserAskTurn
     var isRemoteHost: Bool = false
-    var hidePromptText: Bool = false
-    var bodyFontSize: CGFloat = 13.5
+    var bodyFontSize: CGFloat = OrbitTokens.prose
     let answer: (UUID, Bool, String?) -> Void
     var takeOver: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
@@ -772,7 +885,7 @@ struct OrbitAskTurnView: View {
     private func receipt(_ title: String, _ text: String, _ address: String?, _ id: UUID?) -> some View {
         DisclosureGroup {
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: text).font(.system(size: 13, design: .serif)).textSelection(.enabled)
+                Text(verbatim: text).font(.callout).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if let address { Text(verbatim: address).lineLimit(2).textSelection(.enabled) }
                 if let id, let model, model.askSource(id)?.address == address {
@@ -790,45 +903,43 @@ struct OrbitAskTurnView: View {
         }.font(.caption).foregroundStyle(.secondary)
     }
 
-    private var showsStepsDisclosure: Bool {
-        if !turn.steps.isEmpty || !turn.reasoning.isEmpty {
-            return true
-        }
-        if case .failed = turn.state {
-            return false
-        }
-        return turn.workedDurationLabel != nil
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !hidePromptText {
-                userPromptLine
-            }
-            if let page = turn.attachedPage {
-                if let quote = page.selection { receipt(page.displayTitle, quote, page.address, page.tabID) }
-                ForEach(page.sources ?? []) { source in
-                    receipt(source.title, source.excerpt, source.address, source.id)
-                }
-                if page.selection == nil && page.sources == nil {
-                    Label(page.displayTitle, systemImage: "doc.text").lineLimit(1).font(.caption).foregroundStyle(
-                        .secondary)
-                }
-            }
-
-            if showsStepsDisclosure {
-                OrbitAskStepsDisclosure(turn: turn)
-            }
-
+        VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: displayPrompt)
+                .font(.system(size: bodyFontSize, weight: .semibold))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             if !turn.reply.isEmpty {
                 OrbitAskMarkdownView(
                     text: turn.reply,
                     bodyFont: .system(size: bodyFontSize),
                     mathFontSize: bodyFontSize + 1
                 )
-                .lineSpacing(3.5)
+                .lineSpacing(3)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
 
+            if let page = turn.attachedPage {
+                let sources = page.sources ?? []
+                if sources.isEmpty {
+                    if let quote = page.selection {
+                        receipt(page.displayTitle, quote, page.address, page.tabID)
+                    } else {
+                        Text(verbatim: page.displayTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                } else {
+                    let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
+                    let count = sources.count + (extra ? 1 : 0)
+                    DisclosureGroup(count == 1 ? "1 source" : "\(count) sources") {
+                        if let quote = page.selection { receipt("Selection", quote, page.address, page.tabID) }
+                        ForEach(sources) { source in
+                            receipt(source.title, source.excerpt, source.address, source.id)
+                        }
+                    }.font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !turn.steps.isEmpty || !turn.reasoning.isEmpty { OrbitAskStepsDisclosure(turn: turn) }
             if !turn.actionReceipts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(turn.actionReceipts) { receipt in
@@ -857,22 +968,6 @@ struct OrbitAskTurnView: View {
             return String(turn.prompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return turn.prompt
-    }
-
-    private var userPromptLine: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: displayPrompt)
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 0.5)
-                .padding(.top, 2)
-        }
     }
 
     @ViewBuilder
@@ -932,18 +1027,14 @@ struct OrbitAskTurnView: View {
 struct OrbitAskStepsDisclosure: View {
     let turn: BrowserAskTurn
 
-    @State private var isExpanded: Bool?
+    @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var expanded: Bool { isExpanded ?? turn.state.isRunning }
     private var hasDetails: Bool { !turn.steps.isEmpty || !turn.reasoning.isEmpty }
 
     private var summary: String {
         if turn.state.isRunning, let step = turn.steps.last(where: { !$0.isFinished }) {
             return "Using \(step.toolName)"
-        }
-        if let worked = turn.workedDurationLabel {
-            return worked
         }
         let count = turn.steps.count
         if count == 0 { return "Reasoning" }
@@ -956,7 +1047,7 @@ struct OrbitAskStepsDisclosure: View {
                 guard hasDetails else { return }
                 let animation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.16)
                 withAnimation(animation) {
-                    isExpanded = !expanded
+                    expanded.toggle()
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -1034,7 +1125,8 @@ struct OrbitAskStepsDisclosure: View {
     }
 }
 
-/// Quiet inline approval controls (`Allow` / `Skip`, plus workspace folder picker via `NSOpenPanel`).
+/// Inline approval in the Ask transcript, drawn by the shared `OrbitApprovalCard` so it matches the
+/// "Needs you" popover and the Agents card (plus workspace folder picker via `NSOpenPanel`).
 struct OrbitAskApprovalView: View {
     let approval: BrowserAskApproval
     var isRemoteHost: Bool = false
@@ -1044,13 +1136,19 @@ struct OrbitAskApprovalView: View {
     @State private var showsDetail = false
     @State private var showsRemotePathEntry = false
     @State private var remoteFolderPath = ""
-    @Environment(\.colorScheme) private var colorScheme
 
-    private var primaryTitle: String {
+    private var primaryTitle: String? {
         switch approval.kind {
-        case .workspaceWrite: "Use folder"
-        case .workspaceMissing: "Choose folder…"
-        case .action: approval.summary.lowercased().hasPrefix("send") ? "Send" : "Allow"
+        case .workspaceWrite:
+            return String(localized: "Use folder")
+        case .workspaceMissing:
+            return String(localized: "Choose folder…")
+        case .action:
+            // Older hosts send no verb; keep their "Send…" summaries reading as Send.
+            let legacySend =
+                approval.fieldDiffs.isEmpty && approval.actionVerb == nil
+                && approval.summary.lowercased().hasPrefix("send")
+            return legacySend ? String(localized: "Send") : nil
         }
     }
 
@@ -1062,120 +1160,96 @@ struct OrbitAskApprovalView: View {
         return approval.toolName.isEmpty ? nil : approval.toolName
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: approval.summary)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let subtitle {
-                    Text(verbatim: subtitle)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
+    private var showsRemoteEntry: Bool {
+        showsRemotePathEntry || (isRemoteHost && approval.kind == .workspaceMissing)
+    }
 
-            if showsDetail, let detail = approval.detail, !detail.isEmpty {
-                Text(verbatim: detail)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-
-            if showsRemotePathEntry || (isRemoteHost && approval.kind == .workspaceMissing) {
-                HStack(spacing: 6) {
-                    TextField("/Users/you/Projects/app", text: $remoteFolderPath)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12, design: .monospaced))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(
-                            Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .onSubmit(submitRemoteFolder)
-                    Button("Allow", action: submitRemoteFolder)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            colorScheme == .dark ? Color.white.opacity(0.9) : Color.black.opacity(0.85),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .disabled(!remoteFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"))
-                }
-            }
-
-            HStack(spacing: 6) {
-                switch approval.kind {
-                case .workspaceWrite:
-                    primaryButton(primaryTitle) { answer(true, approval.candidatePath) }
-                    if isRemoteHost {
-                        secondaryButton("Other…") {
-                            remoteFolderPath = approval.candidatePath ?? ""
-                            showsRemotePathEntry = true
-                        }
-                    } else {
-                        secondaryButton("Other…", action: pickFolderAndAllow)
+    private var secondaryActions: [OrbitApprovalSecondaryAction] {
+        switch approval.kind {
+        case .workspaceWrite:
+            let other = String(localized: "Other…")
+            if isRemoteHost {
+                return [
+                    OrbitApprovalSecondaryAction(title: other) {
+                        remoteFolderPath = approval.candidatePath ?? ""
+                        showsRemotePathEntry = true
                     }
-                    secondaryButton("Skip") { answer(false, nil) }
-
-                case .workspaceMissing:
-                    if !isRemoteHost {
-                        primaryButton(primaryTitle, action: pickFolderAndAllow)
-                    }
-                    secondaryButton("Skip") { answer(false, nil) }
-
-                case .action:
-                    primaryButton(primaryTitle) { answer(true, nil) }
-                    if approval.detail != nil {
-                        secondaryButton(showsDetail ? "Hide" : "Details") { showsDetail.toggle() }
-                    }
-                    if let takeOver {
-                        secondaryButton("Take Over", action: takeOver)
-                    }
-                    secondaryButton("Skip") { answer(false, nil) }
-                }
+                ]
             }
+            return [OrbitApprovalSecondaryAction(title: other, action: pickFolderAndAllow)]
+        case .workspaceMissing:
+            return []
+        case .action:
+            var actions: [OrbitApprovalSecondaryAction] = []
+            if approval.detail != nil {
+                actions.append(
+                    OrbitApprovalSecondaryAction(
+                        title: showsDetail ? String(localized: "Hide") : String(localized: "Details")
+                    ) { showsDetail.toggle() })
+            }
+            if let takeOver {
+                actions.append(OrbitApprovalSecondaryAction(title: String(localized: "Take Over"), action: takeOver))
+            }
+            return actions
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+    }
+
+    var body: some View {
+        OrbitApprovalCard(
+            approval: approval,
+            subtitle: subtitle,
+            primaryTitle: primaryTitle,
+            showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),
+            accessibilityPrefix: "orbit-ask-approval",
+            secondaryActions: secondaryActions,
+            onPrimary: primaryAction,
+            onSkip: { answer(false, nil) },
+            accessory: { approvalAccessory }
         )
     }
 
-    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4.5)
-            .background(
-                colorScheme == .dark ? Color.white.opacity(0.90) : Color.black.opacity(0.85),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
+    @ViewBuilder
+    private var approvalAccessory: some View {
+        if showsDetail, let detail = approval.detail, !detail.isEmpty {
+            Text(verbatim: detail)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+
+        if showsRemoteEntry {
+            HStack(spacing: 6) {
+                TextField("/Users/you/Projects/app", text: $remoteFolderPath)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .onSubmit(submitRemoteFolder)
+                Button("Allow", action: submitRemoteFolder)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .disabled(!remoteFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"))
+            }
+        }
     }
 
-    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4.5)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    private func primaryAction() {
+        switch approval.kind {
+        case .workspaceWrite: answer(true, approval.candidatePath)
+        case .workspaceMissing: pickFolderAndAllow()
+        case .action: answer(true, nil)
+        }
     }
 
     private func pickFolderAndAllow() {

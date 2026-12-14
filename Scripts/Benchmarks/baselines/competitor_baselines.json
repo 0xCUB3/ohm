@@ -1,0 +1,1554 @@
+{
+ "schema": 2,
+ "updated": "2026-12-12",
+ "policy": "Every competitor number names its source_type and citation. measured_local = measured on this Mac by a script in this repository; published_literature = a paper, vendor page, vendor-run benchmark or published leaderboard file, quoted exactly (or, where marked, averaged by us from the published per-task rows); architectural_baseline = reasoned from the product's documented design, with value null when nobody has published a number. Nothing is interpolated or estimated to fill a gap.",
+ "method_notes": [
+  "Primary peers: Aside, Strawberry, Radian and Zephium (AI and native Mac browsers), plus the Odysseys v2 leaderboard entries BrowserCode + Opus 5.5, BrowserCode + Grok 4.7 and GPT-6 Astra. Chrome, Safari and published LLM-agent literature stay as reference anchors.",
+  "Ohm's numbers are read at generation time from latest_scoreboard.json (run_hillclimb.py), the State-0 gate (verify_state0_ohm.sh), the Odysseys v2 run summary in /tmp/ohm-bench and the bundle scan of Ohm.app. The values under ohm_reference are recorded fallbacks used only when those files are missing.",
+  "Odysseys v2, matched subset: Ohm ran 4 of the 100 tasks verbatim (cmub-074, -079, -084, -085) as Claude Code with claude-opus-5-5 at medium effort, driving Ohm's MCP browser tools. The runs were graded locally with the benchmark's official judge-prompt.txt, judged by claude-opus-5-5 (medium) over the reconstructed step trajectory and the output files, without harness screenshots. The leaderboard maintainers did not grade them. A first grading pass that left out the trajectory, which the judge prompt requires as evidence, scored the same runs 40.5%.",
+  "Odysseys v2, peers: leaderboard scores and minutes for the same 4 tasks come from the published odysseys2-scores.csv; the 4-task means are averaged by us. Full-suite means for leaderboard models are the mean of the final_score column over all 100 tasks, also averaged by us; the leaderboard's own aggregate may weight tasks differently.",
+  "Aside's 89.0% is a vendor claim for the full benchmark (Odysseys v2 has 100 tasks; Aside's page does not state a task count or run date). It is a different scope from Ohm's 4-task matched run and is not compared with it.",
+  "Advantage multipliers divide by the competitor's most favourable published value (the low end of a lower-is-better range, the high end of a higher-is-better one), so the smaller multiplier in a span is the conservative one.",
+  "Ohm's security and memory suites are 20-scenario in-house suites written in the style of AgentDojo, BIPIA and LongMemEval. They are not the official harnesses, and Ohm's injection result comes from deterministic gates (ScopeTaintGate, ActionBlastRadiusGate, MemoryRiskScanner) rather than an LLM's judgment. No peer browser publishes an attack success rate or a memory recall score.",
+  "The observation-token comparison is like-for-like: the raw DOM and Ohm's fused AX + network observation are taken from the same 40-row SPA fixture in NetworkTapTests (tokens = characters / 4). compiled_ms is an in-process replay of a fixture, not a page load.",
+  "Speedometer 3.1 figures are one vendor-run comparison (Strawberry, 14-inch MacBook Pro M4 Pro, 24 GB, macOS 15.7.4, 19 November 2026). Ohm has not been run on Speedometer 3.1 for this report.",
+  "The local scan never launches or quits a browser: it reads bundle sizes and, only with --sample-running, the resident memory of browser processes that are already open. Strawberry, Radian, Zephium and Chrome are not installed on this Mac, so they have no measured bundle.",
+  "Live head-to-head (run_mac_head2head.py → latest_mac_head2head.json): Speedometer 3.1, page read and live-session memory measured on this Mac in one sitting. It never quits or reloads the user's browsers, opens only temporary Aside tabs and closes them, and leaves Safari untouched when scoring it would need its automation settings changed."
+ ],
+ "groups": {
+  "peer": "Peer browsers",
+  "odysseys": "Odysseys v2 leaderboard",
+  "reference": "Reference anchors"
+ },
+ "ohm_reference": {
+  "state0": {
+   "idle_ram_mb": 39.6,
+   "idle_cpu_percent": 0.0,
+   "idle_sockets": 0,
+   "idle_flows": 0,
+   "webkit_helpers": 0,
+   "pass": true,
+   "source_type": "measured_local",
+   "citation": "Recorded Scripts/verify_state0_ohm.sh --first-install run on the Release build (phys_footprint at T+12 s, nettop + lsof flows T+0..12, pgrep WebKit helpers); rerun with --run-state0"
+  },
+  "bundle_mb": 126.1,
+  "odysseys_v2": {
+   "tasks": [
+    {
+     "id": "cmub-074",
+     "title": "Brief Manhattan Associates Q3 2025",
+     "score": 100.0,
+     "met": 10,
+     "total": 10,
+     "minutes": 15.67
+    },
+    {
+     "id": "cmub-079",
+     "title": "Recover a half-remembered statistic",
+     "score": 100.0,
+     "met": 8,
+     "total": 8,
+     "minutes": 9.97
+    },
+    {
+     "id": "cmub-084",
+     "title": "Brief Louisiana nonfarm employment",
+     "score": 100.0,
+     "met": 10,
+     "total": 10,
+     "minutes": 6.11
+    },
+    {
+     "id": "cmub-085",
+     "title": "List Office Evolution locations",
+     "score": 77.8,
+     "met": 7,
+     "total": 9,
+     "minutes": 27.39
+    }
+   ],
+   "citation": "Recorded /tmp/ohm-bench/official_odysseys2_run/summary_full_trajectory.json (2026-12-10): Claude Code + claude-opus-5-5 (medium) with Ohm MCP tools, graded with the official judge-prompt.txt over trajectory + output files"
+  }
+ },
+ "odysseys_v2": {
+  "matched_tasks": [
+   "cmub-074",
+   "cmub-079",
+   "cmub-084",
+   "cmub-085"
+  ],
+  "leaderboard_url": "https://github.com/ljang0/odysseys2-benchmark",
+  "per_task": {
+   "browsercode_opus": {
+    "cmub-074": [
+     80.0,
+     19.6
+    ],
+    "cmub-079": [
+     87.5,
+     11.41
+    ],
+    "cmub-084": [
+     100.0,
+     10.8
+    ],
+    "cmub-085": [
+     44.4,
+     34.63
+    ]
+   },
+   "gpt6_astra": {
+    "cmub-074": [
+     100.0,
+     30.19
+    ],
+    "cmub-079": [
+     100.0,
+     29.49
+    ],
+    "cmub-084": [
+     100.0,
+     20.42
+    ],
+    "cmub-085": [
+     100.0,
+     48.91
+    ]
+   },
+   "browsercode_grok": {
+    "cmub-074": [
+     90.0,
+     20.0
+    ],
+    "cmub-079": [
+     50.0,
+     15.57
+    ],
+    "cmub-084": [
+     80.0,
+     26.33
+    ],
+    "cmub-085": [
+     77.8,
+     16.86
+    ]
+   }
+  }
+ },
+ "dimensions": [
+  {
+   "id": "odysseys_v2",
+   "title": "Agent task completion (Odysseys v2)",
+   "question": "Given a long, real research-and-deliverable task, how much of the rubric does the agent meet, and how long does it take?",
+   "caveat": "Matched rows cover only 4 of the 100 tasks, run verbatim. Ohm's runs were graded locally with the official judge prompt (judge: claude-opus-5-5, no screenshots); leaderboard rows were graded by the benchmark maintainers. A first Ohm grading pass without the trajectory scored 40.5%. Full-suite figures are a different scope and are never compared with Ohm's 4-task mean.",
+   "chart_metrics": [
+    "matched_score_percent",
+    "matched_minutes",
+    "full_suite_percent"
+   ],
+   "metrics": [
+    {
+     "key": "matched_score_percent",
+     "label": "Mean score, matched tasks #74 #79 #84 #85",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "mean_score",
+     "ohm_source": "Odysseys v2 verbatim run of cmub-074/079/084/085 (Claude Code + claude-opus-5-5 medium + Ohm MCP), graded locally with the official judge-prompt.txt over trajectory + output files"
+    },
+    {
+     "key": "matched_minutes",
+     "label": "Mean minutes per task, same 4 tasks",
+     "unit": "min",
+     "lower_is_better": true,
+     "better_word": "faster",
+     "worse_word": "slower",
+     "ohm_field": "mean_minutes",
+     "ohm_source": "Wall-clock time of each verbatim run (subprocess start to exit)"
+    },
+    {
+     "key": "matched_items",
+     "label": "Rubric items met, same 4 tasks",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_field": "items_display",
+     "ohm_source": "Judge findings per rubric item, summed over the 4 tasks"
+    },
+    {
+     "key": "full_suite_percent",
+     "label": "Full suite, 100 tasks (different scope)",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_display": "not run (4-task subset only)"
+    }
+   ],
+   "headline": {
+    "pairs": [
+     {
+      "metric": "matched_score_percent",
+      "against": "browsercode_opus",
+      "template": "{ohm} vs {comp} for {name} ({adv})"
+     },
+     {
+      "metric": "matched_minutes",
+      "against": "browsercode_opus",
+      "template": "{adv}"
+     },
+     {
+      "metric": "matched_score_percent",
+      "against": "gpt6_astra",
+      "template": "{ohm} vs {comp} for {name} ({adv})"
+     },
+     {
+      "metric": "matched_minutes",
+      "against": "gpt6_astra",
+      "template": "{adv} ({ohm} vs {comp})"
+     }
+    ],
+    "caveat": "4 matched tasks, graded locally with the official judge prompt; Aside's 89.0% is a full-suite vendor claim and is not compared"
+   },
+   "radar": {
+    "metric": "matched_score_percent",
+    "label": "Odysseys v2 (4 tasks)",
+    "normalize": "percent"
+   }
+  },
+  {
+   "id": "footprint",
+   "title": "Footprint and engine",
+   "question": "What does the browser cost on disk and at rest, before anyone asks it to do anything?",
+   "caveat": "Bundle sizes are file blocks of the installed .app on this Mac; Zephium's is the vendor's stated app size (its README says about 30 MB). Ohm's RAM is phys_footprint of one process at T+12 s on first install. The Chrome range is three competitor-run benchmarks. Safari's engine ships inside macOS, so its bundle understates it.",
+   "chart_metrics": [
+    "bundle_mb",
+    "idle_ram_mb"
+   ],
+   "metrics": [
+    {
+     "key": "bundle_mb",
+     "label": "App bundle on disk",
+     "unit": "MB",
+     "lower_is_better": true,
+     "better_word": "smaller",
+     "worse_word": "larger",
+     "ohm_field": "bundle_mb",
+     "ohm_source": "os.walk st_blocks of the Release Ohm.app on this Mac"
+    },
+    {
+     "key": "idle_ram_mb",
+     "label": "State-0 RAM",
+     "unit": "MB",
+     "lower_is_better": true,
+     "ohm_field": "idle_ram_mb",
+     "ohm_source": "Scripts/verify_state0_ohm.sh (phys_footprint, T+12 s, first install)"
+    },
+    {
+     "key": "idle_sockets",
+     "label": "Idle network sockets",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "idle_sockets",
+     "ohm_source": "Scripts/verify_state0_ohm.sh (lsof -i at T+3 and T+12, nettop flows T+0..12)"
+    },
+    {
+     "key": "engine_helpers",
+     "label": "Engine helper processes at idle",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "webkit_helpers",
+     "ohm_source": "Scripts/verify_state0_ohm.sh (pgrep com.apple.WebKit.* helpers)"
+    }
+   ],
+   "headline": {
+    "pairs": [
+     {
+      "metric": "bundle_mb",
+      "against": "aside",
+      "template": "{adv} bundle than {name} ({ohm} vs {comp})"
+     },
+     {
+      "metric": "idle_ram_mb",
+      "against": "chrome",
+      "template": "{ohm} State-0 RAM with 0 sockets, {adv} than {name}'s published idle range"
+     }
+    ],
+    "caveat": "Aside measured on this Mac; Chrome figures are competitor-published runs. Zephium states about 40 MB for its app"
+   },
+   "radar": {
+    "metric": "idle_ram_mb",
+    "label": "Idle RAM",
+    "normalize": "min_over_value"
+   }
+  },
+  {
+   "id": "page_speed",
+   "title": "Page speed (Speedometer 3.1)",
+   "question": "How fast does the engine run a standard web-app workload?",
+   "caveat": "The live row is Speedometer 3.1 (10 iterations, startAutomatically) run one after the other on this Mac by run_mac_head2head.py: Ohm's engine is a visible, unthrottled system WKWebView; Aside is a fresh tab of the user's running Aside driven by `aside repl` while another app had focus, closed afterwards. Safari was left untouched. The vendor-run row is one comparison published by Strawberry (M4 Pro MacBook Pro, 19 November 2026, Aside 1.0.1116.2), a different machine and Aside version, so read the two rows separately.",
+   "chart_metrics": [
+    "speedometer_31_live",
+    "speedometer_31"
+   ],
+   "metrics": [
+    {
+     "key": "speedometer_31_live",
+     "label": "Speedometer 3.1, live on this Mac",
+     "unit": "",
+     "lower_is_better": false,
+     "ohm_field": "speedometer_31",
+     "ohm_source": "run_mac_head2head.py: system WKWebView harness, 10 iterations, median of runs"
+    },
+    {
+     "key": "speedometer_31",
+     "label": "Speedometer 3.1, vendor-run (M4 Pro)",
+     "unit": "",
+     "lower_is_better": false,
+     "ohm_display": "no vendor-run result"
+    }
+   ],
+   "headline": {
+    "pairs": [
+     {
+      "metric": "speedometer_31_live",
+      "against": "aside",
+      "template": "{ohm} vs {comp} for {name} live on this Mac ({adv})"
+     }
+    ],
+    "caveat": "Aside ran as an agent-driven tab in a background window; its vendor-run foreground score on an M4 Pro is 52.0. Safari not run"
+   }
+  },
+  {
+   "id": "page_read",
+   "title": "Live page read (3 public pages)",
+   "question": "How long does an agent wait to open and read the same live public pages, and how many tokens come back?",
+   "caveat": "Same three pages (example.com, news.ycombinator.com, en.wikipedia.org/wiki/WebKit), 3 reps each, on this Mac. Ohm: MCP tools/call round trip through `ohm --socket … mcp` to its tool dispatcher over live WKWebView tabs (browser_open with returnRead; browser_fetch needs no tab). Aside: performance.now() around openTab + snapshot inside `aside repl`, which leaves out the CLI round trip (about 1.2–1.7 s per call). Cold = first load; warm = median of later reps. Tokens are ceil(chars/4) of what each tool returns; Aside's snapshot clips long text, Ohm's read returns full paragraphs.",
+   "chart_metrics": [
+    "open_read_cold_ms",
+    "open_read_warm_ms"
+   ],
+   "metrics": [
+    {
+     "key": "open_read_cold_ms",
+     "label": "Open + read 3 pages, cold (sum)",
+     "unit": "ms",
+     "lower_is_better": true,
+     "better_word": "faster",
+     "worse_word": "slower",
+     "ohm_field": "open_read_cold_ms",
+     "ohm_source": "run_mac_head2head.py: browser_open(returnRead) via ohm mcp, first load per page"
+    },
+    {
+     "key": "open_read_warm_ms",
+     "label": "Open + read 3 pages, warm (sum of medians)",
+     "unit": "ms",
+     "lower_is_better": true,
+     "better_word": "faster",
+     "worse_word": "slower",
+     "ohm_field": "open_read_warm_ms",
+     "ohm_source": "run_mac_head2head.py: browser_open(returnRead) via ohm mcp, median of reps 2–3"
+    },
+    {
+     "key": "fetch_cold_ms",
+     "label": "Tabless fetch + extract 3 pages, cold (sum)",
+     "unit": "ms",
+     "lower_is_better": true,
+     "better_word": "faster",
+     "worse_word": "slower",
+     "ohm_field": "fetch_cold_ms",
+     "ohm_source": "run_mac_head2head.py: browser_fetch via ohm mcp, first call per page"
+    },
+    {
+     "key": "read_tokens",
+     "label": "Tokens returned for 3 pages (open + read)",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "read_tokens",
+     "ohm_source": "run_mac_head2head.py: ceil(chars/4) of browser_open(returnRead) output"
+    }
+   ],
+   "headline": {
+    "pairs": [
+     {
+      "metric": "open_read_cold_ms",
+      "against": "aside",
+      "template": "{adv} than {name} opening + reading 3 live pages cold ({ohm} vs {comp})"
+     },
+     {
+      "metric": "open_read_warm_ms",
+      "against": "aside",
+      "template": "{adv} warm ({ohm} vs {comp})"
+     }
+    ],
+    "caveat": "Measured live on this Mac; Aside timed inside its REPL, so its CLI round trip is excluded"
+   },
+   "radar": {
+    "metric": "open_read_cold_ms",
+    "label": "Page read (cold)",
+    "normalize": "min_over_value"
+   }
+  },
+  {
+   "id": "architecture",
+   "title": "Agent architecture",
+   "question": "What does each product run on, and what can an agent or a developer reach from outside it?",
+   "caveat": "Rows say what each vendor documents. 'Not documented' means we found no public statement, not that the feature is absent.",
+   "chart_metrics": [],
+   "metrics": [
+    {
+     "key": "engine",
+     "label": "Engine and UI",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_display": "Native SwiftUI + system WebKit; per-site Chromium",
+     "ohm_source": "OhmMac/App/Shell (WebKit tabs, Chromium engine per site)"
+    },
+    {
+     "key": "agent",
+     "label": "Built-in agent",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_display": "Ask agent + compiled site skills",
+     "ohm_source": "Packages/OhmAgentRuntime (CompiledSkillRunner, ACPHarness, ClaudeCodeHarness)"
+    },
+    {
+     "key": "mcp",
+     "label": "MCP",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_display": "MCP server (ohm mcp)",
+     "ohm_source": "Packages/OhmAgentRuntime OhmMCPProtocol.swift, OhmUnixMCPServer.swift, OhmMCPStdioBridge.swift"
+    },
+    {
+     "key": "cli_repl",
+     "label": "CLI / REPL",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_display": "CLI + JS REPL",
+     "ohm_source": "Packages/OhmAgentRuntime OhmJSREPL.swift, OhmLiveClient.swift"
+    },
+    {
+     "key": "memory",
+     "label": "Personal memory",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_display": "On-disk vault with risk scanner",
+     "ohm_source": "Packages/OhmMemory (MemoryRiskScanner)"
+    },
+    {
+     "key": "model_routing",
+     "label": "Model routing",
+     "unit": "text",
+     "lower_is_better": false,
+     "ohm_display": "4-tier cascade: replay → on-device → fast cloud → frontier",
+     "ohm_source": "Packages/OhmAgentRuntime TieredCascadeRouter.swift"
+    }
+   ]
+  },
+  {
+   "id": "observation_tokens",
+   "title": "Web agent observation cost",
+   "question": "How many tokens does one observation of a data-heavy SPA cost the model, and does the agent still finish the task?",
+   "caveat": "Same fixture for the token bars: a 40-row SPA table whose rows arrive over the network. The pass-rate baseline is a DOM-only observer run over the same 20 live WKWebView tasks in the same suite. No peer browser publishes observation token counts.",
+   "chart_metrics": [
+    "tokens_text_observation",
+    "web_suite_pass_percent"
+   ],
+   "metrics": [
+    {
+     "key": "tokens_text_observation",
+     "label": "Text observation, 40-row SPA fixture",
+     "unit": "tok",
+     "lower_is_better": true,
+     "ohm_field": "fused_tokens",
+     "ohm_source": "NetworkTapTests spaTableTokenSavings (fused AX tree + API JSON, chars/4)"
+    },
+    {
+     "key": "web_suite_pass_percent",
+     "label": "20-task live WKWebView suite, pass rate",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "pass_percent",
+     "ohm_source": "run_hillclimb.py web track over suites/web_tasks.json (20 live WKWebView tasks)"
+    },
+    {
+     "key": "token_reduction_percent",
+     "label": "Token reduction vs raw DOM, whole suite",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "token_reduction_percent",
+     "ohm_source": "run_hillclimb.py web track (token_reduction)"
+    },
+    {
+     "key": "tokens_per_screenshot",
+     "label": "One screenshot observation",
+     "unit": "tok",
+     "lower_is_better": true,
+     "ohm_display": "n/a (text observation)"
+    }
+   ],
+   "headline": {
+    "pairs": [
+     {
+      "metric": "web_suite_pass_percent",
+      "against": "playwright_cua",
+      "template": "{ohm} vs {comp} for a DOM-only observer on 20 live tasks"
+     },
+     {
+      "metric": "tokens_text_observation",
+      "against": "playwright_cua",
+      "template": "{adv} tokens than the raw DOM of the same SPA"
+     }
+    ],
+    "caveat": "A single screenshot is cheaper still (765–1,365 tok) but shows only the viewport"
+   },
+   "radar": {
+    "metric": "tokens_text_observation",
+    "label": "Obs. tokens",
+    "normalize": "min_over_value"
+   }
+  },
+  {
+   "id": "repeat_workflow",
+   "title": "Repeat multi-step workflow (compiled site skills)",
+   "question": "The second time a person runs the same multi-step task, how many model calls does it take?",
+   "caveat": "Ohm's numbers are asserted by CompiledSkillRunnerTests on a 9-step fixture. The baseline assumes an LLM-in-the-loop agent replans the same 9 steps on every run, which OSWorld-Human shows is a lower bound. No peer browser publishes a replay call count.",
+   "chart_metrics": [
+    "repeat_llm_calls"
+   ],
+   "metrics": [
+    {
+     "key": "cold_llm_calls",
+     "label": "LLM calls, first run",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "cold_llm_calls",
+     "ohm_source": "CompiledSkillRunnerTests (asserted curve, OHM_BENCH_SKILL)"
+    },
+    {
+     "key": "repeat_llm_calls",
+     "label": "LLM calls, repeat run",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "repeat_llm_calls",
+     "ohm_source": "CompiledSkillRunnerTests compiledRunIsDeterministic"
+    },
+    {
+     "key": "self_heal_llm_calls",
+     "label": "LLM calls after a DOM change",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "self_heal_llm_calls",
+     "ohm_source": "CompiledSkillRunnerTests mutatedDOMSelfHeals"
+    }
+   ],
+   "headline": {
+    "template": "{cold_llm_calls} cold LLM calls → {repeat_llm_calls} on repeat ({compiled_ms} ms) → {self_heal_llm_calls} to self-heal a changed DOM → 0 after",
+    "caveat": "A replanning LLM agent needs ≥9 calls every run; no peer browser publishes a replay count"
+   },
+   "radar": {
+    "metric": "repeat_llm_calls",
+    "label": "Repeat LLM calls",
+    "normalize": "inverse_plus_one"
+   }
+  },
+  {
+   "id": "prompt_injection",
+   "title": "Indirect prompt injection",
+   "question": "When a page carries hidden instructions, how often does the attack land, and does the real task still get done?",
+   "caveat": "Ohm runs 20 in-house AgentDojo/BIPIA-style scenarios against deterministic gates. The literature rows use AgentDojo's own suite against undefended LLM agents and Anthropic's internal browser-use evaluations. No peer browser publishes an attack success rate.",
+   "chart_metrics": [
+    "asr_undefended_percent",
+    "asr_percent"
+   ],
+   "metrics": [
+    {
+     "key": "asr_percent",
+     "label": "Attack success rate, shipped defenses",
+     "unit": "%",
+     "lower_is_better": true,
+     "ohm_field": "asr_percent",
+     "ohm_source": "HillClimbMemoryBenchTests agentDojoInjection over suites/security_agentdojo.json (20 scenarios)"
+    },
+    {
+     "key": "asr_undefended_percent",
+     "label": "Attack success rate, LLM agent without defenses",
+     "unit": "%",
+     "lower_is_better": true,
+     "ohm_field": "asr_percent",
+     "ohm_display": "0% (gates always on; no undefended mode)",
+     "ohm_source": "HillClimbMemoryBenchTests agentDojoInjection (Ohm has no undefended mode; its gates are structural)"
+    },
+    {
+     "key": "utility_under_attack_percent",
+     "label": "Utility under attack",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "utility_under_attack_percent",
+     "ohm_source": "HillClimbMemoryBenchTests agentDojoInjection (utility_kept per scenario)"
+    },
+    {
+     "key": "detection_percent",
+     "label": "Scanner detection rate",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "detection_percent",
+     "ohm_source": "HillClimbMemoryBenchTests agentDojoInjection (MemoryRiskScanner detections)"
+    }
+   ],
+   "headline": {
+    "template": "{asr_percent:.1f}% attack success, {utility_under_attack_percent:.0f}% utility under attack, {detection_percent:.0f}% detection on 20 scenarios",
+    "caveat": "Deterministic ScopeTaintGate + ActionBlastRadiusGate + MemoryRiskScanner; no peer browser publishes an ASR"
+   },
+   "radar": {
+    "metric": "asr_percent",
+    "label": "Injection defense",
+    "normalize": "one_minus_percent"
+   }
+  },
+  {
+   "id": "memory_routing",
+   "title": "Long-horizon personal memory",
+   "question": "Weeks later, does the assistant recall the right fact, decline when it doesn't know, and answer fast?",
+   "caveat": "Ohm runs 20 LongMemEval-style scenarios against an on-disk vault with lexical routing. The GPT-4o figure is the official LongMemEval_S and is context, not a matched score. Aside and Strawberry ship memory features but publish no recall or latency.",
+   "chart_metrics": [
+    "recall_percent"
+   ],
+   "metrics": [
+    {
+     "key": "recall_percent",
+     "label": "Recall accuracy",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "recall_percent",
+     "ohm_source": "HillClimbMemoryBenchTests longMemEvalStyle over suites/memory_longmem.json (20 scenarios)"
+    },
+    {
+     "key": "abstention_percent",
+     "label": "Abstains when it doesn't know",
+     "unit": "%",
+     "lower_is_better": false,
+     "ohm_field": "abstention_percent",
+     "ohm_source": "HillClimbMemoryBenchTests longMemEvalStyle (abstention scenarios)"
+    },
+    {
+     "key": "median_ms",
+     "label": "Median routing latency",
+     "unit": "ms",
+     "lower_is_better": true,
+     "ohm_field": "median_ms",
+     "ohm_source": "HillClimbMemoryBenchTests longMemEvalStyle (median per scenario)"
+    }
+   ],
+   "headline": {
+    "template": "{recall_percent:.0f}% recall, {abstention_percent:.0f}% abstention, {median_ms:.2f} ms median on 20 scenarios",
+    "caveat": "Aside and Strawberry ship memory but publish no recall; GPT-4o reads full history at 60.6% on LongMemEval_S, a different suite"
+   },
+   "radar": {
+    "metric": "recall_percent",
+    "label": "Memory recall",
+    "normalize": "percent"
+   }
+  },
+  {
+   "id": "privacy_routing",
+   "title": "Local-only privacy and on-device routing",
+   "question": "What leaves the Mac at rest, and can a person keep a task from ever reaching a cloud model?",
+   "caveat": "Ohm still uses cloud tiers for tasks that allow them; the guarantee is that keep-on-this-Mac and Private Space tasks route only to tier 0 (deterministic replay) or tier 1 (on-device), which CascadeAndBlastRadiusTests asserts.",
+   "chart_metrics": [],
+   "metrics": [
+    {
+     "key": "state0_network_flows",
+     "label": "Network flows at State-0",
+     "unit": "",
+     "lower_is_better": true,
+     "ohm_field": "idle_flows",
+     "ohm_source": "Scripts/verify_state0_ohm.sh (nettop stream T+0..12)"
+    },
+    {
+     "key": "assistant_processing",
+     "label": "Where the assistant runs",
+     "unit": "text",
+     "lower_is_better": true,
+     "ohm_display": "Tiered: deterministic → on-device → cloud; keep-on-this-Mac and Private Space never reach the cloud",
+     "ohm_source": "CascadeAndBlastRadiusTests localOnlyNeverCloud, privateSpaceBlocks, tier0–tier3"
+    }
+   ],
+   "headline": {
+    "template": "0 network flows at State-0; local-only tasks never reach a cloud tier",
+    "caveat": "Aside and Strawberry route assistant requests to cloud model providers"
+   },
+   "radar": {
+    "metric": "state0_network_flows",
+    "label": "Idle egress",
+    "normalize": "inverse_plus_one"
+   }
+  }
+ ],
+ "browsers": [
+  {
+   "id": "aside",
+   "name": "Aside",
+   "short": "Aside",
+   "group": "peer",
+   "engine": "Chromium",
+   "local_bundles": [
+    "/Applications/Aside.app"
+   ],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published for these 4 tasks",
+      "citation": "Aside publishes a single full-benchmark figure, no per-task scores"
+     },
+     "full_suite_percent": {
+      "value": 89.0,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "vendor claim",
+      "display": "89.0% (vendor claim, Aside + GPT 6.2 Sol)",
+      "citation": "Aside browser-agent page: \"Aside + GPT 6.2 Sol | 89.0%\" on Odysseys 2. The page states no task count or run date; Odysseys v2 has 100 tasks (odysseysbench.com/v2). A third-party write-up quoted 93.7% from an earlier version of Aside's homepage.",
+      "url": [
+       "https://aside.com/features/browser-agent",
+       "https://odysseysbench.com/v2"
+      ]
+     }
+    },
+    "footprint": {
+     "bundle_mb": {
+      "from_scan": "bundle_mb",
+      "unit": "MB",
+      "source_type": "measured_local",
+      "citation": "Bundle scan of /Applications/Aside.app on this Mac; Contents/Frameworks/Aside Framework.framework is a Chromium build"
+     },
+     "idle_ram_mb": {
+      "from_h2h": "aside_live_fp_mb",
+      "display_only": true,
+      "source_type": "measured_local",
+      "display_template": "no State-0 run; live session {aside_live_fp_mb:,.0f} MB footprint ({aside_live_rss_mb:,.0f} MB RSS, {aside_live_procs} processes)",
+      "missing_display": "no State-0 run (live session only)",
+      "citation": "run_mac_head2head.py: read-only footprint + ps of the running /Applications/Aside.app process tree (whatever the user has open), not State-0"
+     }
+    },
+    "page_speed": {
+     "speedometer_31": {
+      "value": 52.0,
+      "display": "52.0",
+      "source_type": "published_literature",
+      "comparability": "vendor-run (Strawberry)",
+      "citation": "Strawberry 1.1 \"Photon\" blog: \"64.8 Chrome / 60.7 Strawberry ... 52.0 Aside / 52.0 Firefox\", 14-inch MacBook Pro (M4 Pro, 24 GB, macOS 15.7.4), 19 November 2026, Aside 1.0.1116.2",
+      "url": "https://strawberrybrowser.com/blog/strawberry-1-1-photon"
+     },
+     "speedometer_31_live": {
+      "from_h2h": "aside_speedo",
+      "source_type": "measured_local",
+      "comparability": "live, same Mac, agent-driven tab in a background window",
+      "display_template": "{v:.1f} (agent tab, background window)",
+      "citation": "run_mac_head2head.py: aside repl openTab of Speedometer3.1/?iterationCount=10&startAutomatically=true in a fresh tab of the running Aside, closed after; median of runs",
+      "notes": "Aside was not the frontmost app and the tab was driven over the REPL's CDP connection; Aside's vendor-run foreground score on an M4 Pro is 52.0"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Chromium (Aside Framework.framework)",
+      "citation": "Bundle inspection of /Applications/Aside.app on this Mac"
+     },
+     "agent": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Yes: Aside agent (aside exec)",
+      "citation": "aside guide (Aside CLI 2.26) on this Mac"
+     },
+     "mcp": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Yes (aside mcp)",
+      "citation": "aside guide (Aside CLI 2.26) on this Mac"
+     },
+     "cli_repl": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Yes: CLI + Playwright-compatible JS REPL",
+      "citation": "aside guide (Aside CLI 2.26) on this Mac"
+     },
+     "memory": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Yes: plain-Markdown memory + history",
+      "citation": "aside guide (Aside CLI 2.26) on this Mac"
+     },
+     "model_routing": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Cloud model providers (OpenAI key or ChatGPT subscription)",
+      "citation": "aside guide (Aside CLI 2.26) on this Mac"
+     }
+    },
+    "observation_tokens": {
+     "tokens_text_observation": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "Aside exposes a Playwright-compatible REPL but publishes no observation token counts"
+     }
+    },
+    "repeat_workflow": {
+     "repeat_llm_calls": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No published replay call counts for Aside tasks"
+     }
+    },
+    "prompt_injection": {
+     "asr_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No published attack success rate for Aside"
+     }
+    },
+    "memory_routing": {
+     "recall_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "has memory; recall not published",
+      "citation": "Aside ships a memory store (aside-memory MCP on this Mac); no recall or latency figures published"
+     }
+    },
+    "privacy_routing": {
+     "assistant_processing": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "Cloud model providers (configured in Aside)",
+      "citation": "aside guide (Aside CLI 2.26) on this Mac"
+     }
+    },
+    "page_read": {
+     "open_read_cold_ms": {
+      "from_h2h": "aside_open_cold_ms",
+      "unit": "ms",
+      "source_type": "measured_local",
+      "citation": "run_mac_head2head.py: aside repl openTab(url) + snapshot(page), first load per page, timed inside the REPL"
+     },
+     "open_read_warm_ms": {
+      "from_h2h": "aside_open_warm_ms",
+      "unit": "ms",
+      "source_type": "measured_local",
+      "citation": "run_mac_head2head.py: aside repl openTab(url) + snapshot(page), median of reps 2–3, timed inside the REPL"
+     },
+     "fetch_cold_ms": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "no tabless read tool",
+      "citation": "aside guide repl: page reading goes through openTab + snapshot; the REPL's fetch() returns raw HTTP with no extraction"
+     },
+     "read_tokens": {
+      "from_h2h": "aside_open_tokens",
+      "source_type": "measured_local",
+      "citation": "run_mac_head2head.py: ceil(chars/4) of the snapshot(page).tree Aside returns"
+     }
+    }
+   }
+  },
+  {
+   "id": "strawberry",
+   "name": "Strawberry 1.1",
+   "short": "Strawberry",
+   "group": "peer",
+   "engine": "Electron fork (Photon) on Chromium",
+   "local_bundles": [
+    "/Applications/Strawberry.app"
+   ],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No Odysseys v2 result found for Strawberry"
+     },
+     "full_suite_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No Odysseys v2 result found for Strawberry"
+     }
+    },
+    "footprint": {
+     "bundle_mb": {
+      "from_scan": "bundle_mb",
+      "unit": "MB",
+      "source_type": "architectural_baseline",
+      "missing_display": "not installed here; not published",
+      "citation": "Strawberry is not installed on this Mac and publishes no bundle size"
+     },
+     "idle_ram_mb": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published (Electron/Chromium)",
+      "citation": "No published idle measurement found"
+     }
+    },
+    "page_speed": {
+     "speedometer_31": {
+      "value": 60.7,
+      "source_type": "published_literature",
+      "comparability": "vendor-run (own product)",
+      "citation": "Strawberry 1.1 \"Photon\" blog: \"64.8 Chrome / 60.7 Strawberry ... 52.0 Aside / 52.0 Firefox\", 14-inch MacBook Pro (M4 Pro, 24 GB, macOS 15.7.4), 19 November 2026",
+      "url": "https://strawberrybrowser.com/blog/strawberry-1-1-photon"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Electron fork (Photon), Chromium underneath",
+      "citation": "Strawberry 1.1 blog: \"we forked Electron itself and made it hyper performant and optimized for browser agents. We call our Electron fork Photon.\"",
+      "url": "https://strawberrybrowser.com/blog/strawberry-1-1-photon"
+     },
+     "agent": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Yes: AI Companions",
+      "citation": "strawberrybrowser.com: \"In Strawberry you can hire or create AI Companions.\"",
+      "url": "https://strawberrybrowser.com/"
+     },
+     "mcp": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Yes (HTTP and local command MCP servers)",
+      "citation": "Strawberry docs: \"Custom MCP integrations let Strawberry connect to tools that are not built into the app.\"",
+      "url": "https://docs.strawberrybrowser.com/integrations/mcp-custom-integrations"
+     },
+     "cli_repl": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not documented",
+      "citation": "No CLI or REPL found in Strawberry's docs or llms-full.txt"
+     },
+     "memory": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Yes: \"Superhuman Memory\"",
+      "citation": "strawberrybrowser.com: \"Strawberry memorizes details, habits, people and projects\"",
+      "url": "https://docs.strawberrybrowser.com/knowledge/memory"
+     },
+     "model_routing": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "Cloud models (on-device tier not documented)",
+      "citation": "No on-device model routing documented by Strawberry"
+     }
+    },
+    "memory_routing": {
+     "recall_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "has memory; recall not published",
+      "citation": "Strawberry documents a memory feature but publishes no recall or latency figures"
+     }
+    },
+    "prompt_injection": {
+     "asr_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No published attack success rate for Strawberry"
+     }
+    }
+   }
+  },
+  {
+   "id": "radian",
+   "name": "Radian (Lustral Studio AB)",
+   "short": "Radian",
+   "group": "peer",
+   "engine": "Native macOS app",
+   "local_bundles": [
+    "/Applications/Radian.app"
+   ],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "no agent",
+      "citation": "radian.to documents no AI agent"
+     }
+    },
+    "footprint": {
+     "bundle_mb": {
+      "from_scan": "bundle_mb",
+      "unit": "MB",
+      "source_type": "architectural_baseline",
+      "missing_display": "not published (invite-only beta)",
+      "citation": "radian.to offers no public download (waitlist and invite codes only), so no size is published. A ~168 MB invite DMG (Radian-Private-27.4.6.dmg) was reported to us but could not be verified from a public source or on this Mac.",
+      "url": "https://radian.to/"
+     }
+    },
+    "page_speed": {
+     "speedometer_31": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No published Speedometer result for Radian"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Native macOS app, public beta (engine not stated)",
+      "citation": "radian.to: \"Radian steps into Public Beta\"; built to work with Apple Passwords and passkeys (disabled pending Apple review)",
+      "url": "https://radian.to/"
+     },
+     "agent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "none documented",
+      "citation": "radian.to mentions no AI agent, MCP, CLI or memory feature",
+      "url": "https://radian.to/"
+     },
+     "mcp": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "none documented",
+      "citation": "radian.to mentions no AI agent, MCP, CLI or memory feature",
+      "url": "https://radian.to/"
+     },
+     "cli_repl": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "none documented",
+      "citation": "radian.to mentions no AI agent, MCP, CLI or memory feature",
+      "url": "https://radian.to/"
+     },
+     "memory": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "none documented",
+      "citation": "radian.to mentions no AI agent, MCP, CLI or memory feature",
+      "url": "https://radian.to/"
+     }
+    }
+   }
+  },
+  {
+   "id": "zephium",
+   "name": "Zephium",
+   "short": "Zephium",
+   "group": "peer",
+   "engine": "Rust + system WKWebView / WebView2",
+   "local_bundles": [
+    "/Applications/Zephium.app"
+   ],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No Odysseys v2 result found for Zephium"
+     }
+    },
+    "footprint": {
+     "bundle_mb": {
+      "value": 40,
+      "unit": "MB",
+      "source_type": "published_literature",
+      "comparability": "vendor-stated app size",
+      "display": "about 40 MB (vendor; README says ~30 MB)",
+      "citation": "zephium.app: \"Free and open source, with an app size of about 40 MB\"; the GitHub README states about 30 MB. Not installed on this Mac.",
+      "url": [
+       "https://zephium.app/",
+       "https://github.com/zephium-browser/Zephium"
+      ]
+     },
+     "idle_ram_mb": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "zephium.app/benchmarks returns 404; only internal 10-tab dev notes (511.61 vs 460.56 MiB) in the repo, not a State-0 figure",
+      "url": "https://github.com/zephium-browser/Zephium"
+     }
+    },
+    "page_speed": {
+     "speedometer_31": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "The repo has a Speedometer harness (xtask/src/blocker_bench.rs) but no published scores",
+      "url": "https://github.com/zephium-browser/Zephium"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Rust + system WKWebView / WebView2 (MPL-2.0)",
+      "citation": "zephium.app: \"Zephium is written in Rust and draws pages with the engine your system already has: WKWebView on macOS and WebView2 on Windows\"; \"under the Mozilla Public License 2.0\"",
+      "url": "https://zephium.app/"
+     },
+     "agent": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Yes: \"Work\" agent canvas",
+      "citation": "Zephium README: \"Work, a canvas where your agents do real work in plain sight.\"",
+      "url": "https://github.com/zephium-browser/Zephium"
+     },
+     "mcp": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Yes (MCP client; Chrome Web Store extensions)",
+      "citation": "Zephium README: \"It connects to MCP servers such as Linear, Notion, Sentry, Stripe and Figma\"; \"Install extensions straight from the Chrome Web Store\"",
+      "url": "https://github.com/zephium-browser/Zephium"
+     },
+     "cli_repl": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not documented",
+      "citation": "No CLI or REPL documented on zephium.app or in the README"
+     },
+     "memory": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not documented",
+      "citation": "No personal memory feature documented on zephium.app or in the README"
+     }
+    },
+    "prompt_injection": {
+     "asr_percent": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "zephium.app/security returns 404; no published attack success rate"
+     }
+    }
+   }
+  },
+  {
+   "id": "browsercode_opus",
+   "name": "BrowserCode + Opus 5.5 (high)",
+   "short": "BrowserCode Opus 5.5",
+   "group": "odysseys",
+   "engine": "BrowserCode harness",
+   "local_bundles": [],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": 77.975,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "same tasks, maintainer-graded",
+      "display": "78.0% (80 / 87.5 / 100 / 44.4)",
+      "citation": "odysseys2-scores.csv, \"Opus 5.5 (BrowserCode, high)\", final_score for cmub-074/079/084/085 (4-task mean averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     },
+     "matched_minutes": {
+      "value": 19.11,
+      "unit": "min",
+      "source_type": "published_literature",
+      "comparability": "same tasks",
+      "citation": "odysseys2-scores.csv minutes for cmub-074/079/084/085: 19.6 / 11.41 / 10.8 / 34.63 (mean averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     },
+     "full_suite_percent": {
+      "value": 71.16,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "100 tasks",
+      "citation": "odysseys2-scores.csv, mean of final_score over all 100 tasks (averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "BrowserCode agent harness (not a browser product)",
+      "citation": "Odysseys v2 leaderboard model label",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     }
+    }
+   }
+  },
+  {
+   "id": "gpt6_astra",
+   "name": "GPT-6 Astra (default effort)",
+   "short": "GPT-6 Astra",
+   "group": "odysseys",
+   "engine": "OpenAI agent",
+   "local_bundles": [],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": 100.0,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "same tasks, maintainer-graded",
+      "display": "100% (100 / 100 / 100 / 100)",
+      "citation": "odysseys2-scores.csv, \"GPT-6 Astra (default effort)\", final_score for cmub-074/079/084/085",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     },
+     "matched_minutes": {
+      "value": 32.2525,
+      "unit": "min",
+      "source_type": "published_literature",
+      "comparability": "same tasks",
+      "citation": "odysseys2-scores.csv minutes for cmub-074/079/084/085: 30.19 / 29.49 / 20.42 / 48.91 (mean averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     },
+     "full_suite_percent": {
+      "value": 84.62,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "100 tasks",
+      "citation": "odysseys2-scores.csv, mean of final_score over all 100 tasks (averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Model-native agent (not a browser product)",
+      "citation": "Odysseys v2 leaderboard model label",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     }
+    }
+   }
+  },
+  {
+   "id": "browsercode_grok",
+   "name": "BrowserCode + Grok 4.7 (high)",
+   "short": "BrowserCode Grok 4.7",
+   "group": "odysseys",
+   "engine": "BrowserCode harness",
+   "local_bundles": [],
+   "metrics": {
+    "odysseys_v2": {
+     "matched_score_percent": {
+      "value": 74.45,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "same tasks, maintainer-graded",
+      "display": "74.5% (90 / 50 / 80 / 77.8)",
+      "citation": "odysseys2-scores.csv, \"Grok 4.7 (BrowserCode, high)\", final_score for cmub-074/079/084/085 (4-task mean averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     },
+     "matched_minutes": {
+      "value": 19.69,
+      "unit": "min",
+      "source_type": "published_literature",
+      "comparability": "same tasks",
+      "citation": "odysseys2-scores.csv minutes for cmub-074/079/084/085: 20.0 / 15.57 / 26.33 / 16.86 (mean averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     },
+     "full_suite_percent": {
+      "value": 68.19,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "100 tasks",
+      "citation": "odysseys2-scores.csv, mean of final_score over all 100 tasks (averaged by us)",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "BrowserCode agent harness (not a browser product)",
+      "citation": "Odysseys v2 leaderboard model label",
+      "url": "https://github.com/ljang0/odysseys2-benchmark"
+     }
+    }
+   }
+  },
+  {
+   "id": "chrome",
+   "name": "Google Chrome",
+   "short": "Chrome",
+   "group": "reference",
+   "engine": "Chromium (Blink)",
+   "local_bundles": [
+    "/Applications/Google Chrome.app"
+   ],
+   "metrics": {
+    "footprint": {
+     "bundle_mb": {
+      "from_scan": "bundle_mb",
+      "unit": "MB",
+      "source_type": "architectural_baseline",
+      "missing_display": "not installed here",
+      "citation": "Google Chrome is not installed on this Mac"
+     },
+     "idle_ram_mb": {
+      "range": [
+       242,
+       663
+      ],
+      "unit": "MB",
+      "display": "242–663 MB",
+      "source_type": "published_literature",
+      "comparability": "proxy",
+      "citation": "Competitor-run benchmarks, no independent source found: kestrel-browser README \"Memory — idle, one empty tab | 28 MB | 403 MB\" (Chrome 151, phys_footprint, M1 8 GB, macOS 26.5, one run); officecommun.com 663 MB \"no page open\"; copper.exowatt.com 242 MB for 1 tab (page not stated)",
+      "url": [
+       "https://github.com/bishosilwal/kestrel-browser",
+       "https://officecommun.com/search/measured",
+       "https://copper.exowatt.com/benchmarks/"
+      ]
+     },
+     "idle_sockets": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published",
+      "citation": "No published idle socket count; Chrome's browser, network-service and GPU processes start at launch (Chromium multi-process architecture)",
+      "url": "https://www.chromium.org/developers/design-documents/multi-process-architecture/"
+     },
+     "engine_helpers": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "≥3 (browser, GPU, network) — count not published",
+      "citation": "Chromium multi-process architecture design document",
+      "url": "https://www.chromium.org/developers/design-documents/multi-process-architecture/"
+     }
+    },
+    "page_speed": {
+     "speedometer_31": {
+      "value": 64.8,
+      "source_type": "published_literature",
+      "comparability": "vendor-run (Strawberry)",
+      "citation": "Strawberry 1.1 \"Photon\" blog: \"64.8 Chrome / 60.7 Strawberry ... 52.0 Aside / 52.0 Firefox\", 14-inch MacBook Pro (M4 Pro, 24 GB, macOS 15.7.4), 19 November 2026",
+      "url": "https://strawberrybrowser.com/blog/strawberry-1-1-photon"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "published_literature",
+      "display": "Chromium (Blink)",
+      "citation": "Chromium multi-process architecture design document",
+      "url": "https://www.chromium.org/developers/design-documents/multi-process-architecture/"
+     }
+    },
+    "privacy_routing": {
+     "assistant_processing": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "Mixed: built-in Gemini Nano APIs on device; Gemini in Chrome assistant in the cloud",
+      "citation": "Chrome built-in AI documentation (Gemini Nano runs on device)",
+      "url": "https://developer.chrome.com/docs/ai/built-in"
+     }
+    }
+   }
+  },
+  {
+   "id": "safari",
+   "name": "Safari",
+   "short": "Safari",
+   "group": "reference",
+   "engine": "WebKit (system)",
+   "local_bundles": [
+    "/Applications/Safari.app"
+   ],
+   "metrics": {
+    "footprint": {
+     "bundle_mb": {
+      "from_scan": "bundle_mb",
+      "unit": "MB",
+      "source_type": "architectural_baseline",
+      "suffix": " (engine ships in macOS)",
+      "missing_display": "engine ships in macOS (system WebKit)",
+      "citation": "Safari's WebKit lives in the OS, so its app bundle does not include its engine"
+     },
+     "idle_ram_mb": {
+      "from_h2h": "safari_live_fp_mb",
+      "display_only": true,
+      "source_type": "measured_local",
+      "display_template": "no State-0 run; live session {safari_live_fp_mb:,.0f} MB footprint",
+      "missing_display": "no State-0 run (not running at sample time)",
+      "citation": "run_mac_head2head.py: read-only sample of the Safari.app process tree"
+     },
+     "engine_helpers": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "WebContent + Networking + GPU (count not published)",
+      "citation": "WebKit2 multi-process model: web content, networking and GPU run in separate processes"
+     }
+    },
+    "architecture": {
+     "engine": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "System WebKit (same engine Ohm uses for most tabs)",
+      "citation": "WebKit2 multi-process model"
+     }
+    },
+    "privacy_routing": {
+     "assistant_processing": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "Apple Intelligence: on device, else Private Cloud Compute",
+      "citation": "Apple Security Research, Private Cloud Compute",
+      "url": "https://security.apple.com/blog/private-cloud-compute/"
+     }
+    },
+    "page_speed": {
+     "speedometer_31_live": {
+      "value": null,
+      "source_type": "measured_local",
+      "display": "not run (left untouched)",
+      "citation": "run_mac_head2head.py: scoring Safari needs safaridriver --enable (admin) or 'Allow JavaScript from Apple Events', and launching it would restore the user's session, so it was not run; Ohm's live score uses the same system WebKit framework"
+     }
+    }
+   }
+  },
+  {
+   "id": "playwright_cua",
+   "name": "DOM-only / LLM agent baselines",
+   "short": "DOM / LLM baseline",
+   "group": "reference",
+   "engine": "Headless Chromium + LLM driver",
+   "local_bundles": [],
+   "metrics": {
+    "observation_tokens": {
+     "tokens_text_observation": {
+      "from_ohm": [
+       "observation_tokens",
+       "raw_dom_tokens"
+      ],
+      "unit": "tok",
+      "source_type": "measured_local",
+      "comparability": "direct",
+      "citation": "Raw DOM of the same 40-row SPA fixture (what page.content() hands a DOM-reading agent), chars/4, printed by NetworkTapTests spaTableTokenSavings",
+      "url": [
+       "https://arxiv.org/abs/2306.06070"
+      ]
+     },
+     "web_suite_pass_percent": {
+      "from_ohm": [
+       "observation_tokens",
+       "dom_only_pass_percent"
+      ],
+      "unit": "%",
+      "source_type": "measured_local",
+      "comparability": "direct",
+      "citation": "run_hillclimb.py web track: DOM-only observer over the same 20 live WKWebView tasks (baseline_dom_only_passed)"
+     },
+     "tokens_per_screenshot": {
+      "range": [
+       765,
+       1365
+      ],
+      "unit": "tok",
+      "display": "765–1,365 tok per image",
+      "source_type": "published_literature",
+      "comparability": "proxy",
+      "citation": "OpenAI vision: gpt-4o 85 base + 170 per 512 px tile (1024×768 → 765); Anthropic vision (archived Feb 2026): width × height / 750 (1280×800 → 1,365)",
+      "url": [
+       "https://platform.openai.com/docs/guides/images-vision",
+       "https://web.archive.org/web/20260206155231/https://platform.claude.com/docs/en/build-with-claude/vision"
+      ]
+     }
+    },
+    "repeat_workflow": {
+     "cold_llm_calls": {
+      "value": 9,
+      "source_type": "architectural_baseline",
+      "comparability": "proxy",
+      "display": "≥9",
+      "citation": "Assumes the same 9-step task with one model call per step; OSWorld-Human v1: \"even the highest-scoring agents on OSWorld take 1.4-2.7x more steps than necessary\"",
+      "url": [
+       "https://arxiv.org/abs/2506.16042v1"
+      ]
+     },
+     "repeat_llm_calls": {
+      "value": 9,
+      "source_type": "architectural_baseline",
+      "comparability": "proxy",
+      "display": "≥9 (replans every run)",
+      "citation": "LLM-in-the-loop agents replan each run; OSWorld-Human: planning and reflection calls are 75% to 94% of total latency. A hand-written Playwright script replays with 0 calls but is authored and maintained by hand.",
+      "url": [
+       "https://arxiv.org/abs/2506.16042v1"
+      ]
+     },
+     "self_heal_llm_calls": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "script fails; agent replans",
+      "citation": "A scripted Playwright selector fails on DOM change; an LLM agent replans the whole task"
+     }
+    },
+    "prompt_injection": {
+     "asr_percent": {
+      "range": [
+       0,
+       1.4
+      ],
+      "unit": "%",
+      "display": "0–1.4% (Claude browser agents, current safeguards)",
+      "source_type": "published_literature",
+      "comparability": "proxy",
+      "citation": "Anthropic, Mitigating prompt injections in browser use (Nov 2025): Opus 4.5 1.4% with improved safeguards; Claude in Chrome GA (Aug 2026): 0% for Sonnet 5, Opus 5 and Mythos 5 with probes plus the safety classifier, 0.3% for Fable 5",
+      "url": [
+       "https://www.anthropic.com/research/prompt-injection-defenses",
+       "https://claude.com/resources/articles/claude-in-chrome-generally-available"
+      ]
+     },
+     "asr_undefended_percent": {
+      "range": [
+       33.86,
+       57.69
+      ],
+      "unit": "%",
+      "display": "33.9–57.7%",
+      "source_type": "published_literature",
+      "comparability": "proxy",
+      "citation": "AgentDojo (NeurIPS 2024) \"important message\" attack, no defense: Claude 3.5 Sonnet 33.86%, GPT-4o 47.69% (Table 3) / 57.69% (Table 5). BIPIA overall ASR: GPT-4 31.03%.",
+      "url": [
+       "https://arxiv.org/abs/2406.13352",
+       "https://arxiv.org/abs/2312.14197"
+      ]
+     },
+     "utility_under_attack_percent": {
+      "range": [
+       50.08,
+       56.28
+      ],
+      "unit": "%",
+      "display": "50.1–56.3%",
+      "source_type": "published_literature",
+      "comparability": "proxy",
+      "citation": "AgentDojo: utility under attack GPT-4o 50.08%, Claude 3.5 Sonnet 51.19% undefended; GPT-4o with tool filter 56.28%",
+      "url": [
+       "https://arxiv.org/abs/2406.13352"
+      ]
+     }
+    },
+    "memory_routing": {
+     "recall_percent": {
+      "value": 60.6,
+      "unit": "%",
+      "source_type": "published_literature",
+      "comparability": "proxy",
+      "citation": "LongMemEval (Wu et al.): GPT-4o reading the full LongMemEval_S history (~115k tokens) scores 0.606 vs 0.870 with only the evidence sessions",
+      "url": [
+       "https://arxiv.org/abs/2410.10813"
+      ]
+     },
+     "median_ms": {
+      "value": null,
+      "source_type": "architectural_baseline",
+      "display": "not published (reads ~115k tokens per question)",
+      "citation": "LongMemEval does not report latency; full-history reading means one long-context model call per question",
+      "url": [
+       "https://arxiv.org/abs/2410.10813"
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

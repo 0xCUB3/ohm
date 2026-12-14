@@ -6,7 +6,7 @@ import XCTest
 /// its threads, so a note forgotten there never lingers on this device.
 final class BrowserAskArchiveTests: XCTestCase {
     @MainActor
-    func testSelectionHandoffSurvivesPageDismissalButTemporaryAnswerDoesNot() async throws {
+    func testSelectionDismissPreservesSubmittedAnswerAndLeavesEmptyDismissalClean() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = AskSessionStore(
@@ -41,9 +41,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         dot.showDot(anchor: anchor)
         dot.expandFromDot()
         dot.submit(ask: store, spaceID: nil)
-        let temporary = try XCTUnwrap(dot.activeThreadID)
+        let submitted = try XCTUnwrap(dot.activeThreadID)
         dot.dismiss()
-        XCTAssertNil(store.thread(temporary))
+        XCTAssertNotNil(store.thread(submitted))
         XCTAssertNotNil(store.thread(kept))
     }
 

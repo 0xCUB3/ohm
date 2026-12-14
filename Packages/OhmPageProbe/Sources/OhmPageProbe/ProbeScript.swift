@@ -90,6 +90,16 @@ public enum ProbeScript {
                   return true;
                 }
               };
+              // One script run never mutates the DOM, so each element's computed style is fetched once.
+              const _ohmStyleCache = new Map();
+              const styleOf = (el, view) => {
+                let st = _ohmStyleCache.get(el);
+                if (st === undefined) {
+                  st = (view || el.ownerDocument?.defaultView || window).getComputedStyle(el);
+                  _ohmStyleCache.set(el, st);
+                }
+                return st;
+              };
               const _ohmVisCache = new WeakMap();
               const isRenderedVisible = (el) => {
                 if (!el || el.nodeType !== 1) return false;
@@ -102,14 +112,14 @@ public enum ProbeScript {
                   } else if (!el.checkVisibility({ checkOpacity: true, opacityProperty: true })) {
                     const view = el.ownerDocument?.defaultView || window;
                     for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
-                      const st = view.getComputedStyle(cur);
+                      const st = styleOf(cur, view);
                       if (isTransparent(cur, st)) { ok = false; break; }
                     }
                   }
                 } else {
                   const view = el.ownerDocument?.defaultView || window;
                   for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
-                    const st = view.getComputedStyle(cur);
+                    const st = styleOf(cur, view);
                     if (st.display === 'none' || (cur === el && st.visibility === 'hidden') || isTransparent(cur, st)) { ok = false; break; }
                   }
                 }
@@ -243,6 +253,9 @@ public enum ProbeScript {
     """
 
     /// Generates the isolated-world snapshot script producing Aside-style tree text, line diff, and live refs.
+    ///
+    /// The walker itself is compiled once per page and world and cached under a name derived from its source,
+    /// so repeat snapshots (every agent step) run already-compiled code instead of re-parsing and interpreting it.
     public static func snapshotScript(
         generation: Int,
         interactiveOnly: Bool = false,
@@ -265,6 +278,18 @@ public enum ProbeScript {
           const SELECTOR = \(selectorJSON);
           const PREV_TREE = \(prevTreeJSON);
           const ROOT_REF = \(rootRefJSON);
+          const snapshotWalker = globalThis.\(snapshotWalkerName) ??= \(snapshotWalkerSource);
+          return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF);
+        })()
+        """
+    }
+
+    /// Global the compiled snapshot walker is cached under; the source hash keeps a stale walker from running.
+    private static let snapshotWalkerName = "__ohmSnapshotWalker_" + fnv1aHex(snapshotWalkerSource)
+
+    /// The snapshot walker. Every piece of per-run state is declared inside it, so a cached walker starts fresh.
+    private static let snapshotWalkerSource = """
+        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF) => {
           const REDACTED = "[REDACTED]";
           const MAX_REFS = 400;
           const MAX_CONTENT_LINES = 250;
@@ -303,18 +328,53 @@ public enum ProbeScript {
             return diffLines.join('\\n');
           };
 
+          // Per-run caches: the walk, text extraction, and labeling ask the same elements for their box,
+          // hidden ancestry, and control ancestry many times, and nothing mutates the DOM mid-run.
+          const _rectCache = new Map();
+          const rectOf = (el) => {
+            let r = _rectCache.get(el);
+            if (r === undefined) {
+              r = el.getBoundingClientRect();
+              _rectCache.set(el, r);
+            }
+            return r;
+          };
+          // `el.closest('[aria-hidden="true"], [hidden]')`, memoized up the tree.
+          const _hiddenAttrCache = new Map();
+          const underHiddenAttr = (el) => {
+            if (!el) return false;
+            let v = _hiddenAttrCache.get(el);
+            if (v === undefined) {
+              v = el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true' || underHiddenAttr(el.parentElement);
+              _hiddenAttrCache.set(el, v);
+            }
+            return v;
+          };
+          // `el.closest(CONTROL_SEL)`, memoized up the tree.
+          const CONTROL_SEL = 'button, a[href], [role="button"], [role="link"]';
+          const _inControlCache = new Map();
+          const inControl = (el) => {
+            if (!el) return false;
+            let v = _inControlCache.get(el);
+            if (v === undefined) {
+              v = el.matches(CONTROL_SEL) || inControl(el.parentElement);
+              _inControlCache.set(el, v);
+            }
+            return v;
+          };
+          const HEADING_TAG = /^h[1-6]$/;
+
           const isVisibleEl = (el, win) => {
             if (!isElementLike(el)) return false;
             const tag = el.tagName ? el.tagName.toLowerCase() : '';
             if (SKIP_TAGS.has(tag)) return false;
             if (SHOW_HIDDEN) return true;
             if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
-            if (typeof el.closest === 'function' && el.closest('[aria-hidden="true"], [hidden]')) return false;
-            const view = win || el.ownerDocument?.defaultView || window;
-            const style = view.getComputedStyle(el);
+            if (underHiddenAttr(el)) return false;
+            const style = styleOf(el, win || el.ownerDocument?.defaultView || window);
             if (style.display === 'none' || style.visibility === 'hidden') return false;
             if (tag === 'option') return true;
-            const r = el.getBoundingClientRect();
+            const r = rectOf(el);
             return r.width > 0 || r.height > 0;
           };
 
@@ -323,7 +383,7 @@ public enum ProbeScript {
             if (tag === 'body' || tag === 'html' || tag === 'select' || tag === 'textarea') return false;
             if (el.scrollHeight <= el.clientHeight + 20) return false;
             try {
-              const ov = ((win || window).getComputedStyle(el).overflowY || '').toLowerCase();
+              const ov = (styleOf(el, win || window).overflowY || '').toLowerCase();
               return ov === 'auto' || ov === 'scroll';
             } catch (_) {
               return false;
@@ -363,10 +423,14 @@ public enum ProbeScript {
           };
 
           const INTERACTIVE_ANCESTOR = 'a[href], button, label, summary, select, [role="button"], [role="link"], [role="option"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"]';
+          const NATIVE_TARGET_TAGS = new Set(['a', 'button', 'input', 'textarea', 'select', 'option', 'summary']);
+          const TARGET_ROLES = new Set(['button', 'link', 'textbox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'combobox', 'option', 'searchbox',
+            'treeitem', 'slider', 'spinbutton']);
+          const CONTAINER_TAGS = new Set(['body', 'html', 'main', 'section', 'article', 'form']);
 
           const isInteractiveEl = (el, win) => {
             const tag = el.tagName ? el.tagName.toLowerCase() : '';
-            if (['a', 'button', 'input', 'textarea', 'select', 'option', 'summary'].includes(tag)) {
+            if (NATIVE_TARGET_TAGS.has(tag)) {
               if (tag === 'a' && !el.hasAttribute('href')) return false;
               if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') return false;
               // Native <select> options are already listed on the combobox line; use the select action.
@@ -380,35 +444,32 @@ public enum ProbeScript {
               // own ref, so its label is a duplicate even when styled cursor:pointer.
               if (target && ['input', 'select', 'textarea'].includes((target.tagName || '').toLowerCase())) {
                 return ['radio', 'checkbox'].includes((target.getAttribute('type') || target.type || '').toLowerCase()) &&
-                  !(isRenderedVisible(target) && target.getBoundingClientRect().width > 0);
+                  !(isRenderedVisible(target) && rectOf(target).width > 0);
               }
             }
             // Only the editing host is a target: its paragraphs inherit isContentEditable, and editors
             // keep zero-area helper hosts offscreen (Quill's .ql-clipboard).
             if (el.isContentEditable) {
               if (el.parentElement?.isContentEditable) return false;
-              const er = el.getBoundingClientRect();
+              const er = rectOf(el);
               return er.width > 0 && er.height > 0;
             }
             const role = (el.getAttribute('role') || '').toLowerCase();
             // Roving-tabindex widgets (APG trees, sliders) leave all but one item at tabindex=-1.
-            if (['button', 'link', 'textbox', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'combobox', 'option', 'searchbox',
-                 'treeitem', 'slider', 'spinbutton'].includes(role)) {
-              return true;
-            }
+            if (TARGET_ROLES.has(role)) return true;
             const ti = el.getAttribute('tabindex');
             if (ti !== null && ti !== '-1') {
               // Zero-area focus-trap sentinels (MUI/Radix modals) are not click targets.
-              const tr = el.getBoundingClientRect();
+              const tr = rectOf(el);
               return tr.width > 0 && tr.height > 0;
             }
             if (el.hasAttribute('onclick') || el.hasAttribute('onmouseover') || el.hasAttribute('onmouseenter')) {
               return true;
             }
             if (isScrollableContainer(el, win)) return true;
-            if (tag !== 'body' && tag !== 'html' && tag !== 'main' && tag !== 'section' && tag !== 'article' && tag !== 'form') {
+            if (!CONTAINER_TAGS.has(tag)) {
               try {
-                const st = (win || window).getComputedStyle(el);
+                const st = styleOf(el, win || window);
                 if (st.pointerEvents === 'none') return false;
                 if (isCalendarDayCell(el, tag)) return true;
                 // cursor is inherited: only its origin counts, never inside an existing control, and
@@ -416,9 +477,9 @@ public enum ProbeScript {
                 // A pointer wrapper around an explicit click target (swatch with onclick) is not one itself.
                 const parent = el.parentElement;
                 if (st.cursor === 'pointer' && parent &&
-                    (win || window).getComputedStyle(parent).cursor !== 'pointer' &&
+                    styleOf(parent, win || window).cursor !== 'pointer' &&
                     !parent.closest(INTERACTIVE_ANCESTOR)) {
-                  const r = el.getBoundingClientRect();
+                  const r = rectOf(el);
                   const vw = (win || window).innerWidth || 1280;
                   if (r.width > 0 && r.height > 0 && r.height <= 260 && r.width < vw * 0.92 &&
                       !el.querySelector('a[href], button, input, select, textarea, [onclick]')) {
@@ -450,15 +511,25 @@ public enum ProbeScript {
             return calendarTables.get(table);
           };
 
+          // Memoized per element: rows, labels, and summaries re-read the same subtrees.
+          const _safeTextCache = new Map();
           const extractSafeText = (node, win) => {
             if (!node) return '';
             if (node.nodeType === 3) return node.textContent || '';
             if (!isElementLike(node)) return '';
+            let text = _safeTextCache.get(node);
+            if (text === undefined) {
+              text = extractElementSafeText(node, win);
+              _safeTextCache.set(node, text);
+            }
+            return text;
+          };
+          const extractElementSafeText = (node, win) => {
             const tag = node.tagName ? node.tagName.toLowerCase() : '';
             if (SKIP_TAGS.has(tag)) return '';
             if (isSensitiveElement(node)) return REDACTED;
             if (!isVisibleEl(node, win)) return '';
-            if (!SHOW_HIDDEN && isTransparent(node, (win || window).getComputedStyle(node))) return '';
+            if (!SHOW_HIDDEN && isTransparent(node, styleOf(node, win || window))) return '';
             if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             let out = '';
             for (const child of node.childNodes) {
@@ -535,7 +606,7 @@ public enum ProbeScript {
           // nearest preceding sibling text while climbing, but never across another field, prose, or a table
           // cell; a non-label caption only counts while the group holds this field alone.
           const FIELD_SEL = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), select, textarea, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="searchbox"], [role="combobox"]';
-          const shownField = (f) => f.getBoundingClientRect().width > 0;
+          const shownField = (f) => rectOf(f).width > 0;
           const fieldCaptionFor = (el, lookupById, win) => {
             const holdsField = (root) => (root.matches(FIELD_SEL) && shownField(root)) || Array.from(root.querySelectorAll(FIELD_SEL)).some(shownField);
             for (let node = el, depth = 0; node.parentElement && depth < 5; node = node.parentElement, depth++) {
@@ -590,42 +661,70 @@ public enum ProbeScript {
             return '';
           };
 
-          const formatContentLine = (el, txt) => {
+          const formatContentLine = (el, txt, kindOverride) => {
             const tag = el.tagName.toLowerCase();
             const explicitRole = clean(el.getAttribute('role')).toLowerCase();
-            const kind = (/^h[1-6]$/.test(tag) || explicitRole === 'heading')
+            const kind = kindOverride || ((HEADING_TAG.test(tag) || explicitRole === 'heading')
               ? 'heading'
               : ((explicitRole === 'status' || explicitRole === 'alert')
                 ? explicitRole
-                : (el.hasAttribute('aria-live') ? 'status' : tag));
+                : (el.hasAttribute('aria-live') ? 'status' : tag)));
             const idSuffix = el.id ? ('#' + el.id) : '';
             return kind + idSuffix + ' "' + txt.replace(/"/g, '\\\\"') + '"';
           };
 
+          // Full reads keep table rows and list items whole: the innermost `tr` / `li` (or ARIA row / listitem)
+          // is one line, and its cells and spans are not read again.
+          const dataItems = new Set();
+          const isDataItem = (el, tag, role) => {
+            if (inControl(el)) return false;
+            if (tag === 'tr' || role === 'row') return !el.querySelector('tr, [role="row"]');
+            return (tag === 'li' || role === 'listitem') && !el.querySelector('li, [role="listitem"]');
+          };
+          // A list item that only wraps links or buttons (nav menus) reads as those refs; its line would repeat them.
+          const LINK_LIKE = 'a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="tab"]';
+          const onlyControlText = (el, win) => {
+            for (const n of el.childNodes) {
+              if (n.nodeType === 3) {
+                if (clean(n.textContent)) return false;
+              } else if (isElementLike(n) && !n.matches(LINK_LIKE) && extractSafeText(n, win) && !onlyControlText(n, win)) {
+                return false;
+              }
+            }
+            return true;
+          };
+          const inDataItem = (el) => {
+            if (!dataItems.size) return false;
+            for (let p = el.parentElement; p; p = p.parentElement) if (dataItems.has(p)) return true;
+            return false;
+          };
+
+          const NON_CONTENT_TAGS = new Set(['html', 'body', 'input', 'textarea', 'select', 'option', 'button', 'a', 'iframe']);
+          const TEXT_BLOCK_TAGS = new Set(['p', 'strong', 'b', 'em', 'li', 'td', 'th', 'dt', 'dd', 'blockquote', 'figcaption', 'pre']);
+          const SUMMARY_HINT = /(status|price|total|subtotal|summary|count|result|message|error|alert|notice|badge|cart|heading|title)/i;
           const shouldEmitContentEl = (el, summaryMode) => {
             const tag = el.tagName.toLowerCase();
-            if (SKIP_TAGS.has(tag) || ['html', 'body', 'input', 'textarea', 'select', 'option', 'button', 'a', 'iframe'].includes(tag)) {
+            if (SKIP_TAGS.has(tag) || NON_CONTENT_TAGS.has(tag)) {
               return false;
             }
-            if (typeof el.closest === 'function' && el.closest('button, a[href], [role="button"], [role="link"]')) {
+            if (inControl(el)) {
               return false;
             }
             // An editor's paragraphs already read as its textbox value.
             if (summaryMode && el.isContentEditable) return false;
             const explicitRole = clean(el.getAttribute('role')).toLowerCase();
-            const isHeading = /^h[1-6]$/.test(tag) || explicitRole === 'heading';
+            const isHeading = HEADING_TAG.test(tag) || explicitRole === 'heading';
             const isStatus = explicitRole === 'status' || explicitRole === 'alert' || el.hasAttribute('aria-live');
-            const isLeaf = el.children.length === 0;
-            const direct = hasDirectText(el);
             if (isHeading || isStatus) return true;
-            if (tag === 'p' || tag === 'strong' || tag === 'b' || tag === 'em' || tag === 'li' || tag === 'td' || tag === 'th' || tag === 'dt' || tag === 'dd' || tag === 'blockquote' || tag === 'figcaption' || tag === 'pre') {
-              return isLeaf || direct || !summaryMode;
+            const isLeaf = el.children.length === 0;
+            if (TEXT_BLOCK_TAGS.has(tag)) {
+              return isLeaf || !summaryMode || hasDirectText(el);
             }
-            if (el.id && (isLeaf || direct)) return true;
+            if (el.id && (isLeaf || hasDirectText(el))) return true;
             if ((tag === 'div' || tag === 'span' || tag === 'section') && isLeaf) {
               if (!summaryMode) return true;
               const hint = (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
-              return /(status|price|total|subtotal|summary|count|result|message|error|alert|notice|badge|cart|heading|title)/i.test(hint);
+              return SUMMARY_HINT.test(hint);
             }
             return false;
           };
@@ -709,17 +808,21 @@ public enum ProbeScript {
           const hinted = new Set();
           const hintOnce = (key, text) => { if (!hinted.has(key)) { hinted.add(key); treeLines.push('# ' + key + ': ' + text); } };
 
+          const CAMEL_BOUNDARY = /([a-z])([A-Z])/g;
+          const NON_LETTERS = /[^a-z]+/;
+          const STATUS_WORD = /^(results?|success[a-z]*|confirm[a-z]*|submitted|thank[a-z]*|errors?|alerts?|status|toasts?|banners?|notices?|messages?)$/;
           const isPriorityStatusEl = (el) => {
             const explicitRole = clean(el.getAttribute('role')).toLowerCase();
             if (explicitRole === 'alert' || explicitRole === 'status' || el.hasAttribute('aria-live')) return true;
             const tag = el.tagName ? el.tagName.toLowerCase() : '';
             if (tag === 'output') return true;
-            // A class like "message-input" marks a composer, not a banner.
-            if (el.querySelector('input, select, textarea')) return false;
+            const cls = typeof el.className === 'string' ? el.className : '';
+            if (!el.id && !cls) return false;
             // Whole words only (camelCase split): `#team-project-labels-and-statuses` is a heading anchor, not a banner.
-            const hint = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : ''))
-              .replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-            return hint.split(/[^a-z]+/).some(w => /^(results?|success[a-z]*|confirm[a-z]*|submitted|thank[a-z]*|errors?|alerts?|status|toasts?|banners?|notices?|messages?)$/.test(w));
+            const hint = ((el.id || '') + ' ' + cls).replace(CAMEL_BOUNDARY, '$1 $2').toLowerCase();
+            if (!hint.split(NON_LETTERS).some((w) => STATUS_WORD.test(w))) return false;
+            // A class like "message-input" marks a composer, not a banner.
+            return !el.querySelector('input, select, textarea');
           };
 
           const walkDocument = (rootEl, frameID, doc, win, offsetX, offsetY, frameChain) => {
@@ -736,7 +839,7 @@ public enum ProbeScript {
               let transparent = false;
               if (!SHOW_HIDDEN) {
                 if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) return;
-                const style = win.getComputedStyle(el);
+                const style = styleOf(el, win);
                 if (style.display === 'none') return;
                 transparent = parentTransparent || isTransparent(el, style);
               }
@@ -758,8 +861,8 @@ public enum ProbeScript {
                   }
                   const childRoot = childDoc ? (childDoc.body || childDoc.documentElement) : null;
                   if (childDoc && childWin && childRoot) {
-                    const ir = el.getBoundingClientRect();
-                    const st = win.getComputedStyle(el);
+                    const ir = rectOf(el);
+                    const st = styleOf(el, win);
                     const bl = parseFloat(st.borderLeftWidth) || 0;
                     const bt = parseFloat(st.borderTopWidth) || 0;
                     const pl = parseFloat(st.paddingLeft) || 0;
@@ -783,7 +886,7 @@ public enum ProbeScript {
                 const scrollableBox = isScrollableContainer(el, win);
                 const interactive = isInteractiveEl(el, win);
                 const explicitRole = clean(el.getAttribute('role')).toLowerCase();
-                const isHeading = /^h[1-6]$/.test(tag) || explicitRole === 'heading';
+                const isHeading = HEADING_TAG.test(tag) || explicitRole === 'heading';
                 let emitAsRef = interactive;
 
                 if (!interactive && !transparent) {
@@ -817,6 +920,25 @@ public enum ProbeScript {
                     }
                   } else if (tag === 'img' && clean(el.getAttribute('alt')).length > 0 && refs.length < MAX_REFS) {
                     emitAsRef = true;
+                  } else if (!isHeading && inDataItem(el)) {
+                    // Already read as part of its table row or list item.
+                  } else if (isDataItem(el, tag, explicitRole)) {
+                    // A row reads as one `|`-joined line and is never deduped: repeated cell values are real data.
+                    dataItems.add(el);
+                    const isRow = tag === 'tr' || explicitRole === 'row';
+                    const cells = isRow ? Array.from(el.children) : [];
+                    const txt = sensitiveNonInteractive ? REDACTED : (cells.length > 1
+                      ? cells.map((c) => extractSafeText(c, win)).join(' | ')
+                      : extractSafeText(el, win)).slice(0, 400);
+                    if (txt.replace(/[\\s|]/g, '') && (isRow || (!seenTexts.has(txt) && !onlyControlText(el, win)))) {
+                      seenTexts.add(txt);
+                      if (contentLineCount >= MAX_CONTENT_LINES) {
+                        truncated = true;
+                      } else {
+                        contentLineCount += 1;
+                        treeLines.push(formatContentLine(el, txt, isRow ? 'row' : 'listitem'));
+                      }
+                    }
                   } else if (shouldEmitContentEl(el, false)) {
                     const txt = sensitiveNonInteractive ? REDACTED : extractSafeText(el, win).slice(0, 200);
                     if (txt && !seenTexts.has(txt)) {
@@ -861,7 +983,7 @@ public enum ProbeScript {
                     : (plainScroller
                       ? (clean(el.getAttribute('aria-label')) || clean(el.id) || extractSafeText(el, win).slice(0, 40))
                       : labelFor(el, doc, win));
-                  const r = el.getBoundingClientRect();
+                  const r = rectOf(el);
                   const absRect = { x: r.x + offsetX, y: r.y + offsetY, width: r.width, height: r.height };
                   // APG sliders and spinbuttons are divs that hold their value in aria-valuenow and take keys.
                   const ariaRange = tag !== 'input' && ['slider', 'spinbutton'].includes(role) && el.hasAttribute('aria-valuenow');
@@ -1011,7 +1133,7 @@ public enum ProbeScript {
             Array.from(m.querySelectorAll(MODAL_TARGETS)).some(shownBox);
           const isBackdrop = (n) => {
             for (; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
-              if (getComputedStyle(n).position !== 'fixed') continue;
+              if (styleOf(n, window).position !== 'fixed') continue;
               const b = n.getBoundingClientRect();
               return b.width >= innerWidth * 0.9 && b.height >= innerHeight * 0.9;
             }
@@ -1072,8 +1194,16 @@ public enum ProbeScript {
             refs,
             truncated
           };
-        })()
+        }
         """
+
+    private static func fnv1aHex(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return String(hash, radix: 16)
     }
 
     /// Generates the isolated-world hit-testing script at viewport CSS point `(x, y)`.
@@ -2697,7 +2827,7 @@ public enum ProbeScript {
               if (n.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
               const tag = n.tagName;
               if (n.matches(NOISE) || n.matches(SKIP_CONTAINER) || isUnit(n)) return NodeFilter.FILTER_REJECT;
-              const st = getComputedStyle(n);
+              const st = styleOf(n, window);
               if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
               if (tag === 'IMG' || tag === 'SVG') {
                 if (isVisible(n)) {
@@ -2728,7 +2858,7 @@ public enum ProbeScript {
               for (const n of node.childNodes) {
                 if (n.nodeType === 3 && !/^(TABLE|THEAD|TBODY|TFOOT|TR)$/.test(node.tagName)) out += n.data;
                 if (n.nodeType !== 1 || n.matches(GUTTER)) continue;
-                const display = getComputedStyle(n).display;
+                const display = styleOf(n, window).display;
                 if (display === 'none') continue;
                 if (n.tagName === 'BR') out += '\n';
                 walk(n);

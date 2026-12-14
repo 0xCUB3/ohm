@@ -12,22 +12,27 @@ enum OrbitTokens {
     static let bezel: CGFloat = 5
     /// Exact Topbar header band height (`5 pt` top + `30 pt` controls + `5 pt` bottom).
     static let topbarHeight: CGFloat = 40
-    /// Exact Sidebar width when expanded.
-    static let sidebarWidth: CGFloat = 260
-    /// Companion Ask Drawer width (`⌘E` or clicking an agent dot).
-    static let askDrawerWidth: CGFloat = 380
+    static let sidebarWidth: CGFloat = 236
+    static let askDrawerWidth: CGFloat = 352
+    static let inset: CGFloat = 16
+    static let readingWidth: CGFloat = 608
+    static let prose: CGFloat = 13
     /// Uniform height for Topbar & Sidebar controls and tab pills.
     static let controlHeight: CGFloat = 30
     /// Continuous corner radius for active/hovered tab pills.
     static let tabCornerRadius: CGFloat = 8
     /// Continuous corner radius for compact icon buttons and Space Picker pill.
     static let controlCornerRadius: CGFloat = 6
-    /// Continuous concentric corner radius for WebView cards (`outerRadius - 5 pt`).
-    static let webViewCornerRadius: CGFloat = 10.5
+    /// Continuous corner radius of the borderless Orbit window.
+    static let windowCornerRadius: CGFloat = 14
+    /// Continuous concentric corner radius for WebView cards (`windowCornerRadius - bezel`).
+    static let webViewCornerRadius: CGFloat = windowCornerRadius - bezel
+    /// Unified continuous corner radius for every floating card (Peek, Command Bar, popovers).
+    static let floatCornerRadius: CGFloat = 12
     /// Continuous corner radius for the floating Peek card.
-    static let peekCornerRadius: CGFloat = 12
+    static let peekCornerRadius: CGFloat = floatCornerRadius
     /// Height of 2-column Favorites tiles in Sidebar mode.
-    static let favoriteTileHeight: CGFloat = 42
+    static let favoriteTileHeight: CGFloat = 32
     /// Continuous corner radius of Favorites tiles in Sidebar mode.
     static let favoriteTileRadius: CGFloat = 10
     /// Leading x-coordinate of the first traffic light button.
@@ -38,33 +43,24 @@ enum OrbitTokens {
     static let trafficLightsSpacerWidth: CGFloat = 70
     /// Compact width range for left-aligned Topbar tabs.
     static let topbarTabMinWidth: CGFloat = 104
-    static let topbarTabMaxWidth: CGFloat = 152
+    static let topbarTabMaxWidth: CGFloat = 184
     /// Per-level horizontal indentation for nested Sidebar folders.
     static let folderIndent: CGFloat = 14
 
     // MARK: - Motion
 
-    /// Crisp critically-damped Sidebar open spring (160 ms, zero wobble).
-    static let sidebarOpenSpring = Animation.spring(duration: 0.16, bounce: 0.0)
-    /// Slightly faster, overdamped Sidebar close spring (140 ms, zero overshoot).
-    static let sidebarCloseSpring = Animation.spring(duration: 0.14, bounce: -0.10)
-    /// Legacy alias kept for symmetric callers.
-    static let morphSpring = sidebarOpenSpring
-    /// Razor-sharp overdamped selector/hover indicator spring (80 ms).
-    static let selectorSpring = Animation.spring(duration: 0.08, bounce: -0.10)
-    /// Floating surface entrance spring (280 ms, subtle controlled bounce).
-    static let floatAppearSpring = Animation.spring(duration: 0.28, bounce: 0.18)
-    /// Floating surface dismissal spring (180 ms, faster with zero bounce).
-    static let floatDismissSpring = Animation.spring(duration: 0.18, bounce: 0.0)
-    /// Exact top-right Find pill appear/dismiss springs (asymmetric enter vs exit).
-    static let findBarAppearSpring = Animation.spring(duration: 0.30, bounce: 0.20)
-    static let findBarDismissSpring = Animation.spring(duration: 0.20, bounce: 0.0)
-    /// Smooth container width/card expansion spring (320 ms, light bounce).
-    static let morphWidthSpring = Animation.spring(duration: 0.32, bounce: 0.14)
-    /// Crisp tactile spring for hover, press, and pill reveals.
-    static let microSpring = Animation.spring(duration: 0.14, bounce: 0.0)
-    /// Subtle disclosure motion for collapsible folders and popovers.
-    static let disclosureSpring = Animation.spring(duration: 0.22, bounce: 0.0)
+    // Movement belongs to the window; controls answer a little faster.
+    static let morphSpring = Animation.spring(duration: 0.22, bounce: 0)
+    static let microSpring = Animation.spring(duration: 0.13, bounce: 0)
+    static let sidebarOpenSpring = morphSpring
+    static let sidebarCloseSpring = microSpring
+    static let selectorSpring = microSpring
+    static let floatAppearSpring = morphSpring
+    static let floatDismissSpring = microSpring
+    static let findBarAppearSpring = morphSpring
+    static let findBarDismissSpring = microSpring
+    static let morphWidthSpring = morphSpring
+    static let disclosureSpring = morphSpring
 
     // MARK: - Atmospheric Glass Palette
 
@@ -73,19 +69,20 @@ enum OrbitTokens {
     static func windowTint(for colorScheme: ColorScheme) -> Color {
         switch colorScheme {
         case .dark:
-            Color(red: 0.05, green: 0.05, blue: 0.07).opacity(0.56)
+            Color(red: 0.05, green: 0.05, blue: 0.07).opacity(0.32)
         default:
-            Color.white.opacity(0.10)
+            Color.clear
         }
     }
 
-    /// Subtle 0.5 pt inner specular rim around the frosted window contour.
+    /// Subtle 0.5 pt hairline rim around the frosted window and floating cards,
+    /// legible over light and dark `.regularMaterial` alike.
     static func windowSpecularRim(for colorScheme: ColorScheme) -> Color {
         switch colorScheme {
         case .dark:
-            Color.white.opacity(0.20)
+            Color.white.opacity(0.12)
         default:
-            Color.white.opacity(0.45)
+            Color.black.opacity(0.09)
         }
     }
 
@@ -142,28 +139,17 @@ enum OrbitTokens {
         }
     }
 
-    /// Resting translucent fill for the Space Picker pill (`Space Name ⌄`).
     static func spacePillFill(for colorScheme: ColorScheme, isHovered: Bool) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(isHovered ? 0.14 : 0.09)
-        default:
-            Color.black.opacity(isHovered ? 0.10 : 0.065)
-        }
+        isHovered ? hoverFill(for: colorScheme) : .clear
     }
 
-    /// Frosted tile fill for Favorites grid (Sidebar) and compact Favorites pills (Topbar).
     static func favoriteTileFill(for colorScheme: ColorScheme, isActive: Bool, isHovered: Bool) -> Color {
-        switch colorScheme {
-        case .dark:
-            if isActive { return Color.white.opacity(0.17) }
-            return Color.white.opacity(isHovered ? 0.12 : 0.08)
-        default:
-            if isActive { return Color.white.opacity(0.68) }
-            return Color.black.opacity(isHovered ? 0.08 : 0.05)
-        }
+        if isActive { return activeTabFill(for: colorScheme) }
+        if isHovered { return hoverFill(for: colorScheme) }
+        return colorScheme == .dark
+            ? Color.white.opacity(0.07)
+            : Color(nsColor: .controlBackgroundColor).opacity(0.78)
     }
-
     /// Ultra-fine 0.5 pt hairline divider for Sidebar sections, Space Picker, and split-tab rows.
     static func hairlineDivider(for colorScheme: ColorScheme) -> Color {
         switch colorScheme {

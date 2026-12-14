@@ -101,7 +101,7 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     static func processName(pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
-        let path = String(cString: buffer)
+        let path = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         // `/Applications/Cursor.app/Contents/MacOS/Cursor Helper` -> "Cursor"
         if let appRange = path.range(of: ".app/", options: .backwards) {
             return URL(fileURLWithPath: String(path[..<appRange.lowerBound])).lastPathComponent

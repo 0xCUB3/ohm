@@ -14,8 +14,19 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         let base =
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        url = components.reduce(base.appending(path: ProductIdentity.storageDirectoryName, directoryHint: .isDirectory))
-        { $0.appending(path: $1) }
+        var root = base.appending(path: ProductIdentity.storageDirectoryName, directoryHint: .isDirectory)
+        let launch = BrowserLaunchEnvironment.current
+        if launch.requiresIsolation {
+            let id = launch.persistentIsolationID ?? "ephemeral-\(ProcessInfo.processInfo.processIdentifier)"
+            root = root
+                .appending(path: "Isolated", directoryHint: .isDirectory)
+                .appending(path: id, directoryHint: .isDirectory)
+        }
+        let target = components.reduce(root) { $0.appending(path: $1) }
+        if launch.requiresIsolation && launch.resetsSession {
+            try? FileManager.default.removeItem(at: target)
+        }
+        url = target
     }
 
     func read() -> Value? {

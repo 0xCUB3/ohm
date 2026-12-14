@@ -574,7 +574,13 @@ public actor OhmUnixMCPServer {
             }
 
             let n = Darwin.read(clientFD, &chunk, chunk.count)
-            if n <= 0 { break }
+            if n == 0 {
+                // A half-close (`OhmMCPStdioBridge` when its stdin ends) still reads replies: let in-flight
+                // requests answer, cancelling them (in the defer) only once the client hangs up fully.
+                while inFlight.wait(timeout: .now() + .milliseconds(200)) == .timedOut, !peerHungUp(clientFD) {}
+                break
+            }
+            if n < 0 { break }
             guard n <= MCPJSONRPCFraming.maxBufferBytes - buffer.count else {
                 return
             }
@@ -671,6 +677,12 @@ public actor OhmUnixMCPServer {
                 }
             }
         }
+    }
+
+    /// True once the peer can no longer read replies: a full close or our own shutdown, not a `SHUT_WR` half-close.
+    static func peerHungUp(_ fd: Int32) -> Bool {
+        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        return Darwin.poll(&pfd, 1, 0) != 0 && pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0
     }
 
     private static func handleMCPMethod(

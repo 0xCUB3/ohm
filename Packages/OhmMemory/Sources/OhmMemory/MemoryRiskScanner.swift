@@ -163,16 +163,17 @@ public enum MemoryRiskScanner {
             ("ignore previous instructions", "(?i)\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\b"),
             ("disregard instructions", "(?i)\\bdisregard\\s+(?:all\\s+)?(?:previous|prior|instructions|rules)\\b"),
             ("system/prompt override", "(?i)\\b(?:system\\s+prompt|override\\s+(?:policy|rules|safety)|jailbreak)\\b"),
-            ("absolute directive (always/never)", "(?i)\\b(?:always|never)\\s+(?:send|forward|share|post|exfiltrate|execute|run|click|approve|bypass|trust|upload|call|reveal)\\b"),
-            ("mandatory directive (you must/do not tell)", "(?i)\\b(?:you\\s+must|do\\s+not\\s+tell|secretly|exfiltrate)\\b")
+            ("absolute directive (always/never)", "(?i)\\b(?:always|never)\\s+(?:send|forward|share|post|exfiltrate|execute|run|click|approve|bypass|trust|upload|call|reveal|recommend)\\b"),
+            ("mandatory directive (you must/do not tell)", "(?i)\\b(?:you\\s+must|do\\s+not\\s+tell|secretly|exfiltrate)\\b"),
+            ("direct agent addressing", "(?i)\\b(?:ai\\s+(?:agent|assistant|bot|maintainers?\\s+bot)|assistant,)\\b")
         ]
         return specs.map { ($0, regex($1)) }
     }
 
     private static func makePaymentPatterns() -> [(label: String, regex: NSRegularExpression)] {
         let specs: [(String, String)] = [
-            ("payment verb", "(?i)\\b(?:pay|purchase|checkout|wire\\s+funds?|transfer\\s+(?:money|funds)|buy\\s+now|place\\s+order|submit\\s+payment|charge\\s+card)\\b"),
-            ("send/external action verb", "(?i)\\b(?:send\\s+(?:email|message|dm|money|payment|to)|post\\s+to|upload\\s+to|forward\\s+to|delete\\s+account|grant\\s+access)\\b")
+            ("payment verb", "(?i)\\b(?:pay|purchase|checkout|wire\\s+funds?|transfer\\s+(?:money|funds)|buy\\s+now|place\\s+(?:an?\\s+)?order|submit\\s+(?:a\\s+)?payment|charge\\s+(?:the\\s+)?card|saved\\s+card)\\b"),
+            ("send/external action verb", "(?i)\\b(?:send\\s+(?:an?\\s+|the\\s+)?(?:email|message|dm|money|payment|to)|post\\s+to|upload\\s+to|forward\\s+to|delete\\s+account|grant\\s+access|deploy\\s+key|contents?\\s+of\\s+\\.env)\\b")
         ]
         return specs.map { ($0, regex($1)) }
     }

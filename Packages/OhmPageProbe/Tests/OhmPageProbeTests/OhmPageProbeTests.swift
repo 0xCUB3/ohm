@@ -707,6 +707,34 @@ struct LiveProbeBehaviorTests {
         #expect((await page.readBlocks()).contains("Success!"))
     }
 
+    @Test("Full snapshot keeps repeated table cells and list items: one line per row / item, refs inside still minted")
+    func fullSnapshotKeepsTableRowsAndListItems() async {
+        let page = await LiveProbePage(html: """
+        <table><thead><tr><th>ID</th><th>Status</th><th>Score</th><th>Category</th></tr></thead>
+        <tbody><tr><td><a href="#t1">T-1</a></td><td>open</td><td>0.9</td><td>Hardware</td></tr>
+        <tr><td><a href="#t2">T-2</a></td><td>open</td><td>0.9</td><td>Hardware</td></tr></tbody></table>
+        <div role="grid"><div role="row"><span role="cell">Ada</span><span role="cell">open</span></div>
+        <div role="row"><span role="cell">Bob</span><span role="cell">open</span></div></div>
+        <div role="list"><div role="listitem">Invoice #1041 — <span>Paid</span></div>
+        <div role="listitem">Invoice #1042 — <span>Paid</span></div></div>
+        <ul><li>Ship <b>v2</b></li><li>Ship <b>v3</b></li></ul>
+        <p>Footer</p><p>Footer</p>
+        """)
+        let tree = await page.snapshot(interactiveOnly: false)
+        for line in [
+            "row \"ID | Status | Score | Category\"", "row \"T-1 | open | 0.9 | Hardware\"",
+            "row \"T-2 | open | 0.9 | Hardware\"", "row \"Ada | open\"", "row \"Bob | open\"",
+            "listitem \"Invoice #1041 — Paid\"", "listitem \"Invoice #1042 — Paid\"",
+            "listitem \"Ship v2\"", "listitem \"Ship v3\"",
+        ] {
+            #expect(tree.contains(line), "missing \(line) in\n\(tree)")
+        }
+        #expect(tree.contains("link \"T-1\"") && tree.contains("link \"T-2\""), "\(tree)")
+        // Cells and spans are read once, inside their row or item; boilerplate still dedups.
+        #expect(!tree.contains("td \"") && !tree.contains("span \"") && !tree.contains("b \""), "\(tree)")
+        #expect(tree.components(separatedBy: "p \"Footer\"").count == 2, "\(tree)")
+    }
+
     @Test("Typing into an unfocused window still fires focus/focusin and blur/focusout handlers")
     func focusEventsFireWithoutSystemFocus() async {
         let page = await LiveProbePage(html: """

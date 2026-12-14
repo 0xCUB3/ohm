@@ -90,16 +90,16 @@ public actor MemorySearchIndex {
     }
 
     private func match(_ handle: OpaquePointer, _ expression: String, limit: Int32) throws -> [MemorySearchHit] {
+        // The limit is a literal: SQLite re-prepares a statement on every run when its LIMIT is a bound parameter.
         let sql = """
             SELECT path, section, block_id, snippet(doc_fts, 3, '[', ']', '...', 16), bm25(doc_fts)
             FROM doc_fts
             WHERE doc_fts MATCH ?
             ORDER BY bm25(doc_fts) ASC
-            LIMIT ?
+            LIMIT \(limit)
             """
         return try queryRows(handle, sql, bind: { stmt in
             bindText(stmt, 1, expression)
-            sqlite3_bind_int(stmt, 2, limit)
         }) { stmt in
             MemorySearchHit(
                 relativePath: textColumn(stmt, 0),
@@ -180,11 +180,16 @@ public actor MemorySearchIndex {
             throw MemorySearchIndexError.sqlite(code: code, message: message)
         }
         // busy_timeout first so switching to WAL waits out another connection's lock instead of failing fast.
+        // The index is disposable (rebuilt from the vault, and from scratch when corrupt), so checkpoints use plain
+        // fsync instead of F_FULLFSYNC, which cost about 1 ms on every fresh open and every closing checkpoint.
+        // The schema is one deferred transaction: one commit, and no write lock when every table already exists.
         do {
             try exec(handle, """
                 PRAGMA busy_timeout=5000;
+                PRAGMA checkpoint_fullfsync=OFF;
                 PRAGMA journal_mode=WAL;
                 PRAGMA synchronous=NORMAL;
+                BEGIN;
                 CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
                     path,
                     section,
@@ -192,8 +197,9 @@ public actor MemorySearchIndex {
                     content,
                     tokenize='porter unicode61 remove_diacritics 2'
                 );
+                \(Self.noteSchema)
+                COMMIT;
                 """)
-            try exec(handle, Self.noteSchema)
         } catch {
             sqlite3_close_v2(handle)
             throw error
@@ -223,17 +229,29 @@ public actor MemorySearchIndex {
         }
     }
 
+    /// The cached prepared statement for `sql`, prepared on first use. `close()` finalizes every cached statement;
+    /// callers reset it after use so no read or write lock outlives the call.
+    func preparedStatement(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
+        if let cached = statementCache[sql] { return cached }
+        var stmt: OpaquePointer?
+        let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &stmt, nil)
+        guard code == SQLITE_OK, let stmt else {
+            throw MemorySearchIndexError.sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
+        }
+        statementCache[sql] = stmt
+        return stmt
+    }
+
     func write(
         _ handle: OpaquePointer,
         _ sql: String,
         bind: (OpaquePointer) -> Void
     ) throws {
-        var stmt: OpaquePointer?
-        let prepCode = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
-        guard prepCode == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: prepCode, message: String(cString: sqlite3_errmsg(handle)))
+        let stmt = try preparedStatement(handle, sql)
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
         }
-        defer { sqlite3_finalize(stmt) }
         bind(stmt)
         let stepCode = sqlite3_step(stmt)
         guard stepCode == SQLITE_DONE else {
@@ -241,15 +259,14 @@ public actor MemorySearchIndex {
         }
     }
 
-    /// Inserts every block through one prepared statement instead of re-preparing per row.
+    /// Inserts every block through one cached prepared statement.
     private func insert(_ handle: OpaquePointer, _ documents: [(relativePath: String, blocks: [MemoryBlock])]) throws {
-        var stmt: OpaquePointer?
         let sql = "INSERT INTO doc_fts (path, section, block_id, content) VALUES (?, ?, ?, ?)"
-        let prepCode = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
-        guard prepCode == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: prepCode, message: String(cString: sqlite3_errmsg(handle)))
+        let stmt = try preparedStatement(handle, sql)
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
         }
-        defer { sqlite3_finalize(stmt) }
         for doc in documents {
             for block in doc.blocks {
                 sqlite3_reset(stmt)
@@ -271,12 +288,11 @@ public actor MemorySearchIndex {
         bind: (OpaquePointer) -> Void,
         row: (OpaquePointer) -> T
     ) throws -> [T] {
-        var stmt: OpaquePointer?
-        let prepCode = sqlite3_prepare_v2(handle, sql, -1, &stmt, nil)
-        guard prepCode == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: prepCode, message: String(cString: sqlite3_errmsg(handle)))
+        let stmt = try preparedStatement(handle, sql)
+        defer {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
         }
-        defer { sqlite3_finalize(stmt) }
         bind(stmt)
         var results: [T] = []
         while true {

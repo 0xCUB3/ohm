@@ -1,12 +1,16 @@
 import SwiftUI
 
-/// Orbit's exact `260 pt` frosted Sidebar:
+/// Orbit's exact `236 pt` frosted Sidebar:
 /// 1. `40 pt` header (`[traffic lights spacer] [sidebar.left]` leading, `[←] [→] [↻]` trailing)
 /// 2. NO permanent URL bar
 /// 3. 2-column Favorites grid (`42 pt` tall, `10 pt` continuous radius) when favorites exist
 /// 4. Quiet Space header + collapsible Folders (`14 pt` indent) & inline split-tab rows + `0.5 pt` hairline
 /// 5. Quiet `+ New Tab` row + vertical `30 pt` tab rows (`matchedGeometryEffect` matching Topbar)
-/// 6. Ultra-quiet bottom footer (tiny Space icon switcher when >1 Space, plus quiet bottom-right `+`)
+/// 6. Agent-beads footer, rendered only while agent beads are visible (0 pt when idle)
+///
+/// The Sidebar stays mounted (clipped to 0 pt) while the Topbar shows, so its tab
+/// rows are never the morph source: they follow the Topbar rows' geometry and
+/// settle back into their own when the Topbar leaves.
 struct OrbitSidebarView: View {
     let model: BrowserRootModel
     let tabsNamespace: Namespace.ID
@@ -113,8 +117,12 @@ struct OrbitSidebarView: View {
                 Spacer(minLength: 0)
             }
 
-            bottomFooter
+            if showsAgentFooter {
+                bottomFooter
+                    .transition(.opacity)
+            }
         }
+        .animation(OrbitTokens.microSpring, value: showsAgentFooter)
         .frame(width: OrbitTokens.sidebarWidth)
         .frame(maxHeight: .infinity)
     }
@@ -231,41 +239,27 @@ struct OrbitSidebarView: View {
         .accessibilityIdentifier("orbit-sidebar-new-tab")
     }
 
-    // MARK: - Ultra-Quiet Bottom Footer
+    // MARK: - Ultra-Quiet Bottom Footer (Dedicated to Agent Activity — 0 pt when idle)
+
+    /// Mirrors `OrbitAgentBeadsButton`'s visibility so the footer takes no space when idle.
+    private var showsAgentFooter: Bool {
+        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return false }
+        if agentBeads.isCardPresented { return true }
+        return !agentBeads.activeThreads(
+            in: ohm?.intelligence?.ask,
+            activeDrawerThreadID: activeDrawerThreadID,
+            currentSpaceID: activeSpace?.id
+        ).isEmpty
+    }
 
     private var bottomFooter: some View {
         HStack(spacing: 4) {
-            if spaces.count > 1 {
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    ForEach(spaces) { space in
-                        OrbitFooterSpaceDot(
-                            space: space,
-                            isActive: space.id == activeSpace?.id
-                        ) {
-                            guard space.id != model.browser.selectedSpaceID else { return }
-                            model.browser.selectSpace(space.id)
-                            model.pages.selectSpace(accessController: model.spaceAccess)
-                        }
-                    }
-                }
-                Spacer(minLength: 0)
-            } else {
-                Spacer(minLength: 0)
-            }
-
-            if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
-                OrbitAgentBeadsButton(
-                    ohm: ohm,
-                    controller: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
-                )
-            }
-
-            OrbitButton(
-                systemImage: "plus",
-                accessibilityLabel: "New Tab",
-                action: onOpenCommandPalette
+            Spacer(minLength: 0)
+            OrbitAgentBeadsButton(
+                ohm: ohm,
+                controller: agentBeads,
+                activeDrawerThreadID: activeDrawerThreadID,
+                currentSpaceID: activeSpace?.id
             )
         }
         .padding(.horizontal, OrbitTokens.bezel)
@@ -294,13 +288,15 @@ private struct OrbitFavoriteTile: View {
             model.browser.selectTab(tab.id)
             model.pages.select()
         } label: {
-            OrbitTabFaviconView(
-                tab: tab,
-                favicons: model.browser.core.state.favicons,
-                size: 20,
-                cornerRadius: 5,
-                isLoading: isLoading
-            )
+            HStack(spacing: 6) {
+                let icons = model.browser.core.state.favicons
+                if isLoading || icons.icon(of: tab.id) != nil || tab.emojiIcon != nil {
+                    OrbitTabFaviconView(tab: tab, favicons: icons, size: 14, isLoading: isLoading)
+                }
+                Text(verbatim: tab.shownTitle(in: model.browser.core.state))
+                    .font(.system(size: 12, weight: .medium)).lineLimit(1)
+            }
+            .padding(.horizontal, 6)
             .frame(maxWidth: .infinity)
             .frame(height: OrbitTokens.favoriteTileHeight)
             .background {
@@ -363,7 +359,8 @@ private struct OrbitSidebarRowList: View {
                         space: space,
                         model: model,
                         tabsNamespace: tabsNamespace,
-                        selectedTabID: selectedTabID
+                        selectedTabID: selectedTabID,
+                        isMorphSource: false
                     )
                     .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
                 }
@@ -374,7 +371,9 @@ private struct OrbitSidebarRowList: View {
                     model: model,
                     layoutMode: .sidebar,
                     isActive: tab.id == selectedTabID,
-                    isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
+                    isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id),
+                    tabsNamespace: tabsNamespace,
+                    isMorphSource: false
                 )
                 .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
             }
@@ -453,43 +452,5 @@ private struct OrbitSidebarFolderRow: View {
                 )
             }
         }
-    }
-}
-
-private struct OrbitFooterSpaceDot: View {
-    let space: SpaceModel
-    let isActive: Bool
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: space.settings.symbol.isEmpty ? "circle.fill" : space.settings.symbol)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(
-                    isActive
-                        ? OrbitTokens.primaryInk(for: colorScheme)
-                        : OrbitTokens.secondaryInk(for: colorScheme).opacity(isHovered ? 0.9 : 0.6)
-                )
-                .frame(width: 26, height: 26)
-                .background {
-                    if isActive || isHovered {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(
-                                isActive
-                                    ? OrbitTokens.activeTabFill(for: colorScheme)
-                                    : OrbitTokens.hoverFill(for: colorScheme)
-                            )
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-        }
-        .help(space.settings.name)
-        .accessibilityLabel(space.settings.name)
     }
 }

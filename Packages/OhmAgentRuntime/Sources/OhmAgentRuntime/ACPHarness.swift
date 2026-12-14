@@ -31,6 +31,7 @@ public actor ACPHarness: HarnessTransport {
         let mcpSocketPath: String?
         let permissionMode: HarnessPermissionMode
         var systemPromptDelivered: Bool
+        var initialModelID: String?
         var resolvedModelID: String?
         var effortConfigID: String?
         var appliedEffortValue: String?
@@ -186,8 +187,7 @@ public actor ACPHarness: HarnessTransport {
                     )
                 ], id: 2, child: child, agentName: agentName, buffer: &readBuffer, clock: clock, permissionMode: perm, onNotification: { _ in })
                 let sessionID = (session["sessionId"] as? String) ?? (session["session_id"] as? String) ?? ""
-                let currentModelID = ((session["models"] as? [String: Any])?["currentModelId"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let currentModelID = Self.currentModel(in: session)
                 let effortConfigID = Self.extractEffortConfigID(from: session)
                 guard !sessionID.isEmpty, !Task.isCancelled else {
                     Self.closeAndReap(child)
@@ -202,7 +202,7 @@ public actor ACPHarness: HarnessTransport {
                     mcpSocketPath: socketPath,
                     permissionMode: perm,
                     systemPromptDelivered: false,
-                    resolvedModelID: currentModelID?.isEmpty == true ? nil : currentModelID,
+                    initialModelID: currentModelID, resolvedModelID: currentModelID,
                     effortConfigID: effortConfigID,
                     appliedEffortValue: nil
                 )
@@ -355,6 +355,7 @@ public actor ACPHarness: HarnessTransport {
                 do throws(CallError) {
                     var sessionID = resumed?.sessionID ?? ""
                     var promptID = resumed?.nextRPCID ?? 3
+                    var initialModelID = resumed?.initialModelID
                     var resolvedModelID = resumed?.resolvedModelID
                     var effortConfigID = resumed?.effortConfigID
                     var appliedEffortValue = resumed?.appliedEffortValue
@@ -377,33 +378,29 @@ public actor ACPHarness: HarnessTransport {
                             )
                         ], id: 2)
                         sessionID = (session["sessionId"] as? String) ?? (session["session_id"] as? String) ?? ""
-                        let modelFromNew = ((session["models"] as? [String: Any])?["currentModelId"] as? String)?
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        resolvedModelID = modelFromNew?.isEmpty == true ? nil : modelFromNew
+                        initialModelID = Self.currentModel(in: session)
+                        resolvedModelID = initialModelID
                         effortConfigID = Self.extractEffortConfigID(from: session)
                         guard !sessionID.isEmpty else { throw CallError(message: "\(agentName) session/new response missing sessionId") }
                         promptID = 3
                     }
                     // Apply requested model or thinking/effort config only when changed (zero extra RPCs on rapid follow-up turns).
-                    if let requestedModel = request.model?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !requestedModel.isEmpty,
-                       requestedModel != resolvedModelID {
-                        if (try? call("session/set_model", [
-                            "sessionId": sessionID,
-                            "modelId": requestedModel
-                        ], id: promptID)) != nil {
-                            resolvedModelID = requestedModel
-                        }
+                    let target = request.model == "default" ? initialModelID : request.model
+                    if let requestedModel = target?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !requestedModel.isEmpty, requestedModel != resolvedModelID {
+                        _ = try call("session/set_model", ["sessionId": sessionID, "modelId": requestedModel], id: promptID)
+                        resolvedModelID = requestedModel
+                        appliedEffortValue = nil
                         promptID += 1
                     }
                     if let configID = effortConfigID {
-                        let desiredEffort = Self.acpEffortValue(for: request.reasoningEffort)
+                        let desiredEffort = agentName == "Pi" ? request.reasoningEffort.rawValue : Self.acpEffortValue(for: request.reasoningEffort)
                         if desiredEffort != appliedEffortValue {
-                            if (try? call("session/set_config_option", [
-                                "sessionId": sessionID,
-                                "configId": configID,
-                                "value": desiredEffort
-                            ], id: promptID)) != nil {
+                            let params = ["sessionId": sessionID, "configId": configID, "value": desiredEffort]
+                            if agentName == "Pi" {
+                                _ = try call("session/set_config_option", params, id: promptID)
+                                appliedEffortValue = desiredEffort
+                            } else if (try? call("session/set_config_option", params, id: promptID)) != nil {
                                 appliedEffortValue = desiredEffort
                             }
                             promptID += 1
@@ -441,7 +438,7 @@ public actor ACPHarness: HarnessTransport {
                             mcpSocketPath: request.mcpSocketPath,
                             permissionMode: request.effectivePermissionMode,
                             systemPromptDelivered: true,
-                            resolvedModelID: resolvedModelID,
+                            initialModelID: initialModelID, resolvedModelID: resolvedModelID,
                             effortConfigID: effortConfigID,
                             appliedEffortValue: appliedEffortValue
                         ))
@@ -483,6 +480,13 @@ public actor ACPHarness: HarnessTransport {
         prewarmTask = nil
         prewarmKey = nil
         liveHandshakePID.takeAndTerminate()
+    }
+
+    static func currentModel(in session: [String: Any]) -> String? {
+        let options = session["configOptions"] as? [[String: Any]]
+        let model = options?.first { $0["category"] as? String == "model" || $0["id"] as? String == "model" }
+        let id = model?["currentValue"] as? String ?? (session["models"] as? [String: Any])?["currentModelId"] as? String
+        return id?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func extractEffortConfigID(from session: [String: Any]) -> String? {
@@ -616,6 +620,9 @@ public actor ACPHarness: HarnessTransport {
 
         switch kind {
         case "agent_message_chunk":
+            // Pi sends a display-only usage footer as a separate message chunk.
+            if let meta = update["_meta"] as? [String: Any], let pi = meta["pi"] as? [String: Any],
+               pi["event"] as? String == "turn_stats" { return [] }
             if let text = extractChunkText(from: update), !text.isEmpty {
                 finalText.append(text)
                 return [.textDelta(text)]

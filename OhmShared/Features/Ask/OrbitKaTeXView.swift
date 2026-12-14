@@ -420,6 +420,11 @@ private struct OrbitKaTeXWebViewRepresentable {
         overflow-x: auto;
         margin: 6px 0 8px 0;
       }
+      #root .katex-display {
+        overflow: visible;
+        max-width: 100%;
+        padding: 6px 0;
+      }
       #root pre code { background: none; padding: 0; font-size: 12px; }
       #root blockquote {
         margin: 6px 0 8px 0;
@@ -443,8 +448,8 @@ private struct OrbitKaTeXWebViewRepresentable {
       .katex-block {
         margin: 8px 0;
         overflow-x: auto;
-        overflow-y: hidden;
-        padding: 2px 0;
+        overflow-y: visible;
+        padding: 4px 0;
       }
       .katex-block .katex-display {
         margin: 0;
@@ -470,18 +475,25 @@ private struct OrbitKaTeXWebViewRepresentable {
 
       function fitWideBlocks() {
         root.querySelectorAll('.katex-block').forEach((block) => {
-          const inner = block.querySelector('.katex-display > .katex') || block.querySelector('.katex');
+          const display = block.querySelector('.katex-display');
+          const inner = (display && display.querySelector('.katex')) || block.querySelector('.katex');
           if (!inner) return;
           inner.style.transform = '';
-          inner.style.transformOrigin = 'left center';
+          inner.style.transformOrigin = 'left top';
           block.style.height = '';
+          if (display) display.style.height = '';
           const avail = block.clientWidth - 2;
           const needed = inner.scrollWidth;
           if (avail > 40 && needed > avail) {
             const s = Math.max(0.70, avail / needed);
             inner.style.display = 'inline-block';
             inner.style.transform = 'scale(' + s.toFixed(3) + ')';
-            block.style.height = Math.ceil(inner.getBoundingClientRect().height + 4) + 'px';
+            const scaledH = Math.ceil(inner.getBoundingClientRect().height + 4);
+            if (display) {
+              display.style.height = scaledH + 'px';
+            } else {
+              block.style.height = scaledH + 'px';
+            }
           }
         });
       }

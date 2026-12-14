@@ -481,6 +481,14 @@ public enum AgentToolCatalog {
             isIdempotent: false
         ),
         AgentToolDefinition(
+            name: "browser_network_tap",
+            description: "Read the structured API responses (JSON/GraphQL bodies, secrets redacted) a tab's own scripts fetched, newest last. Prefer this over scraping the DOM when the data came from an API.",
+            inputSchemaJSON: #"{"type":"object","properties":{"tabID":{"type":"string"},"urlContains":{"type":"string"},"sinceMs":{"type":"number","description":"Only responses captured after this page-clock time (ms since epoch)."},"limit":{"type":"integer","minimum":1,"maximum":500,"description":"Default 50."}}}"#,
+            isReadOnly: true,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
             name: "browser_split",
             description: "Control Ohm's split view: open (tabID or url, on side), close, swap, equalize, or set_ratio (leading pane fraction 0.2-0.8).",
             inputSchemaJSON: #"{"type":"object","properties":{"action":{"type":"string","enum":["open","close","swap","equalize","set_ratio"]},"tabID":{"type":"string"},"url":{"type":"string"},"side":{"type":"string","enum":["leading","trailing"]},"ratio":{"type":"number","minimum":0.2,"maximum":0.8}},"required":["action"]}"#,
@@ -680,8 +688,8 @@ public enum AgentToolCatalog {
         "browser_open", "browser_screenshot", "browser_repl", "browser_switch_engine",
         "browser_click_point", "browser_drag_point", "browser_ocr", "browser_challenge",
         "browser_navigate", "browser_pdf", "browser_viewport", "browser_wait", "browser_spaces", "browser_bring_to_front",
-        "browser_control", "browser_evaluate", "browser_console", "browser_network", "browser_split", "browser_space",
-        "browser_pick", "browser_download", "history_search",
+        "browser_control", "browser_evaluate", "browser_console", "browser_network", "browser_network_tap", "browser_split",
+        "browser_space", "browser_pick", "browser_download", "history_search",
         "browser_webmcp_list", "browser_webmcp_call",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget", "memory_proposals",
         "memory_propose", "skills_list", "skills_show"
@@ -728,6 +736,11 @@ public actor AgentToolDispatcher {
     private var lastCallSignature: String?
     private var identicalCallStreak: Int = 0
     public let loopThreshold: Int
+    /// Top-level `browser_evaluate` calls since the last batching tool; nested REPL/batch calls do not count.
+    private var sequentialEvaluateCount = 0
+    private var batchingCallDepth = 0
+    static let batchingToolNames: Set<String> = ["browser_repl", "browser_batch", "browser_network_tap"]
+    static let sequentialEvaluateTipThreshold = 3
 
     public init(
         bridge: (any OhmBrowserBridge)? = nil,
@@ -879,8 +892,13 @@ public actor AgentToolDispatcher {
             try await enforceDrivingSession(for: call.name, context: context)
 
             // 5. Execute tool against policy gates.
+            let batching = Self.batchingToolNames.contains(call.name)
+            if batching { batchingCallDepth += 1 }
+            defer { if batching { batchingCallDepth -= 1 } }
             let payload = try await executeTool(name: call.name, args: args, context: context)
-            return AgentToolResult(callID: call.id, toolName: call.name, isError: false, contentJSON: payload)
+            return AgentToolResult(
+                callID: call.id, toolName: call.name, isError: false,
+                contentJSON: noteEvaluateStreak(toolName: call.name, payload: payload))
         } catch RichToolError.stopped(let payload) {
             return AgentToolResult(
                 callID: call.id,
@@ -919,6 +937,33 @@ public actor AgentToolDispatcher {
                 contentJSON: encodeJSON(["error": "\(error)"])
             )
         }
+    }
+
+    /// Counts top-level `browser_evaluate` calls in a row; from the third on, the result carries an `ohmTip` that points
+    /// at one batched `browser_repl` or `browser_network_tap` call instead.
+    private func noteEvaluateStreak(toolName: String, payload: String) -> String {
+        if Self.batchingToolNames.contains(toolName) {
+            sequentialEvaluateCount = 0
+            return payload
+        }
+        guard toolName == "browser_evaluate", batchingCallDepth == 0 else { return payload }
+        sequentialEvaluateCount += 1
+        let count = sequentialEvaluateCount
+        guard count >= Self.sequentialEvaluateTipThreshold, var dict = OhmJSON.parseObject(payload) else { return payload }
+        dict["ohmTip"] = "[ohm tip: \(count) sequential browser_evaluate calls — batch multi-page or multi-item extraction in one browser_repl call (Promise.all) or browser_network_tap for 10x faster execution]"
+        return encodeJSON(dict)
+    }
+
+    /// After a page read: when the tab's tap already holds JSON/GraphQL responses, one line says so, so the agent reads
+    /// the payload instead of scraping the DOM. Nil (and nothing added) when the tap is empty or unavailable.
+    private func networkTapHint(tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext) async -> String? {
+        guard !context.isPrivateSpace,
+              let entries = try? await bridge.networkTap(tabID: tabID, sinceMs: nil, urlContains: nil),
+              let sample = entries.last
+        else { return nil }
+        // Query strings can carry tokens and rarely help pick the endpoint.
+        let sampleURL = sample.url.split(whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? sample.url
+        return "[networkTap: \(entries.count) JSON/GraphQL response(s) captured (e.g. \(sampleURL)) — call browser_network_tap to read structured data directly]"
     }
 
     private func executeTool(
@@ -1184,6 +1229,9 @@ public actor AgentToolDispatcher {
             if snap.tree.count > maxChars {
                 dict["tree"] = Self.compactSnapshotTree(snap.tree, maxChars: maxChars, footer: Self.snapshotTruncationFooter)
                 dict["truncated"] = true
+            }
+            if let hint = await networkTapHint(tabID: tabID, bridge: bridge, context: context) {
+                dict["networkTapHint"] = hint
             }
             return encodeJSON(dict)
 
@@ -1795,6 +1843,24 @@ public actor AgentToolDispatcher {
             scopeTaintGate.markReadUntrusted()
             return encodeJSON(["tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries))])
 
+        case "browser_network_tap":
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let urlContains = (args["urlContains"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let sinceMs = (args["sinceMs"] as? NSNumber)?.doubleValue
+            let entries = try await bridge.networkTap(tabID: tabID, sinceMs: sinceMs, urlContains: urlContains)
+                .filter { entry in
+                    (sinceMs.map { entry.timestampMs > $0 } ?? true)
+                        && (urlContains.map { entry.url.contains($0) } ?? true)
+                }
+                .suffix(Self.listLimit(args["limit"]))
+            scopeTaintGate.markReadUntrusted()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            if Self.isCredentialedContent(urlString: tabURL, title: "", body: entries.map(\.url).joined(separator: " ")) {
+                scopeTaintGate.markReadCredentialed()
+            }
+            return encodeJSON(["tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries))])
+
         case "browser_split":
             guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
@@ -2232,7 +2298,7 @@ public actor AgentToolDispatcher {
         let pageReadTools: Set<String> = [
             "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_evaluate", "browser_screenshot",
             "browser_pdf", "browser_wait", "browser_webmcp_list", "browser_ocr", "browser_challenge",
-            "browser_console", "browser_network", "browser_pick"
+            "browser_console", "browser_network", "browser_network_tap", "browser_pick"
         ]
         if context.isPrivateSpace && pageReadTools.contains(toolName) && scopeTaintGate.readGrants == 0 {
             throw AgentDispatchError.privateSpaceReadBlocked
@@ -2375,7 +2441,7 @@ public actor AgentToolDispatcher {
             "browser_pdf", "browser_wait", "browser_spaces", "browser_webmcp_list",
             "browser_repl", "memory_recall", "memory_search", "memory_read",
             "memory_proposals", "skills_list", "skills_show", "browser_ocr", "browser_challenge",
-            "browser_console", "browser_network", "browser_pick", "history_search",
+            "browser_console", "browser_network", "browser_network_tap", "browser_pick", "history_search",
             "workspace_locate", "workspace_list", "workspace_read"
         ]
         if !readOnlyTools.contains(toolName) {
@@ -2800,6 +2866,9 @@ public actor AgentToolDispatcher {
             if !readResult.title.isEmpty { dict["title"] = readResult.title }
             dict["paragraphs"] = readResult.paragraphs
             dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }
+        }
+        if let hint = await networkTapHint(tabID: tab.id, bridge: bridge, context: context) {
+            dict["networkTapHint"] = hint
         }
         return encodeJSON(dict)
     }

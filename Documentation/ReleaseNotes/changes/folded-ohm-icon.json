@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "folded-ohm-icon",
+      "category": "improved",
+      "message": "Ohm has a new folded omega icon in all ten palettes.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "choose-ohm-dock-colors",
+      "category": "new",
+      "message": "Choose a Dock icon or mix your own colors in General settings.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -51,10 +51,9 @@ enum BrowserMacAppIconAssets {
         guard isValidPaletteIconName(resource) else { return nil }
         let custom = name == BrowserMacCustomAppIcon.name ? BrowserMacCustomAppIcon.stored(in: defaults) : nil
         guard custom != nil || loadedImage(resource + "DockLight", in: bundle) != nil else { return nil }
-        let theme = UserDefaults.standard.string(forKey: systemAppearanceKey)?.lowercased() ?? ""
         // All palette variants deliberately share their monochrome layers. Let Icon
         // Services render Clear and Tinted, including the system's glass treatment.
-        if theme.contains("clear") || theme.contains("tinted") || theme.contains("mono") {
+        if usesSystemAppearance {
             return defaultIcon(in: bundle)
         }
         let colorScheme = colorScheme(for: appearance)
@@ -86,8 +85,8 @@ enum BrowserMacAppIconAssets {
 
     private static func isValidPaletteIconName(_ name: String) -> Bool {
         guard name != ownIconName else { return true }
-        guard name.hasPrefix("Ohm") else { return false }
-        let suffix = name.dropFirst(5)
+        guard name.hasPrefix(ownIconName) else { return false }
+        let suffix = name.dropFirst(ownIconName.count)
         guard let first = suffix.first, first.isASCII, first.isUppercase else { return false }
         let tail = suffix.dropFirst()
         guard (1...20).contains(tail.count) else { return false }

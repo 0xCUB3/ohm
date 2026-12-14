@@ -372,7 +372,7 @@ extension MemorySearchIndex {
             WHERE r.owner = ?1 AND r.kind = ?2 AND r.key = ?3 AND b.approved = 1 AND b.muted = 0
               AND (b.expires_at IS NULL OR b.expires_at > ?4)
             ORDER BY b.pin DESC, b.updated_at DESC, b.id
-            LIMIT ?5
+            LIMIT \(perKeyLimit)
             """
         var candidates: [MemoryRouteCandidate] = []
         let stmt = try cachedStatement(handle, routeSQL)
@@ -383,7 +383,6 @@ extension MemorySearchIndex {
                 bindText(stmt, 2, route.kind)
                 bindText(stmt, 3, route.key)
                 sqlite3_bind_double(stmt, 4, now.timeIntervalSince1970)
-                sqlite3_bind_int(stmt, 5, Int32(perKeyLimit))
                 while sqlite3_step(stmt) == SQLITE_ROW {
                     candidates.append(candidate(stmt, owner: owner, reason: reason, rank: 0))
                 }
@@ -402,13 +401,12 @@ extension MemorySearchIndex {
                 JOIN blocks b ON b.rid = \(fts).rowid
                 JOIN files f ON f.path = b.file
                 WHERE \(fts) MATCH ?1 AND b.approved = 1 AND b.muted = 0 AND (b.expires_at IS NULL OR b.expires_at > ?2)
-                ORDER BY bm25(\(fts)) LIMIT ?3
+                ORDER BY bm25(\(fts)) LIMIT \(lexicalLimit)
                 """)
             for expression in expressions {
                 sqlite3_reset(lexical)
                 bindText(lexical, 1, expression)
                 sqlite3_bind_double(lexical, 2, now.timeIntervalSince1970)
-                sqlite3_bind_int(lexical, 3, Int32(lexicalLimit))
                 var found = false
                 while sqlite3_step(lexical) == SQLITE_ROW {
                     candidates.append(

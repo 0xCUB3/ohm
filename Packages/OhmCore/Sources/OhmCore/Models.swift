@@ -269,7 +269,7 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             defaultArguments: [],
             installHint: "npm i -g @anthropic-ai/claude-code",
             signInHint: "claude auth login",
-            symbolName: "sparkle",
+            symbolName: "circle.inset.filled",
             accentHex: 0xD97757,
             supportsCustomArguments: false
         ),
@@ -375,9 +375,9 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             displayName: "Pi",
             subtitle: "Pi coding agent",
             harnessKind: .acp,
-            binaryCandidates: ["pi"],
-            defaultArguments: ["--mode", "rpc"],
-            installHint: "npm i -g @mariozechner/pi-coding-agent",
+            binaryCandidates: ["pi-acp"],
+            defaultArguments: [],
+            installHint: "npm i -g @earendil-works/pi-coding-agent @wenzewoo/pi-acp",
             signInHint: nil,
             symbolName: "pi",
             accentHex: 0x0EA5E9

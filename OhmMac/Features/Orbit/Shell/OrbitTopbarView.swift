@@ -63,8 +63,7 @@ struct OrbitTopbarView: View {
         appendRows(space.sidebar.section(.current).rows)
         // Include any active saved tabs (including active split members) so they remain visible in Topbar mode too.
         for shown in model.browser.shownCards.reversed()
-            where !shown.isStartPage && shown.placement != .pinned && seen.insert(shown.id).inserted
-        {
+        where !shown.isStartPage && seen.insert(shown.id).inserted {
             ordered.insert(shown, at: 0)
         }
         return ordered
@@ -90,7 +89,10 @@ struct OrbitTopbarView: View {
             HStack(spacing: 4) {
                 // 1. Reserve exact space for the real macOS traffic lights at x = 14, y = 20.
                 Color.clear
-                    .frame(width: isFullScreen ? 8 : OrbitTokens.trafficLightsSpacerWidth, height: OrbitTokens.controlHeight)
+                    .frame(
+                        width: isFullScreen ? 8 : OrbitTokens.trafficLightsSpacerWidth,
+                        height: OrbitTokens.controlHeight
+                    )
                     .allowsHitTesting(false)
 
                 // 2. Layout Toggle (`Topbar <-> Sidebar`).
@@ -108,19 +110,12 @@ struct OrbitTopbarView: View {
                 navigationControls
                     .padding(.leading, 2)
 
-                // 5. Compact 30×30 Favorites strip (only when pinned favorites exist).
-                if let space = activeSpace, !pinnedTabs.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(pinnedTabs) { tab in
-                            OrbitCompactFavoriteButton(
-                                tab: tab,
-                                space: space,
-                                model: model,
-                                isActive: tab.id == selectedTabID
-                            )
-                        }
-                    }
-                    .padding(.leading, 4)
+                if !pinnedTabs.isEmpty {
+                    OrbitFavoritesMenuButton(
+                        pinnedTabs: pinnedTabs,
+                        selectedTabID: selectedTabID,
+                        model: model
+                    )
                 }
 
                 // 6. Left-aligned horizontal tabs with matched-geometry morph to Sidebar.
@@ -134,7 +129,10 @@ struct OrbitTopbarView: View {
                                     model: model,
                                     layoutMode: .topbar,
                                     isActive: tab.id == selectedTabID,
-                                    isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
+                                    isPartOfActiveSplit: activeSplitTabIDs.count > 1
+                                        && activeSplitTabIDs.contains(tab.id),
+                                    tabsNamespace: tabsNamespace,
+                                    isMorphSource: true
                                 )
                             }
                         }
@@ -154,7 +152,8 @@ struct OrbitTopbarView: View {
                         OrbitAgentBeadsButton(
                             ohm: ohm,
                             controller: agentBeads,
-                            activeDrawerThreadID: activeDrawerThreadID
+                            activeDrawerThreadID: activeDrawerThreadID,
+                            currentSpaceID: activeSpace?.id
                         )
                     }
 
@@ -227,60 +226,56 @@ struct OrbitTopbarView: View {
     }
 }
 
-// MARK: - Compact 30×30 Topbar Favorite Pill
+// MARK: - Favorites Menu Button (30 pt, matching `OrbitButton`)
 
-private struct OrbitCompactFavoriteButton: View {
-    let tab: TabStateModel
-    let space: SpaceModel
+private struct OrbitFavoritesMenuButton: View {
+    let pinnedTabs: [TabStateModel]
+    let selectedTabID: UUID?
     let model: BrowserRootModel
-    let isActive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
-    private var isLoading: Bool {
-        let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        return model.pages.residentPage(matching: assignment)?.live.isLoading == true
-    }
-
     var body: some View {
-        Button {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
-        } label: {
-            OrbitTabFaviconView(
-                tab: tab,
-                favicons: model.browser.core.state.favicons,
-                size: 17,
-                cornerRadius: 4,
-                isLoading: isLoading
-            )
-            .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(OrbitTokens.favoriteTileFill(for: colorScheme, isActive: isActive, isHovered: isHovered))
-            }
-            .overlay {
-                if isActive {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
+        Menu {
+            ForEach(pinnedTabs) { tab in
+                Button {
+                    model.browser.selectTab(tab.id)
+                    model.pages.select()
+                } label: {
+                    let title = tab.shownTitle(in: model.browser.core.state)
+                    if tab.id == selectedTabID {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(verbatim: title)
+                    }
                 }
             }
+        } label: {
+            Image(systemName: "star")
+                .font(.system(size: 13.5, weight: .medium))
         }
-        .buttonStyle(.plain)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .foregroundStyle(
+            isHovered
+                ? OrbitTokens.primaryInk(for: colorScheme)
+                : OrbitTokens.secondaryInk(for: colorScheme)
+        )
+        .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
+        .background {
+            if isHovered {
+                RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
+                    .fill(OrbitTokens.hoverFill(for: colorScheme))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous))
         .onHover { hovering in
             withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
         }
-        .contextMenu {
-            OrbitTabContextMenuContent(
-                tab: tab,
-                space: space,
-                model: model,
-                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
-            )
-        }
-        .help(tab.shownTitle(in: model.browser.core.state))
-        .accessibilityLabel(tab.shownTitle(in: model.browser.core.state))
+        .accessibilityLabel("Favorites")
+        .help("Favorites")
     }
 }
 
@@ -328,7 +323,6 @@ private struct OrbitDownloadsPopoverView: View {
             .frame(maxHeight: 280)
         }
         .frame(width: 280)
-        .background(.ultraThinMaterial)
     }
 }
 

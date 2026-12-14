@@ -2,31 +2,51 @@
   "fill-specializations": [
     {
       "value": {
-        "automatic-gradient": "srgb:0.95686,0.93333,0.88235,1.00000"
+        "linear-gradient": [
+          "srgb:1.00000,0.99608,0.97647,1.00000",
+          "srgb:0.92157,0.90588,0.89020,1.00000"
+        ]
       }
     },
     {
       "appearance": "dark",
-      "value": "system-dark"
+      "value": {
+        "linear-gradient": [
+          "srgb:0.19216,0.18431,0.19216,1.00000",
+          "srgb:0.07059,0.06667,0.07451,1.00000"
+        ]
+      }
+    },
+    {
+      "appearance": "tinted",
+      "value": {
+        "solid": "extended-gray:0.00000,1.00000"
+      }
     }
   ],
   "groups": [
     {
-      "name": "Butter",
+      "name": "Arch",
       "layers": [
         {
-          "name": "BannerButter",
-          "image-name": "BannerButter.svg",
+          "name": "Arch",
+          "image-name": "Arch.svg",
           "fill-specializations": [
             {
               "value": {
-                "solid": "srgb:0.16471,0.19608,0.21961,1.00000"
+                "linear-gradient": [
+                  "srgb:0.38431,0.43922,0.48235,1.00000",
+                  "srgb:0.08235,0.12549,0.17647,1.00000"
+                ]
               }
             },
             {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.88235,0.72157,0.36078,1.00000"
+                "linear-gradient": [
+                  "srgb:0.75686,0.79608,0.83922,1.00000",
+                  "srgb:0.34902,0.38824,0.46667,1.00000"
+                ]
               }
             },
             {
@@ -38,151 +58,57 @@
           ]
         }
       ],
+      "specular": true,
       "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.5
+        "kind": "neutral",
+        "opacity": 0.55
       },
-      "shadow-specializations": [
-        {
-          "value": {
-            "kind": "layer-color",
-            "opacity": 0.5
-          }
-        },
-        {
-          "appearance": "dark",
-          "value": {
-            "kind": "neutral",
-            "opacity": 0.5
-          }
-        },
-        {
-          "appearance": "tinted",
-          "value": {
-            "kind": "neutral",
-            "opacity": 0.5
-          }
-        }
-      ],
       "translucency": {
         "enabled": true,
-        "value": 0.2
+        "value": 0.15
       }
     },
     {
-      "name": "Coral",
+      "name": "Folds",
       "layers": [
         {
-          "name": "BannerCoral",
-          "image-name": "BannerCoral.svg",
+          "name": "Folds",
+          "image-name": "Folds.svg",
           "fill-specializations": [
             {
               "value": {
-                "solid": "srgb:0.30588,0.60392,0.50980,1.00000"
+                "linear-gradient": [
+                  "srgb:0.00000,0.24706,0.25490,1.00000",
+                  "srgb:0.14510,0.74118,0.58039,1.00000"
+                ]
               }
             },
             {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.41176,0.68627,0.59216,1.00000"
+                "linear-gradient": [
+                  "srgb:0.08627,0.31765,0.35294,1.00000",
+                  "srgb:0.31373,0.89412,0.72157,1.00000"
+                ]
               }
             },
             {
               "appearance": "tinted",
               "value": {
-                "solid": "extended-gray:0.78000,1.00000"
+                "solid": "extended-gray:0.72000,1.00000"
               }
             }
           ]
         }
       ],
+      "specular": true,
       "shadow": {
         "kind": "layer-color",
-        "opacity": 0.5
+        "opacity": 0.45
       },
-      "shadow-specializations": [
-        {
-          "value": {
-            "kind": "layer-color",
-            "opacity": 0.5
-          }
-        },
-        {
-          "appearance": "dark",
-          "value": {
-            "kind": "neutral",
-            "opacity": 0.5
-          }
-        },
-        {
-          "appearance": "tinted",
-          "value": {
-            "kind": "neutral",
-            "opacity": 0.5
-          }
-        }
-      ],
       "translucency": {
         "enabled": true,
-        "value": 0.2
-      }
-    },
-    {
-      "name": "Sky",
-      "layers": [
-        {
-          "name": "BannerSky",
-          "image-name": "BannerSky.svg",
-          "fill-specializations": [
-            {
-              "value": {
-                "solid": "srgb:0.81176,0.63529,0.29020,1.00000"
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "solid": "srgb:0.47843,0.52157,0.55294,1.00000"
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "extended-gray:0.56000,1.00000"
-              }
-            }
-          ]
-        }
-      ],
-      "shadow": {
-        "kind": "layer-color",
-        "opacity": 0.5
-      },
-      "shadow-specializations": [
-        {
-          "value": {
-            "kind": "layer-color",
-            "opacity": 0.5
-          }
-        },
-        {
-          "appearance": "dark",
-          "value": {
-            "kind": "neutral",
-            "opacity": 0.5
-          }
-        },
-        {
-          "appearance": "tinted",
-          "value": {
-            "kind": "neutral",
-            "opacity": 0.5
-          }
-        }
-      ],
-      "translucency": {
-        "enabled": true,
-        "value": 0.2
+        "value": 0.22
       }
     }
   ],

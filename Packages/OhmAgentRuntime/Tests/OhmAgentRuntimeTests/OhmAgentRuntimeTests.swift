@@ -360,6 +360,14 @@ func makeLineStream(_ lines: [String]) -> AsyncThrowingStream<String, Error> {
 
 @Suite("DevSetupScanner")
 struct DevSetupScannerTests {
+    @Test("Pi discovery requires an ACP bridge, not Pi's native RPC endpoint")
+    func piUsesACPBridge() {
+        let pi = DiscoveredHarness(name: "pi-acp", executablePath: "/bin/pi-acp", authStatus: .unknown)
+        #expect(pi.providerID == "pi" && pi.harnessKind == .acp && pi.displayName == "Pi")
+        #expect(pi.acpArguments.isEmpty)
+        #expect(!DevSetupScanner.knownHarnesses.contains("pi"))
+    }
+
     @Test("Discovers real login shell, fish PATH, claude, codex, and MCP metadata without secrets")
     func discoversMacTools() {
         let report = DevSetupScanner.scan(checkAuth: true)
@@ -370,7 +378,10 @@ struct DevSetupScannerTests {
         #expect(report.harnesses.contains { $0.name == "claude" })
         #expect(report.harnesses.contains { $0.name == "codex" })
 
-        for expected in ["claude", "codex", "agy", "antigravity-acp", "cursor-agent", "opencode", "grok", "fx", "kiro-cli", "muse", "pi", "gemini"] {
+        for expected in [
+            "claude", "codex", "agy", "antigravity-acp", "cursor-agent", "opencode", "grok", "fx", "kiro-cli", "muse",
+            "pi-acp", "gemini",
+        ] {
             #expect(DevSetupScanner.knownHarnesses.contains(expected))
         }
         let claude = DiscoveredHarness(name: "claude", executablePath: "/bin/claude", authStatus: .authenticated)
@@ -383,7 +394,6 @@ struct DevSetupScannerTests {
         let fx = DiscoveredHarness(name: "fx", executablePath: "/bin/fx", authStatus: .unknown)
         let kiro = DiscoveredHarness(name: "kiro-cli", executablePath: "/bin/kiro-cli", authStatus: .unknown)
         let muse = DiscoveredHarness(name: "muse", executablePath: "/bin/muse", authStatus: .unknown)
-        let pi = DiscoveredHarness(name: "pi", executablePath: "/bin/pi", authStatus: .unknown)
         let gemini = DiscoveredHarness(name: "gemini", executablePath: "/bin/gemini", authStatus: .unknown)
 
         #expect(claude.harnessKind == .claudeCode && claude.displayName == "Claude Code")
@@ -396,7 +406,6 @@ struct DevSetupScannerTests {
         #expect(fx.harnessKind == .acp && fx.displayName == "fx" && fx.acpArguments == ["acp"])
         #expect(kiro.harnessKind == .acp && kiro.displayName == "Kiro" && kiro.acpArguments == ["acp", "--agent-engine=v3", "--auth-method=cli"])
         #expect(muse.harnessKind == .acp && muse.displayName == "Muse Code" && muse.acpArguments == ["serve", "--trust-workspace"])
-        #expect(pi.harnessKind == .acp && pi.displayName == "Pi" && pi.acpArguments == ["--mode", "rpc"])
         #expect(gemini.harnessKind == .acp && gemini.displayName == "Gemini CLI" && gemini.acpArguments == ["--experimental-acp"])
     }
 
@@ -1172,10 +1181,10 @@ struct OhmUnixMCPServerTests {
         #expect(names.contains("skills_list"))
         // Verify inputSchema is a parsed JSON object (not a JSON string) and annotations are present.
         let readOnlyExpected: Set<String> = [
-            "browser_tabs", "browser_fetch", "browser_snapshot", "browser_read", "browser_screenshot",
+            "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_screenshot",
             "browser_pdf", "browser_wait", "browser_spaces", "browser_webmcp_list", "browser_ocr", "browser_challenge",
             "memory_recall", "memory_search", "memory_read", "memory_proposals", "skills_list", "skills_show",
-            "browser_console", "browser_network", "browser_pick", "history_search"
+            "browser_console", "browser_network", "browser_network_tap", "browser_pick", "history_search"
         ]
         #expect(names.contains("browser_navigate"))
         #expect(names.contains("browser_pdf"))

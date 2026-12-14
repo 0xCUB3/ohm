@@ -669,6 +669,15 @@ public final class OhmJSREPL: @unchecked Sendable {
               download: (url, opts) => download(tabID, url, opts),
               console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
               network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
+              // The page's own API responses (redacted), newest last; `json` is the parsed body or null.
+              networkTap: async (opts) => {
+                const res = await __ohmDispatch('browser_network_tap', { ...(tabID ? { tabID } : {}), ...(opts || {}) });
+                return (Array.isArray(res?.entries) ? res.entries : []).map((e) => {
+                  let json = null;
+                  try { json = JSON.parse(e.bodyPreview); } catch {}
+                  return { ...e, json };
+                });
+              },
               snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
               read: () => __ohmDispatch('browser_read', tabID ? { tabID } : {}),
               screenshot: (opts) => __ohmDispatch('browser_screenshot', {

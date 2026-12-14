@@ -724,6 +724,31 @@ public enum DevSetupScanner {
         return nil
     }
 
+    public static func piModels(in report: DevSetupReport) -> [HarnessModel] {
+        guard report.harnesses.contains(where: { $0.providerID == "pi" }),
+              let pi = findExecutable(named: "pi", in: report.discoveryPATH) else { return [] }
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = report.discoveryPATH.joined(separator: ":")
+        guard let output = runCapturedCommand(executable: pi, arguments: [pi, "--list-models"],
+            environment: env.map { "\($0.key)=\($0.value)" }, timeoutSeconds: 4), output.exitCode == 0 else { return [] }
+        return parsePiModels(String(decoding: output.stdout, as: UTF8.self))
+    }
+
+    static func parsePiModels(_ table: String) -> [HarnessModel] {
+        var seen = Set<String>()
+        return table.split(whereSeparator: \.isNewline).compactMap { row in
+            let fields = row.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 6, ["yes", "no"].contains(fields[4]) else { return nil }
+            let id = "\(fields[0])/\(fields[1])"
+            guard seen.insert(id).inserted else { return nil }
+            let thinking = fields[4] == "yes"
+            let name = fields[1].split(separator: "-").map { $0 == "gpt" ? "GPT" : $0.capitalized }
+                .joined(separator: " ").replacingOccurrences(of: #"(?<=\d) (?=\d)"#, with: ".", options: .regularExpression)
+            return HarnessModel(id: id, name: name, efforts: thinking ? [.low, .medium, .high] : [],
+                defaultEffort: thinking ? .medium : .off)
+        }
+    }
+
     private struct SpawnOutput {
         let exitCode: Int32
         let stdout: Data

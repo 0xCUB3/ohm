@@ -49,7 +49,6 @@ struct OrbitSpacePickerView: View {
     private var triggerLabel: some View {
         let rawName = activeSpace?.settings.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = rawName.isEmpty ? String(localized: "Personal") : rawName
-        let symbol = activeSpace?.settings.symbol
 
         switch style {
         case .topbarPill:
@@ -87,7 +86,8 @@ struct OrbitSpacePickerView: View {
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme).opacity(isHovered || isPresented ? 0.9 : 0.6))
+                    .foregroundStyle(
+                        OrbitTokens.secondaryInk(for: colorScheme).opacity(isHovered || isPresented ? 0.9 : 0.6))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
@@ -123,7 +123,6 @@ struct OrbitSpacePickerView: View {
         }
         .padding(6)
         .frame(width: 240)
-        .background(.ultraThinMaterial)
     }
 
     private func selectSpace(_ space: SpaceModel) {

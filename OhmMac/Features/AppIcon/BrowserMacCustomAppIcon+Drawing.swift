@@ -1,19 +1,15 @@
 import AppKit
 import SwiftUI
 
-/// Draws the icon as Icon Composer exports Ohm's own palettes for the Dock:
-/// the 1024-point canvas with macOS's margin, the rounded tile, and the three
-/// banners laid over one another, the higher over the lower, each with its
-/// shadow and a light catching its upper edges. Liquid Glass belongs to Icon
-/// Services and only reaches compiled icons, so the light here stands in for
-/// it, as it does in the palettes' exports.
+/// Draws the two layers of Ohm.icon for colors chosen at runtime. The
+/// system renders the compiled monochrome layers for Clear and Tinted.
 extension BrowserMacCustomAppIcon {
     // MARK: - Static Variables
 
     /// The size the Dock and its plug-in show the icon at, as the palettes'
     /// exports are, which its pixels fill twice over.
     static let dockSide: CGFloat = 512
-    /// The images drawn, by the banners they wear, the tile they lie on and
+    /// The images drawn, by the colors they wear, the tile they lie on and
     /// their size. Settings and the Dock ask for the same few on every pass,
     /// and a person picking colors makes a new one for each step.
     @MainActor private static var drawnImages: [Drawn: NSImage] = [:]
@@ -44,7 +40,7 @@ extension BrowserMacCustomAppIcon {
         return image
     }
 
-    /// `face`'s banners on `tile`, `side` points across at twice as many
+    /// `face`'s omega on `tile`, `side` points across at twice as many
     /// pixels. The artwork is drawn on its 1024-point canvas, scaled to fit.
     private static func draw(_ face: Face, on tile: BrowserMacCustomAppIconTile, side: CGFloat) -> NSImage {
         let metrics = BrowserMacCustomAppIconMetrics.self
@@ -63,12 +59,16 @@ extension BrowserMacCustomAppIcon {
         context.saveGState()
         context.translateBy(x: metrics.tile.minX, y: metrics.tile.minY)
         context.scaleBy(x: metrics.tile.width / metrics.canvas, y: metrics.tile.height / metrics.canvas)
-        // The top banner lies over the rest, so each lower one shows as the
-        // chevron below the one above it.
-        for (index, swatch) in [face.top, face.middle, face.bottom].enumerated().reversed() {
-            drawBanner(
-                bannerPath(lowered: CGFloat(index) * metrics.bannerStep), swatch, on: tile, scale: scale, in: context)
+        let folds = CGMutablePath()
+        for x in [108, 584] {
+            folds.addRoundedRect(in: CGRect(x: x, y: 668, width: 332, height: 160), cornerWidth: 80, cornerHeight: 80)
         }
+        let tips = face.bottom.cgColor
+        drawLayer(
+            folds, colors: [face.middle.shaded, tips], shadow: tile.shadow(under: tips), scale: scale, in: context)
+        drawLayer(
+            arch, colors: [face.top.cgColor, face.middle.cgColor], shadow: CGColor(gray: 0, alpha: 0.28),
+            scale: scale, in: context)
         context.restoreGState()
         guard let cgImage = context.makeImage() else { return NSImage() }
         return NSImage(cgImage: cgImage, size: NSSize(width: side, height: side))
@@ -100,35 +100,26 @@ extension BrowserMacCustomAppIcon {
         context.restoreGState()
     }
 
-    /// One banner: its shadow, its color, and the light along its upper
-    /// edges.
-    private static func drawBanner(
-        _ path: CGPath, _ swatch: Swatch, on tile: BrowserMacCustomAppIconTile, scale: CGFloat, in context: CGContext
+    private static func drawLayer(
+        _ path: CGPath, colors: [CGColor], shadow: CGColor, scale: CGFloat, in context: CGContext
     ) {
         let metrics = BrowserMacCustomAppIconMetrics.self
-        let color = CGColor(srgbRed: swatch.red, green: swatch.green, blue: swatch.blue, alpha: 1)
         let bounds = path.boundingBoxOfPath
         context.saveGState()
-        context.setShadow(
-            offset: CGSize(width: 0, height: -metrics.bannerShadowDrop * scale),
-            blur: metrics.bannerShadowBlur * scale, color: tile.bannerShadow(under: color))
+        context.setShadow(offset: CGSize(width: 0, height: -12 * scale), blur: 24 * scale, color: shadow)
         context.addPath(path)
-        context.setFillColor(color)
+        context.setFillColor(colors[0])
         context.fillPath()
         context.restoreGState()
         context.saveGState()
         context.addPath(path)
         context.clip()
-        fillTopLit(
-            [CGColor(gray: 1, alpha: metrics.bannerSheen), CGColor(gray: 1, alpha: 0)],
-            over: CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bounds.height / 2), in: context)
+        fillTopLit(colors, over: bounds, in: context)
         context.addPath(path)
-        context.setLineWidth(metrics.bannerEdgeWidth)
+        context.setLineWidth(metrics.rimWidth)
         context.replacePathWithStrokedPath()
         context.clip()
-        fillTopLit(
-            [CGColor(gray: 1, alpha: metrics.bannerEdgeLight), CGColor(gray: 1, alpha: metrics.bannerEdgeShade)],
-            over: bounds, in: context)
+        fillTopLit([CGColor(gray: 1, alpha: 0.6), CGColor(gray: 1, alpha: 0.09)], over: bounds, in: context)
         context.restoreGState()
     }
 
@@ -140,23 +131,35 @@ extension BrowserMacCustomAppIcon {
             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     }
 
-    /// The banner of `Ohm.icon`'s `BannerButter.svg`, `lowered` points down
-    /// the canvas, which is where the other two banners sit.
-    private static func bannerPath(lowered: CGFloat) -> CGPath {
+    /// The same cubic segments as Arch.svg, in the tile's coordinate space.
+    private static var arch: CGPath {
         let path = CGMutablePath()
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y + lowered) }
-        path.move(to: point(272, 220.8))
-        path.addQuadCurve(to: point(316.8, 176), control: point(272, 176))
-        path.addLine(to: point(707.2, 176))
-        path.addQuadCurve(to: point(752, 220.8), control: point(752, 176))
-        path.addLine(to: point(752, 515.2))
-        path.addQuadCurve(to: point(716.5, 532.8), control: point(752, 560))
-        path.addLine(to: point(547.5, 403.2))
-        path.addQuadCurve(to: point(476.5, 403.2), control: point(512, 376))
-        path.addLine(to: point(307.5, 532.8))
-        path.addQuadCurve(to: point(272, 515.2), control: point(272, 560))
+        func curve(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+            path.addCurve(to: CGPoint(x: x, y: y), control1: CGPoint(x: x1, y: y1), control2: CGPoint(x: x2, y: y2))
+        }
+        path.move(to: CGPoint(x: 512, y: 160))
+        curve(703, 160, 856, 305, 856, 490)
+        curve(856, 618, 804, 719, 724, 802)
+        curve(708, 819, 687, 828, 664, 828)
+        curve(618, 828, 580, 790, 580, 744)
+        curve(580, 658, 692, 609, 692, 490)
+        curve(692, 394, 614, 318, 512, 318)
+        curve(410, 318, 332, 394, 332, 490)
+        curve(332, 609, 444, 658, 444, 744)
+        curve(444, 790, 406, 828, 360, 828)
+        curve(337, 828, 316, 819, 300, 802)
+        curve(220, 719, 168, 618, 168, 490)
+        curve(168, 305, 321, 160, 512, 160)
         path.closeSubpath()
         return path
+    }
+}
+
+extension BrowserMacCustomAppIcon.Swatch {
+    fileprivate var cgColor: CGColor { CGColor(srgbRed: red, green: green, blue: blue, alpha: 1) }
+
+    fileprivate var shaded: CGColor {
+        CGColor(srgbRed: red * 0.58, green: green * 0.58, blue: blue * 0.58, alpha: 1)
     }
 }
 
@@ -168,21 +171,10 @@ private enum BrowserMacCustomAppIconMetrics {
     /// The tile inside macOS's icon margin, and its corner.
     static let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
     static let tileCorner: CGFloat = 185
-    /// How far apart the banners sit down the canvas.
-    static let bannerStep: CGFloat = 144
     static let tileShadowDrop: CGFloat = 10
     static let tileShadowBlur: CGFloat = 24
     static let tileShadowOpacity: CGFloat = 0.3
     static let rimWidth: CGFloat = 6
-    /// The banners' shadows.
-    static let bannerShadowDrop: CGFloat = 12
-    static let bannerShadowBlur: CGFloat = 30
-    /// The light over a banner's upper half, and along its edges from the
-    /// top to the bottom.
-    static let bannerSheen: CGFloat = 0.12
-    static let bannerEdgeWidth: CGFloat = 10
-    static let bannerEdgeLight: CGFloat = 0.55
-    static let bannerEdgeShade: CGFloat = 0.08
     /// How many drawn images are kept before they are drawn again.
     static let keptImages = 8
 }

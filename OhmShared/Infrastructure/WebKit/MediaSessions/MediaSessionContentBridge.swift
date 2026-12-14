@@ -303,6 +303,8 @@ enum BrowserMediaSessionContentBridge {
           };
 
           const post = extra => {
+            // A player inserted since the last batch counts at once.
+            if (discoveryTimer !== null) flushDiscovery();
             const players = currentPlayers();
             const explicit = hasExplicitNonElementPlayback();
             const active = pageActive && (players.length > 0 || explicit);
@@ -401,13 +403,39 @@ enum BrowserMediaSessionContentBridge {
             }
             claim(media, event.type);
             if (knownElements.size < 32 || knownElements.has(media)) knownElements.add(media);
+            syncObservation();
             post({});
           };
-          const observerOptions = { childList:true, subtree:true, attributes:true,
+          // Attribute changes matter only to a player the page already has, so
+          // the document's class and style churn is observed only while it has
+          // one. Its roots: the document and each open shadow root found in it.
+          const childListOptions = { childList:true, subtree:true };
+          const attributeOptions = { childList:true, subtree:true, attributes:true,
             attributeFilter:["controls", "src", "hidden", "inert", "aria-hidden", "role", "class", "style"] };
+          const observedRootList = new Set([document]);
+          let observesAttributes = false;
+          const syncObservation = () => {
+            for (const root of observedRootList) {
+              if (root !== document && !root.host?.isConnected) {
+                observedRootList.delete(root);
+                observedRoots.delete(root);
+              }
+            }
+            const needed = knownElements.size > 0;
+            if (needed === observesAttributes) return;
+            observesAttributes = needed;
+            // Observing a root again replaces its options.
+            for (const root of observedRootList) observer.observe(root, needed ? attributeOptions : childListOptions);
+          };
+          const forgetDisconnected = () => {
+            for (const element of knownElements) {
+              if (element.isConnected) continue;
+              knownElements.delete(element);
+              qualifiedElements.delete(element);
+            }
+          };
           const discover = root => {
             if (!root.querySelectorAll) return;
-            currentPlayers();
             const inspect = element => {
               if (element instanceof HTMLMediaElement && knownElements.size < 32) {
                 knownElements.add(element);
@@ -416,10 +444,12 @@ enum BrowserMediaSessionContentBridge {
                   for (const type of mediaEvents) element.addEventListener(type, observeMedia);
                 }
               }
-              if (element.shadowRoot && !observedRoots.has(element.shadowRoot)) {
-                observedRoots.add(element.shadowRoot);
-                observer.observe(element.shadowRoot, observerOptions);
-                discover(element.shadowRoot);
+              const shadow = element.shadowRoot;
+              if (shadow && !observedRoots.has(shadow)) {
+                observedRoots.add(shadow);
+                observedRootList.add(shadow);
+                observer.observe(shadow, observesAttributes ? attributeOptions : childListOptions);
+                discover(shadow);
               }
             };
             inspect(root);
@@ -429,13 +459,38 @@ enum BrowserMediaSessionContentBridge {
               inspect(element);
             }
           };
+          // What the page inserts is looked at once it pauses, as one batch:
+          // the walk for players and shadow roots never runs inside the page's
+          // own mutation, and a subtree removed meanwhile is never walked. The
+          // document's own media events reach the capture listeners at once.
+          const pendingRoots = new Set();
+          let discoveryTimer = null;
+          const flushDiscovery = () => {
+            clearTimeout(discoveryTimer);
+            discoveryTimer = null;
+            const roots = Array.from(pendingRoots);
+            pendingRoots.clear();
+            forgetDisconnected();
+            for (const root of roots) if (root.isConnected) discover(root);
+            syncObservation();
+          };
+          const queueDiscovery = node => {
+            if (node.nodeType !== Node.ELEMENT_NODE || pendingRoots.has(document)) return;
+            if (pendingRoots.size >= 256) { pendingRoots.clear(); pendingRoots.add(document); }
+            else pendingRoots.add(node);
+            if (discoveryTimer !== null) return;
+            discoveryTimer = setTimeout(() => {
+              flushDiscovery();
+              if (knownElements.size || qualifiedElements.size) schedule();
+            }, 100);
+          };
           const observer = new MutationObserver(records => {
-            const hadMedia = knownElements.size > 0 || qualifiedElements.size > 0;
-            for (const record of records) for (const node of record.addedNodes) discover(node);
-            if (hadMedia || knownElements.size || qualifiedElements.size) schedule();
+            for (const record of records) for (const node of record.addedNodes) queueDiscovery(node);
+            if (knownElements.size || qualifiedElements.size) schedule();
           });
-          observer.observe(document, observerOptions);
+          observer.observe(document, childListOptions);
           discover(document);
+          syncObservation();
           for (const type of mediaEvents) document.addEventListener(type, observeMedia, { capture:true, passive:true });
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;

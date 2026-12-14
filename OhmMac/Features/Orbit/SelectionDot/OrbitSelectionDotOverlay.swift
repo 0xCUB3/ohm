@@ -94,7 +94,10 @@ final class OrbitSelectionDotController {
     }
 
     func dismiss() {
-        if let id = promote() { askStore?.deleteThread(id) }
+        // Closing via × or Esc is always safe: preserve any submitted conversation and only discard empty threads.
+        if let id = promote(), askStore?.thread(id)?.turns.isEmpty == true {
+            askStore?.deleteThread(id)
+        }
     }
 }
 
@@ -154,18 +157,20 @@ enum OrbitSelectionProbe {
     }
 }
 
-/// Renders either the quiet 10 pt frosted selection dot OR, after the user clicks it, a sleek bare caret card.
+/// Renders either the quiet 10 pt selection bead (frosted halo, system-accent core, parked in the
+/// right page margin) OR, after the user clicks it, a sleek bare caret card.
 struct OrbitSelectionDotOverlay: View {
     let controller: OrbitSelectionDotController
     let ohm: OhmIntelligenceHost?
     let spaceID: UUID?
     let onOpenInSplit: (UUID) -> Void
-    let onOpenInTab: (UUID) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var isDotHovered = false
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var checking = false
+    @State private var stagedSources: [BrowserAskPageContext.Source] = []
 
     private func checkAgainst(_ anchor: OrbitSelectionDotController.Anchor) -> some View {
         Menu {
@@ -174,34 +179,30 @@ struct OrbitSelectionDotOverlay: View {
                     $0.id == anchor.tabID ? nil : model?.askSource($0.id)
                 } ?? []
             ) { source in
-                Button(source.title, systemImage: "doc.text") {
-                    guard let model, !checking else { return }
-                    checking = true
-                    let draft = controller.draft
-                    Task { @MainActor in
-                        defer { checking = false }
-                        let sources = await model.readSources([source])
-                        guard controller.anchor == anchor, controller.draft == draft, controller.isExpanded,
-                            model.browser.shownTab?.id == anchor.tabID
-                        else { return }
-                        guard let sources else {
-                            model.chrome.showNotice(.failure(String(localized: "That tab changed or is unavailable.")))
-                            return
-                        }
-                        controller.submit(ask: ohm?.activate().ask, spaceID: spaceID, sources: sources)
+                let picked = stagedSources.contains { $0.id == source.id }
+                Button {
+                    if picked {
+                        stagedSources.removeAll { $0.id == source.id }
+                    } else if stagedSources.count < 5 {
+                        stagedSources.append(source)
                     }
+                } label: {
+                    Label(source.title, systemImage: picked ? "checkmark" : "doc.text")
                 }
             }
+            if !stagedSources.isEmpty {
+                Divider()
+                Button("Clear tabs", systemImage: "xmark") { stagedSources = [] }
+            }
         } label: {
-            Label("Check against another tab", systemImage: "rectangle.on.rectangle").labelStyle(.iconOnly)
+            Label("Compare with open tabs", systemImage: "rectangle.on.rectangle").labelStyle(.iconOnly)
         }
-        .menuStyle(.borderlessButton).fixedSize().disabled(checking).help("Check against another tab")
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(checking)
+        .help("Stage open tabs to compare · press Return to send")
     }
     @State private var caretFocusRevision: Int = 0
 
-    private var primaryInk: Color { OrbitTokens.primaryInk(for: colorScheme) }
     private var secondaryInk: Color { OrbitTokens.secondaryInk(for: colorScheme) }
-    private var hairline: Color { OrbitTokens.hairlineDivider(for: colorScheme) }
 
     var body: some View {
         if let anchor = controller.anchor {
@@ -212,93 +213,125 @@ struct OrbitSelectionDotOverlay: View {
                     quietDot(anchor: anchor, in: proxy.size)
                 }
             }
-            .animation(
-                controller.isExpanded ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring,
-                value: controller.isExpanded
-            )
-            .animation(
-                .spring(duration: 0.26, bounce: 0.30),
-                value: controller.anchor?.exact
-            )
+            .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: controller.isExpanded)
         }
     }
 
+    /// Where the bead sits: in the right page margin just past the paragraph column when there is
+    /// room (so it never covers selected text), otherwise just past the selection's trailing end.
+    static func beadPosition(for anchor: OrbitSelectionDotController.Anchor, in size: CGSize) -> CGPoint {
+        let marginX = anchor.columnRightNormalized * size.width + 14
+        let trailingX = anchor.dotNormalizedX * size.width + 10
+        let usesMargin = anchor.columnRightNormalized > 0 && marginX <= size.width - 20
+        let x = min(size.width - 20, max(16, usesMargin ? max(marginX, trailingX) : trailingX))
+        let y = min(size.height - 20, max(16, anchor.dotNormalizedY * size.height))
+        return CGPoint(x: x, y: y)
+    }
+
     private func quietDot(anchor: OrbitSelectionDotController.Anchor, in size: CGSize) -> some View {
-        let x = min(size.width - 20, max(16, anchor.dotNormalizedX * size.width + 10))
-        let y = min(size.height - 20, max(16, anchor.dotNormalizedY * size.height - 12))
-        let diameter: CGFloat = isDotHovered ? 21 : 18
+        let point = Self.beadPosition(for: anchor, in: size)
 
         return Button {
             controller.expandFromDot()
             caretFocusRevision &+= 1
         } label: {
+            // The selection dot is a bead: a Liquid Glass halo around a quiet system-accent core.
             ZStack {
                 Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color(red: 0.30, green: 0.56, blue: 1.0),
-                                Color(red: 0.43, green: 0.38, blue: 0.98),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                    .fill(Color.clear)
+                    .frame(width: 18, height: 18)
+                    .orbitGlassSurface(in: Circle(), interactive: true)
                     .overlay {
-                        Image(systemName: "sparkle")
-                            .font(.system(size: isDotHovered ? 10 : 8.5, weight: .bold))
-                            .foregroundStyle(.white)
+                        Circle().strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
                     }
-                    .overlay {
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.95), lineWidth: 1.5)
-                    }
-                    .frame(width: diameter, height: diameter)
-                    .shadow(color: Color.black.opacity(0.45), radius: 6, y: 2)
-                    .shadow(color: Color(red: 0.35, green: 0.52, blue: 1.0).opacity(0.45), radius: 5, y: 0)
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 10, height: 10)
             }
-            .frame(width: 30, height: 30)
+            .orbitElevatedShadow(colorScheme: colorScheme, prominence: .pill)
+            .scaleEffect(isDotHovered ? 1.15 : 1)
+            .frame(width: 26, height: 26)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hovering in
             withAnimation(OrbitTokens.selectorSpring) { isDotHovered = hovering }
         }
-        .position(x: x, y: y)
+        .position(point)
         .accessibilityIdentifier("orbit-selection-dot")
         .accessibilityLabel("Ask about selection")
         .help("Ask about selection · Return to answer here, ⌘Return to run in background")
-        .transition(
-            .orbitFluidPop(
-                anchor: .center,
-                appearScale: 0.45,
-                dismissScale: 0.50,
-                appearBlur: 3,
-                dismissBlur: 4
-            ))
+        .transition(.opacity)
     }
 
     private func expandedCard(anchor: OrbitSelectionDotController.Anchor, in size: CGSize) -> some View {
-        let cardWidth: CGFloat = 356
-        let colRight = anchor.columnRightNormalized * size.width
-        let proposedX = colRight + 20
-        let x: CGFloat =
-            (proposedX + cardWidth + 16 <= size.width)
-            ? proposedX
-            : max(16, size.width - cardWidth - 18)
-        let y = max(20, min(size.height - 240, anchor.dotNormalizedY * size.height - 32))
-
-        return VStack(alignment: .leading, spacing: 10) {
+        let cardWidth = min(OrbitTokens.askDrawerWidth, max(1, size.width - 32))
+        let edge = anchor.dotNormalizedY * size.height
+        let below = size.height - edge >= min(280, size.height / 2)
+        let margin = anchor.columnRightNormalized * size.width + 12
+        let x =
+            margin + cardWidth + 16 <= size.width
+            ? margin : min(size.width - cardWidth - 16, max(16, anchor.dotNormalizedX * size.width - 24))
+        let available = max(120, (below ? size.height - edge : edge) - 48)
+        let maxAnswerHeight = max(84, min(available - 64, 280))
+        return VStack(alignment: .leading, spacing: 8) {
+            if controller.answer.isEmpty {
+                // Keep the selected text visible after focus moves into the composer and web highlight fades.
+                HStack(spacing: 5) {
+                    Image(systemName: "text.quote")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                    Text(verbatim: anchor.exact)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            } else {
+                let answer = OrbitAskMarkdownView(
+                    text: Self.streamingSafeMarkdown(controller.answer, isStreaming: controller.isStreaming),
+                    bodyFont: .system(size: OrbitTokens.prose)
+                )
+                .lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading)
+                ViewThatFits(in: .vertical) {
+                    answer.fixedSize(horizontal: false, vertical: true)
+                    ScrollView(showsIndicators: true) { answer.padding(.bottom, 6) }
+                        .orbitScrollEdgeFade(top: 4, bottom: 12)
+                }
+                .frame(maxHeight: maxAnswerHeight, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if !stagedSources.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(stagedSources) { source in
+                            Button {
+                                stagedSources.removeAll { $0.id == source.id }
+                            } label: {
+                                Label(source.title, systemImage: "xmark.circle").lineLimit(1).frame(maxWidth: 150)
+                            }
+                            .buttonStyle(.plain)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .help("Remove from comparison")
+                        }
+                    }
+                }
+            } else if let source = controller.turn?.attachedPage?.sources?.first {
+                Label(source.title, systemImage: "text.quote").font(.caption).lineLimit(1).foregroundStyle(.secondary)
+            }
             HStack(spacing: 8) {
                 OrbitPaletteTextField(
                     text: Binding(get: { controller.draft }, set: { controller.draft = $0 }),
-                    placeholder: controller.answer.isEmpty ? "Ask anything, or ⏎ to check…" : "Refine in place…",
+                    placeholder: controller.answer.isEmpty ? "Ask about this…" : "Follow up…",
                     focusRevision: caretFocusRevision, selectAllOnFocus: false,
                     onReturn: { flags in
                         guard !checking else { return }
-                        controller.submit(ask: ohm?.activate().ask, spaceID: spaceID)
-                        if flags.contains(.command), controller.activeThreadID != nil { _ = controller.promote() }
-                    }, onEscape: controller.dismiss
+                        submitSelection(anchor: anchor, background: flags.contains(.command))
+                    }, onEscape: {
+                        stagedSources = []
+                        controller.dismiss()
+                    }
                 )
                 .frame(height: 20)
 
@@ -310,7 +343,13 @@ struct OrbitSelectionDotOverlay: View {
                         .accessibilityIdentifier("orbit-selection-dot-streaming")
                 }
 
+                if controller.activeThreadID != nil {
+                    Button("Open in Ask", systemImage: "sidebar.right") {
+                        if let id = controller.promote() { onOpenInSplit(id) }
+                    }.labelStyle(.iconOnly).buttonStyle(.plain).help("Open in Ask")
+                }
                 Button {
+                    stagedSources = []
                     controller.dismiss()
                 } label: {
                     Image(systemName: "xmark")
@@ -320,69 +359,61 @@ struct OrbitSelectionDotOverlay: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(controller.activeThreadID == nil ? "Close" : "Discard conversation")
-                .help(controller.activeThreadID == nil ? "Close" : "Stop and discard this conversation (Esc)")
-            }
-
-            if let source = controller.turn?.attachedPage?.sources?.first {
-                Label(source.title, systemImage: "text.quote").font(.caption).lineLimit(1).foregroundStyle(.secondary)
-            }
-            if !controller.answer.isEmpty {
-                Rectangle().fill(hairline).frame(height: 0.5)
-                OrbitAskMarkdownView(
-                    text: Self.streamingSafeMarkdown(controller.answer, isStreaming: controller.isStreaming),
-                    bodyFont: .system(size: 13.5, weight: .regular),
-                    mathFontSize: 14,
-                    useSerif: false
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-
-            }
-
-            if controller.activeThreadID != nil {
-                HStack(spacing: 14) {
-                    Button("Keep in background") { _ = controller.promote() }
-                        .help("Keep this conversation in Ask and return to the page")
-                    Spacer(minLength: 0)
-                    Button("Sidebar") {
-                        if let id = controller.promote() { onOpenInSplit(id) }
-                    }
-                    Button("Full tab") {
-                        if let id = controller.promote() { onOpenInTab(id) }
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(secondaryInk)
+                .accessibilityLabel("Close")
+                .help("Close (Esc)")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(12)
         .frame(width: cardWidth)
-        .background {
-            // Solid high-contrast surface for legible dense prose (after Reflex's Meniscus rule).
-            RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-                .fill(colorScheme == .dark ? Color(white: 0.115) : Color(white: 0.985))
-        }
+        .orbitGlassSurface(
+            in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-                .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
         }
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
-        .offset(x: x, y: y)
-        .onAppear { caretFocusRevision &+= 1 }
+        .frame(height: max(1, size.height - 32), alignment: below ? .top : .bottom)
+        .offset(
+            x: x,
+            y: below
+                ? min(max(16, edge + 16), max(16, size.height - 160))
+                : max(16, min(size.height - 32, edge - 16)) - (size.height - 32)
+        )
+        .onAppear {
+            stagedSources = []
+            caretFocusRevision &+= 1
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-selection-dot-card")
         .accessibilityValue(controller.isStreaming ? "streaming" : "ready")
-        .transition(
-            .orbitFluidPop(
-                anchor: .topLeading,
-                appearScale: 0.88,
-                dismissScale: 0.84,
-                appearBlur: 4,
-                dismissBlur: 5
-            ))
+        .transition(.opacity)
+    }
+
+    private func submitSelection(anchor: OrbitSelectionDotController.Anchor, background: Bool) {
+        let picks = stagedSources
+        guard !picks.isEmpty else {
+            controller.submit(ask: ohm?.activate().ask, spaceID: spaceID)
+            if background, controller.activeThreadID != nil { _ = controller.promote() }
+            return
+        }
+        guard let model else { return }
+        checking = true
+        let draft = controller.draft
+        Task { @MainActor in
+            defer { checking = false }
+            let sources = await model.readSources(picks)
+            guard controller.anchor == anchor, controller.draft == draft, controller.isExpanded,
+                model.browser.shownTab?.id == anchor.tabID
+            else { return }
+            guard let sources else {
+                model.chrome.showNotice(.failure(String(localized: "A tab changed or is unavailable.")))
+                return
+            }
+            stagedSources = []
+            controller.submit(ask: ohm?.activate().ask, spaceID: spaceID, sources: sources)
+            if background, controller.activeThreadID != nil { _ = controller.promote() }
+        }
     }
 
     /// Trims any trailing unclosed `$$...`, `\[...`, or `$...` math tail while streaming so

@@ -516,6 +516,9 @@ public protocol OhmBrowserBridge: Sendable {
     func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws -> [AgentConsoleEntry]
     /// Newest-last request metadata matching the filters. `clear` empties the buffer after reading.
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws -> [AgentNetworkEntry]
+    /// Newest-last redacted JSON/GraphQL response bodies captured by the page-world `NetworkTapScript` tap, newer than
+    /// `sinceMs` (page clock) and whose URL contains `urlContains`. Empty when the tab has no tap installed.
+    func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry]
     func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState
     func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult
     /// Lets a person click one element in the tab; nil when they cancel (Esc) or `timeoutSeconds` passes.
@@ -561,6 +564,10 @@ public extension OhmBrowserBridge {
 
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws -> [AgentNetworkEntry] {
         throw BrowserBridgeError.unsupportedAction("networkEntries")
+    }
+
+    func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry] {
+        []
     }
 
     func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {

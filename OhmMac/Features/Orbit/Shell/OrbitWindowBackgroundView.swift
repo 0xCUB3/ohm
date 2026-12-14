@@ -15,18 +15,18 @@ struct OrbitWindowBackgroundView: View {
                     : Color(red: 244 / 255, green: 243 / 255, blue: 240 / 255))
             } else {
                 OrbitVisualEffectRepresentable(
-                    material: .hudWindow,
+                    material: .sidebar,
                     blendingMode: .behindWindow,
-                    state: .active
+                    state: .followsWindowActiveState
                 )
                 OrbitTokens.windowTint(for: colorScheme)
             }
         }
         .overlay {
-            // Subtle 0.5 pt inner specular highlight along the rounded window perimeter.
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .inset(by: 0.5)
+            // Subtle 0.5 pt hairline rim, concentric with the rounded window perimeter.
+            RoundedRectangle(cornerRadius: OrbitTokens.windowCornerRadius - 0.5, style: .continuous)
                 .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+                .padding(0.5)
                 .allowsHitTesting(false)
         }
         .ignoresSafeArea()
@@ -91,5 +91,29 @@ final class OrbitWindowDragHostView: NSView {
             return
         }
         window.performDrag(with: event)
+    }
+}
+
+extension View {
+    /// Applies native macOS 26+ Liquid Glass (`.glassEffect`) to any floating Orbit control,
+    /// pill, card, or overlay, falling back to AppKit `.popover` vibrancy on macOS 15.
+    @ViewBuilder
+    func orbitGlassSurface<S: Shape>(
+        in shape: S,
+        interactive: Bool = false
+    ) -> some View {
+        if #available(macOS 26.0, *) {
+            if interactive {
+                self.glassEffect(.regular.interactive(), in: shape)
+            } else {
+                self.glassEffect(.regular, in: shape)
+            }
+        } else {
+            self
+                .background {
+                    OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow)
+                        .clipShape(shape)
+                }
+        }
     }
 }

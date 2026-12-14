@@ -16,7 +16,7 @@ enum BrowserPictureInPictureScript {
           const frameVisibility = new WeakMap();
           const observedRoots = new WeakSet();
           const roots = new Set([document]);
-          const pendingRoots = new Set();
+          let discoveryPending = false;
           let discoveryTimer = null;
           let observesAttributes = false;
           let reportedInterest = false;
@@ -135,7 +135,8 @@ enum BrowserPictureInPictureScript {
               schedule();
             }
             if (event.data?.ohmPiPFrame === 'interest') {
-              if (event.data.interested === true) flushDiscovery();
+              // A frame the last discovery hasn't seen yet is found now.
+              if (event.data.interested === true) { queueDiscovery(); flushDiscovery(); }
               const frame = connected(knownFrames).find(frame => frame.contentWindow === event.source);
               if (!frame) return;
               if (event.data.interested === true) interestedFrames.add(frame);
@@ -196,6 +197,9 @@ enum BrowserPictureInPictureScript {
           };
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;
+            // A person starting a player is when one inside a shadow root
+            // needs finding: playing with sound takes their gesture first.
+            queueDiscovery();
             for (const video of videos()) {
               let container = video;
               for (let depth = 0; container && depth < 4; depth++, container = parentOf(container)) {
@@ -221,51 +225,56 @@ enum BrowserPictureInPictureScript {
           document.addEventListener('visibilitychange', () => { lastState = ''; schedule(); });
           addEventListener('resize', schedule);
           addEventListener('scroll', schedule, { passive: true, capture: true });
-          addEventListener('pageshow', () => { lastState = ''; schedule(); });
+          addEventListener('pageshow', () => { lastState = ''; queueDiscovery(); schedule(); });
           addEventListener('pagehide', () => send({ kind: 'removed' }));
-          // Keep discovery cheap on documents without media, including app-like
-          // pages that continually rebuild DOM. Scan coalesced inserted subtrees
-          // outside mutation delivery; media events and explicit entry/refresh
-          // can discover a player immediately when necessary.
+          // No observer watches the document: one on a page that keeps
+          // rebuilding its DOM costs every insertion and removal, in every
+          // frame, whether or not the page has media. Players in the light DOM
+          // announce themselves through the media events captured above, and a
+          // shadow root discovery found keeps its own `playing` listener.
+          // Discovery walks the document when it loads, when the person
+          // interacts, when a frame reports interest, and when Ohm asks.
           const observerOptions = { subtree: true, attributes: true,
             attributeFilter: ['controls', 'autoplay', 'loop', 'muted', 'hidden', 'aria-hidden',
                              'disablepictureinpicture', 'role', 'class', 'style'] };
           const discover = (root, scannedRoots = new WeakSet()) => {
-            if (!root.querySelectorAll) return;
-            // A batch can report both an inserted ancestor and its descendants.
-            // Their current subtrees already include every change in the batch.
-            for (let ancestor = root; ancestor; ancestor = ancestor.parentNode) {
-              if (scannedRoots.has(ancestor)) return;
-            }
+            // `root` is the document or a shadow root, each walked once a pass.
+            if (!root.querySelectorAll || scannedRoots.has(root)) return;
+            scannedRoots.add(root);
             connected(knownVideos);
             connected(knownFrames);
-            const inspect = element => {
-              if (element.matches?.('video') && knownVideos.size < 32) knownVideos.add(element);
-              if (element.matches?.('iframe') && knownFrames.size < 64) knownFrames.add(element);
-              if (element.shadowRoot && !roots.has(element.shadowRoot)) {
-                roots.add(element.shadowRoot);
-                mutationObserver.observe(element.shadowRoot, { childList: true, subtree: true });
-                if (!observedRoots.has(element.shadowRoot)) {
-                  observedRoots.add(element.shadowRoot);
-                  element.shadowRoot.addEventListener('playing', observeMedia, true);
+            const host = element => {
+              const shadow = element.shadowRoot;
+              if (!shadow) return;
+              if (!roots.has(shadow)) {
+                roots.add(shadow);
+                if (!observedRoots.has(shadow)) {
+                  observedRoots.add(shadow);
+                  shadow.addEventListener('playing', observeMedia, true);
                 }
-                if (observesAttributes) attributeObserver.observe(element.shadowRoot, observerOptions);
-                discover(element.shadowRoot, scannedRoots);
+                if (observesAttributes) attributeObserver.observe(shadow, observerOptions);
               }
+              // A known root is walked again: nothing watches it for new players or roots.
+              discover(shadow, scannedRoots);
+            };
+            const inspect = element => {
+              if (element instanceof HTMLVideoElement && knownVideos.size < 32) knownVideos.add(element);
+              if (element instanceof HTMLIFrameElement && knownFrames.size < 64) knownFrames.add(element);
+              host(element);
             };
             inspect(root);
-            // A deferred scan may first encounter a shadow root after a large
-            // subtree was inserted. Find its media even beyond the bounded
-            // general walk used to discover further open shadow roots.
+            // Find the root's players and frames even beyond the bounded
+            // walk for further open shadow roots below.
             for (const element of root.querySelectorAll('video, iframe')) inspect(element);
+            // The native query above already found this subtree's players and
+            // frames; the walk only looks for open shadow roots, one getter per
+            // element, since a page that keeps rebuilding its DOM pays for it.
             let visited = 0;
             const elements = root.querySelectorAll('*');
             for (const element of elements) {
               if (++visited > 10000) break;
-              inspect(element);
+              host(element);
             }
-            // A truncated scan must not suppress later records beyond its limit.
-            if (elements.length <= 10000) scannedRoots.add(root);
           };
           const updateObservation = () => {
             let removedRoot = false;
@@ -284,31 +293,23 @@ enum BrowserPictureInPictureScript {
           const flushDiscovery = () => {
             if (discoveryTimer !== null) clearTimeout(discoveryTimer);
             discoveryTimer = null;
-            if (!pendingRoots.size) return;
-            const scannedRoots = new WeakSet();
-            for (const root of pendingRoots) if (root.isConnected) discover(root, scannedRoots);
-            pendingRoots.clear();
+            if (!discoveryPending) return;
+            discoveryPending = false;
+            discover(document);
             updateObservation();
           };
-          const queueDiscovery = node => {
-            if (node.nodeType !== Node.ELEMENT_NODE) return;
-            if (pendingRoots.has(document)) return;
-            if (pendingRoots.size >= 256) { pendingRoots.clear(); pendingRoots.add(document); }
-            else pendingRoots.add(node);
+          const queueDiscovery = () => {
+            discoveryPending = true;
             if (discoveryTimer !== null) return;
             discoveryTimer = setTimeout(() => { flushDiscovery(); schedule(); }, 100);
           };
           const attributeObserver = new MutationObserver(schedule);
-          const mutationObserver = new MutationObserver(records => {
-            for (const record of records) for (const node of record.addedNodes) queueDiscovery(node);
-            updateObservation();
-            schedule();
-          });
-          mutationObserver.observe(document, { childList: true, subtree: true });
+          document.addEventListener('DOMContentLoaded', queueDiscovery, { once: true });
+          addEventListener('load', queueDiscovery, { once: true });
           discover(document);
           updateObservation();
           globalThis.__ohmPictureInPicture = Object.freeze({ enter, cancel, retire, snapshot,
-            emit() { lastState = ''; publish(true); } });
+            emit() { lastState = ''; queueDiscovery(); publish(true); } });
           if (window !== top) parent.postMessage({ ohmPiPFrame: 'interest', interested: false }, '*');
           schedule();
         })();

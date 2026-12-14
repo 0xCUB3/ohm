@@ -52,6 +52,11 @@ struct OrbitTabFaviconView: View {
             } else if let emoji = tab.emojiIcon {
                 Text(verbatim: emoji)
                     .font(.system(size: size * 0.78))
+            } else if tab.nativeView == nil, let host = tab.address?.host(),
+                let initial = host.split(separator: ".").first(where: { $0 != "www" })?.first
+            {
+                Text(verbatim: initial.uppercased())
+                    .font(.system(size: size * 0.78))
             } else {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: size * 0.68, weight: .medium))
@@ -65,7 +70,7 @@ struct OrbitTabFaviconView: View {
     private var fallbackSymbol: String {
         switch tab.nativeView {
         case .ask?:
-            return "sparkles"
+            return "circle.inset.filled"
         case .settings?:
             return "gearshape"
         case .gettingStarted?:
@@ -77,10 +82,11 @@ struct OrbitTabFaviconView: View {
 }
 
 /// Quiet minimal progress ring rendered inside the favicon slot while a page
-/// loads or an Ask tab is running.
+/// loads or an Ask tab is running. Reduce Motion shows a calm static arc.
 struct OrbitQuietProgressRing: View {
     var size: CGFloat = 14
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSpinning = false
 
     var body: some View {
@@ -96,11 +102,74 @@ struct OrbitQuietProgressRing: View {
                 .rotationEffect(.degrees(isSpinning ? 360 : 0))
         }
         .frame(width: size, height: size)
-        .onAppear {
+        .onAppear(perform: updateSpin)
+        .onChange(of: reduceMotion) { _, _ in updateSpin() }
+    }
+
+    private func updateSpin() {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { isSpinning = false }
+        } else {
             withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
                 isSpinning = true
             }
         }
+    }
+}
+
+// MARK: - Topbar <-> Sidebar Tab Morph
+
+extension View {
+    /// Shares one tab's geometry between the Topbar and Sidebar rows so a layout
+    /// switch morphs each tab in place. No-op without a namespace.
+    @ViewBuilder
+    func orbitTabMorph(id: UUID, in namespace: Namespace.ID?, isSource: Bool) -> some View {
+        if let namespace {
+            matchedGeometryEffect(id: id, in: namespace, isSource: isSource)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Tab Audio Speaker (Click to Mute)
+
+/// Crisp speaker glyph shown while a tab plays or is muted; clicking toggles mute.
+private struct OrbitTabAudioButton: View {
+    let isMuted: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    static func label(isMuted: Bool) -> LocalizedStringKey {
+        isMuted ? "Unmute Tab" : "Mute Tab"
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(
+                    isHovered
+                        ? OrbitTokens.primaryInk(for: colorScheme)
+                        : OrbitTokens.secondaryInk(for: colorScheme)
+                )
+                .frame(width: 18, height: 18)
+                .background {
+                    if isHovered {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(OrbitTokens.hoverFill(for: colorScheme))
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(Self.label(isMuted: isMuted))
+        .accessibilityLabel(Self.label(isMuted: isMuted))
     }
 }
 
@@ -124,6 +193,10 @@ struct OrbitTabRowView: View {
     let layoutMode: LayoutMode
     let isActive: Bool
     var isPartOfActiveSplit: Bool = false
+    /// Shared Topbar/Sidebar namespace for the tab morph.
+    var tabsNamespace: Namespace.ID? = nil
+    /// Exactly one mounted row per tab may be the morph source.
+    var isMorphSource: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
@@ -144,6 +217,14 @@ struct OrbitTabRowView: View {
 
     private var isBusy: Bool {
         residentPage?.live.isLoading == true
+    }
+
+    /// The tab's media session while it plays sound or is muted.
+    private var audioSession: BrowserMediaSessionSnapshot? {
+        guard let session = model.pages.mediaSession(matching: assignment),
+            session.isAudible || session.isMuted
+        else { return nil }
+        return session
     }
 
     private var displayTitle: String {
@@ -172,7 +253,7 @@ struct OrbitTabRowView: View {
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .mask {
-                    if isHovered {
+                    if isHovered && audioSession == nil {
                         HStack(spacing: 0) {
                             Color.black
                             LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
@@ -184,9 +265,16 @@ struct OrbitTabRowView: View {
                         Color.black
                     }
                 }
+
+            if let audioSession {
+                OrbitTabAudioButton(isMuted: audioSession.isMuted) {
+                    toggleMute(audioSession)
+                }
+            }
         }
         .padding(.leading, 7)
-        .padding(.trailing, 8)
+        // While hovered, the speaker steps left of the `×` close button.
+        .padding(.trailing, isHovered && audioSession != nil ? 25 : 8)
         .frame(height: OrbitTokens.controlHeight)
         .frame(
             minWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMinWidth : nil,
@@ -240,6 +328,7 @@ struct OrbitTabRowView: View {
                     .fill(OrbitTokens.hoverFill(for: colorScheme))
             }
         }
+        .orbitTabMorph(id: tab.id, in: tabsNamespace, isSource: isMorphSource)
         .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
         .onTapGesture {
             selectTab()
@@ -277,11 +366,22 @@ struct OrbitTabRowView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(displayTitle)
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityActions {
+            if let audioSession {
+                Button(OrbitTabAudioButton.label(isMuted: audioSession.isMuted)) {
+                    toggleMute(audioSession)
+                }
+            }
+        }
     }
 
     private func selectTab() {
         model.browser.selectTab(tab.id)
         model.pages.select()
+    }
+
+    private func toggleMute(_ session: BrowserMediaSessionSnapshot) {
+        model.pages.setMuted(!session.isMuted, matching: assignment)
     }
 
     private func closeTab() {
@@ -297,8 +397,10 @@ struct OrbitInlineSplitTabRowView: View {
     let members: [TabStateModel]
     let space: SpaceModel
     let model: BrowserRootModel
-    let tabsNamespace: Namespace.ID
+    var tabsNamespace: Namespace.ID? = nil
     let selectedTabID: UUID?
+    /// Exactly one mounted row per tab may be the morph source.
+    var isMorphSource: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -322,6 +424,7 @@ struct OrbitInlineSplitTabRowView: View {
                     model: model,
                     isActive: member.id == selectedTabID
                 )
+                .orbitTabMorph(id: member.id, in: tabsNamespace, isSource: isMorphSource)
             }
         }
         .frame(height: OrbitTokens.controlHeight)
@@ -532,7 +635,9 @@ struct OrbitTabContextMenuContent: View {
                 Button {
                     page.corePage.move(to: engine)
                 } label: {
-                    Label("Switch Engine to \(String(localized: engine.title))", systemImage: "arrow.triangle.2.circlepath")
+                    Label(
+                        "Switch Engine to \(String(localized: engine.title))",
+                        systemImage: "arrow.triangle.2.circlepath")
                 }
             }
         }
@@ -553,9 +658,12 @@ enum OrbitTabActions {
             if tab.nativeContent != nil {
                 model.browser.dismissNativeTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
                 model.pages.select()
-            } else if model.browser.performPageDismissal(of: [assignment], operation: {
-                model.browser.closeDurableTab(assignment)
-            }) {
+            } else if model.browser.performPageDismissal(
+                of: [assignment],
+                operation: {
+                    model.browser.closeDurableTab(assignment)
+                })
+            {
                 model.pages.select()
             }
         } else {

@@ -9,7 +9,9 @@
   const maximumRules = 1024;
   const rootsByID = new Map();
   const idsByRoot = new WeakMap();
-  const observersByRoot = new WeakMap();
+  // The roots a watch of the document can't see into: shadow roots and
+  // the forms inside them.
+  const outerRoots = new Set();
   // Each recent reading's inputs, by the index the core names them
   // with, so a fill lands in the fields of the reading the core chose
   // them from, however the form changed since.
@@ -42,7 +44,7 @@
   let watchedFill = null;
   let lastSubmissionFingerprint = "";
   let lastSubmissionTime = 0;
-  let observeRoot = () => {};
+  let watchDocument = () => {};
 
   const post = (body) => {
     try { handler.postMessage({ version: 2, ...body }); } catch (_) {}
@@ -157,7 +159,10 @@
     if (!id) {
       id = `form-${nextID++}`;
       idsByRoot.set(root, id);
-      observeRoot(root);
+      if (root.getRootNode() !== document) {
+        outerRoots.add(new WeakRef(root));
+        watchDocument(root);
+      }
     }
     rootsByID.set(id, new WeakRef(root));
     return id;
@@ -299,7 +304,10 @@
     if (fingerprint === lastSubmissionFingerprint && now - lastSubmissionTime < 750) return;
     lastSubmissionFingerprint = fingerprint;
     lastSubmissionTime = now;
-    if (hasPassword) pendingSubmission = true;
+    if (hasPassword) {
+      pendingSubmission = true;
+      watchDocument();
+    }
     post({
       event: hasPassword ? "submit" : "username",
       trusted: true,
@@ -350,21 +358,45 @@
     attributeFilter: ["hidden", "style", "class", "disabled", "type", "open"]
   };
 
+  // The document is watched only while a change can matter: while a
+  // popup open for a form's fields is watched, or a password form was
+  // sent and its fields are still showing. A page that changes its
+  // document all the time, such as one that animates, otherwise pays
+  // for no watch at all.
+  const isWatching = () => pendingSubmission || (watchedFill !== null && heldForm === watchedFill.formID);
+  let watching = false;
+
   const mutationDidOccur = () => {
     if (watchedFill && heldForm === watchedFill.formID && watchedFill.inputs.some((reference) => {
       const input = reference.deref();
       return !input?.isConnected || !isVisible(input) || idsByRoot.get(rootFor(input)) !== heldForm;
     })) dismissOffer();
-    if (!pendingSubmission || hasVisiblePasswordField()) return;
-    pendingSubmission = false;
-    reportDocumentState();
+    if (pendingSubmission && !hasVisiblePasswordField()) {
+      pendingSubmission = false;
+      reportDocumentState();
+    }
+    if (!isWatching()) {
+      observer.disconnect();
+      watching = false;
+    }
   };
 
-  observeRoot = (root) => {
-    if (observersByRoot.has(root)) return;
-    const observer = new MutationObserver(mutationDidOccur);
-    observer.observe(root, mutationOptions);
-    observersByRoot.set(root, observer);
+  const observer = new MutationObserver(mutationDidOccur);
+
+  // Starts watching the document and the roots it can't see into, or
+  // adds `root` to a watch already on.
+  watchDocument = (root) => {
+    if (watching) {
+      if (root) observer.observe(root, mutationOptions);
+      return;
+    }
+    if (!isWatching()) return;
+    watching = true;
+    observer.observe(document, mutationOptions);
+    for (const reference of outerRoots) {
+      const outer = reference.deref();
+      if (outer) observer.observe(outer, mutationOptions); else outerRoots.delete(reference);
+    }
   };
 
   // Asking the core what the focused field offers, and starting to
@@ -621,6 +653,7 @@
           const reading = readings.get(trackedField.readingID);
           if (reading) {
             watchedFill = { formID, inputs: reading.inputs.filter((reference) => isVisible(reference.deref())) };
+            watchDocument();
           }
         }
       } else {
@@ -776,14 +809,9 @@
     capture(rootFor(input), "return", null);
   }, true);
 
-  const begin = () => {
-    observeRoot(document.documentElement);
-    reportDocumentState();
-  };
-
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", begin, { once: true });
+    document.addEventListener("DOMContentLoaded", reportDocumentState, { once: true });
   } else {
-    begin();
+    reportDocumentState();
   }
 })();

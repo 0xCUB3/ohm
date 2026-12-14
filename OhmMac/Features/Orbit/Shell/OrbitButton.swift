@@ -82,21 +82,17 @@ struct OrbitCircularGlassButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(isHovered ? 0.98 : 0.88))
+                .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
                 .frame(width: 32, height: 32)
-                .background {
-                    Circle()
-                        .fill(Color.black.opacity(isHovered ? 0.56 : 0.42))
-                        .background(.ultraThinMaterial, in: Circle())
-                }
+                .orbitGlassSurface(in: Circle(), interactive: true)
                 .overlay {
                     Circle()
                         .strokeBorder(
-                            Color.white.opacity(isHovered ? 0.34 : 0.22),
+                            OrbitTokens.windowSpecularRim(for: colorScheme),
                             lineWidth: 0.5
                         )
                 }
-                .shadow(color: .black.opacity(0.24), radius: 8, y: 2)
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.24 : 0.10), radius: 8, y: 2)
                 .scaleEffect(isHovered ? 1.05 : 1.0)
         }
         .buttonStyle(.plain)

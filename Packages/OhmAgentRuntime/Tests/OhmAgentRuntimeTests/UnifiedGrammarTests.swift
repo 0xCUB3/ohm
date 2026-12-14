@@ -94,6 +94,38 @@ struct UnifiedGrammarTests {
         ])
     }
 
+    @Test("Pi model discovery preserves ACP IDs and parses session defaults")
+    func piModels() {
+        let models = DevSetupScanner.parsePiModels("""
+        provider model context max-out thinking images
+        openai-codex gpt-6.3-astra 272K 128K yes yes
+        openai-codex gpt-6.3-astra 272K 128K yes yes
+        local text 8K 4K no no
+        """)
+        #expect(models.map(\.id) == ["openai-codex/gpt-6.3-astra", "local/text"])
+        #expect(models.first?.name == "GPT 6.3 Astra")
+        #expect(models.last?.efforts.isEmpty == true)
+        #expect(ACPHarness.currentModel(in: ["configOptions": [["category": "model", "currentValue": "pi/test"]]]) == "pi/test")
+        #expect(ACPHarness.currentModel(in: ["models": ["currentModelId": "legacy"]]) == "legacy")
+    }
+
+    @Test("Pi turn statistics are not answer text")
+    func piStatistics() {
+        var visible = ""
+        var tools: [String: String] = [:]
+        for isStat in [true, false] {
+            let update: [String: Any] = [
+                "sessionUpdate": "agent_message_chunk",
+                "content": ["type": "text", "text": "42 tok/s"],
+                "_meta": ["pi": ["event": isStat ? "turn_stats" : "other"]],
+            ]
+            let message: [String: Any] = ["method": "session/update", "params": ["update": update]]
+            let events = ACPHarness.parseSessionUpdates(message, finalText: &visible, toolNames: &tools)
+            #expect(events == (isStat ? [] : [.textDelta("42 tok/s")]))
+        }
+        #expect(visible == "42 tok/s")
+    }
+
     @Test("ACPHarness emits reasoningDelta from agent_thought_chunk and toolCallDetail from tool_call / tool_call_update")
     func acpReasoningAndToolDetails() {
         var finalText = ""

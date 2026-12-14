@@ -3,6 +3,7 @@ import OhmAgentRuntime
 import OhmCore
 import OhmMemory
 import OhmPageProbe
+import WebKit
 
 /// Ohm's browser tools over Ohm: Ask's agents see and drive the tabs of
 /// the person's own Spaces through it, the same on WebKit and Chromium,
@@ -54,6 +55,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Ask's session in Ohm's agent badge, and the tabs it shows on.
     private var agentSessionID: UUID?
     private var badged: Set<UUID> = []
+    /// The replayable steps each traced tab's Ask turn took, in memory
+    /// only; none exist until a turn starts tracing its tab.
+    private var skillTraces: [UUID: OhmSkillTrace] = [:]
 
     // MARK: - Initializers
 
@@ -104,6 +108,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+        poisonSkillTraces()
         guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
             let id = browser.openNewTab(url: url, in: space.id)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
@@ -113,12 +118,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func closeTab(id: UUID) async -> Bool {
+        poisonSkillTraces()
         guard locate(id) != nil else { return false }
         forget(id)
         return browser.closeTab(id)
     }
 
     func focusTab(id: UUID) async -> Bool {
+        poisonSkillTraces()
         guard let (space, _) = locate(id) else { return false }
         browser.selectSpace(space.id)
         browser.selectTab(id)
@@ -129,6 +136,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         let page = try page(tabID)
+        poisonSkillTraces(tabID)
         switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "goto":
             guard let url, url.webScheme != nil else { throw BrowserBridgeError.navigationFailed("Missing URL") }
@@ -258,6 +266,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             rootRef: rootRef, previousTree: trees[tabID])
         refs[tabID] = snapshot.refs
         trees[tabID] = snapshot.tree
+        if rootRef == nil {
+            recordSkillStep(
+                CompiledSkillTraceStep(action: .extractText, selector: selector ?? "body", outputKey: "read"), on: tabID)
+        }
         return AgentSnapshotResult(snapshot: snapshot)
     }
 
@@ -265,6 +277,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = try page(tabID)
         await settle(page)
         let content = try await probe(page).read()
+        recordSkillStep(CompiledSkillTraceStep(action: .extractText, selector: "body", outputKey: "read"), on: tabID)
         return AgentPageReadResult(
             title: content.title, url: page.live.url ?? "", paragraphs: content.blocks,
             links: content.links.map { AgentPageLink(text: $0.text, url: $0.url) })
@@ -282,6 +295,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let kind = Self.action(action, text: text, clearFirst: clearFirst)
         let probe = probe(page)
         let target = known?.raw ?? ref
+        // Resolved before acting, while the element is still on the page.
+        let traced = skillTraces[tabID] == nil ? nil : await skillTraceStep(kind, ref: known, probe: probe)
         let result: PageActionResult
         var trusted = true
         if let native = try await actNatively(kind, on: target, origin: known?.origin, page: page, probe: probe) {
@@ -290,12 +305,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             result = try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin)
         }
         if result.navigatedURL != nil { forget(tabID) }
+        switch traced {
+        case nil, .ignore?: break
+        case .poison?: poisonSkillTraces(tabID)
+        case .record(var step)?:
+            step.succeeded = result.succeeded
+            recordSkillStep(step, on: tabID)
+        }
         let detail = result.error ?? (trusted ? "" : Self.untrustedNote)
         return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail)
     }
 
     func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
         let page = try page(tabID)
+        poisonSkillTraces(tabID)
         let point = PagePoint(x: x, y: y)
         page.pointAgent(at: point, presses: true)
         let delivered = await deliver([.click(at: point)], to: page)
@@ -308,6 +331,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         -> AgentActResult
     {
         let page = try page(tabID)
+        poisonSkillTraces(tabID)
         page.pointAgent(at: PagePoint(x: toX, y: toY), presses: true)
         let result = ProbeScript.decodeActionResult(
             from: try await probe(page).evaluateJSON(
@@ -322,7 +346,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
-        try await probe(page(tabID)).waitForSelector(selector, timeoutMs: timeoutMs)
+        let found = try await probe(page(tabID)).waitForSelector(selector, timeoutMs: timeoutMs)
+        if found {
+            recordSkillStep(
+                CompiledSkillTraceStep(action: .waitForSelector, selector: selector, timeoutMs: timeoutMs), on: tabID)
+        }
+        return found
     }
 
     func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
@@ -346,7 +375,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        try await probe(page(tabID), world: inPageWorld ? .page : .agent).evaluate(expression)
+        poisonSkillTraces(tabID)
+        return try await probe(page(tabID), world: inPageWorld ? .page : .agent).evaluate(expression)
     }
 
     func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
@@ -370,7 +400,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        try await probe(page(tabID)).callWebMCPTool(name: name, argumentsJSON: argumentsJSON)
+        poisonSkillTraces(tabID)
+        return try await probe(page(tabID)).callWebMCPTool(name: name, argumentsJSON: argumentsJSON)
     }
 
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
@@ -434,6 +465,109 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 mimeType: request.mimeType, durationMs: request.duration, transferSize: Int(request.bytes),
                 errorText: request.failure, timestampMs: request.started.timeIntervalSince1970 * 1000)
         }
+    }
+
+    /// The JSON and GraphQL responses the page-world tap kept of tab
+    /// `tabID`, redacted, newer than `sinceMs` and whose URL holds
+    /// `urlContains`. A tab of a private window or a locked Space answers
+    /// none, as does a page with no tap, such as one Chromium hosts.
+    func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry] {
+        guard locate(tabID) != nil else { return [] }
+        let page = try page(tabID)
+        guard page.webKitEnginePage != nil else { return [] }
+        let json = try await probe(page, world: .page).evaluate(
+            NetworkTapScript.readScript(sinceMs: sinceMs, urlContains: urlContains))
+        let entries = NetworkTapScript.decodeEntries(fromJSON: json)
+        if let urlContains, !urlContains.isEmpty, !entries.isEmpty {
+            recordSkillStep(
+                CompiledSkillTraceStep(action: .readNetworkJSON, selector: urlContains, outputKey: "json"), on: tabID)
+        }
+        return entries
+    }
+
+    // MARK: - Actions - Compiled Skills
+
+    /// Starts tracing the replayable steps Ask takes on tab `tabID` this
+    /// turn, in memory only, when it shows a web page in an unlocked Space
+    /// of a window that isn't private; answers that page's address.
+    @discardableResult
+    func beginSkillTrace(tabID: UUID) -> URL? {
+        skillTraces[tabID] = nil
+        guard let url = skillPageURL(tabID: tabID) else { return nil }
+        skillTraces[tabID] = OhmSkillTrace(startURL: url)
+        return url
+    }
+
+    /// Stops tracing tab `tabID` and answers what its turn did there.
+    func endSkillTrace(tabID: UUID) -> OhmSkillTrace? {
+        skillTraces.removeValue(forKey: tabID)
+    }
+
+    /// The web address tab `tabID` shows when it is in an unlocked Space of
+    /// a window that isn't private, read without loading the tab.
+    func skillPageURL(tabID: UUID) -> URL? {
+        guard let (_, tab) = locate(tabID) else { return nil }
+        let resident = application.pages.residentPage(ofTab: tabID)
+        if resident?.webKitEnginePage?.isPrivate == true { return nil }
+        guard let address = resident?.live.url ?? tab.url, let url = URL(string: address), url.webScheme != nil,
+            url.host()?.isEmpty == false
+        else { return nil }
+        return url
+    }
+
+    /// Runs `script` in tab `tabID`'s page and answers its value as text,
+    /// for a compiled skill's replay.
+    func runSkillScript(tabID: UUID, _ script: String, world: PageScriptWorld = .agent) async throws -> String {
+        try await probe(page(tabID), world: world).evaluate(script)
+    }
+
+    /// Clicks tab `tabID` at `x`, `y` with the engine's trusted input, for a
+    /// compiled skill's replay; nil when the engine refused it.
+    func clickForSkill(tabID: UUID, x: Double, y: Double) async throws -> Bool? {
+        let page = try page(tabID)
+        let point = PagePoint(x: x, y: y)
+        page.pointAgent(at: point, presses: true)
+        return await deliver([.click(at: point)], to: page)
+    }
+
+    private func recordSkillStep(_ step: CompiledSkillTraceStep, on tabID: UUID) {
+        guard skillTraces[tabID] != nil else { return }
+        skillTraces[tabID]?.steps.append(step)
+    }
+
+    /// Marks tab `tabID`'s trace, or every trace, as holding a step a
+    /// compiled skill can't replay, so it is never distilled.
+    private func poisonSkillTraces(_ tabID: UUID? = nil) {
+        guard !skillTraces.isEmpty else { return }
+        for id in skillTraces.keys where tabID == nil || id == tabID {
+            skillTraces[id]?.isReplayable = false
+        }
+    }
+
+    /// The trace step `kind` on `ref` makes: a click, a fill or a choice on
+    /// a top-frame element that isn't sensitive, addressed by a CSS selector
+    /// with its role and name as fallback. Focus and scrolling leave no
+    /// step; anything else can't be replayed.
+    private func skillTraceStep(_ kind: PageActionKind, ref: PageRef?, probe: OhmPageProbeExecutor) async
+        -> OhmSkillTraceEvent
+    {
+        let action: CompiledSkillAction
+        var value: String?
+        switch kind {
+        case .click: action = .click
+        case .type(let text, _): (action, value) = (.fill, text)
+        case .select(let choice): (action, value) = (.select, choice)
+        case .focus, .scroll: return .ignore
+        default: return .poison
+        }
+        guard let ref, !ref.isSensitive, ref.frameID == 0 else { return .poison }
+        let selector = (try? await probe.evaluate(OhmLiveSkillPageDriver.selectorScript(forRef: ref.raw))) ?? ""
+        let name = ref.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !selector.isEmpty || (!ref.role.isEmpty && !name.isEmpty) else { return .poison }
+        return .record(
+            CompiledSkillTraceStep(
+                action: action, selector: selector, role: ref.role.isEmpty ? nil : ref.role,
+                name: name.isEmpty ? nil : name, value: value))
     }
 
     // MARK: - Actions - Input
@@ -560,8 +694,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             observed[tabID] = enginePage.id
             consoleRead[tabID] = nil
             networkRead[tabID] = nil
+            installNetworkTap(on: page)
         }
         return page
+    }
+
+    /// Installs the page-world network tap `networkTap` reads in WebKit page
+    /// `page` once Ask works on it: from each next document's start, and in
+    /// the document it shows now. It stays for the page's life, as the
+    /// activity observer does. Never in a private page, nor in a popup, whose
+    /// content controller is its opener's.
+    private func installNetworkTap(on page: BrowserPage) {
+        guard let webKitPage = page.webKitEnginePage, !webKitPage.isPrivate, webKitPage.ownsUserContentController
+        else { return }
+        let source = NetworkTapScript.installScript()
+        let controller = webKitPage.webView.configuration.userContentController
+        guard !controller.userScripts.contains(where: { $0.source == source }) else { return }
+        controller.addUserScript(
+            WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        webKitPage.webView.evaluateJavaScript(source, in: nil, in: .page) { _ in }
     }
 
     private func agentEnginePage(_ tabID: UUID) -> EnginePage? {
