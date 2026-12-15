@@ -1,6 +1,7 @@
 import AppKit
 import OhmMemory
 import SwiftUI
+import UniformTypeIdentifiers
 
 private typealias AskSource = BrowserAskPageContext.Source
 
@@ -182,6 +183,88 @@ private struct OrbitAskTabContent: View {
         .help("Choose up to six open pages to compare")
     }
 
+    private var attachButton: some View {
+        Button(action: chooseAttachments) {
+            Image(systemName: "paperclip")
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 24)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Attach Files")
+        .help("Attach images, PDFs or other files")
+    }
+
+    private var attachments: [BrowserAskAttachment] { ask.attachments(for: thread?.id) }
+
+    private var attachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(attachments) { file in
+                    HStack(spacing: 4) {
+                        Image(systemName: file.symbolName).font(.system(size: 10.5))
+                        Text(verbatim: file.filename).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
+                        Button {
+                            ask.setAttachments(attachments.filter { $0.id != file.id }, for: thread?.id)
+                        } label: {
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.tertiary)
+                        .accessibilityLabel("Remove \(file.filename)")
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+            }
+        }
+        .frame(maxWidth: Self.readingWidth)
+    }
+
+    private func attach(_ urls: [URL]) {
+        let known = Set(attachments.map(\.path))
+        let added = urls.filter { !known.contains($0.path) }.map { BrowserAskAttachment(fileURL: $0) }
+        ask.setAttachments(attachments + added, for: thread?.id)
+    }
+
+    private func chooseAttachments() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = String(localized: "Attach")
+        guard panel.runModal() == .OK else { return }
+        attach(panel.urls)
+    }
+
+    /// Pastes into the composer: copied files and images become attachments,
+    /// an image saved as a PNG in a scratch folder, and text pastes as text.
+    private func paste() {
+        let board = NSPasteboard.general
+        if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+            as? [URL], !files.isEmpty
+        {
+            attach(files)
+        } else if board.string(forType: .string) == nil,
+            let image = board.data(forType: .png)
+                ?? board.data(forType: .tiff).flatMap({
+                    NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
+                })
+        {
+            let folder = FileManager.default.temporaryDirectory
+                .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
+            let file = folder.appending(path: "Pasted Image.png")
+            guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
+                (try? image.write(to: file)) != nil
+            else { return }
+            attach([file])
+        } else {
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+        }
+    }
+
     private var sourcePickerPopover: some View {
         let openSources = model?.browser.shownSpace?.tabs.models.compactMap { model?.askSource($0.id) } ?? []
         return VStack(alignment: .leading, spacing: 2) {
@@ -338,7 +421,8 @@ private struct OrbitAskTabContent: View {
     }
 
     private var canSend: Bool {
-        (!trimmedPrompt.isEmpty || !chosen.isEmpty) && !reading && ask.sendBlocker(in: thread) == nil
+        (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
+            && ask.sendBlocker(in: thread) == nil
     }
 
     var body: some View {
@@ -650,7 +734,8 @@ private struct OrbitAskTabContent: View {
                             },
                             takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
                             retry: turn.id == thread.turns.last?.id ? { ask.retry(turn.id, in: thread.id) } : nil,
-                            retryBlocker: ask.sendBlocker(in: thread)
+                            retryBlocker: ask.sendBlocker(in: thread),
+                            allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil
                         )
                     }
                 }
@@ -725,6 +810,7 @@ private struct OrbitAskTabContent: View {
                 comparisonStatus(sources, turn: turn).frame(maxWidth: Self.readingWidth)
             }
             if sourceError { Text("A tab changed or is unavailable. Choose tabs again.").font(.caption) }
+            if !attachments.isEmpty { attachmentStrip }
             if !chosen.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -757,6 +843,7 @@ private struct OrbitAskTabContent: View {
                     } else if model != nil && thread?.hostDeviceID == nil {
                         sourceMenu
                     }
+                    if !reading && thread?.hostDeviceID == nil { attachButton }
                     Spacer(minLength: 4)
                     if host?.isLocal != false { modelControls }
                     Button(action: submitOrStop) {
@@ -807,6 +894,11 @@ private struct OrbitAskTabContent: View {
                 y: 2
             )
             .background {
+                if isComposerFocused && thread?.hostDeviceID == nil {
+                    Button("Paste", action: paste)
+                        .keyboardShortcut("v", modifiers: .command)
+                        .hidden()
+                }
                 if thread?.isRunning == true {
                     Button("Stop") {
                         if let thread, let turn = thread.runningTurn {
@@ -832,19 +924,24 @@ private struct OrbitAskTabContent: View {
             return
         }
         guard canSend else { return }
+        let pendingID = thread?.id
+        let files = attachments
         let active = ensureActiveThread()
         let suggested =
-            chosen.count == 1
-            ? String(localized: "What matters on this page?")
-            : String(localized: "Compare these tabs. What matters most?")
+            chosen.isEmpty
+            ? String(localized: "What’s in the attached files?")
+            : chosen.count == 1
+                ? String(localized: "What matters on this page?")
+                : String(localized: "Compare these tabs. What matters most?")
         let prompt = trimmedPrompt.isEmpty ? suggested : trimmedPrompt
         let picks = chosen
         let last = active.turns.last?.id
         let draft = trimmedPrompt
         let page = ask.attachedPage(for: active.id)
         guard !picks.isEmpty else {
-            ask.send(prompt, in: active.id, page: page)
+            ask.send(prompt, in: active.id, page: page, attachments: files)
             ask.setDraft("", for: active.id)
+            ask.setAttachments([], for: pendingID)
             return
         }
         reading = true
@@ -861,8 +958,9 @@ private struct OrbitAskTabContent: View {
             var context =
                 quote.flatMap { $0.selection != nil ? $0 : nil } ?? BrowserAskPageContext(link: nil, title: "")
             context.sources = sources
-            ask.send(prompt, in: active.id, page: context)
+            ask.send(prompt, in: active.id, page: context, attachments: files)
             ask.setDraft("", for: active.id)
+            ask.setAttachments([], for: pendingID)
             chosen = []
             sourceError = false
         }
@@ -879,8 +977,12 @@ struct OrbitAskTurnView: View {
     var takeOver: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
     var retryBlocker: String? = nil
+    /// Allows an approval and trusts its site from then on.
+    var allowAlways: ((UUID) -> Void)? = nil
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
+    @State private var isHovering = false
+    @State private var copied = false
 
     private func receipt(_ title: String, _ text: String, _ address: String?, _ id: UUID?) -> some View {
         DisclosureGroup {
@@ -910,6 +1012,13 @@ struct OrbitAskTurnView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            if !turn.attachments.isEmpty {
+                Label(turn.attachments.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             if !turn.reply.isEmpty {
                 OrbitAskMarkdownView(
                     text: turn.reply,
@@ -918,6 +1027,9 @@ struct OrbitAskTurnView: View {
                 )
                 .lineSpacing(3)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                if turn.state == .done {
+                    copyButton.opacity(isHovering || copied ? 1 : 0)
+                }
             }
 
             if let page = turn.attachedPage {
@@ -955,12 +1067,37 @@ struct OrbitAskTurnView: View {
                     answer: { allowed, chosenPath in
                         answer(approval.id, allowed, chosenPath)
                     },
-                    takeOver: approval.kind == .action ? takeOver : nil
+                    takeOver: approval.kind == .action ? takeOver : nil,
+                    allowAlways: approval.kind == .action && approval.isUndoable && !approval.site.isEmpty
+                        ? allowAlways.map { allow in { allow(approval.id) } } : nil
                 )
             }
 
             statusAndFootnotes
         }
+        .onHover { isHovering = $0 }
+    }
+
+    /// Copies the finished reply, as Markdown, and shows a checkmark briefly.
+    private var copyButton: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(turn.reply, forType: .string)
+            copied = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.5))
+                copied = false
+            }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(copied ? "Copied" : "Copy")
+        .help("Copy")
     }
 
     private var displayPrompt: String {
@@ -1132,6 +1269,7 @@ struct OrbitAskApprovalView: View {
     var isRemoteHost: Bool = false
     let answer: (_ allowed: Bool, _ chosenWorkspacePath: String?) -> Void
     var takeOver: (() -> Void)? = nil
+    var allowAlways: (() -> Void)? = nil
 
     @State private var showsDetail = false
     @State private var showsRemotePathEntry = false
@@ -1189,6 +1327,11 @@ struct OrbitAskApprovalView: View {
             }
             if let takeOver {
                 actions.append(OrbitApprovalSecondaryAction(title: String(localized: "Take Over"), action: takeOver))
+            }
+            if let allowAlways {
+                actions.append(
+                    OrbitApprovalSecondaryAction(
+                        title: String(localized: "Always Allow on \(approval.site)"), action: allowAlways))
             }
             return actions
         }

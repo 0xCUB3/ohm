@@ -94,6 +94,16 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.tabID = tabID
         self.ref = ref
     }
+
+    /// What approving this request lets run, as `ActionBlastRadiusGate` weighs it: anything that can't be undone,
+    /// and any submit, send or delete a page action asks for, is irreversible; every other request changes only
+    /// what Ohm or the site can take back.
+    public var proposedAction: ProposedBrowserAction {
+        let pageWrite = ["browser_act", "browser_batch", "browser_webmcp_call"].contains(toolName)
+        let kind: ProposedBrowserAction.Kind =
+            reversibility == .irreversible ? (pageWrite ? .pay : .delete) : pageWrite ? .submit : .draft
+        return ProposedBrowserAction(kind: kind, origin: domain, targetSummary: actionSummary)
+    }
 }
 
 public struct AgentPolicyContext: Sendable {
@@ -103,6 +113,8 @@ public struct AgentPolicyContext: Sendable {
     public let allowUnattendedPurchases: Bool
     public let autoStartDriving: Bool
     public let isHumanDirectAction: Bool
+    /// The person turned on computer use, so the `computer` tool may reach apps outside Ohm. Off unless the host says so.
+    public let computerUseEnabled: Bool
     /// The turn's memory authority (originating Space, privacy, page origin, project). `nil` sees shared memory only.
     public let memoryAccess: MemoryAccessContext?
     public let approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)?
@@ -118,6 +130,7 @@ public struct AgentPolicyContext: Sendable {
         allowUnattendedPurchases: Bool = false,
         autoStartDriving: Bool = true,
         isHumanDirectAction: Bool = false,
+        computerUseEnabled: Bool = false,
         memoryAccess: MemoryAccessContext? = nil,
         approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? = nil,
         workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)? = nil,
@@ -129,6 +142,7 @@ public struct AgentPolicyContext: Sendable {
         self.allowUnattendedPurchases = allowUnattendedPurchases
         self.autoStartDriving = autoStartDriving
         self.isHumanDirectAction = isHumanDirectAction
+        self.computerUseEnabled = computerUseEnabled
         self.memoryAccess = memoryAccess
         self.approvalHandler = approvalHandler
         self.workspaceApprovalHandler = workspaceApprovalHandler
@@ -156,6 +170,8 @@ public enum AgentDispatchError: Error, Sendable, Equatable {
     case outOfScopeEgressBlocked(origin: String)
     case dispatchGrantInvalidated
     case replUnavailable
+    /// The `computer` tool is off, or the app it names is one agents never reach; the message says which.
+    case computerUseBlocked(String)
 }
 
 public extension DrivingSession {
@@ -298,7 +314,7 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "browser_fetch",
-            description: "Fast parallel HTTP/2 fetch for up to 10 public URLs (HTML/XML/sitemap/JSON/PDF) with 0 tabs, native PDF text extraction, and automatic 403 browser fallback. Pass optional 'grep' (pipe-separated keywords) to search across every page of long PDFs/docs in one call.",
+            description: "Fast parallel HTTP/2 fetch for up to 10 public URLs (HTML/XML/sitemap/JSON/PDF) with 0 tabs, native PDF text extraction, and automatic real-tab browser fallback for bot walls (403/429/503, Cloudflare) and TLS errors. Append `#page=N` or `#page=N-M` to a PDF URL to read only those pages. Pass optional 'grep' (pipe-separated keywords) to search across every page of long PDFs/docs in one call.",
             inputSchemaJSON: #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"},"maxItems":10},"grep":{"type":"string","description":"Optional case-insensitive pipe-separated terms (e.g. 'X-ray|NICER|Swift|Figure') to extract matching lines/pages across an entire PDF or long document."},"maxChars":{"type":"integer","minimum":1000,"maximum":32000},"maxLinks":{"type":"integer","minimum":5,"maximum":120}}}"#,
             isReadOnly: true,
             isDestructive: false,
@@ -498,7 +514,7 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "browser_space",
-            description: "Manage Ohm Spaces (never Private Spaces): list, switch (spaceID), create (name), or move_tab (tabID, spaceID). `select` switches to the Space after create or move_tab.",
+            description: "Manage Ohm Spaces (never Private Spaces): list, switch (spaceID or name), create (name), or move_tab (tabID, spaceID or name). `select` switches to the Space after create or move_tab.",
             inputSchemaJSON: #"{"type":"object","properties":{"action":{"type":"string","enum":["list","switch","create","move_tab"]},"spaceID":{"type":"string"},"name":{"type":"string","maxLength":64},"tabID":{"type":"string"},"select":{"type":"boolean"}},"required":["action"]}"#,
             isReadOnly: false,
             isDestructive: false,
@@ -618,8 +634,80 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "browser_control",
-            description: "Control Ohm directly (never touches Private Spaces): action in [split_view, reader, organize, space, routine, send_to_device, undo].",
-            inputSchemaJSON: #"{"type":"object","properties":{"action":{"type":"string","enum":["split_view","reader","organize","space","routine","send_to_device","undo"]},"subaction":{"type":"string"},"name":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"schedule":{"type":"string"},"url":{"type":"string"},"tabID":{"type":"string"},"device":{"type":"string"}},"required":["action"]}"#,
+            description: "Control Ohm directly (never touches Private Spaces): reader (toggle Reader Focus), undo (reopen the last closed tab), split_view (subaction = a browser_split action), space (subaction = a browser_space action), routine (subaction = list, create, pause, resume, toggle, delete, or run_now). organize and send_to_device are not available yet.",
+            inputSchemaJSON: #"{"type":"object","properties":{"action":{"type":"string","enum":["split_view","reader","organize","space","routine","send_to_device","undo"]},"subaction":{"type":"string"},"name":{"type":"string"},"title":{"type":"string"},"prompt":{"type":"string"},"schedule":{"type":"string"},"url":{"type":"string"},"tabID":{"type":"string"},"spaceID":{"type":"string"},"routineID":{"type":"string"},"side":{"type":"string","enum":["leading","trailing"]},"ratio":{"type":"number"},"select":{"type":"boolean"}},"required":["action"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "thread_list",
+            description: "List the user's other Ask threads in this Space (never Private Spaces or other Spaces), most recent first, with id, title, live status (ready, working, awaiting_approval, done, failed, stopped, redirected) and turn count. `isCurrent` marks this thread.",
+            inputSchemaJSON: #"{"type":"object","properties":{"includeArchived":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Default 20."}}}"#,
+            isReadOnly: true,
+            isDestructive: false,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "thread_read",
+            description: "Read the last turns of a linked Ask thread in this Space (prompt and final reply only, secrets redacted), oldest first, with its live status.",
+            inputSchemaJSON: #"{"type":"object","properties":{"threadID":{"type":"string"},"lastTurns":{"type":"integer","minimum":1,"maximum":20,"description":"Default 5."},"maxChars":{"type":"integer","minimum":500,"maximum":20000,"description":"Per prompt or reply; default 4000."}},"required":["threadID"]}"#,
+            isReadOnly: true,
+            isDestructive: false,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "thread_message",
+            description: "Send a message to another Ask thread in this Space, which starts a turn there (marked as coming from this thread). A working thread is redirected only with `steer: true`; otherwise wait and check thread_read.",
+            inputSchemaJSON: #"{"type":"object","properties":{"threadID":{"type":"string"},"text":{"type":"string","maxLength":8000},"steer":{"type":"boolean","description":"Redirect the thread if it is working. Default false."}},"required":["threadID","text"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "routine_list",
+            description: "List this Space's routines (scheduled Ask prompts) with schedule, paused state, and next and last run.",
+            inputSchemaJSON: #"{"type":"object","properties":{}}"#,
+            isReadOnly: true,
+            isDestructive: false,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "routine_create",
+            description: "Create a routine in this Space: `prompt` runs on `schedule` (e.g. \"every weekday at 8:00\"). Asks the user first.",
+            inputSchemaJSON: #"{"type":"object","properties":{"title":{"type":"string","maxLength":120},"prompt":{"type":"string","maxLength":8000},"schedule":{"type":"string","maxLength":200}},"required":["prompt","schedule"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "routine_pause",
+            description: "Pause a routine by `routineID` until it is resumed.",
+            inputSchemaJSON: #"{"type":"object","properties":{"routineID":{"type":"string"}},"required":["routineID"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "routine_resume",
+            description: "Resume a paused routine by `routineID`.",
+            inputSchemaJSON: #"{"type":"object","properties":{"routineID":{"type":"string"}},"required":["routineID"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "routine_delete",
+            description: "Delete a routine by `routineID`. Asks the user first.",
+            inputSchemaJSON: #"{"type":"object","properties":{"routineID":{"type":"string"}},"required":["routineID"]}"#,
+            isReadOnly: false,
+            isDestructive: true,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "routine_run_now",
+            description: "Run a routine by `routineID` once now, outside its schedule.",
+            inputSchemaJSON: #"{"type":"object","properties":{"routineID":{"type":"string"}},"required":["routineID"]}"#,
             isReadOnly: false,
             isDestructive: false,
             isIdempotent: false
@@ -679,6 +767,14 @@ public enum AgentToolCatalog {
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "computer",
+            description: "Use Mac apps outside Ohm, when the user has turned on computer use. `apps` and `windows` list what is open; `tree` returns an app's accessibility tree with refs; `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image and returns its path. Every action but `apps` and `windows` needs `app` or `bundleId`. Actions that change an app ask the user. Use browser_* tools for web pages.",
+            inputSchemaJSON: #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000}},"required":["action"]}"#,
+            isReadOnly: false,
+            isDestructive: true,
+            isIdempotent: false
         )
     ]
 
@@ -690,9 +786,12 @@ public enum AgentToolCatalog {
         "browser_navigate", "browser_pdf", "browser_viewport", "browser_wait", "browser_spaces", "browser_bring_to_front",
         "browser_control", "browser_evaluate", "browser_console", "browser_network", "browser_network_tap", "browser_split",
         "browser_space", "browser_pick", "browser_download", "history_search",
-        "browser_webmcp_list", "browser_webmcp_call",
+        "browser_webmcp_list", "browser_webmcp_call", "computer",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget", "memory_proposals",
-        "memory_propose", "skills_list", "skills_show"
+        "memory_propose", "skills_list", "skills_show",
+        // Scoped to the turn's own Space, so a client without one sees no threads or routines.
+        "thread_list", "thread_read", "thread_message",
+        "routine_list", "routine_create", "routine_pause", "routine_resume", "routine_delete", "routine_run_now"
     ]
 
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
@@ -889,6 +988,7 @@ public actor AgentToolDispatcher {
 
             // 4. Enforce Private Space zero-read gate and DrivingSession gate.
             try enforcePrivateSpaceReadGate(for: call.name, context: context)
+            try enforceComputerUseGate(for: call.name, context: context)
             try await enforceDrivingSession(for: call.name, context: context)
 
             // 5. Execute tool against policy gates.
@@ -998,7 +1098,9 @@ public actor AgentToolDispatcher {
                 for rIdx in responses.indices {
                     guard var fetched = responses[rIdx].fetched else { continue }
                     let blocked: [(Int, String)] = fetched.enumerated().compactMap { idx, page in
-                        (page.status == 403 || page.status == 429 || page.status == 503) ? (idx, page.url) : nil
+                        let st = page.status
+                        return (page.needsBrowserFallback == true || st == 403 || st == 429 || st == 503)
+                            ? (idx, page.url) : nil
                     }
                     if !blocked.isEmpty {
                         let recovered = await blocked.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?) in
@@ -1061,12 +1163,12 @@ public actor AgentToolDispatcher {
             let maxLinks = Self.intArg(args["maxLinks"]) ?? (isBatchFetch ? 12 : 40)
             let grepPattern = (args["grep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             var pages = await BrowserFetchService.fetchMany(urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern)
-            // Transparent browser fallback: if a public site blocks headless fetch (403/429/503) and a live bridge
-            // is available, read just that blocked URL through an ephemeral background WebKit tab in the same call!
+            // Transparent browser fallback: a public site that blocks headless fetch (403/429/503, a bot wall) or
+            // fails its TLS handshake is read through an ephemeral background tab in the same call.
             if let bridge, !context.isPrivateSpace {
                 let blocked: [(Int, String)] = pages.enumerated().compactMap { idx, page in
                     let st = page.status
-                    return (st == 403 || st == 429 || st == 503) ? (idx, page.url) : nil
+                    return (page.needsBrowserFallback == true || st == 403 || st == 429 || st == 503) ? (idx, page.url) : nil
                 }
                 if !blocked.isEmpty {
                     let recovered = await blocked.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?) in
@@ -1170,16 +1272,7 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let ok = await bridge.closeTab(id: tabID)
-            if ok {
-                attachedTabIDs.remove(tabID)
-                if attachedTabID == tabID {
-                    attachedTabID = attachedTabIDs.first
-                }
-                latestRefsByTabID.removeValue(forKey: tabID)
-                latestGenerationByTabID.removeValue(forKey: tabID)
-                latestWebMCPToolsByTabID.removeValue(forKey: tabID)
-                invalidatePendingGrantsOnMutation()
-            }
+            if ok { forgetClosedTab(tabID) }
             return encodeJSON(["ok": ok, "tabID": tabID.uuidString])
 
         case "browser_focus":
@@ -1353,8 +1446,23 @@ public actor AgentToolDispatcher {
                 throw AgentDispatchError.privateSpaceReadBlocked
             }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            guard let action = args["action"] as? String, !action.isEmpty else {
+            guard let action = (args["action"] as? String)?.lowercased(), !action.isEmpty else {
                 throw AgentDispatchError.invalidArguments("Missing required 'action' parameter")
+            }
+            // Split, Space and routine actions go through their own tools, so the same tab, origin and approval
+            // rules apply however the agent asks.
+            let subaction = (args["subaction"] as? String)?.lowercased()
+            let routed = try await controlTool(
+                for: action, subaction: subaction, args: args, bridge: bridge, context: context)
+            if let routed {
+                var routedArgs = args
+                if routed != "browser_split" && routed != "browser_space" {
+                    routedArgs.removeValue(forKey: "action")
+                } else {
+                    routedArgs["action"] = subaction ?? (routed == "browser_space" ? "list" : "open")
+                }
+                try await enforceDrivingSession(for: routed, context: context)
+                return try await executeTool(name: routed, args: routedArgs, context: context)
             }
             var params: [String: String] = [:]
             for (k, v) in args where k != "action" {
@@ -1910,12 +2018,24 @@ public actor AgentToolDispatcher {
             if action == .list { return try encodeCodable(spaces) }
             var spaceID: UUID?
             if action == .switch || action == .moveTab {
-                guard let raw = (args["spaceID"] ?? args["spaceId"]) as? String, let parsed = UUID(uuidString: raw) else {
-                    throw AgentDispatchError.invalidArguments("\(action.rawValue) needs `spaceID` from browser_space list")
+                let name = ((args["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if let raw = (args["spaceID"] ?? args["spaceId"]) as? String {
+                    guard let parsed = UUID(uuidString: raw) else {
+                        throw AgentDispatchError.invalidArguments("Invalid 'spaceID'")
+                    }
+                    // `listSpaces()` only returns regular Spaces, so a Private Space id never gets through.
+                    guard spaces.contains(where: { $0.id == parsed }) else { throw AgentDispatchError.privateSpaceReadBlocked }
+                    spaceID = parsed
+                } else if !name.isEmpty {
+                    let named = spaces.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                    guard let named else {
+                        throw AgentDispatchError.invalidArguments("No Space is named “\(name)”; see browser_space list")
+                    }
+                    spaceID = named.id
+                } else {
+                    throw AgentDispatchError.invalidArguments(
+                        "\(action.rawValue) needs `spaceID` or `name` from browser_space list")
                 }
-                // `listSpaces()` only returns regular Spaces, so a Private Space id never gets through.
-                guard spaces.contains(where: { $0.id == parsed }) else { throw AgentDispatchError.privateSpaceReadBlocked }
-                spaceID = parsed
             }
             var spaceName: String?
             if action == .create {
@@ -1944,6 +2064,88 @@ public actor AgentToolDispatcher {
             payload["picked"] = true
             payload["tabID"] = tabID.uuidString
             return encodeJSON(payload)
+
+        case "thread_list":
+            guard !context.isPrivateSpace, let bridge else { return "[]" }
+            let threads = await bridge.listThreads(
+                access: context.effectiveMemoryAccess, includeArchived: (args["includeArchived"] as? Bool) ?? false,
+                limit: min(max(Self.intArg(args["limit"]) ?? 20, 1), 50))
+            return try encodeCodable(threads)
+
+        case "thread_read":
+            guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let read = try await bridge.readThread(
+                id: try Self.uuidArg(args["threadID"], named: "threadID"),
+                lastTurns: min(max(Self.intArg(args["lastTurns"]) ?? 5, 1), 20),
+                maxChars: min(max(Self.intArg(args["maxChars"]) ?? 4_000, 500), 20_000),
+                access: context.effectiveMemoryAccess)
+            // Another thread's replies carry what it read on the web.
+            scopeTaintGate.markReadUntrusted()
+            return try encodeCodable(read)
+
+        case "thread_message":
+            guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let threadID = try Self.uuidArg(args["threadID"], named: "threadID")
+            let text = ((args["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.count <= 8_000 else {
+                throw AgentDispatchError.invalidArguments("`text` must hold 1 to 8000 characters")
+            }
+            // The message starts another agent's turn, so the trust dial asks first unless it is hands-free.
+            if context.trustDialMode != .handsFree {
+                try await requireHighImpactGrant(
+                    AgentApprovalRequest(
+                        toolName: name, domain: "", actionSummary: "Send a message to another Ask thread",
+                        reversibility: .ohmCanUndo),
+                    tabID: nil, ref: nil, context: context)
+            }
+            let sent = try await bridge.messageThread(
+                id: threadID, text: text, steer: (args["steer"] as? Bool) ?? false,
+                access: context.effectiveMemoryAccess)
+            return try encodeCodable(sent)
+
+        case "routine_list":
+            let routines = try await routineBridge(context).listRoutines(access: context.effectiveMemoryAccess)
+            return try encodeCodable(routines)
+
+        case "routine_create":
+            let bridge = try routineBridge(context)
+            let prompt = ((args["prompt"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let schedule = ((args["schedule"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !prompt.isEmpty, prompt.count <= 8_000, !schedule.isEmpty, schedule.count <= 200 else {
+                throw AgentDispatchError.invalidArguments(
+                    "routine_create needs a `prompt` (up to 8000 characters) and a `schedule`")
+            }
+            let givenTitle = ((args["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let firstLine = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
+            let title = String((givenTitle.isEmpty ? firstLine : givenTitle).prefix(120))
+            if context.trustDialMode != .handsFree {
+                try await requireHighImpactGrant(
+                    AgentApprovalRequest(
+                        toolName: name, domain: "", actionSummary: "Create the routine “\(title)” (\(schedule))",
+                        reversibility: .ohmCanUndo),
+                    tabID: nil, ref: nil, context: context)
+            }
+            let routine = try await bridge.createRoutine(
+                title: title, prompt: prompt, schedule: schedule, access: context.effectiveMemoryAccess)
+            return try encodeCodable(routine)
+
+        case "routine_pause", "routine_resume", "routine_delete", "routine_run_now":
+            let bridge = try routineBridge(context)
+            guard let action = AgentRoutineAction(rawValue: String(name.dropFirst("routine_".count))) else {
+                throw AgentDispatchError.unknownTool(name)
+            }
+            let routineID = try Self.uuidArg(args["routineID"], named: "routineID")
+            if action == .delete && context.trustDialMode != .handsFree {
+                try await requireHighImpactGrant(
+                    AgentApprovalRequest(
+                        toolName: name, domain: "", actionSummary: "Delete a routine", reversibility: .irreversible),
+                    tabID: nil, ref: nil, context: context)
+            }
+            let result = try await bridge.updateRoutine(
+                id: routineID, action: action, access: context.effectiveMemoryAccess)
+            return try encodeCodable(result)
 
         case "history_search":
             guard !context.isPrivateSpace else { return "[]" }
@@ -2213,8 +2415,137 @@ public actor AgentToolDispatcher {
                 timeoutSeconds: Self.doubleArg(args["timeoutSeconds"]), context: context)
             return try encodeCodable(ran)
 
+        case "computer":
+            return try await runComputerAction(args: args, context: context)
+
         default:
             throw AgentDispatchError.unknownTool(name)
+        }
+    }
+
+    // MARK: - Computer Use
+
+    /// Reads run once computer use is on; anything that changes another app joins the driving session, so Stop and a
+    /// human takeover end it, and asks unless the dial is hands-free.
+    private func runComputerAction(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        guard !drivingSession.killRevoked else { throw AgentDispatchError.sessionStopped }
+        guard let action = (args["action"] as? String).flatMap({ BrowserComputerAction(rawValue: $0.lowercased()) }) else {
+            let known = BrowserComputerAction.allCases.map(\.rawValue).joined(separator: ", ")
+            throw AgentDispatchError.invalidArguments("computer `action` must be one of \(known)")
+        }
+        let arguments = try action.validatedArguments(
+            JSONDecoder().decode([String: JSONValue].self, from: Data(encodeJSON(args).utf8)))
+        let protection = BrowserComputerAppProtection(
+            bundleID: arguments["bundleId"]?.stringValue, appName: arguments["app"]?.stringValue)
+        guard protection != .refused else {
+            throw AgentDispatchError.computerUseBlocked(
+                "Computer use never reaches Ohm itself, password managers or system security prompts.")
+        }
+        if !action.isReadOnly {
+            try await enforceDrivingSession(for: Self.computerControlGate, context: context)
+            if context.trustDialMode != .handsFree || protection == .alwaysAsk {
+                // No `domain`: the agent chose the app's name, and a trusted site's name there would skip the question.
+                try await requireHighImpactGrant(
+                    AgentApprovalRequest(
+                        toolName: "computer", domain: "", actionSummary: action.approvalSummary(arguments),
+                        reversibility: protection == .alwaysAsk ? .irreversible : .siteCanUndo),
+                    tabID: nil, ref: nil, context: context)
+            }
+        }
+        let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+        if action != .apps { scopeTaintGate.markReadUntrusted() }
+        if action == .tree || action == .screenshot { scopeTaintGate.markReadCredentialed() }
+        if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
+        return action == .screenshot ? try saveComputerScreenshot(payload) : payload
+    }
+
+    /// Moves a screenshot's image out of the reply into a private file under the artifacts folder.
+    private func saveComputerScreenshot(_ payload: String) throws -> String {
+        guard var result = OhmJSON.parseObject(payload),
+              let key = ["base64PNG", "base64JPEG"].first(where: { result[$0] is String }),
+              let data = (result.removeValue(forKey: key) as? String).flatMap({ Data(base64Encoded: $0) }) else {
+            return payload
+        }
+        let isPNG = key == "base64PNG"
+        let jail = ArtifactJail(rootDirectory: artifactsDirectory)
+        let url = try jail.resolveURL(
+            for: "computer/\(UUID().uuidString).\(isPNG ? "png" : "jpg")", createRootIfNeeded: true)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        result["path"] = url.path
+        result["byteCount"] = data.count
+        result["mimeType"] = isPNG ? "image/png" : "image/jpeg"
+        return encodeJSON(result)
+    }
+
+    // MARK: - Script-Owned Tabs
+
+    /// Waits for a tab a script just opened to finish loading, or for `timeoutMs`.
+    func waitForTabReady(_ id: UUID, timeoutMs: Int = 10_000) async {
+        await bridge?.waitForNavigationSettle(tabID: id, timeoutMs: timeoutMs)
+    }
+
+    /// Closes the tabs a script opened for itself, whether or not the agent may still act, so a failed, timed-out or
+    /// stopped script leaves none behind. While a person is driving, they stay open: the person may be using one.
+    func closeOwnedTabs(_ ids: Set<UUID>) async {
+        guard let bridge, !ids.isEmpty, !drivingSession.humanDriving else { return }
+        for id in ids {
+            _ = await bridge.closeTab(id: id)
+            forgetClosedTab(id)
+        }
+    }
+
+    private func forgetClosedTab(_ tabID: UUID) {
+        attachedTabIDs.remove(tabID)
+        if attachedTabID == tabID {
+            attachedTabID = attachedTabIDs.first
+        }
+        latestRefsByTabID.removeValue(forKey: tabID)
+        latestGenerationByTabID.removeValue(forKey: tabID)
+        latestWebMCPToolsByTabID.removeValue(forKey: tabID)
+        invalidatePendingGrantsOnMutation()
+    }
+
+    /// The bridge routine tools reach: only from a turn in one of the person's Spaces, never a Private Space or an
+    /// external client without one.
+    private func routineBridge(_ context: AgentPolicyContext) throws -> any OhmBrowserBridge {
+        guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+        guard context.effectiveMemoryAccess.spaceID != nil else {
+            throw AgentDispatchError.invalidArguments("Routines are reachable only from an Ask thread in a Space")
+        }
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        return bridge
+    }
+
+    /// The tool a `browser_control` action stands for, or nil for one the bridge performs itself.
+    private func controlTool(
+        for action: String, subaction: String?, args: [String: Any], bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
+    ) async throws -> String? {
+        switch action {
+        case "split_view": return "browser_split"
+        case "space": return "browser_space"
+        case "routine":
+            switch subaction ?? "list" {
+            case "run": return "routine_run_now"
+            case "toggle":
+                let routineID = try Self.uuidArg(args["routineID"], named: "routineID")
+                let routines = try await bridge.listRoutines(access: context.effectiveMemoryAccess)
+                guard let routine = routines.first(where: { $0.id == routineID }) else {
+                    throw AgentDispatchError.invalidArguments("No routine has id \(routineID.uuidString)")
+                }
+                return routine.isPaused ? "routine_resume" : "routine_pause"
+            case let other:
+                let tool = "routine_" + other
+                guard AgentToolCatalog.allTools.contains(where: { $0.name == tool }) else {
+                    throw AgentDispatchError.invalidArguments(
+                        "routine `subaction` must be list, create, pause, resume, toggle, delete, or run_now")
+                }
+                return tool
+            }
+        default: return nil
         }
     }
 
@@ -2309,11 +2640,21 @@ public actor AgentToolDispatcher {
         }
     }
 
+    private func enforceComputerUseGate(for toolName: String, context: AgentPolicyContext) throws {
+        guard toolName == "computer" else { return }
+        guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+        guard context.computerUseEnabled else {
+            throw AgentDispatchError.computerUseBlocked(
+                "Computer use is off. Ask the user to turn it on in Ohm Settings.")
+        }
+    }
+
     private func enforceDrivingSession(for toolName: String, context: AgentPolicyContext) async throws {
         let mutatingTools: Set<String> = [
             "browser_act", "browser_batch", "browser_open", "browser_close", "browser_focus", "browser_switch_engine",
             "browser_navigate", "browser_viewport", "browser_bring_to_front", "browser_webmcp_call",
-            "browser_click_point", "browser_drag_point", "browser_split", "browser_space", Self.scriptEvaluationGate
+            "browser_click_point", "browser_drag_point", "browser_split", "browser_space", Self.scriptEvaluationGate,
+            Self.computerControlGate
         ]
         guard mutatingTools.contains(toolName) else { return }
 
@@ -2327,13 +2668,15 @@ public actor AgentToolDispatcher {
             guard context.autoStartDriving && drivingSession.stopGeneration == 0 else {
                 throw AgentDispatchError.sessionStopped
             }
+            // Neither opening a first tab nor using another app needs a tab to drive already.
+            let needsNoTab = toolName == "browser_open" || toolName == Self.computerControlGate
             let tabCount: Int
             if let bridge {
                 let tabs = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
                 let scopedCount = attachedTabIDs.isEmpty ? min(1, tabs.count) : tabs.filter { attachedTabIDs.contains($0.id) }.count
-                tabCount = toolName == "browser_open" ? max(1, scopedCount) : scopedCount
+                tabCount = needsNoTab ? max(1, scopedCount) : scopedCount
             } else {
-                tabCount = toolName == "browser_open" ? 1 : (!attachedTabIDs.isEmpty ? attachedTabIDs.count : (attachedTabID == nil ? 0 : 1))
+                tabCount = needsNoTab ? 1 : (!attachedTabIDs.isEmpty ? attachedTabIDs.count : (attachedTabID == nil ? 0 : 1))
             }
             drivingSession.start(attachedTabs: tabCount)
             drivingSessionGeneration &+= 1
@@ -2442,7 +2785,7 @@ public actor AgentToolDispatcher {
             "browser_repl", "memory_recall", "memory_search", "memory_read",
             "memory_proposals", "skills_list", "skills_show", "browser_ocr", "browser_challenge",
             "browser_console", "browser_network", "browser_network_tap", "browser_pick", "history_search",
-            "workspace_locate", "workspace_list", "workspace_read"
+            "workspace_locate", "workspace_list", "workspace_read", "thread_list", "thread_read", "routine_list"
         ]
         if !readOnlyTools.contains(toolName) {
             throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: toolName)
@@ -2462,6 +2805,13 @@ public actor AgentToolDispatcher {
         if let n = value as? NSNumber { return n.intValue }
         if let s = value as? String { return Int(s) }
         return nil
+    }
+
+    private static func uuidArg(_ value: Any?, named name: String) throws -> UUID {
+        guard let raw = value as? String, let id = UUID(uuidString: raw.trimmingCharacters(in: .whitespaces)) else {
+            throw AgentDispatchError.invalidArguments("Missing or invalid '\(name)'")
+        }
+        return id
     }
 
     private static func doubleArg(_ value: Any?) -> Double? {
@@ -2741,6 +3091,8 @@ public actor AgentToolDispatcher {
     static let maxEvaluateExpressionChars = 8_192
     /// Driving-session gate name for free-form `browser_evaluate`, which can change the page like an action.
     private static let scriptEvaluationGate = "browser_evaluate_script"
+    /// Driving-session gate name for the `computer` actions that change another app.
+    private static let computerControlGate = "computer_control"
     private static let maxUploadBytes = 20_000_000
     private static let maxDownloadBytes = 50_000_000
 

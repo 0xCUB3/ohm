@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum OhmStatusTone: Hashable, Sendable {
     case info
@@ -286,6 +287,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var memoryReceipts: [BrowserAskMemoryReceipt] = []
     /// Factual receipts for resolved approvals and workspace bindings in this turn.
     var actionReceipts: [BrowserAskActionReceipt] = []
+    /// The files the person attached to the prompt, which Retry sends again.
+    var attachments: [BrowserAskAttachment] = []
 
     /// The active approval shown at the front of the turn's approval queue.
     var approval: BrowserAskApproval? {
@@ -309,7 +312,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         pendingApprovals: [BrowserAskApproval] = [], state: BrowserAskTurnState = .running,
         modelTitle: String? = nil, startedAt: Date = Date(), finishedAt: Date? = nil, remoteMessageID: UUID? = nil,
         attachedPage: BrowserAskPageContext? = nil, spaceID: UUID? = nil,
-        memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = []
+        memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = [],
+        attachments: [BrowserAskAttachment] = []
     ) {
         self.id = id
         self.prompt = prompt
@@ -330,6 +334,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.spaceID = spaceID
         self.memoryReceipts = memoryReceipts
         self.actionReceipts = actionReceipts
+        self.attachments = attachments
     }
 
     /// Quiet duration label ("Worked for 9s") once the turn has finished and
@@ -347,7 +352,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, modelTitle, startedAt, finishedAt
-        case remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts
+        case remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, attachments
     }
 }
 
@@ -376,6 +381,7 @@ extension BrowserAskTurn {
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
         memoryReceipts = try values.decodeIfPresent([BrowserAskMemoryReceipt].self, forKey: .memoryReceipts) ?? []
         actionReceipts = try values.decodeIfPresent([BrowserAskActionReceipt].self, forKey: .actionReceipts) ?? []
+        attachments = try values.decodeIfPresent([BrowserAskAttachment].self, forKey: .attachments) ?? []
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -583,6 +589,27 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
     }
 }
 
+/// A file the person attached to a prompt: an image, a screenshot, a PDF
+/// or any other file, which the agent reads at `path` on the Mac that runs
+/// the turn.
+struct BrowserAskAttachment: Identifiable, Hashable, Sendable, Codable {
+    let id: UUID
+    let filename: String
+    let mimeType: String
+    let path: String
+
+    init(id: UUID = UUID(), fileURL: URL) {
+        self.id = id
+        filename = fileURL.lastPathComponent
+        mimeType = UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        path = fileURL.path
+    }
+
+    var isImage: Bool { mimeType.hasPrefix("image/") }
+    var isPDF: Bool { mimeType == "application/pdf" }
+    var symbolName: String { isImage ? "photo" : isPDF ? "doc.richtext" : "doc" }
+}
+
 // MARK: - Backends
 
 /// What a backend needs to run one turn.
@@ -610,6 +637,8 @@ struct BrowserAskTurnRequest: Sendable {
     /// The Space the thread was bound to when the prompt was sent, so its
     /// memory never follows the window to another Space mid-turn.
     var spaceID: UUID? = nil
+    /// Files attached to the prompt, read from this Mac's disk.
+    var attachments: [BrowserAskAttachment] = []
 }
 
 /// What a backend reports while a turn runs.

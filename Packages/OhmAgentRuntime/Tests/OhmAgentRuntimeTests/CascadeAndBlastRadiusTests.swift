@@ -161,6 +161,36 @@ struct ActionBlastRadiusGateTests {
         let data = try JSONEncoder().encode(decision)
         #expect(try JSONDecoder().decode(BlastRadiusDecision.self, from: data) == decision)
     }
+
+    @Test("Approvals for page submits, sends and irreversible actions always need the person's OK")
+    func approvalRequestsKeepIrreversibleActionsGated() {
+        func disposition(_ tool: String, _ reversibility: ReversibilityLevel, domain: String = "mail.example.com")
+            -> BlastRadiusDisposition
+        {
+            let request = AgentApprovalRequest(
+                toolName: tool, domain: domain, actionSummary: "Send the reply", reversibility: reversibility)
+            return ActionBlastRadiusGate.evaluate(
+                action: request.proposedAction, taint: ScopeTaintGate(), sourceOrigin: domain
+            ).disposition
+        }
+        for tool in ["browser_act", "browser_batch", "browser_webmcp_call"] {
+            for level in [ReversibilityLevel.siteCanUndo, .irreversible] {
+                guard case .requireExplicitApproval = disposition(tool, level) else {
+                    Issue.record("\(tool) \(level) must ask")
+                    continue
+                }
+            }
+        }
+        guard case .requireExplicitApproval = disposition("routine_delete", .irreversible, domain: "") else {
+            Issue.record("irreversible Ohm actions must ask")
+            return
+        }
+        for tool in ["browser_evaluate", "routine_create", "thread_message"] {
+            if case .requireExplicitApproval = disposition(tool, .siteCanUndo) {
+                Issue.record("\(tool) is undoable and may run on a trusted site")
+            }
+        }
+    }
 }
 
 @Suite("Tiered model cascade router")

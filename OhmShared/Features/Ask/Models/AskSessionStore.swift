@@ -24,6 +24,9 @@ final class AskSessionStore {
     /// The page each thread's next prompt carries, which Open in Tab took
     /// from the docked panel, under nil before a thread exists. Never saved.
     private(set) var attachedPagesByThreadID: [UUID?: BrowserAskPageContext] = [:]
+    /// The files each thread's next prompt carries, under nil before a
+    /// thread exists. Never saved.
+    private(set) var attachmentsByThreadID: [UUID?: [BrowserAskAttachment]] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
     private(set) var isRefreshingProviders = false
@@ -39,6 +42,11 @@ final class AskSessionStore {
     /// thread's project folder, rather than only browse. Kept for next launch.
     var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
         didSet { UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey) }
+    }
+
+    /// How far this Mac's agents act without asking. Kept for next launch.
+    var trust = OhmAskTrust.saved {
+        didSet { trust.save() }
     }
 
     /// Whether this device runs Ask itself, which only a Mac does.
@@ -204,6 +212,7 @@ final class AskSessionStore {
             // Words typed before any thread existed belong to the first one.
             if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
             if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
+            if let files = attachmentsByThreadID.removeValue(forKey: nil) { attachmentsByThreadID[thread.id] = files }
         }
         save()
         return thread
@@ -226,6 +235,15 @@ final class AskSessionStore {
         attachedPagesByThreadID[id] = page
     }
 
+    func attachments(for id: UUID?) -> [BrowserAskAttachment] {
+        attachmentsByThreadID[id] ?? []
+    }
+
+    /// Sets the files thread `id`'s next prompt carries.
+    func setAttachments(_ attachments: [BrowserAskAttachment], for id: UUID?) {
+        attachmentsByThreadID[id] = attachments.isEmpty ? nil : attachments
+    }
+
     func renameThread(_ id: UUID, to title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
@@ -237,6 +255,7 @@ final class AskSessionStore {
         threads.removeAll { $0.id == id }
         draftsByThreadID[id] = nil
         attachedPagesByThreadID[id] = nil
+        attachmentsByThreadID[id] = nil
         if selectedThreadID == id { selectedThreadID = threads.first?.id }
         save()
     }
@@ -298,11 +317,15 @@ final class AskSessionStore {
 
     /// Sends `prompt` in thread `id`, about `page` when given. While a turn
     /// runs, the prompt redirects it: the running turn stops and the new one
-    /// takes over. The page the thread carried goes with this prompt only.
-    func send(_ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil) {
+    /// takes over. The page and files the thread carried go with this
+    /// prompt only.
+    func send(
+        _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = []
+    ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, let thread = thread(id) else { return }
         attachedPagesByThreadID[id] = nil
+        attachmentsByThreadID[id] = nil
         let replaced = thread.runningTurn
         if let replaced {
             running.removeValue(forKey: replaced.id)?.cancel()
@@ -311,7 +334,7 @@ final class AskSessionStore {
                 $0.approval = nil
             }
         }
-        let turn = BrowserAskTurn(id: UUID(), prompt: prompt, attachedPage: page)
+        let turn = BrowserAskTurn(id: UUID(), prompt: prompt, attachedPage: page, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         update(id) {
             if $0.turns.isEmpty { $0.title = Self.title(for: prompt) }
@@ -327,7 +350,7 @@ final class AskSessionStore {
             modelID: thread.modelID, effortID: thread.effortID, workspacePath: thread.workspacePath,
             clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
             remoteSessionID: thread.remoteSessionID, page: page, boundTabID: thread.boundTabID,
-            spaceID: thread.spaceID)
+            spaceID: thread.spaceID, attachments: attachments)
         let backend = backend(for: thread.hostDeviceID)
         if let replaced, thread.hostDeviceID == nil {
             // A local agent takes one turn at a time; the remote host steers.
@@ -350,7 +373,7 @@ final class AskSessionStore {
             let turn = thread.turns.last, turn.id == turnID,
             turn.state.failureMessage != nil || turn.state == .stopped
         else { return }
-        send(turn.prompt, in: id, page: turn.attachedPage)
+        send(turn.prompt, in: id, page: turn.attachedPage, attachments: turn.attachments)
     }
 
     /// Stops thread `id`'s running turn, or turn `turnID` when given and
@@ -380,6 +403,15 @@ final class AskSessionStore {
     /// factual receipt correlated by `approvalID`; workspace allows wait for
     /// the host's confirmed `.workspaceBound` event so no false or duplicate
     /// receipt is recorded before the host validates and binds the folder.
+    /// Allows the approval `approvalID` and every later one like it on its
+    /// site, which the person now trusts.
+    func allowAlways(_ approvalID: UUID) {
+        let approval = threads.lazy.compactMap { $0.turns.last?.pendingApprovals.first { $0.id == approvalID } }.first
+        guard let site = approval?.site else { return }
+        trust.trust(site)
+        answer(approvalID, allowed: true)
+    }
+
     func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
         guard
             let thread = threads.first(where: {

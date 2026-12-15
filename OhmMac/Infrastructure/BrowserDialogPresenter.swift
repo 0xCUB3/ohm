@@ -555,6 +555,26 @@ final class BrowserDialogPresenter {
         }
     }
 
+    /// Whether the agent may do what it asks, this once. Refusing is the
+    /// default, and Ohm comes forward, since the person is likely in the
+    /// agent's terminal when it asks.
+    func approveAction(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Let “\(Self.shown(action.agentName))” do this?")
+            let summary = Self.printable(action.summary).prefix(400)
+            alert.informativeText = [String(summary), Self.shown(address: action.site)]
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: String(localized: "Don’t Allow"))
+            alert.addButton(withTitle: String(localized: "Allow"))
+            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
+            present(alert, comesForward: true, dismissal: dismissal) { response in
+                continuation.resume(returning: response == .alertSecondButtonReturn)
+            }
+        }
+    }
+
     /// `name` as a question may show it: without control or formatting
     /// characters, such as the ones that reverse text, and at most 64
     /// characters.

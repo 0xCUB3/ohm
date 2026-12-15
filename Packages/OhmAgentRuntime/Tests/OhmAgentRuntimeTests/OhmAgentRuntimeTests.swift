@@ -1184,7 +1184,8 @@ struct OhmUnixMCPServerTests {
             "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_screenshot",
             "browser_pdf", "browser_wait", "browser_spaces", "browser_webmcp_list", "browser_ocr", "browser_challenge",
             "memory_recall", "memory_search", "memory_read", "memory_proposals", "skills_list", "skills_show",
-            "browser_console", "browser_network", "browser_network_tap", "browser_pick", "history_search"
+            "browser_console", "browser_network", "browser_network_tap", "browser_pick", "history_search",
+            "thread_list", "thread_read", "routine_list"
         ]
         #expect(names.contains("browser_navigate"))
         #expect(names.contains("browser_pdf"))

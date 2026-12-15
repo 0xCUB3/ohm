@@ -38,6 +38,20 @@ public enum SkillsCatalog {
     }
 
 
+    /// The Ohm skill as the `SKILL.md` a coding agent loads from its own skills folder. Catalog skills carry no front
+    /// matter, because Ohm routes those itself.
+    public static var agentSkillFile: String {
+        """
+        ---
+        name: ohm
+        description: Browse and automate web pages in the user's running Ohm browser, and use other Mac apps, with the `ohm` command. Use for signed-in sites, reading several pages at once, or filling forms.
+        ---
+
+        \(show(name: "ohm")?.markdown ?? "")
+
+        """
+    }
+
     /// Returns the skill whose domain or alias equals `host` or is a dot-bounded suffix of it; the longest domain wins.
     public static func matching(host: String?) -> SiteSkill? {
         guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "."))).lowercased(),
@@ -421,12 +435,14 @@ public enum SkillsCatalog {
         SiteSkill(
             name: "ohm",
             domain: "ohm.local",
-            summary: "Inspect Ohm tabs, snapshots, memory vault, and sandboxed REPL helpers.",
+            summary: "Script Ohm tabs from the terminal or REPL, read pages, recall memory, and use Mac apps.",
             markdown: """
             # Skill: Ohm Browser (`ohm`)
-            - REPL: `listBrowserTabs()` and `attachBrowserTab(id)` / `attachActiveBrowserTab()` before page calls.
-            - Prefer `snapshot({ interactiveOnly: true })` and `read()` for token-efficient inspection.
-            - `memorySearch(query)` recalls verified notes (never in Private Space); `skillsList()` / `skillsShow(name)` load site playbooks.
+            - Script the running app: `ohm browse script -e 'await withTab("https://example.com", p => p.text())'`; `withTabs(urls, p => p.title())` runs many pages and closes every tab.
+            - `p` has `title()`, `url()`, `text()`, `snapshot()`, `click(ref)`, `fill(ref, value)`, `eval(js)`. Take refs from a snapshot first.
+            - Open tabs: `listBrowserTabs()`, then `attachBrowserTab(id)` / `attachActiveBrowserTab()`.
+            - Mac apps, if the user turned on computer use: `ohm computer tree --app Notes`, then `ohm computer click --app Notes --ref e5`.
+            - `memorySearch(query)` recalls verified notes (never in Private Space); `skillsShow(name)` loads site playbooks.
             """
         )
     ]

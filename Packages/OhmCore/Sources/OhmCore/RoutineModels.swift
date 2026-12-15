@@ -9,12 +9,21 @@ public enum RoutineSchedule: Codable, Sendable, Hashable {
     case daily(hour: Int, minute: Int)
     case weekdays(hour: Int, minute: Int)
     case whenPageChanges(intervalMinutes: Int, condition: String?)
+    /// Standard 5-field cron (`minute hour day-of-month month day-of-week`), e.g. `0 17 * * *`.
+    case cron(String)
+    /// Exact-time one-shot (e.g. an 8:00 AM registration). Fires once, then disables itself.
+    case once(fireAt: Date)
 
     public var isScheduled: Bool {
         switch self {
         case .manual, .onBrowserOpen: return false
-        case .hourly, .daily, .weekdays, .whenPageChanges: return true
+        case .hourly, .daily, .weekdays, .whenPageChanges, .cron, .once: return true
         }
+    }
+
+    public var isOneShot: Bool {
+        if case .once = self { return true }
+        return false
     }
 
     public var requiresChangeGate: Bool {
@@ -45,6 +54,10 @@ public enum RoutineSchedule: Codable, Sendable, Hashable {
                 return "On change (\(cond))"
             }
             return "On change · \(cadence)"
+        case .cron(let expression):
+            return "Cron · \(expression)"
+        case .once(let fireAt):
+            return "Once · \(fireAt.formatted(date: .abbreviated, time: .shortened))"
         }
     }
 
@@ -56,15 +69,22 @@ public enum RoutineSchedule: Codable, Sendable, Hashable {
         case .daily(let h, let m): return Self.formatClock(hour: h, minute: m)
         case .weekdays(let h, let m): return "M–F \(Self.formatClock(hour: h, minute: m))"
         case .whenPageChanges: return "On change"
+        case .cron: return "Cron"
+        case .once(let fireAt): return fireAt.formatted(date: .omitted, time: .shortened)
         }
     }
 
     /// Computes the next deterministic wall-clock fire date after `reference`.
     /// Returns `nil` for manual / on-open schedules so zero timers are scheduled for them.
+    /// A one-shot returns its `fireAt` (even if already past, so a missed fire still runs) until it has run once.
     public func nextFireDate(after reference: Date, lastRunAt: Date?, calendar: Calendar = .current) -> Date? {
         switch self {
         case .manual, .onBrowserOpen:
             return nil
+        case .once(let fireAt):
+            return lastRunAt == nil ? fireAt : nil
+        case .cron(let expression):
+            return CronExpression(expression)?.nextDate(after: reference, calendar: calendar)
         case .hourly:
             let base = lastRunAt ?? reference
             let candidate = base.addingTimeInterval(3600)
@@ -98,6 +118,21 @@ public enum RoutineSchedule: Codable, Sendable, Hashable {
                 }
                 probe = next
             }
+            return nil
+        }
+    }
+
+    /// Reads a schedule as an agent or person writes it: a 5-field cron line, an ISO 8601 time for a one-shot,
+    /// or a phrase such as `every weekday at 8:00`, `daily at 5pm` or `hourly`; nil when none fits.
+    public init?(phrase: String) {
+        let text = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        if CronExpression(text) != nil {
+            self = .cron(text)
+        } else if let date = try? Date(text, strategy: .iso8601) {
+            self = .once(fireAt: date)
+        } else if let detected = RoutinePromptParser.detect(in: "\(text) run")?.schedule {
+            self = detected
+        } else {
             return nil
         }
     }
@@ -184,6 +219,14 @@ public struct OhmRoutine: Identifiable, Codable, Sendable, Hashable {
     public var createdAt: Date
     /// Hash of the last Tier-0 page snapshot so change-gated routines skip LLM calls when nothing changed.
     public var lastContentHash: String?
+    /// Tools the prompt depends on; checked against the unattended tool set before every scheduled run.
+    public var requiredTools: [String]
+    /// Extra attempts after a failed run (time-critical one-shots retry quickly before alerting).
+    public var maxRetries: Int
+    /// Base backoff between retries; doubles per attempt, capped at 60 s.
+    public var retryBackoffSeconds: Double
+    /// Persisted next wall-clock fire time maintained by `OhmRoutineScheduler` (nil = not scheduled).
+    public var nextFireAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -202,7 +245,11 @@ public struct OhmRoutine: Identifiable, Codable, Sendable, Hashable {
         hasUnreadResult: Bool = false,
         recentRuns: [RoutineRunRecord] = [],
         createdAt: Date = Date(),
-        lastContentHash: String? = nil
+        lastContentHash: String? = nil,
+        requiredTools: [String] = [],
+        maxRetries: Int = 2,
+        retryBackoffSeconds: Double = 2,
+        nextFireAt: Date? = nil
     ) {
         self.id = id
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -224,6 +271,71 @@ public struct OhmRoutine: Identifiable, Codable, Sendable, Hashable {
         self.recentRuns = Array(recentRuns.prefix(Self.maxStoredRuns))
         self.createdAt = createdAt
         self.lastContentHash = lastContentHash
+        self.requiredTools = requiredTools
+        self.maxRetries = max(0, maxRetries)
+        self.retryBackoffSeconds = max(0, retryBackoffSeconds)
+        self.nextFireAt = nextFireAt
+    }
+
+    /// Tolerates routines saved before the scheduling fields existed.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        prompt = try c.decode(String.self, forKey: .prompt)
+        spaceID = try c.decode(UUID.self, forKey: .spaceID)
+        threadID = try c.decode(UUID.self, forKey: .threadID)
+        targetURLs = try c.decode([String].self, forKey: .targetURLs)
+        schedule = try c.decode(RoutineSchedule.self, forKey: .schedule)
+        isEnabled = try c.decode(Bool.self, forKey: .isEnabled)
+        trustCeiling = try c.decode(TrustDialMode.self, forKey: .trustCeiling)
+        consecutiveFailures = try c.decode(Int.self, forKey: .consecutiveFailures)
+        lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
+        lastSummary = try c.decodeIfPresent(String.self, forKey: .lastSummary)
+        lastStatus = try c.decode(RoutineRunStatus.self, forKey: .lastStatus)
+        hasUnreadResult = try c.decode(Bool.self, forKey: .hasUnreadResult)
+        recentRuns = try c.decode([RoutineRunRecord].self, forKey: .recentRuns)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        lastContentHash = try c.decodeIfPresent(String.self, forKey: .lastContentHash)
+        requiredTools = try c.decodeIfPresent([String].self, forKey: .requiredTools) ?? []
+        maxRetries = try c.decodeIfPresent(Int.self, forKey: .maxRetries) ?? 2
+        retryBackoffSeconds = try c.decodeIfPresent(Double.self, forKey: .retryBackoffSeconds) ?? 2
+        nextFireAt = try c.decodeIfPresent(Date.self, forKey: .nextFireAt)
+    }
+
+    /// Records one finished run through `RoutineGate` (3 consecutive failures auto-pause).
+    /// Returns the final status, which is `.pausedAfterFailures` when this failure tripped the breaker.
+    @discardableResult
+    public mutating func recordOutcome(
+        status: RoutineRunStatus,
+        summary: String,
+        changed: Bool,
+        durationMs: Int,
+        contentHash: String? = nil,
+        now: Date = Date()
+    ) -> RoutineRunStatus {
+        var gate = RoutineGate()
+        gate.configureRoutine(enabled: isEnabled, requiresChangeGate: schedule.requiresChangeGate)
+        gate.consecutiveFailures = consecutiveFailures
+        let succeeded = (status == .succeeded || status == .skippedNoChange)
+        gate.finishRun(succeeded: succeeded)
+
+        consecutiveFailures = gate.consecutiveFailures
+        lastRunAt = now
+        if let contentHash { lastContentHash = contentHash }
+        let finalStatus: RoutineRunStatus = (!succeeded && !gate.routineEnabled) ? .pausedAfterFailures : status
+        if finalStatus == .pausedAfterFailures { isEnabled = false }
+        lastStatus = finalStatus
+        lastSummary = summary
+        if status == .succeeded { hasUnreadResult = true }
+        recentRuns.insert(
+            RoutineRunRecord(startedAt: now, status: finalStatus, summary: summary, changed: changed, durationMs: durationMs),
+            at: 0
+        )
+        if recentRuns.count > Self.maxStoredRuns {
+            recentRuns = Array(recentRuns.prefix(Self.maxStoredRuns))
+        }
+        return finalStatus
     }
 
     public func nextFireDate(after now: Date = Date()) -> Date? {
@@ -240,6 +352,107 @@ public struct OhmRoutine: Identifiable, Codable, Sendable, Hashable {
         let hrs = Int(elapsed / 3600)
         if hrs < 48 { return "\(hrs)h ago" }
         return "\(Int(elapsed / 86400))d ago"
+    }
+}
+
+/// Standard 5-field cron expression: `minute hour day-of-month month day-of-week`.
+/// Supports `*`, lists (`1,15`), ranges (`9-17`), steps (`*/15`, `0-30/10`), month/day names (`JAN`, `MON`),
+/// and `7` as Sunday. When both day fields are restricted, a day matches either (Vixie cron semantics).
+public struct CronExpression: Sendable, Hashable {
+    public let minutes: Set<Int>
+    public let hours: Set<Int>
+    public let daysOfMonth: Set<Int>
+    public let months: Set<Int>
+    /// 0 = Sunday … 6 = Saturday.
+    public let weekdays: Set<Int>
+    private let dayOfMonthRestricted: Bool
+    private let weekdayRestricted: Bool
+
+    private static let monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+    private static let dayNames = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+
+    public init?(_ expression: String) {
+        let fields = expression.split(whereSeparator: \.isWhitespace).map { $0.uppercased() }
+        guard fields.count == 5,
+              let minutes = Self.parse(fields[0], 0...59, names: []),
+              let hours = Self.parse(fields[1], 0...23, names: []),
+              let dom = Self.parse(fields[2], 1...31, names: []),
+              let months = Self.parse(fields[3], 1...12, names: Self.monthNames, nameBase: 1),
+              let dow = Self.parse(fields[4], 0...7, names: Self.dayNames) else {
+            return nil
+        }
+        self.minutes = minutes
+        self.hours = hours
+        self.daysOfMonth = dom
+        self.months = months
+        self.weekdays = Set(dow.map { $0 % 7 })
+        self.dayOfMonthRestricted = fields[2] != "*"
+        self.weekdayRestricted = fields[4] != "*"
+    }
+
+    private static func parse(_ field: String, _ bounds: ClosedRange<Int>, names: [String], nameBase: Int = 0) -> Set<Int>? {
+        func value(_ token: Substring) -> Int? {
+            if let n = Int(token) { return n }
+            return names.firstIndex(of: String(token)).map { $0 + nameBase }
+        }
+        var result = Set<Int>()
+        for part in field.split(separator: ",", omittingEmptySubsequences: false) {
+            let pieces = part.split(separator: "/", omittingEmptySubsequences: false)
+            guard pieces.count <= 2 else { return nil }
+            var step = 1
+            if pieces.count == 2 {
+                guard let s = Int(pieces[1]), s > 0 else { return nil }
+                step = s
+            }
+            let range: ClosedRange<Int>
+            if pieces[0] == "*" {
+                range = bounds
+            } else if let dash = pieces[0].firstIndex(of: "-") {
+                guard let lo = value(pieces[0][..<dash]),
+                      let hi = value(pieces[0][pieces[0].index(after: dash)...]), lo <= hi else { return nil }
+                range = lo...hi
+            } else {
+                guard let v = value(pieces[0]) else { return nil }
+                range = v...(pieces.count == 2 ? bounds.upperBound : v)
+            }
+            guard bounds.contains(range.lowerBound), bounds.contains(range.upperBound) else { return nil }
+            result.formUnion(stride(from: range.lowerBound, through: range.upperBound, by: step))
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    private func dayMatches(day: Int, weekday: Int) -> Bool {
+        let domHit = daysOfMonth.contains(day)
+        let dowHit = weekdays.contains(weekday)
+        if dayOfMonthRestricted && weekdayRestricted { return domHit || dowHit }
+        return domHit && dowHit
+    }
+
+    /// First matching minute strictly after `reference`, searching up to 8 years (covers Feb 29); nil if none.
+    public func nextDate(after reference: Date, calendar: Calendar = .current) -> Date? {
+        let sortedHours = hours.sorted()
+        let sortedMinutes = minutes.sorted()
+        let referenceHour = calendar.component(.hour, from: reference)
+        var day = calendar.startOfDay(for: reference)
+        var isFirstDay = true
+        for _ in 0..<(366 * 8) {
+            let c = calendar.dateComponents([.year, .month, .day, .weekday], from: day)
+            if let y = c.year, let mo = c.month, let d = c.day, let wd = c.weekday,
+               months.contains(mo), dayMatches(day: d, weekday: wd - 1) {
+                for h in sortedHours where !isFirstDay || h >= referenceHour {
+                    for m in sortedMinutes {
+                        let comps = DateComponents(year: y, month: mo, day: d, hour: h, minute: m)
+                        if let date = calendar.date(from: comps), date > reference {
+                            return date
+                        }
+                    }
+                }
+            }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
+            day = next
+            isFirstDay = false
+        }
+        return nil
     }
 }
 

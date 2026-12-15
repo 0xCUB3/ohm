@@ -37,6 +37,8 @@ struct OhmCLI {
             case "status": handleStatus(rest, target: target)
             case "tabs": handleTabs(rest, target: target)
             case "open": handleOpenCommand(rest, target: target)
+            case "browse": handleBrowse(rest, target: target)
+            case "computer": handleComputer(rest, target: target)
             case "mcp": handleMCP(target: target)
             case "connect": handleConnect(rest)
             case "exec": await handleExec(rest, target: target)
@@ -66,6 +68,11 @@ struct OhmCLI {
           ohm tabs [--json]
           ohm open <url> [--background]
           ohm repl <js-code>
+          ohm browse script [-e <code> | --file <path>] [--close]
+          ohm computer apps|windows|tree|click|type|key|open|screenshot
+                       [--app <name>] [--bundle-id <id>] [--pid <n>] [--window-id <n>]
+                       [--ref <ref>] [--x <n>] [--y <n>] [--text <text>] [--key <key>]
+                       [--modifiers command,shift] [--depth <n>] [--max-nodes <n>]
           ohm mcp
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
                       [--scope user|project] [--binary <path>] [--json]
@@ -80,11 +87,11 @@ struct OhmCLI {
           ohm memory list [--json] [--incognito]
           ohm memory show <file> [--incognito]
           ohm memory path
-          ohm skills list | show <name>
+          ohm skills list | show <name> | install --auto | status [--json]
           ohm doctor
 
         LIVE OHM APP:
-          status, tabs, open, repl and mcp talk to the running Ohm app. With "Let other AI apps use
+          status, tabs, open, repl, browse, computer and mcp talk to the running Ohm app. With "Let other AI apps use
           Ohm" on (Settings -> AI Apps -> Other Apps) they connect on their own, using a private key
           file instead of a session key. `ohm connect --install claude` adds Ohm to Claude Code
           (also codex, cursor, opencode, or all). For a specific socket, put `--socket <path>
@@ -117,6 +124,9 @@ struct OhmCLI {
               listBrowserTabs()            attachBrowserTab(targetId)  attachActiveBrowserTab()
               getTabByTargetId(targetId)   openTab(url, bg?)           openBackgroundTab(url)
               closeTab(tab)                snapshot(page?, opts?)      annotatedScreenshot(page?)
+              withTab(url, async p => …)   withTabs(urls, async (p, url, i) => …)
+                                           own background tabs, loaded first and always closed; p adds text(), eval(js)
+              computer(action, opts)       Mac apps outside Ohm, when computer use is on
               click(ref)                   type(ref, text)             press(ref, key)
               hover(ref)                   focus(ref)                  scroll(ref, dir?)
               read()
@@ -144,8 +154,10 @@ struct OhmCLI {
             - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
             - `ohm status`, `ohm tabs`, and `ohm open <url>` check, list, and open tabs in the running Ohm app (choose Connect Terminal Tools in Ohm first).
             - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, PDF/viewport/wait tools, memory, and jailed `./artifacts/`.
+            - `ohm browse script -e 'await withTabs([a, b], p => p.title())'` runs JavaScript in the running Ohm app (or `--file`, or stdin). The result prints as one line of JSON; console output goes to stderr. `--close` closes every tab the script opens.
+            - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `tree`, `click`, `type`, `key`, `open`, `screenshot`.
             - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
-            - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`).
+            - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`). `ohm skills install --auto` adds the Ohm skill to Claude Code and Codex and never touches files you changed or deleted; `ohm skills status` shows where it stands.
             - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.
             - `ohm connect` shows which AI apps are installed and use Ohm; `ohm connect --install claude|codex|cursor|opencode|all` adds Ohm to them (no keys in their config).
             """)
@@ -233,19 +245,102 @@ struct OhmCLI {
     }
 
     private static func handleSkills(_ args: [String]) {
-        switch args.first {
-        case "list":
+        let command: OhmCLISkillsCommand
+        do {
+            command = try OhmCLIArgParser.parseSkills(args)
+        } catch {
+            fail("\(error)", code: 2)
+        }
+        switch command {
+        case .list:
             for skill in SkillsCatalog.list() {
                 print("\(skill.name)\t\(skill.domain)\t\(skill.summary)")
             }
-        case "show":
-            guard let name = args.dropFirst().first else { fail("Usage: ohm skills show <name>", code: 2) }
+        case .show(let name):
             guard let skill = SkillsCatalog.show(name: name) else {
                 fail("ohm skills: no skill named '\(name)'. Run `ohm skills list` to see them.")
             }
             print(skill.markdown)
-        default:
-            fail("Usage: ohm skills list | show <name>", code: 2)
+        case .installAuto:
+            do {
+                printSkillStatuses(try ExternalAgentSetup.installSkillsAuto())
+            } catch {
+                fail("ohm skills: \(error.localizedDescription)")
+            }
+        case .status(let asJSON):
+            let statuses = ExternalAgentSetup.skillsStatus()
+            if asJSON { printJSON(statuses) } else { printSkillStatuses(statuses) }
+        }
+    }
+
+    private static func printSkillStatuses(_ statuses: [ManagedSkillTargetStatus]) {
+        for status in statuses {
+            let detail = switch status.state {
+            case .installed: "installed"
+            case .stale: "out of date; run `ohm skills install --auto`"
+            case .edited: "you edited it, so Ohm leaves it alone"
+            case .foreign: "something else is there, so Ohm leaves it alone"
+            case .removedByUser: "you removed it, so Ohm won't add it again"
+            case .notInstalled: "not installed; run `ohm skills install --auto`"
+            case .agentNotDetected: "\(status.agentName) isn't installed"
+            }
+            print("\(status.agentName)\t\(tildePath(status.destinationPath))\t\(detail)")
+        }
+    }
+
+    /// Always runs in the live app: a script drives real tabs, which the local sandbox of `ohm repl` doesn't have.
+    private static func handleBrowse(_ args: [String], target: OhmLiveTarget) {
+        let script: OhmCLIBrowseScript
+        do {
+            script = try OhmCLIArgParser.parseBrowse(args)
+        } catch {
+            fail("\(error)", code: 2)
+        }
+        let code: String
+        switch script.source {
+        case .code(let inline):
+            code = inline
+        case .file(let path):
+            do {
+                code = try String(contentsOfFile: path, encoding: .utf8)
+            } catch {
+                fail("ohm browse: couldn't read \(path) (\(error.localizedDescription)).")
+            }
+        case .stdin:
+            guard isatty(STDIN_FILENO) == 0 else {
+                fail("ohm browse: pass a script with -e or --file, or pipe one in.", code: 2)
+            }
+            code = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+        }
+        guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            fail("ohm browse: the script is empty.", code: 2)
+        }
+        do {
+            let reply = try OhmLiveClient(target: target).callTool("browser_repl", arguments: ["code": script.wrapped(code)])
+            let (logs, valueJSON) = OhmCLIBrowseScript.splitReply(reply)
+            if let logs { fputs(logs + "\n", stderr) }
+            print(valueJSON)
+        } catch {
+            fail("ohm browse: \(error)")
+        }
+    }
+
+    private static func handleComputer(_ args: [String], target: OhmLiveTarget) {
+        let command: OhmCLIComputerCommand
+        do {
+            command = try OhmCLIArgParser.parseComputer(args)
+        } catch {
+            fail("ohm computer: \(OhmLiveClient.plainMessage("\(error)"))", code: 2)
+        }
+        do {
+            let reply = try OhmLiveClient(target: target).callTool("computer", arguments: command.toolArguments)
+            if command.action == .screenshot, let path = OhmJSON.parseObject(reply)?["path"] as? String {
+                print(path)
+            } else {
+                print(reply)
+            }
+        } catch {
+            fail("ohm computer: \(error)")
         }
     }
 

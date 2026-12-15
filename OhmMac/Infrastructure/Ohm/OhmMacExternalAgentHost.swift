@@ -1,0 +1,205 @@
+import Foundation
+import OhmAgentRuntime
+import OhmMemory
+
+/// Lets the `ohm` command line tool, and the agents that run it, reach the
+/// running Ohm while the person allows it in Settings. The tool connects to a
+/// Unix socket in a folder only the person's account can open, with a key kept
+/// beside it. Until the command line is on, none of it exists.
+///
+/// Each connection gets a browser bridge, a dispatcher and a script
+/// environment of its own, so one agent's tabs, refs and limits never reach
+/// another, and what it held is let go of when it hangs up. None can use the
+/// workspace tools. The person's Trust Dial and trusted sites answer what they
+/// allow; everything else asks in a dialog.
+@MainActor
+final class OhmMacExternalAgentHost {
+    // MARK: - Types
+
+    /// One connection, from its first tool call until it hangs up.
+    @MainActor
+    private final class Client {
+        let bridge: OhmOhmBrowserBridge
+        let dispatcher: AgentToolDispatcher
+        /// Made by the first script.
+        private(set) lazy var repl = OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
+        private let artifacts: URL
+
+        init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL) {
+            self.bridge = bridge
+            self.artifacts = artifacts
+            dispatcher = AgentToolDispatcher(bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts)
+        }
+    }
+
+    /// Names one question, so an agent that stops waiting closes its own.
+    private final class Question: Sendable {}
+
+    // MARK: - Static Variables
+
+    /// Where Settings keeps whether the command line may reach Ohm.
+    static let enabledKey = "ohm.cli.isEnabled"
+
+    /// The socket this launch should listen on now, or nil for none. An
+    /// isolated launch shares the installed app's preferences and folders, so
+    /// it listens only when the launch asks, and only on a socket it names
+    /// away from the person's own.
+    private static var wantedSocket: URL? {
+        let environment = ProcessInfo.processInfo.environment
+        let isForced = environment["OHM_ENABLE_EXTERNAL_CLI"] == "1"
+        let standard = OhmUnixMCPServer.defaultSocketURL.standardizedFileURL
+        guard BrowserLaunchEnvironment.current.requiresIsolation else {
+            return isForced || UserDefaults.standard.bool(forKey: enabledKey) ? standard : nil
+        }
+        guard isForced, let path = environment["OHM_MCP_SOCKET"], path.hasPrefix("/") else { return nil }
+        let socket = URL(filePath: path).standardizedFileURL
+        let isStandard =
+            socket.deletingLastPathComponent().resolvingSymlinksInPath()
+            == standard.deletingLastPathComponent().resolvingSymlinksInPath()
+        return isStandard ? nil : socket
+    }
+
+    // MARK: - Variables
+
+    private unowned let application: BrowserMacApplication
+    private let approvals: BrowserAgentApprovals
+    private var server: OhmUnixMCPServer?
+    private var clients: [UUID: Client] = [:]
+    /// The socket opened, or being opened.
+    private var socket: URL?
+    /// The opening or closing in progress, which the next one waits for.
+    private var transition: Task<Void, Never>?
+    private var preferences: (any NSObjectProtocol)?
+    private lazy var memory = OhmLocalMemoryBackend()
+
+    // MARK: - Initializers
+
+    init(application: BrowserMacApplication, approvals: BrowserAgentApprovals) {
+        self.application = application
+        self.approvals = approvals
+    }
+
+    // MARK: - Actions - Lifecycle
+
+    /// Follows the person's choice in Settings from now on.
+    func start() {
+        guard preferences == nil else { return }
+        preferences = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.follow(Self.wantedSocket) }
+        }
+        follow(Self.wantedSocket)
+    }
+
+    /// Removes the socket and ends every connection, as the app quits.
+    func stop() {
+        if let preferences { NotificationCenter.default.removeObserver(preferences) }
+        preferences = nil
+        // The app may be gone before the server closes.
+        if let socket { unlink(socket.path) }
+        follow(nil)
+    }
+
+    private func follow(_ wanted: URL?) {
+        guard wanted != socket else { return }
+        socket = wanted
+        let earlier = transition
+        transition = Task {
+            await earlier?.value
+            await close()
+            if let wanted { await open(wanted) }
+        }
+    }
+
+    private func open(_ socket: URL) async {
+        let folder = socket.deletingLastPathComponent()
+        let artifacts = folder.appending(path: "artifacts", directoryHint: .isDirectory)
+        do {
+            // Earlier versions left Ohm's own folder readable by other accounts.
+            if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL { chmod(folder.path, 0o700) }
+            let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
+            // Captures outlive the one-call connection that made them, but not the next launch.
+            try? FileManager.default.removeItem(at: artifacts)
+            let server = OhmUnixMCPServer(
+                socketURL: socket, sessionNonce: key,
+                dispatcherFactory: { [weak self] identity in
+                    await self?.dispatcher(for: identity.connectionID, artifacts: artifacts) ?? AgentToolDispatcher()
+                },
+                onClientConnectionsChanged: { [weak self] _ in
+                    Task { @MainActor in self?.releaseDisconnectedClients() }
+                },
+                policyContextProvider: { [weak self] in
+                    await self?.policy() ?? AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
+                })
+            try await server.start()
+            self.server = server
+            application.ohm.commandLineFailure = nil
+        } catch {
+            application.ohm.commandLineFailure = error.localizedDescription
+        }
+    }
+
+    private func close() async {
+        application.ohm.commandLineFailure = nil
+        guard let server else { return }
+        self.server = nil
+        await server.stop()
+        for client in clients.values { client.bridge.release() }
+        clients.removeAll()
+    }
+
+    // MARK: - Actions - Clients
+
+    private func dispatcher(for connectionID: UUID, artifacts: URL) async -> AgentToolDispatcher {
+        let bridge = OhmOhmBrowserBridge(
+            application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli")
+        // The person's memory isn't isolated, so a test launch never opens it.
+        let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
+        let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
+        bridge.onPersonStopped = { [weak self] in self?.server?.disconnectClient(id: connectionID) }
+        clients[connectionID] = client
+        await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
+            guard let repl = await client?.repl else { throw AgentDispatchError.replUnavailable }
+            let result = try await repl.evaluate(code, context: policy)
+            return (result.logs + [result.valueJSON]).joined(separator: "\n")
+        }
+        return client.dispatcher
+    }
+
+    private func releaseDisconnectedClients() {
+        let connected = Set(server?.connectedClients.map(\.id) ?? [])
+        for (id, client) in clients where !connected.contains(id) {
+            client.bridge.release()
+            clients[id] = nil
+        }
+    }
+
+    // MARK: - Actions - Policy
+
+    /// What every connection may do, read again at each call so a change in
+    /// Settings reaches the next one.
+    private func policy() -> AgentPolicyContext {
+        AgentPolicyContext(
+            trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
+            computerUseEnabled: OhmMacComputer.isEnabled,
+            approvalHandler: { [weak self] request in await self?.approves(request) ?? false })
+    }
+
+    private func approves(_ request: AgentApprovalRequest) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if OhmAskTrust.saved.allows(request.proposedAction) { return true }
+        // The server doesn't say which connection asks, so one is named only when it must be the one.
+        let names = Set(server?.connectedClients.map(\.identity.displayName) ?? [])
+        let agent = names.count == 1 ? names.first : nil
+        let action = BrowserAgentAction(
+            agentName: agent ?? String(localized: "A command line agent"), summary: request.actionSummary,
+            site: request.domain)
+        let question = Question()
+        return await withTaskCancellationHandler {
+            await approvals.allows(action, for: ObjectIdentifier(question))
+        } onCancel: {
+            Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
+        }
+    }
+}

@@ -35,6 +35,10 @@ final class BrowserAgentFixture {
             return deletesHistory
         }
 
+        func approveAction(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal?) async -> Bool {
+            true
+        }
+
         func approveWindow(_ opening: BrowserAgentWindowOpening, dismissal: BrowserPromptDismissal?) async
             -> BrowserAgentAnswer
         {

@@ -471,7 +471,8 @@ struct OrbitCommandPaletteOverlay: View {
                                 },
                                 takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
                                 retry: turn.id == thread.turns.last?.id ? { ask.retry(turn.id, in: thread.id) } : nil,
-                                retryBlocker: ask.sendBlocker(in: thread)
+                                retryBlocker: ask.sendBlocker(in: thread),
+                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil
                             )
                         }
 

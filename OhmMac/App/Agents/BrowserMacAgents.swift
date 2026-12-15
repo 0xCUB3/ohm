@@ -64,6 +64,9 @@ final class BrowserMacAgents {
     /// for, so calls on one tab never interleave.
     private var tabWork: [UUID: Task<Void, Never>] = [:]
     private var stopped = false
+    /// The same for agents that use the `ohm` command line tool, which the
+    /// person turns on by itself.
+    private let commandLine: OhmMacExternalAgentHost
 
     var core: OhmKernel { application.browser.core }
 
@@ -76,6 +79,7 @@ final class BrowserMacAgents {
         self.application = application
         self.windows = windows
         self.approvals = approvals
+        commandLine = OhmMacExternalAgentHost(application: application, approvals: approvals)
     }
 
     // MARK: - Actions - Lifecycle
@@ -84,12 +88,14 @@ final class BrowserMacAgents {
     /// while agents are on.
     func start() {
         follow()
+        commandLine.start()
     }
 
     /// Removes the socket and ends every connection for good, as the app
     /// quits.
     func stop() {
         stopped = true
+        commandLine.stop()
         closeEndpoint()
     }
 

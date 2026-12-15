@@ -5,6 +5,7 @@ extension EnvironmentValues {
 }
 #if os(macOS)
     import AppKit
+    import OhmAgentRuntime
 #elseif os(iOS)
     import UIKit
 #endif
@@ -816,6 +817,11 @@ private struct OrbitAIMemorySettingsPane: View {
             #if os(macOS)
                 if let ask = ohm?.intelligence?.ask {
                     askSections(ask)
+                    trustSection(ask)
+                    OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
+                    if let routines = ohm?.intelligence?.routines {
+                        routinesSection(routines)
+                    }
                 } else {
                     Section("Ask") {
                         ProgressView("Starting Ohm intelligence…")
@@ -935,6 +941,79 @@ private struct OrbitAIMemorySettingsPane: View {
                 }
             }
         }
+
+        @ViewBuilder
+        private func trustSection(_ ask: AskSessionStore) -> some View {
+            Section {
+                Picker(
+                    "Agents May",
+                    selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })
+                ) {
+                    ForEach(TrustDialMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                ForEach(ask.trust.trustedSites, id: \.self) { site in
+                    LabeledContent(site) {
+                        Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                Text("Agent Permissions")
+            } footer: {
+                Text(
+                    "\(ask.trust.dial.subtitle) On sites you always allow, agents act without asking. Sending, submitting, paying and anything that can’t be undone always asks first."
+                )
+            }
+        }
+
+        @ViewBuilder
+        private func routinesSection(_ routines: OhmRoutineScheduler) -> some View {
+            Section {
+                let list = routines.list()
+                if list.isEmpty {
+                    Text("No routines yet. Ask an agent to do something on a schedule.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(list) { routine in
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: routine.title).fontWeight(.medium)
+                            Text(verbatim: routineStatus(routine, running: routines.inFlight.contains(routine.id)))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        Button(
+                            routine.isEnabled ? "Pause" : "Resume",
+                            systemImage: routine.isEnabled ? "pause.circle" : "play.circle"
+                        ) {
+                            routine.isEnabled ? routines.pause(id: routine.id) : routines.resume(id: routine.id)
+                        }
+                        Button("Run Now", systemImage: "arrow.clockwise") {
+                            Task { await routines.runNow(id: routine.id) }
+                        }
+                        .disabled(!routine.isEnabled || routines.inFlight.contains(routine.id))
+                        Button("Delete", systemImage: "trash") { routines.delete(id: routine.id) }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                }
+            } header: {
+                Text("Routines")
+            }
+        }
+
+        private func routineStatus(_ routine: OhmRoutine, running: Bool) -> String {
+            let schedule = routine.schedule.displayLabel
+            if running { return "\(schedule) · \(RoutineRunStatus.running.label)" }
+            guard routine.isEnabled else { return "\(schedule) · Paused. \(routine.lastSummary ?? "")" }
+            let next = routine.nextFireAt.map { " · Next \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
+            return "\(schedule)\(next) · \(routine.lastStatus.label)"
+        }
     #else
         @ViewBuilder
         private func mobileAskSection(_ deviceLink: DeviceLinkSessionStore) -> some View {
@@ -1022,6 +1101,180 @@ private struct OrbitAIMemorySettingsPane: View {
         }
     }
 }
+
+// MARK: - Command Line (macOS)
+
+#if os(macOS)
+    /// The `ohm` command line tool: whether it reaches Ohm, the skill that
+    /// teaches coding agents to use it, and whether agents may use other apps.
+    private struct OrbitCommandLineSettings: View {
+        // MARK: - Variables
+
+        /// Why the running Ohm can't listen for the tool, if it can't.
+        let failure: String?
+
+        @AppStorage(OhmMacExternalAgentHost.enabledKey) private var isEnabled = false
+        @AppStorage(OhmMacComputer.enabledKey) private var usesComputer = false
+        @State private var link = CLISymlinkStatus.missing
+        @State private var linkFailure: String?
+        /// Nil until the first scan answers.
+        @State private var skills: [ManagedSkillTargetStatus]?
+        @State private var isUpdatingSkills = false
+        @State private var skillFailure: String?
+        @State private var controlsApps = false
+        @State private var recordsScreen = false
+
+        private let tool = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
+        /// A test launch shares the person's preferences and home folder, so
+        /// it never changes them.
+        private let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
+
+        // MARK: - Body
+
+        var body: some View {
+            Section {
+                Toggle(isOn: Binding(get: { isEnabled }, set: setEnabled)) {
+                    Text("Use Ohm from the Command Line")
+                    Text(verbatim: linkSummary)
+                }
+                .disabled(isIsolated)
+                if let failure = failure ?? linkFailure {
+                    Text(verbatim: failure).font(.caption).foregroundStyle(.red)
+                }
+
+                ForEach(skills ?? []) { skill in
+                    LabeledContent {
+                        Text(title(of: skill.state))
+                    } label: {
+                        Text("\(skill.agentName) Skill")
+                    }
+                    .help(skill.destinationPath)
+                }
+                HStack {
+                    if let skillFailure {
+                        Text(verbatim: skillFailure).font(.caption).foregroundStyle(.red)
+                    }
+                    Spacer()
+                    if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
+                    Button("Install / Refresh Skills") { Task { await installSkills() } }
+                        .disabled(isIsolated || isUpdatingSkills || skills == nil)
+                }
+
+                Toggle(isOn: $usesComputer) {
+                    Text("Allow Desktop Computer Use")
+                    Text("Agents can see and control your other apps, except password managers and password fields.")
+                }
+                .disabled(isIsolated)
+                if usesComputer {
+                    permissionRow("Accessibility", isAllowed: controlsApps, pane: "Privacy_Accessibility") {
+                        // Puts Ohm in the pane's list, so the person only has to turn it on.
+                        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                    }
+                    permissionRow("Screen Recording", isAllowed: recordsScreen, pane: "Privacy_ScreenCapture") {
+                        _ = CGRequestScreenCaptureAccess()
+                    }
+                }
+            } header: {
+                Text("Command Line")
+            } footer: {
+                Text("Agents that run ohm follow Agent Permissions. Only programs on your account can connect.")
+            }
+            .task {
+                refresh()
+                let found = await Task.detached(priority: .utility) { ExternalAgentSetup.skillsStatus() }.value
+                if !isUpdatingSkills { skills = found }
+            }
+            // The person comes back from System Settings with the answer changed.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refresh()
+            }
+        }
+
+        private func permissionRow(
+            _ title: LocalizedStringKey, isAllowed: Bool, pane: String, request: @escaping () -> Void
+        ) -> some View {
+            LabeledContent(title) {
+                if isAllowed {
+                    Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                } else {
+                    Button("Open System Settings…") {
+                        request()
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+            }
+        }
+
+        // MARK: - Actions
+
+        private var linkSummary: String {
+            switch link {
+            case .linked: String(localized: "Installed at ~/.local/bin/ohm")
+            case .missing: String(localized: "Installs ohm in ~/.local/bin")
+            case .linkedElsewhere(let path): String(localized: "~/.local/bin/ohm opens another copy of Ohm: \(path)")
+            case .foreign(let path):
+                String(localized: "~/.local/bin/ohm belongs to another app, so Ohm left it alone: \(path)")
+            case .occupied: String(localized: "~/.local/bin/ohm is a file Ohm didn’t make, so Ohm left it alone")
+            }
+        }
+
+        private func title(of state: ManagedSkillTargetStatus.State) -> LocalizedStringKey {
+            switch state {
+            case .installed: "Installed"
+            case .stale: "Update Available"
+            case .edited: "Edited by You"
+            case .foreign: "Managed by You"
+            case .removedByUser: "Removed by You"
+            case .notInstalled: "Not Installed"
+            case .agentNotDetected: "Agent Not Found"
+            }
+        }
+
+        private func refresh() {
+            link = ExternalAgentSetup().cliSymlinkStatus(expectedTarget: tool)
+            controlsApps = AXIsProcessTrusted()
+            recordsScreen = CGPreflightScreenCaptureAccess()
+        }
+
+        /// Opens or closes Ohm to the tool, and links or unlinks it. A path
+        /// something else holds is left alone: the tool still works from the app.
+        private func setEnabled(_ enabled: Bool) {
+            isEnabled = enabled
+            linkFailure = nil
+            let setup = ExternalAgentSetup()
+            do {
+                if enabled {
+                    try setup.installCLISymlink(from: tool)
+                } else {
+                    try setup.removeCLISymlink(from: tool)
+                }
+            } catch ExternalAgentSetupError.pathOccupied {
+                // The toggle's own summary says what is there.
+            } catch {
+                linkFailure = error.localizedDescription
+            }
+            refresh()
+        }
+
+        private func installSkills() async {
+            isUpdatingSkills = true
+            skillFailure = nil
+            let (found, failure) = await Task.detached(priority: .userInitiated) {
+                () -> ([ManagedSkillTargetStatus], String?) in
+                do {
+                    return (try ExternalAgentSetup.installSkillsAuto(), nil)
+                } catch {
+                    return (ExternalAgentSetup.skillsStatus(), error.localizedDescription)
+                }
+            }.value
+            skills = found
+            skillFailure = failure
+            isUpdatingSkills = false
+        }
+    }
+#endif
 
 // MARK: - Devices (Device Link)
 

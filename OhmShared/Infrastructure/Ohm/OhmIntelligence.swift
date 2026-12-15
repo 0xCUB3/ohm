@@ -1,6 +1,11 @@
 import Foundation
 import Observation
+import OhmCore
 import OhmMemory
+
+#if os(macOS)
+    import OhmAgentRuntime
+#endif
 
 /// Ohm's intelligence in Ohm: Ask, its memory and Device Link, with the
 /// platform's local Ask backend and Device Link host when it has them (the
@@ -11,6 +16,10 @@ final class OhmIntelligence {
     let ask: AskSessionStore
     let memory: MemorySessionStore
     let deviceLink: DeviceLinkSessionStore
+    #if os(macOS)
+        /// The scheduled prompts this Mac runs, which Settings lists.
+        var routines: OhmRoutineScheduler?
+    #endif
 
     /// `local` runs Ask on this device and `hosting` lets it host Device Link;
     /// both take the store's Device Link bridge, which they share, and
@@ -341,6 +350,75 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     }
 }
 
+/// How far Ask's agents on this Mac act on their own: the Trust Dial and the
+/// sites where they act without asking. Kept for next launch and read again
+/// at every approval, so a change reaches a running turn's next action.
+/// Whatever the dial or a site's grant says, `ActionBlastRadiusGate` still
+/// holds every send, submit, payment and other irreversible action for the
+/// person's OK.
+struct OhmAskTrust: Hashable, Sendable {
+    // MARK: - Static Variables
+
+    private static let dialKey = "ohm.ask.trustDial"
+    private static let sitesKey = "ohm.ask.trustedSites"
+
+    /// The trust the person last chose.
+    static var saved: OhmAskTrust {
+        let defaults = UserDefaults.standard
+        return OhmAskTrust(
+            dial: defaults.string(forKey: dialKey).flatMap(TrustDialMode.init(rawValue:)) ?? .ask,
+            trustedSites: defaults.stringArray(forKey: sitesKey) ?? [])
+    }
+
+    // MARK: - Variables
+
+    var dial: TrustDialMode
+    /// Hosts where agents act without asking, sorted.
+    private(set) var trustedSites: [String]
+
+    // MARK: - Actions
+
+    /// Whether `action` may run without asking: never one the blast-radius
+    /// gate holds for approval, else when the dial is hands-free or the
+    /// action's site is trusted.
+    func allows(_ action: ProposedBrowserAction) -> Bool {
+        switch ActionBlastRadiusGate.evaluate(action: action, taint: ScopeTaintGate(), sourceOrigin: action.origin)
+            .disposition
+        {
+        case .requireExplicitApproval, .blockTainted: false
+        case .allowSilently, .stageForDryRunCommit: dial == .handsFree || trusts(action.origin)
+        }
+    }
+
+    /// Whether `host`, or a site it belongs to, is trusted.
+    func trusts(_ host: String) -> Bool {
+        let host = Self.site(host)
+        return !host.isEmpty && trustedSites.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    func save() {
+        UserDefaults.standard.set(dial.rawValue, forKey: Self.dialKey)
+        UserDefaults.standard.set(trustedSites, forKey: Self.sitesKey)
+    }
+
+    // MARK: - Mutators
+
+    mutating func trust(_ host: String) {
+        let site = Self.site(host)
+        guard !site.isEmpty, !trustedSites.contains(site) else { return }
+        trustedSites = (trustedSites + [site]).sorted()
+    }
+
+    mutating func distrust(_ site: String) {
+        trustedSites.removeAll { $0 == site }
+    }
+
+    private static func site(_ host: String) -> String {
+        let host = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+}
+
 extension UUID {
     /// How Ohm's memory names the Space with this ID, in its folders and its
     /// turns' authority.
@@ -354,6 +432,11 @@ extension UUID {
 @MainActor
 final class OhmIntelligenceHost {
     private(set) var intelligence: OhmIntelligence?
+    #if os(macOS)
+        /// Why the `ohm` command line tool can't reach Ohm though the person
+        /// turned it on, which Settings shows.
+        var commandLineFailure: String?
+    #endif
     @ObservationIgnored private let make: @MainActor () -> OhmIntelligence
 
     init(make: @escaping @MainActor () -> OhmIntelligence) {
@@ -377,6 +460,18 @@ final class OhmIntelligenceHost {
         guard deviceLink.canHost else { return }
         Task { await deviceLink.setHosting(true) }
     }
+
+    #if os(macOS)
+        /// Makes Ohm's intelligence at launch only when an enabled routine
+        /// waits to run, so it fires without the person opening Ask.
+        func resumeRoutinesIfScheduled() {
+            let saved = OhmLocalArchive<[OhmRoutine]>("Ask", "routines.json").url
+            guard let data = try? Data(contentsOf: saved),
+                (try? JSONDecoder().decode([OhmRoutine].self, from: data))?.contains(where: \.isEnabled) == true
+            else { return }
+            activate()
+        }
+    #endif
 
     func shutdown() async {
         await intelligence?.shutdown()

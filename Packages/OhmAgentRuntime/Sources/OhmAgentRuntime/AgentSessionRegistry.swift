@@ -469,16 +469,75 @@ public struct OhmCLIExecOptions: Sendable, Equatable {
     public init() {}
 }
 
+public enum OhmCLISkillsCommand: Sendable, Equatable {
+    case list
+    case show(String)
+    case installAuto
+    case status(asJSON: Bool)
+}
+
+/// `ohm browse script`: JavaScript for the running Ohm app's `browser_repl`.
+public struct OhmCLIBrowseScript: Sendable, Equatable {
+    public enum Source: Sendable, Equatable {
+        case code(String)
+        case file(String)
+        case stdin
+    }
+
+    public var source: Source
+    /// Close every tab the script opens once it ends, however it ends.
+    public var closesTabs: Bool
+
+    public init(source: Source, closesTabs: Bool = false) {
+        self.source = source
+        self.closesTabs = closesTabs
+    }
+
+    /// What `browser_repl` runs. The prefix shares the first line, so error line numbers match the script's.
+    public func wrapped(_ code: String) -> String {
+        closesTabs ? "closeTabsOnExit(); " + code : code
+    }
+
+    /// Splits a `browser_repl` reply into the script's console output and its result, the last line.
+    public static func splitReply(_ reply: String) -> (logs: String?, valueJSON: String) {
+        guard let end = reply.lastIndex(of: "\n") else { return (nil, reply) }
+        return (String(reply[..<end]), String(reply[reply.index(after: end)...]))
+    }
+}
+
+/// `ohm computer <action>`: one `computer` tool call, with its arguments already checked.
+public struct OhmCLIComputerCommand: Sendable, Equatable {
+    public let action: BrowserComputerAction
+    public let arguments: [String: JSONValue]
+
+    public init(action: BrowserComputerAction, arguments: [String: JSONValue] = [:]) {
+        self.action = action
+        self.arguments = arguments
+    }
+
+    public var toolArguments: [String: Any] {
+        var out = (OhmJSON.object(arguments) as? [String: Any]) ?? [:]
+        out["action"] = action.rawValue
+        return out
+    }
+}
+
 public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
-        "status", "tabs", "open"
+        "status", "tabs", "open", "browse", "computer"
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space"
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
     private static let liveTargetFlags: Set<String> = ["--socket", "--nonce"]
+    private static let computerStringFlags: [String: String] = [
+        "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key"
+    ]
+    private static let computerNumberFlags: [String: String] = [
+        "--pid": "pid", "--window-id": "windowId", "--x": "x", "--y": "y", "--depth": "depth", "--max-nodes": "maxNodes"
+    ]
 
     /// Removes every `--socket <path>` / `--nonce <key>` pair so a pasted Connect Terminal Tools command works
     /// in front of any subcommand and the session key can never leak into an agent prompt. A flag missing its
@@ -541,6 +600,73 @@ public enum OhmCLIArgParser {
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host, !host.isEmpty else { return nil }
         return url
+    }
+
+    public static func parseSkills(_ args: [String]) throws -> OhmCLISkillsCommand {
+        switch (args.first, Array(args.dropFirst())) {
+        case ("list", []): return .list
+        case ("show", let rest) where rest.count == 1: return .show(rest[0])
+        case ("install", ["--auto"]): return .installAuto
+        case ("status", []): return .status(asJSON: false)
+        case ("status", ["--json"]): return .status(asJSON: true)
+        default:
+            throw AgentSessionRegistryError.invalidInput(
+                "Usage: ohm skills list | show <name> | install --auto | status [--json]")
+        }
+    }
+
+    public static func parseBrowse(_ args: [String]) throws -> OhmCLIBrowseScript {
+        let usage = AgentSessionRegistryError.invalidInput(
+            "Usage: ohm browse script [-e <code> | --file <path>] [--close] (reads the script from stdin otherwise)")
+        guard args.first == "script" else { throw usage }
+        var script = OhmCLIBrowseScript(source: .stdin)
+        var i = 1
+        while i < args.count {
+            switch args[i] {
+            case "-e" where i + 1 < args.count && script.source == .stdin:
+                script.source = .code(args[i + 1])
+                i += 2
+            case "--file" where i + 1 < args.count && script.source == .stdin:
+                script.source = .file(args[i + 1])
+                i += 2
+            case "--close":
+                script.closesTabs = true
+                i += 1
+            default:
+                throw usage
+            }
+        }
+        return script
+    }
+
+    public static func parseComputer(_ args: [String]) throws -> OhmCLIComputerCommand {
+        guard let action = args.first.flatMap(BrowserComputerAction.init(rawValue:)) else {
+            let known = BrowserComputerAction.allCases.map(\.rawValue).joined(separator: "|")
+            throw AgentSessionRegistryError.invalidInput("Usage: ohm computer <\(known)> [flags]")
+        }
+        var arguments: [String: JSONValue] = [:]
+        var i = 1
+        while i < args.count {
+            let flag = args[i]
+            guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for \(flag)") }
+            // Values may start with `-`: a display left of the main one has negative coordinates.
+            let value = args[i + 1]
+            if let name = computerStringFlags[flag] {
+                arguments[name] = .string(value)
+            } else if let name = computerNumberFlags[flag] {
+                guard let number = Double(value) else {
+                    throw AgentSessionRegistryError.invalidInput("Invalid \(flag) '\(value)' (expected a number)")
+                }
+                arguments[name] = .number(number)
+            } else if flag == "--modifiers" {
+                arguments["modifiers"] = .array(
+                    value.split(whereSeparator: { $0 == "," || $0 == "+" }).map { .string(String($0)) })
+            } else {
+                throw AgentSessionRegistryError.invalidInput("Unknown option '\(flag)'")
+            }
+            i += 2
+        }
+        return OhmCLIComputerCommand(action: action, arguments: try action.validatedArguments(arguments))
     }
 
     public static func parseExec(_ args: [String]) throws -> OhmCLIExecOptions {

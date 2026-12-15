@@ -5,6 +5,12 @@ import OhmMemory
 import OhmPageProbe
 import WebKit
 
+/// Why a routine's run failed, as its status and alert say it.
+private struct RoutineFailure: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
 /// Ohm's browser tools over Ohm: Ask's agents see and drive the tabs of
 /// the person's own Spaces through it, the same on WebKit and Chromium,
 /// since every page script runs in the page's agent world through
@@ -39,8 +45,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Called when the person stops Ask on a tab with the badge's Stop
     /// button, or disconnects it in Settings › Agents.
     var onPersonStopped: (() -> Void)?
+    /// The routines Ask's backend runs, which the `routine_*` tools manage.
+    weak var routines: OhmRoutineScheduler?
 
     private unowned let application: BrowserMacApplication
+    /// What the agent badge calls this bridge's agent, and the client that
+    /// tells it from Ohm's other ones.
+    private let agentName: String
+    private let agentClient: String?
     /// The refs and outline of each tab's latest snapshot.
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -61,8 +73,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Initializers
 
-    init(application: BrowserMacApplication) {
+    init(
+        application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil
+    ) {
         self.application = application
+        self.agentName = agentName
+        self.agentClient = agentClient
     }
 
     // MARK: - Actions - Turns
@@ -110,9 +126,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
         poisonSkillTraces()
         guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
-            let id = browser.openNewTab(url: url, in: space.id)
+            let id = browser.openNewTab(url: url, in: space.id, selecting: !background)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
         if !background { browser.selectTab(id) }
+        // No window loads a tab behind the one shown, so the agent's page does.
+        if let page = try? page(id) {
+            await settle(page)
+            // A tab that never showed a document has no title or text to ask for.
+            if background, page.committedNavigationCount == 0, page.live.failure != nil {
+                _ = await closeTab(id: id)
+                throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
+            }
+        }
         guard let (space, tab) = locate(id) else { throw BrowserBridgeError.tabNotFound(id) }
         return summary(of: tab, in: space, activeID: await activeTabID())
     }
@@ -132,7 +157,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return true
     }
 
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
+    /// Moves tab `tabID`'s page to another engine than the default for
+    /// `compatibility`, or back to the default; true once it runs there.
+    /// False when only one engine is registered or the core keeps the page.
+    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
+        guard let page = try? page(tabID), let current = page.corePage.state?.engine else { return false }
+        let standard = defaultEngine
+        let target: EngineKind? =
+            compatibility ? core.state.engines?.engines.map(\.kind).first(where: { $0 != standard }) : standard
+        guard let target else { return false }
+        if current == target { return true }
+        guard page.corePage.otherEngines.contains(target), page.corePage.move(to: target) else { return false }
+        poisonSkillTraces(tabID)
+        forget(tabID)
+        return true
+    }
 
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         let page = try page(tabID)
@@ -171,6 +210,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
         return found.sorted { $0.0 > $1.0 }.prefix(limit).map(\.1)
+    }
+
+    // MARK: - Actions - Computer
+
+    func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
+        try await OhmMacComputer.shared.execute(action: action, arguments: arguments)
     }
 
     // MARK: - Actions - Memory
@@ -242,8 +287,438 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// `text` with its credentials redacted, cut to `limit` characters.
     private static func scrubbed(_ text: String, limit: Int) -> String {
-        let clean = MemoryRiskScanner.scrubSecrets(OhmSecretScrubber.scrub(text)).scrubbed
+        let clean = MemoryRiskScanner.scrubSecrets(SecretRedactor.redact(text)).scrubbed
         return clean.count > limit ? String(clean.prefix(limit - 1)) + "…" : clean
+    }
+
+    // MARK: - Actions - Window
+
+    /// Splits, joins or resizes what the front window shows in its Space,
+    /// as the person does from a tab's menu or by dragging the divider.
+    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
+        let (store, space) = try shownUnlockedSpace()
+        poisonSkillTraces()
+        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+        let cards = store.cards(in: space).map(\.id)
+        let noSplit = BrowserBridgeError.unsupportedAction("browser_split: the window shows one tab, not a split")
+        var opened: UUID?
+        var ratio: Double?
+        switch request.action {
+        case .open:
+            guard let anchor = store.selectedTabID(in: space.id) else { throw BrowserBridgeError.noActiveTab }
+            let member: UUID
+            if let url = request.url {
+                guard let id = store.openLinkInSplit(url: url, joining: anchor, matching: assignment) else {
+                    throw BrowserBridgeError.unsupportedAction("browser_split: the shown split takes no more panes")
+                }
+                member = id
+                opened = id
+            } else if let tabID = request.tabID {
+                guard locate(tabID)?.0.id == space.id else {
+                    throw BrowserBridgeError.unsupportedAction(
+                        "browser_split: the tab is in another Space; move it here with browser_space move_tab first")
+                }
+                guard tabID != anchor else {
+                    throw BrowserBridgeError.unsupportedAction(
+                        "browser_split: that tab is the one shown; open another tab or a url beside it")
+                }
+                let item = BrowserTabDragItem(tabID: tabID, spaceID: space.id, profileID: space.profileID)
+                guard store.addTabToSplit(item, joining: anchor, at: nil) else {
+                    throw BrowserBridgeError.unsupportedAction("browser_split: the tab can't join the shown split")
+                }
+                member = tabID
+            } else {
+                throw BrowserBridgeError.unsupportedAction("browser_split: open needs a tabID or url")
+            }
+            if let side = request.side {
+                let last = max(store.cards(in: space).count - 1, 0)
+                store.moveSplitMember(member, toMemberIndex: side == .leading ? 0 : last, matching: assignment)
+            }
+        case .close:
+            guard cards.count > 1, let anchor = store.selectedTabID(in: space.id),
+                store.dissolveSplit(containing: anchor, matching: assignment)
+            else { throw noSplit }
+        case .swap:
+            guard cards.count > 1, let first = cards.first, let last = cards.last else { throw noSplit }
+            store.moveSplitMember(first, toMemberIndex: cards.count - 1, matching: assignment)
+            if cards.count > 2 { store.moveSplitMember(last, toMemberIndex: 0, matching: assignment) }
+        case .equalize, .setRatio:
+            guard cards.count > 1, let group = store.shownSplitGroupID(in: space) else { throw noSplit }
+            let leading = request.action == .equalize ? 1 / Double(cards.count) : request.ratio ?? 0.5
+            let rest = (1 - leading) / Double(cards.count - 1)
+            store.resizeSplitColumns(
+                [leading] + Array(repeating: rest, count: cards.count - 1), for: group, expectedMembers: cards)
+            ratio = leading
+        }
+        frontWindow?.pages.select()
+        let shown = store.cards(in: space).map(\.id)
+        guard shown.count > 1 else {
+            return AgentSplitState(
+                isSplit: false, leadingTabID: shown.first, openedTabID: opened, detail: "One tab is shown.")
+        }
+        return AgentSplitState(
+            isSplit: true, leadingTabID: shown.first, trailingTabID: shown.last, ratio: ratio, openedTabID: opened,
+            detail: "\(shown.count) tabs side by side.")
+    }
+
+    /// Switches, adds or moves a tab between the person's unlocked Spaces in
+    /// the front window; the dispatcher already checked every Space id.
+    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
+        let store = windowBrowser
+        poisonSkillTraces()
+        let unavailable = BrowserBridgeError.unsupportedAction("browser_space: that Space is locked or gone")
+        switch request.action {
+        case .list:
+            return AgentSpaceActionResult(ok: true)
+        case .switch:
+            guard let id = request.spaceID, spaces().contains(where: { $0.id == id }) else { throw unavailable }
+            show(id, in: store)
+            return spaceResult(ok: store.selectedSpaceID == id, spaceID: id)
+        case .create:
+            let shown = store.selectedSpaceID
+            let before = Set(spaces().map(\.id))
+            do {
+                try store.addSpace()
+            } catch {
+                throw BrowserBridgeError.unsupportedAction("browser_space: Ohm refused a new Space: \(error)")
+            }
+            guard let created = spaces().first(where: { !before.contains($0.id) }) else { throw unavailable }
+            if let name = request.name {
+                store.updateSpaceIdentity(
+                    created.id, name: name, symbol: created.settings.symbol, accent: created.settings.accent)
+            }
+            // Adding a Space shows it; the agent keeps the person where they were unless asked.
+            show(request.select ? created.id : shown, in: store)
+            return spaceResult(ok: true, spaceID: created.id)
+        case .moveTab:
+            guard let tabID = request.tabID, let (source, _) = locate(tabID) else {
+                throw BrowserBridgeError.tabNotFound(request.tabID ?? UUID())
+            }
+            guard let id = request.spaceID, spaces().contains(where: { $0.id == id }) else { throw unavailable }
+            if source.id != id, !store.moveTab(tabID, from: source.id, into: id) {
+                throw BrowserBridgeError.unsupportedAction("browser_space: Ohm kept the tab in its Space")
+            }
+            if request.select {
+                show(id, in: store)
+                store.selectTab(tabID)
+            }
+            return spaceResult(ok: true, spaceID: id, tabID: tabID)
+        }
+    }
+
+    /// Sizes tab `tabID`'s viewport to `width` × `height` CSS pixels: a tab
+    /// no window shows renders off screen at that size, and the window that
+    /// shows it grows or shrinks by the difference, keeping its top left
+    /// corner. Throws the constraint that keeps it from fitting.
+    func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool {
+        let page = try page(tabID)
+        let target = CGSize(width: width, height: height)
+        guard let window = frontWindow, let nsWindow = window.window, let (space, _) = locate(tabID),
+            window.browser.selectedSpaceID == space.id,
+            window.browser.cards(in: space).contains(where: { $0.id == tabID })
+        else {
+            let enginePage = page.enginePage
+            guard enginePage.holdRendering(true, size: target) else { return false }
+            held[tabID] = enginePage.id
+            try? await Task.sleep(for: .milliseconds(100))
+            return await viewportSize(of: page) == target
+        }
+        guard !nsWindow.styleMask.contains(.fullScreen) else {
+            let size = await viewportSize(of: page).map { "\(Int($0.width))×\(Int($0.height))" } ?? "the screen's size"
+            throw BrowserBridgeError.unsupportedAction(
+                "browser_viewport: the window is full screen, so the viewport stays \(size); leave full screen first")
+        }
+        // A split column or page zoom moves the viewport by a share of the
+        // window's change, which each pass measures and divides out.
+        var share = CGSize(width: 1, height: 1)
+        for _ in 0..<3 {
+            guard let current = await viewportSize(of: page), current != target else { break }
+            var frame = nsWindow.frame
+            let grow = CGSize(
+                width: (target.width - current.width) / share.width,
+                height: (target.height - current.height) / share.height)
+            frame.size.width += grow.width
+            frame.size.height += grow.height
+            frame.origin.y -= grow.height
+            let screen = nsWindow.screen?.visibleFrame ?? frame
+            let minimum = nsWindow.minSize
+            guard frame.width >= minimum.width, frame.height >= minimum.height, frame.width <= screen.width,
+                frame.height <= screen.height
+            else {
+                throw BrowserBridgeError.unsupportedAction(
+                    "browser_viewport: \(width)×\(height) needs a \(Int(frame.width))×\(Int(frame.height)) pt window, "
+                        + "but it must stay between \(Int(minimum.width))×\(Int(minimum.height)) and the screen's "
+                        + "\(Int(screen.width))×\(Int(screen.height))")
+            }
+            frame.origin.x = min(max(frame.minX, screen.minX), screen.maxX - frame.width)
+            frame.origin.y = min(max(frame.minY, screen.minY), screen.maxY - frame.height)
+            nsWindow.setFrame(frame, display: true, animate: false)
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let resized = await viewportSize(of: page) else { break }
+            if grow.width != 0, resized.width != current.width {
+                share.width = (resized.width - current.width) / grow.width
+            }
+            if grow.height != 0, resized.height != current.height {
+                share.height = (resized.height - current.height) / grow.height
+            }
+        }
+        return await viewportSize(of: page) == target
+    }
+
+    /// Reader Focus and reopening the last closed tab, in the front window's
+    /// Space; split, Space and routine actions reach their own tools first.
+    func performBrowserControl(action: String, params: [String: String]) async throws -> String {
+        let (store, _) = try shownUnlockedSpace()
+        switch action {
+        case "reader":
+            NotificationCenter.default.post(name: .orbitToggleReaderFocus, object: frontWindow?.id)
+            return OhmJSON.string(["ok": true, "action": action, "detail": "Toggled Reader Focus."])
+        case "undo":
+            poisonSkillTraces()
+            let reopened = store.reopenClosedTab()
+            if reopened { frontWindow?.pages.select() }
+            return OhmJSON.string([
+                "ok": reopened, "action": action,
+                "detail": reopened ? "Reopened the last closed tab." : "This Space has no closed tab to reopen.",
+            ])
+        default:
+            return OhmJSON.string([
+                "ok": false, "error": "Browser control action '\(action)' isn't available in Ohm yet.",
+            ])
+        }
+    }
+
+    private func show(_ spaceID: UUID, in store: BrowserStore) {
+        store.selectSpace(spaceID)
+        frontWindow?.pages.select()
+    }
+
+    private func spaceResult(ok: Bool, spaceID: UUID, tabID: UUID? = nil) -> AgentSpaceActionResult {
+        let space = spaces().first { $0.id == spaceID }
+        return AgentSpaceActionResult(
+            ok: ok,
+            space: space.map {
+                AgentSpaceSummary(
+                    id: $0.id, name: $0.settings.name, isActive: windowBrowser.selectedSpaceID == $0.id,
+                    tabCount: $0.tabs.models.count)
+            },
+            tabID: tabID)
+    }
+
+    // MARK: - Actions - Linked Threads
+
+    func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary] {
+        guard let (ask, spaceID) = askScope(access) else { return [] }
+        let current = currentThreadID(access, in: ask)
+        return ask.threads.filter { (includeArchived || !$0.isArchived) && Self.belongs($0, to: spaceID) }
+            .prefix(limit).map { Self.summary(of: $0, current: current) }
+    }
+
+    /// The last turns of thread `id`: each prompt and final reply, scrubbed,
+    /// never reasoning, tool steps or their results.
+    func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
+        -> AgentThreadReadResult
+    {
+        let linked = try linkedThread(id, access)
+        let turns = linked.thread.turns.suffix(lastTurns).map { turn in
+            AgentThreadTurn(
+                id: turn.id, prompt: Self.scrubbed(turn.prompt, limit: maxChars),
+                reply: Self.scrubbed(turn.reply, limit: maxChars), status: Self.status(of: turn.state),
+                startedAt: turn.startedAt.ISO8601Format(),
+                failure: turn.state.failureMessage.map { Self.scrubbed($0, limit: 500) })
+        }
+        return AgentThreadReadResult(thread: Self.summary(of: linked.thread, current: linked.current), turns: turns)
+    }
+
+    /// Starts a turn in thread `id` with `text`, marked as the asking
+    /// thread's; an unbound thread takes this Space first, so the turn reads
+    /// this Space's memory and no other.
+    func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
+        -> AgentThreadMessageResult
+    {
+        let linked = try linkedThread(id, access)
+        let (ask, thread) = (linked.ask, linked.thread)
+        func refused(_ detail: String) -> AgentThreadMessageResult {
+            AgentThreadMessageResult(ok: false, threadID: id, status: Self.status(of: thread), detail: detail)
+        }
+        guard id != linked.current else { return refused("A thread can't message itself.") }
+        guard !thread.isRunning || steer else {
+            return refused("The thread is working. Wait and check thread_read, or pass steer: true to redirect it.")
+        }
+        if let blocker = ask.sendBlocker(in: thread) { return refused(blocker) }
+        if thread.spaceID == nil { ask.bindThread(id, toTab: thread.boundTabID, spaceID: linked.spaceID) }
+        let sender = linked.current.flatMap { ask.thread($0) }.map { "“\($0.title)”" } ?? "another thread"
+        ask.send("[Message from the linked Ask thread \(sender)]\n\(text)", in: id)
+        guard let sent = ask.thread(id), let turn = sent.runningTurn else {
+            return refused("Ask didn't start the turn.")
+        }
+        return AgentThreadMessageResult(ok: true, threadID: id, turnID: turn.id, status: Self.status(of: sent))
+    }
+
+    /// Ask's threads and the Space `access` belongs to, when it is one of the
+    /// person's unlocked Spaces; never a Private, locked or missing one.
+    private func askScope(_ access: MemoryAccessContext) -> (AskSessionStore, UUID)? {
+        guard !access.isPrivateSpace, let spaceID = access.spaceID.flatMap(UUID.init(uuidString:)),
+            spaces().contains(where: { $0.id == spaceID }), let ask = application.intelligence?.ask
+        else { return nil }
+        return (ask, spaceID)
+    }
+
+    private func currentThreadID(_ access: MemoryAccessContext, in ask: AskSessionStore) -> UUID? {
+        guard let turnID = access.turnID else { return nil }
+        return ask.threads.first { $0.turns.contains { $0.id == turnID } }?.id
+    }
+
+    private func linkedThread(_ id: UUID, _ access: MemoryAccessContext) throws
+        -> (ask: AskSessionStore, thread: BrowserAskThread, spaceID: UUID, current: UUID?)
+    {
+        guard let (ask, spaceID) = askScope(access), let thread = ask.thread(id), Self.belongs(thread, to: spaceID)
+        else {
+            throw BrowserBridgeError.threadNotFound(id)
+        }
+        return (ask, thread, spaceID, currentThreadID(access, in: ask))
+    }
+
+    /// Whether all of `thread` is Space `spaceID`'s: every turn asked there,
+    /// or, in a thread bound to it, kept no Space, as a paired Mac's turn or
+    /// one asked while the Space was locked does. A thread with any turn of
+    /// another, a Private or an unknown Space stays out whole, title and
+    /// status included.
+    private static func belongs(_ thread: BrowserAskThread, to spaceID: UUID) -> Bool {
+        let bound = thread.spaceID == spaceID
+        guard bound || (thread.spaceID == nil && !thread.turns.isEmpty) else { return false }
+        return thread.turns.allSatisfy { $0.spaceID == spaceID || (bound && $0.spaceID == nil) }
+    }
+
+    private static func summary(of thread: BrowserAskThread, current: UUID?) -> AgentThreadSummary {
+        AgentThreadSummary(
+            id: thread.id, title: scrubbed(thread.title, limit: 200), status: status(of: thread),
+            turnCount: thread.turns.count, updatedAt: thread.updatedAt.ISO8601Format(), isCurrent: thread.id == current,
+            workspaceName: thread.workspaceName)
+    }
+
+    private static func status(of thread: BrowserAskThread) -> AgentThreadStatus {
+        guard let turn = thread.turns.last else { return .ready }
+        return thread.pendingApproval == nil ? status(of: turn.state) : .awaitingApproval
+    }
+
+    private static func status(of state: BrowserAskTurnState) -> AgentThreadStatus {
+        switch state {
+        case .running: .working
+        case .done: .done
+        case .failed: .failed
+        case .stopped: .stopped
+        case .redirected: .redirected
+        }
+    }
+
+    // MARK: - Actions - Routines
+
+    func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine] {
+        let (routines, spaceID) = try routineScope(access)
+        return routines.list().filter { $0.spaceID == spaceID }.map(Self.agentRoutine)
+    }
+
+    /// Schedules `prompt` in `access`'s Space, delivered to the asking
+    /// thread, or to a new one when no thread asks.
+    func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
+        -> AgentRoutine
+    {
+        let (routines, spaceID) = try routineScope(access)
+        guard let parsed = RoutineSchedule(phrase: schedule) else {
+            throw BrowserBridgeError.unsupportedAction(
+                "routine_create: “\(schedule)” isn't a schedule; use a 5-field cron line, an ISO 8601 time, "
+                    + "or a phrase such as “every weekday at 8:00”")
+        }
+        let threadID = application.intelligence.flatMap { currentThreadID(access, in: $0.ask) } ?? UUID()
+        let routine = try routines.add(
+            OhmRoutine(title: title, prompt: prompt, spaceID: spaceID, threadID: threadID, schedule: parsed))
+        return Self.agentRoutine(routine)
+    }
+
+    func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
+        -> AgentRoutineActionResult
+    {
+        let (routines, spaceID) = try routineScope(access)
+        guard let routine = routines.routine(id: id), routine.spaceID == spaceID else {
+            throw BrowserBridgeError.unsupportedAction("routine: no routine \(id.uuidString) in this Space")
+        }
+        switch action {
+        case .pause: routines.pause(id: id)
+        case .resume: routines.resume(id: id)
+        case .delete:
+            routines.delete(id: id)
+            return AgentRoutineActionResult(ok: true, detail: "Deleted “\(routine.title)”.")
+        case .runNow:
+            guard routine.isEnabled else {
+                return AgentRoutineActionResult(
+                    ok: false, routine: Self.agentRoutine(routine), detail: "Resume the routine first.")
+            }
+            Task { await routines.runNow(id: id) }
+        }
+        let updated = routines.routine(id: id) ?? routine
+        return AgentRoutineActionResult(
+            ok: true, routine: Self.agentRoutine(updated),
+            detail: action == .runNow ? "Started; its reply lands in its thread." : "")
+    }
+
+    /// Runs `routine`'s prompt as a turn of its thread and waits for the
+    /// reply. A routine whose thread was archived or deleted gets a new one
+    /// in its Space, which it keeps. Throws when its Space is locked or
+    /// gone, its thread is busy, or the turn fails.
+    func runRoutine(_ routine: OhmRoutine) async throws -> OhmRoutineRunResult {
+        guard let ask = application.intelligence?.ask else { throw RoutineFailure("Ask isn’t running.") }
+        guard spaces().contains(where: { $0.id == routine.spaceID }) else {
+            throw RoutineFailure("Its Space is locked or no longer exists.")
+        }
+        var threadID = routine.threadID
+        if ask.thread(threadID).map(\.isArchived) ?? true {
+            threadID = ask.startThread(select: false).id
+            ask.bindThread(threadID, toTab: nil, spaceID: routine.spaceID)
+            var rehomed = routine
+            rehomed.threadID = threadID
+            try routines?.update(rehomed)
+        }
+        guard ask.thread(threadID)?.isRunning == false else { throw RoutineFailure("Its thread is busy.") }
+        ask.send(routine.prompt, in: threadID)
+        guard let turnID = ask.thread(threadID)?.turns.last?.id else { throw RoutineFailure("Ask didn’t start it.") }
+        let deadline = Date.now.addingTimeInterval(30 * 60)
+        while true {
+            try await Task.sleep(for: .seconds(1))
+            guard let turn = ask.thread(threadID)?.turns.first(where: { $0.id == turnID }) else {
+                throw RoutineFailure("Its thread was deleted.")
+            }
+            switch turn.state {
+            case .running:
+                guard Date.now < deadline else {
+                    ask.stop(threadID, turn: turnID)
+                    throw RoutineFailure("It ran for 30 minutes without finishing.")
+                }
+            case .done: return OhmRoutineRunResult(summary: Self.scrubbed(turn.reply, limit: 280))
+            case .failed(let message): throw RoutineFailure(message)
+            case .stopped, .redirected: throw RoutineFailure("It was stopped.")
+            }
+        }
+    }
+
+    /// Tells the person about a routine that failed or paused, in the front
+    /// window's notice; Settings › AI & Memory keeps its status.
+    func showRoutineAlert(_ alert: OhmRoutineAlert) {
+        frontWindow?.chrome.showNotice(BrowserNotice(message: alert.message, systemImage: "exclamationmark.triangle"))
+    }
+
+    private func routineScope(_ access: MemoryAccessContext) throws -> (OhmRoutineScheduler, UUID) {
+        guard let routines, let (_, spaceID) = askScope(access) else {
+            throw BrowserBridgeError.unsupportedAction("routines run only in an unlocked, non-private Space")
+        }
+        return (routines, spaceID)
+    }
+
+    private static func agentRoutine(_ routine: OhmRoutine) -> AgentRoutine {
+        AgentRoutine(
+            id: routine.id, title: routine.title, prompt: routine.prompt, schedule: routine.schedule.displayLabel,
+            isPaused: !routine.isEnabled, nextRunAt: routine.nextFireAt?.ISO8601Format(),
+            lastRunAt: routine.lastRunAt?.ISO8601Format())
     }
 
     // MARK: - Actions - Pages
@@ -268,7 +743,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         trees[tabID] = snapshot.tree
         if rootRef == nil {
             recordSkillStep(
-                CompiledSkillTraceStep(action: .extractText, selector: selector ?? "body", outputKey: "read"), on: tabID)
+                CompiledSkillTraceStep(action: .extractText, selector: selector ?? "body", outputKey: "read"), on: tabID
+            )
         }
         return AgentSnapshotResult(snapshot: snapshot)
     }
@@ -367,7 +843,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard let safe else {
             throw BrowserBridgeError.scriptError("Only Ohm's read-only page queries run here.")
         }
-        return try await probe(page(tabID)).evaluate(safe)
+        let page = try page(tabID)
+        if page.committedNavigationCount == 0 { await settle(page) }
+        return try await probe(page).evaluate(safe)
     }
 
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
@@ -425,9 +903,36 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         guard annotated, !fullPage else { return image }
         let outline = try await snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
-        let viewport = try await probe(page).evaluateJSON("[innerWidth, innerHeight]") as? [Double]
-        let size = viewport.flatMap { $0.count == 2 ? CGSize(width: $0[0], height: $0[1]) : nil } ?? .zero
+        let size = await viewportSize(of: page) ?? .zero
         return Self.annotate(image, with: outline.annotatedOverlays, viewport: size) ?? image
+    }
+
+    /// Reads the text of tab `tabID`'s viewport with Vision, or only of
+    /// `cssRect` in it: the capture holds the viewport at the screen's
+    /// backing scale, so the rect's share of the viewport is its share of
+    /// the image's pixels.
+    func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult {
+        let png = try await screenshot(tabID: tabID, annotated: false, fullPage: false)
+        let crop: CGRect?
+        if let cssRect {
+            let page = try page(tabID)
+            guard let viewport = await viewportSize(of: page) else {
+                throw BrowserBridgeError.scriptError(
+                    "The page didn't report its viewport, so the area can't be cropped.")
+            }
+            let visible = cssRect.intersection(CGRect(origin: .zero, size: viewport))
+            guard !visible.isNull, visible.width >= 1, visible.height >= 1,
+                let unit = TextRecognizer.normalizedCrop(cssRect: visible, cssViewportSize: viewport)
+            else {
+                throw BrowserBridgeError.scriptError(
+                    "The area is outside the \(Int(viewport.width))×\(Int(viewport.height)) viewport; scroll to it.")
+            }
+            crop = unit
+        } else {
+            crop = nil
+        }
+        let text = await Task.detached { TextRecognizer.recognizeText(in: png, normalizedCrop: crop) }.value
+        return AgentOCRResult(text: text)
     }
 
     func exportPDF(tabID: UUID) async throws -> Data {
@@ -658,6 +1163,39 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var browser: BrowserStore { application.browser }
     private var core: OhmKernel { browser.core }
 
+    /// The front browser window, which shows what the person sees; nil when
+    /// none is open. Never a private or temporary window.
+    private var frontWindow: BrowserMacWindowModel? {
+        application.stackedWindowIDs.compactMap { application.windowCoordinator.existingModel(for: $0) }
+            .first { !$0.isTemporary }
+    }
+
+    /// The store of the window the person sees, or Ohm's own with none open.
+    private var windowBrowser: BrowserStore { frontWindow?.browser ?? browser }
+
+    /// The engine pages open on unless a person moves them.
+    private var defaultEngine: EngineKind {
+        core.state.engines?.engines.first(where: \.isDefault)?.kind ?? .webKit
+    }
+
+    /// The front window's store and the Space it shows, when it is one of
+    /// the person's unlocked Spaces.
+    private func shownUnlockedSpace() throws -> (BrowserStore, SpaceModel) {
+        let store = windowBrowser
+        guard let shown = store.shownSpace, let space = spaces().first(where: { $0.id == shown.id }) else {
+            throw BrowserBridgeError.unsupportedAction("No unlocked Space is on screen.")
+        }
+        return (store, space)
+    }
+
+    /// `page`'s viewport in CSS pixels, or nil when it doesn't answer.
+    private func viewportSize(of page: BrowserPage) async -> CGSize? {
+        guard let size = try? await probe(page).evaluateJSON("[innerWidth, innerHeight]") as? [Double], size.count == 2,
+            size[0] > 0, size[1] > 0
+        else { return nil }
+        return CGSize(width: size[0], height: size[1])
+    }
+
     /// The person's own Spaces that aren't locked, in which Ask may work.
     private func spaces() -> [SpaceModel] {
         core.state.workspaces.values.filter(\.kind.keepsAppPreferences)
@@ -727,7 +1265,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let session = core.state.agentSessions.first { $0.sessionID == agentSessionID }
             if badged.contains(tabID), session?.tabIDs.contains(tabID) != true {
                 onPersonStopped?()
-                throw BrowserBridgeError.scriptError("The person stopped Ask on this tab.")
+                throw BrowserBridgeError.scriptError("The person stopped \(agentName) on this tab.")
             }
             guard session != nil else { return }
         } else {
@@ -742,8 +1280,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     private func beginAgentSession() -> UUID? {
         guard let path = Bundle.main.executablePath else { return nil }
-        let identity = AgentIdentity(teamID: nil, signingID: nil, path: path, client: nil)
-        let name = String(localized: "Ask")
+        let identity = AgentIdentity(teamID: nil, signingID: nil, path: path, client: agentClient)
+        let name = agentName
         let sessionID = UUID()
         do {
             _ = try core.send(BeginAgentSession(sessionID: sessionID, identity: identity, name: name))
@@ -763,8 +1301,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         OhmPageProbeExecutor(page: OhmEnginePageScripts(page: page.enginePage, timeout: timeout, world: world))
     }
 
-    /// Waits until `page` shows a document and stops loading, for up to
-    /// `timeout`. Polls at 10 ms and exits early once a committed page is
+    /// Waits until `page` shows a document and stops loading, or fails to, for
+    /// up to `timeout`. Polls at 10 ms and exits early once a committed page is
     /// interactive/complete so trailing analytics/ad pixels never stall agents.
     private func settle(_ page: BrowserPage, timeout: Duration = loadTimeout) async {
         let deadline = ContinuousClock.now + timeout
@@ -773,15 +1311,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         while page.committedNavigationCount == 0 || page.live.isLoading || page.live.pendingURL != nil,
             ContinuousClock.now < deadline, !Task.isCancelled
         {
+            if page.live.failure != nil, !page.live.isLoading, page.live.pendingURL == nil { break }
             let now = ContinuousClock.now
             if page.committedNavigationCount > 0 && page.live.pendingURL == nil {
                 if let since = committedSince {
                     if now - since >= .milliseconds(350),
-                       lastReadyCheck.map({ now - $0 >= .milliseconds(150) }) ?? true
+                        lastReadyCheck.map({ now - $0 >= .milliseconds(150) }) ?? true
                     {
                         lastReadyCheck = now
                         if let rs = try? await probe(page, timeout: .milliseconds(300)).evaluate("document.readyState"),
-                           rs == "complete" || rs == "interactive"
+                            rs == "complete" || rs == "interactive"
                         {
                             break
                         }
@@ -802,8 +1341,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private func summary(of tab: TabStateModel, in space: SpaceModel, activeID: UUID?) -> AgentTabSummary {
-        AgentTabSummary(
+        let engine = application.pages.residentPage(ofTab: tab.id)?.corePage.state?.engine
+        return AgentTabSummary(
             id: tab.id, title: tab.displayTitle, urlString: tab.url ?? "", isActive: tab.id == activeID,
+            engine: engine.map { $0 == defaultEngine ? .webkit : .compatibility } ?? .webkit,
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
             customTitle: tab.customTitle, isAgentTab: badged.contains(tab.id))
     }

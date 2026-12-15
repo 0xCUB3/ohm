@@ -86,11 +86,12 @@ private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRa
 
 /// Immutable per-evaluation policy token that is synchronously revoked when `evaluate(...)` returns or times out.
 /// It also holds the evaluation's logs and in-flight tool calls, readable from any thread, so a timeout can
-/// report what the script printed and what it was stuck on.
+/// report what the script printed and what it was stuck on, and the tabs the script must not leave open.
 public final class REPLEvaluationToken: Sendable {
     public let policyContext: AgentPolicyContext
     private let revoked = Mutex(false)
     private let activity = Mutex<(logs: [String], pending: [(id: Int, label: String)], nextID: Int)>(([], [], 0))
+    private let ownership = Mutex<(tabs: Set<UUID>, ownsEveryTab: Bool, isSettled: Bool)>(([], false, false))
 
     public init(policyContext: AgentPolicyContext) {
         self.policyContext = policyContext
@@ -102,6 +103,40 @@ public final class REPLEvaluationToken: Sendable {
 
     public func revoke() {
         revoked.withLock { $0 = true }
+    }
+
+    /// `browser_open` results from here on belong to the evaluation, which closes them when it ends.
+    func ownEveryTab() {
+        ownership.withLock { $0.ownsEveryTab = true }
+    }
+
+    var ownsEveryTab: Bool {
+        ownership.withLock { $0.ownsEveryTab }
+    }
+
+    /// False once the evaluation has ended, when nothing is left to close the tab later.
+    func own(_ tabID: UUID) -> Bool {
+        ownership.withLock { state in
+            guard !state.isSettled else { return false }
+            state.tabs.insert(tabID)
+            return true
+        }
+    }
+
+    /// Whether the evaluation still owned the tab, so it is closed exactly once.
+    func disown(_ tabID: UUID) -> Bool {
+        ownership.withLock { $0.tabs.remove(tabID) != nil }
+    }
+
+    /// Ends ownership and hands back the tabs still open. A tab whose opening finishes later is refused by `own`.
+    func settleOwnership() -> Set<UUID> {
+        ownership.withLock { state in
+            defer {
+                state.tabs = []
+                state.isSettled = true
+            }
+            return state.tabs
+        }
     }
 
     func log(_ line: String) {
@@ -140,6 +175,7 @@ public final class REPLEvaluationToken: Sendable {
             keepOnThisMac: policy.keepOnThisMac,
             autoStartDriving: policy.autoStartDriving,
             isHumanDirectAction: policy.isHumanDirectAction,
+            computerUseEnabled: policy.computerUseEnabled,
             memoryAccess: policy.memoryAccess,
             approvalHandler: approvalHandler
         ))
@@ -202,6 +238,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         let timeout = self.timeoutSeconds
         let box = self.box
         let token = REPLEvaluationToken(policyContext: policyContext)
+        let dispatcher = self.dispatcher
 
         return try await withCheckedThrowingContinuation { continuation in
             let finished = Mutex(false)
@@ -214,8 +251,19 @@ public final class OhmJSREPL: @unchecked Sendable {
                     state = true
                     return true
                 }
-                if shouldResume {
+                guard shouldResume else { return }
+                let leftover = token.settleOwnership()
+                guard !leftover.isEmpty else {
                     continuation.resume(with: result)
+                    return
+                }
+                // A timeout reports on time and then cleans up; otherwise the script's tabs are gone when it returns.
+                var isTimeout = false
+                if case .failure(OhmJSREPLError.executionTimedOut) = result { isTimeout = true }
+                if isTimeout { continuation.resume(with: result) }
+                Task { [isTimeout] in
+                    await dispatcher.closeOwnedTabs(leftover)
+                    if !isTimeout { continuation.resume(with: result) }
                 }
             }
 
@@ -348,10 +396,59 @@ public final class OhmJSREPL: @unchecked Sendable {
                 if result.isError {
                     throw OhmJSREPLError.bridgeFailed(result.contentJSON)
                 }
+                if toolName == "browser_open", token.ownsEveryTab {
+                    let unowned = Self.openedTabIDs(in: result.contentJSON).filter { !token.own($0) }
+                    await self.dispatcher.closeOwnedTabs(unowned)
+                }
                 return result.contentJSON
             }
         }
         ctx.setObject(unsafeBitCast(dispatchBlock, to: AnyObject.self), forKeyedSubscript: "__ohmDispatch" as NSString)
+
+        // `withTab` opens and closes through the host, so a script that times out or throws never leaks its tab.
+        let openOwnedTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] urlVal in
+            guard let self else { return JSValue(undefinedIn: ctx) }
+            let url = urlVal.toString() ?? ""
+            let argsJSON = Self.encodeArgs(["url": url, "background": true, "returnSnapshot": false])
+            let token = self.activeEvaluationToken
+            return self.makePromise(token: token) {
+                guard let token, !token.isRevoked else {
+                    throw OhmJSREPLError.bridgeFailed("Evaluation expired")
+                }
+                let result = await token.track("browser_open") { policy in
+                    let opened = await self.dispatcher.dispatch(
+                        AgentToolCall(name: "browser_open", argumentsJSON: argsJSON), context: policy)
+                    guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else { return opened }
+                    if token.own(id) {
+                        await self.dispatcher.waitForTabReady(id)
+                    } else {
+                        await self.dispatcher.closeOwnedTabs([id])
+                    }
+                    return opened
+                }
+                guard !result.isError, let id = Self.openedTabIDs(in: result.contentJSON).first else {
+                    throw OhmJSREPLError.bridgeFailed(result.contentJSON)
+                }
+                return OhmJSON.string(["id": id.uuidString])
+            }
+        }
+        ctx.setObject(unsafeBitCast(openOwnedTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmOpenOwnedTab" as NSString)
+
+        let closeOwnedTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
+            guard let self else { return JSValue(undefinedIn: ctx) }
+            let id = UUID(uuidString: idVal.toString() ?? "")
+            let token = self.activeEvaluationToken
+            return self.makePromise(token: token) {
+                if let id, token?.disown(id) == true { await self.dispatcher.closeOwnedTabs([id]) }
+                return "null"
+            }
+        }
+        ctx.setObject(unsafeBitCast(closeOwnedTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmCloseOwnedTab" as NSString)
+
+        let closeTabsOnExitBlock: @convention(block) () -> Void = { [weak self] in
+            self?.activeEvaluationToken?.ownEveryTab()
+        }
+        ctx.setObject(unsafeBitCast(closeTabsOnExitBlock, to: AnyObject.self), forKeyedSubscript: "closeTabsOnExit" as NSString)
 
         let attachTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
@@ -770,6 +867,57 @@ public final class OhmJSREPL: @unchecked Sendable {
           };
 
           globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
+
+          // Runs `fn(p)` on its own background tab once it has loaded, and closes the tab however `fn` ends. `p` always
+          // means that tab, so calls never land on the tab a person is looking at.
+          const ownedPage = (tabID) => {
+            const p = makePage(tabID);
+            p.fill = (ref, value) => act(tabID, ref, 'fill', text(value));
+            p.eval = p.evaluate;
+            p.text = async () => {
+              const read = await p.read();
+              const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
+              if (body) return body;
+              const visible = await __ohmDispatch('browser_evaluate', { tabID, query: 'visible_text' });
+              return visible?.result ?? '';
+            };
+            return p;
+          };
+          const needsFunction = (name, fn) => {
+            if (typeof fn !== 'function') throw new TypeError(`${name} needs a function, e.g. ${name}(…, (p) => p.title())`);
+          };
+          globalThis.withTab = async (url, fn) => {
+            needsFunction('withTab', fn);
+            const { id } = await __ohmOpenOwnedTab(String(url ?? ''));
+            try {
+              return await fn(ownedPage(id));
+            } finally {
+              await __ohmCloseOwnedTab(id);
+            }
+          };
+          // `withTab` over many pages, four at a time. Results keep the order of `urls`; a page that fails becomes
+          // `{ url, error }`, like `openAll`, so one bad page never costs the others.
+          globalThis.withTabs = async (urls, fn) => {
+            needsFunction('withTabs', fn);
+            const list = Array.isArray(urls) ? urls.map(String) : [];
+            const results = new Array(list.length);
+            let next = 0;
+            const worker = async () => {
+              while (next < list.length) {
+                const i = next++;
+                try {
+                  results[i] = await globalThis.withTab(list[i], (p) => fn(p, list[i], i));
+                } catch (e) {
+                  const error = String(e?.message ?? e);
+                  // This evaluation is over; carrying on would open tabs on behalf of the next one.
+                  if (error === 'Evaluation expired') throw e;
+                  results[i] = { url: list[i], error };
+                }
+              }
+            };
+            await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+            return results;
+          };
           globalThis.openAll = (urls, opts) => __ohmDispatch('browser_open', {
             urls: Array.isArray(urls) ? urls.map(String) : [],
             returnSnapshot: opts?.returnSnapshot ?? true,
@@ -817,6 +965,9 @@ public final class OhmJSREPL: @unchecked Sendable {
           globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
           globalThis.read = () => __ohmDispatch('browser_read', {});
           globalThis.screenshot = (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) });
+
+          // Mac apps outside Ohm, when the person turned computer use on: `computer('tree', { app: 'Notes' })`.
+          globalThis.computer = (action, opts) => __ohmDispatch('computer', { ...(opts || {}), action: String(action ?? '') });
 
           // MARK: - CAPTCHA helper global (checkbox click, slider drag, bitmap OCR).
           const asBox = (value) => {
@@ -1096,6 +1247,13 @@ public final class OhmJSREPL: @unchecked Sendable {
         let script = JSStringCreateWithCFString(source as CFString)
         defer { JSStringRelease(script) }
         return JSCheckScriptSyntax(ctx.jsGlobalContextRef, script, nil, 1, nil)
+    }
+
+    /// Tab IDs in a `browser_open` result, which is one tab or an array with one entry for each URL.
+    private static func openedTabIDs(in contentJSON: String) -> Set<UUID> {
+        let parsed = try? JSONSerialization.jsonObject(with: Data(contentJSON.utf8))
+        let tabs = (parsed as? [[String: Any]]) ?? (parsed as? [String: Any]).map { [$0] } ?? []
+        return Set(tabs.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) })
     }
 
     private static func parseJSONIntoJSValue(_ jsonString: String, in ctx: JSContext) -> JSValue {

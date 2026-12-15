@@ -399,6 +399,133 @@ public struct AgentSpaceActionResult: Sendable, Codable, Hashable {
     }
 }
 
+/// Where an Ask thread stands, as `thread_list` and `thread_read` report it.
+public enum AgentThreadStatus: String, Sendable, Codable, Hashable, CaseIterable {
+    case ready, working, done, failed, stopped, redirected
+    case awaitingApproval = "awaiting_approval"
+}
+
+/// One Ask thread another thread of the same Space may see. Never a Private, locked or other Space's thread.
+public struct AgentThreadSummary: Sendable, Codable, Hashable {
+    public let id: UUID
+    public let title: String
+    public let status: AgentThreadStatus
+    /// Turns this Space may read.
+    public let turnCount: Int
+    /// ISO 8601.
+    public let updatedAt: String
+    /// The thread asking.
+    public let isCurrent: Bool
+    public let workspaceName: String?
+
+    public init(
+        id: UUID, title: String, status: AgentThreadStatus, turnCount: Int, updatedAt: String, isCurrent: Bool = false,
+        workspaceName: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.status = status
+        self.turnCount = turnCount
+        self.updatedAt = updatedAt
+        self.isCurrent = isCurrent
+        self.workspaceName = workspaceName
+    }
+}
+
+/// One turn of a linked thread: the prompt and final reply only, never reasoning, tool steps or their results.
+public struct AgentThreadTurn: Sendable, Codable, Hashable {
+    public let id: UUID
+    public let prompt: String
+    public let reply: String
+    public let status: AgentThreadStatus
+    /// ISO 8601.
+    public let startedAt: String
+    public let failure: String?
+
+    public init(
+        id: UUID, prompt: String, reply: String, status: AgentThreadStatus, startedAt: String, failure: String? = nil
+    ) {
+        self.id = id
+        self.prompt = prompt
+        self.reply = reply
+        self.status = status
+        self.startedAt = startedAt
+        self.failure = failure
+    }
+}
+
+public struct AgentThreadReadResult: Sendable, Codable, Hashable {
+    public let thread: AgentThreadSummary
+    /// Oldest first.
+    public let turns: [AgentThreadTurn]
+
+    public init(thread: AgentThreadSummary, turns: [AgentThreadTurn]) {
+        self.thread = thread
+        self.turns = turns
+    }
+}
+
+public struct AgentThreadMessageResult: Sendable, Codable, Hashable {
+    public let ok: Bool
+    public let threadID: UUID
+    /// The turn the message started.
+    public let turnID: UUID?
+    public let status: AgentThreadStatus
+    public let detail: String
+
+    public init(ok: Bool, threadID: UUID, turnID: UUID? = nil, status: AgentThreadStatus, detail: String = "") {
+        self.ok = ok
+        self.threadID = threadID
+        self.turnID = turnID
+        self.status = status
+        self.detail = detail
+    }
+}
+
+/// A scheduled Ask prompt, as `routine_*` tools see it.
+public struct AgentRoutine: Sendable, Codable, Hashable {
+    public let id: UUID
+    public let title: String
+    public let prompt: String
+    /// As the person or agent wrote it, e.g. `every weekday at 8:00`.
+    public let schedule: String
+    public let isPaused: Bool
+    /// ISO 8601.
+    public let nextRunAt: String?
+    public let lastRunAt: String?
+
+    public init(
+        id: UUID, title: String, prompt: String, schedule: String, isPaused: Bool = false, nextRunAt: String? = nil,
+        lastRunAt: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.prompt = prompt
+        self.schedule = schedule
+        self.isPaused = isPaused
+        self.nextRunAt = nextRunAt
+        self.lastRunAt = lastRunAt
+    }
+}
+
+public enum AgentRoutineAction: String, Sendable, Codable, Hashable, CaseIterable {
+    case pause, resume, delete
+    case runNow = "run_now"
+}
+
+public struct AgentRoutineActionResult: Sendable, Codable, Hashable {
+    public let ok: Bool
+    /// Nil after `delete`.
+    public let routine: AgentRoutine?
+    public let detail: String
+
+    public init(ok: Bool, routine: AgentRoutine? = nil, detail: String = "") {
+        self.ok = ok
+        self.routine = routine
+        self.detail = detail
+    }
+}
+
 /// The element a person clicked in Ohm for `browser_pick`.
 public struct AgentPickedElement: Sendable, Codable, Hashable {
     /// Snapshot ref (`eN`) usable with `browser_act` in the current generation, when the element has one.
@@ -463,6 +590,199 @@ public enum BrowserBridgeError: Error, Sendable, Equatable {
     case unsupportedAction(String)
     case navigationFailed(String)
     case scriptError(String)
+    /// No Ask thread with this id in the asking turn's Space.
+    case threadNotFound(UUID)
+}
+
+/// Any JSON value, for tool arguments whose shape varies by action.
+public enum JSONValue: Sendable, Codable, Hashable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else {
+            self = .object(try container.decode([String: JSONValue].self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+
+    public var stringValue: String? { if case .string(let value) = self { value } else { nil } }
+    public var boolValue: Bool? { if case .bool(let value) = self { value } else { nil } }
+    public var doubleValue: Double? { if case .number(let value) = self { value } else { nil } }
+    /// The number as an integer, or nil when it has a fraction or doesn't fit.
+    public var intValue: Int? { doubleValue.flatMap(Int.init(exactly:)) }
+    public var arrayValue: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
+}
+
+/// What the `computer` tool can do with apps outside Ohm.
+public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIterable {
+    case apps, windows, tree, click, type, key, open, screenshot
+
+    /// Reads never change another app, so they run without asking once computer use is on.
+    public var isReadOnly: Bool {
+        switch self {
+        case .apps, .windows, .tree, .screenshot: true
+        case .click, .type, .key, .open: false
+        }
+    }
+
+    /// The known arguments of `raw`, checked and normalized: `depth` and `maxNodes` clamped, and `modifiers` as
+    /// `command`, `shift`, `option`, `control` or `fn`. Every action on one app must name it by `app` or `bundleId`,
+    /// so approvals and refusals say which app they cover.
+    public func validatedArguments(_ raw: [String: JSONValue]) throws -> [String: JSONValue] {
+        // No apostrophes: Swift escapes them in the error text, and clients then show the raw enum case.
+        func invalid(_ message: String) -> AgentDispatchError { .invalidArguments("computer \(rawValue): \(message)") }
+        var out: [String: JSONValue] = [:]
+        let given = raw.filter { $0.value != .null }
+
+        for name in ["app", "bundleId", "ref", "key", "text"] {
+            guard let value = given[name] else { continue }
+            guard let string = value.stringValue, string.count <= 8_000 else {
+                throw invalid("`\(name)` must be a string of at most 8000 characters")
+            }
+            let kept = name == "text" ? string : string.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !kept.isEmpty { out[name] = .string(kept) }
+        }
+        for (name, range) in [
+            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...30), ("maxNodes", 1...2_000)
+        ] {
+            guard let value = given[name] else { continue }
+            guard let number = value.intValue, number >= range.lowerBound else {
+                throw invalid("`\(name)` must be a positive integer")
+            }
+            let limits = name == "depth" || name == "maxNodes"
+            guard limits || range.contains(number) else { throw invalid("`\(name)` is out of range") }
+            out[name] = .number(Double(min(number, range.upperBound)))
+        }
+        for name in ["x", "y"] {
+            guard let value = given[name] else { continue }
+            guard let number = value.doubleValue, number.isFinite else { throw invalid("`\(name)` must be a number") }
+            out[name] = .number(number)
+        }
+        if let value = given["modifiers"] {
+            let names = value.arrayValue?.map { $0.stringValue?.lowercased() ?? "" } ?? [""]
+            out["modifiers"] = .array(try names.map { name in
+                guard let modifier = Self.modifierNames[name] else {
+                    throw invalid("`modifiers` must list command, shift, option, control or fn")
+                }
+                return .string(modifier)
+            })
+        }
+
+        if self != .apps, self != .windows, out["app"] == nil, out["bundleId"] == nil {
+            throw invalid("needs `app` or `bundleId`")
+        }
+        switch self {
+        case .click where out["ref"] == nil && (out["x"] == nil || out["y"] == nil):
+            throw invalid("needs `ref`, or both `x` and `y`")
+        case .type where out["text"] == nil:
+            throw invalid("needs `text`")
+        case .key where out["key"] == nil:
+            throw invalid("needs `key`")
+        default:
+            return out
+        }
+    }
+
+    /// What the person is asked to allow, from validated arguments.
+    func approvalSummary(_ arguments: [String: JSONValue]) -> String {
+        func string(_ name: String) -> String? { arguments[name]?.stringValue }
+        // Both names when both are given, so a misleading `app` can't hide the bundle the action reaches.
+        let app = [string("app"), string("bundleId")].compactMap { $0 }.joined(separator: " – ")
+        switch self {
+        case .click:
+            let point = [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
+            return "Click \(string("ref") ?? point.joined(separator: ", ")) in \(app)"
+        case .type:
+            let text = string("text") ?? ""
+            return "Type “\(text.prefix(200))\(text.count > 200 ? "…" : "")” in \(app)"
+        case .key:
+            let modifiers = arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return "Press \((modifiers + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
+        case .open:
+            return "Open \(app)"
+        case .apps, .windows, .tree, .screenshot:
+            return "Read \(app.isEmpty ? "open apps" : app)"
+        }
+    }
+
+    private static let modifierNames: [String: String] = [
+        "command": "command", "cmd": "command", "meta": "command", "shift": "shift", "option": "option", "opt": "option",
+        "alt": "option", "control": "control", "ctrl": "control", "fn": "fn", "function": "fn"
+    ]
+}
+
+/// How much trust the `computer` tool gives an app. The dispatcher applies it to the names the agent passed; a bridge
+/// must apply it again to the app it resolved, because a `pid`, window or display name can point somewhere else.
+public enum BrowserComputerAppProtection: Sendable, Equatable {
+    case standard
+    /// Can run commands or change security settings: every action asks, even hands-free.
+    case alwaysAsk
+    /// Ohm itself (an agent could answer its own approvals), password managers and system security prompts.
+    case refused
+
+    public init(bundleID: String?, appName: String?) {
+        let bundle = bundleID?.lowercased() ?? ""
+        var name = (appName?.lowercased() ?? "").split(separator: "/").last.map(String.init) ?? ""
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        func matches(_ bundles: [String], _ names: Set<String>) -> Bool {
+            // An agent may pass a bundle ID as `app`.
+            names.contains(name)
+                || bundles.contains { id in [bundle, name].contains { $0 == id || $0.hasPrefix(id + ".") } }
+        }
+        if matches(Self.refusedBundles, Self.refusedNames) {
+            self = .refused
+        } else if matches(Self.alwaysAskBundles, Self.alwaysAskNames) {
+            self = .alwaysAsk
+        } else {
+            self = .standard
+        }
+    }
+
+    private static let refusedBundles = [
+        OhmUnixMCPServer.appBundleIdentifier, "com.apple.passwords", "com.apple.keychainaccess", "com.apple.securityagent",
+        "com.apple.loginwindow", "com.apple.localauthentication", "com.1password", "com.agilebits", "com.bitwarden",
+        "com.dashlane", "com.lastpass", "org.keepassxc", "com.markmcguill.strongbox"
+    ]
+    private static let refusedNames: Set<String> = [
+        "ohm", "passwords", "keychain access", "securityagent", "loginwindow", "1password", "1password 7", "bitwarden",
+        "dashlane", "lastpass", "keepassxc", "strongbox"
+    ]
+    private static let alwaysAskBundles = [
+        "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
+        "com.github.wez.wezterm", "dev.warp", "com.apple.systempreferences", "com.apple.scripteditor2",
+        "com.apple.automator", "com.apple.shortcuts"
+    ]
+    private static let alwaysAskNames: Set<String> = [
+        "terminal", "iterm", "iterm2", "ghostty", "kitty", "alacritty", "wezterm", "warp", "system settings",
+        "system preferences", "script editor", "automator", "shortcuts"
+    ]
 }
 
 /// Bridge protocol implemented by `Apps/OhmMac` (and test doubles) to expose live browser tabs to agents.
@@ -523,9 +843,34 @@ public protocol OhmBrowserBridge: Sendable {
     func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult
     /// Lets a person click one element in the tab; nil when they cancel (Esc) or `timeoutSeconds` passes.
     func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement?
+    /// Ask threads of `access`'s own unlocked Space, most recent first; none for a Private, locked or missing Space.
+    func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary]
+    /// The last `lastTurns` turns of thread `id` that `access`'s Space may read, each text scrubbed and cut to
+    /// `maxChars`. Throws for a thread outside that Space.
+    func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
+        -> AgentThreadReadResult
+    /// Sends `text` as a new turn of thread `id` in `access`'s Space. A running thread is redirected only when
+    /// `steer`; the asking thread never messages itself.
+    func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
+        -> AgentThreadMessageResult
+    /// Routines of `access`'s Space.
+    func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine]
+    func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
+        -> AgentRoutine
+    func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
+        -> AgentRoutineActionResult
+    /// Runs one `BrowserComputerAction` on apps outside Ohm and returns a JSON object or array as text. The dispatcher
+    /// has already checked the computer use setting, Private Space, approval and `arguments`; the bridge resolves the
+    /// target app, refuses a `pid` or `windowId` that isn't that app's, and applies `BrowserComputerAppProtection` to
+    /// the app it resolved. `screenshot` returns `base64PNG` or `base64JPEG`, which the dispatcher saves as a file.
+    func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String
 }
 
 public extension OhmBrowserBridge {
+    func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction("computer(\(action))")
+    }
+
     func performBrowserControl(action: String, params: [String: String]) async throws -> String {
         _ = params
         return OhmJSON.string(["ok": false, "error": "Browser control action '\(action)' is unavailable in this environment."])
@@ -580,6 +925,38 @@ public extension OhmBrowserBridge {
 
     func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
         throw BrowserBridgeError.unsupportedAction("pickElement")
+    }
+
+    func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary] {
+        []
+    }
+
+    func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
+        -> AgentThreadReadResult
+    {
+        throw BrowserBridgeError.unsupportedAction("readThread")
+    }
+
+    func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
+        -> AgentThreadMessageResult
+    {
+        throw BrowserBridgeError.unsupportedAction("messageThread")
+    }
+
+    func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine] {
+        throw BrowserBridgeError.unsupportedAction("listRoutines")
+    }
+
+    func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
+        -> AgentRoutine
+    {
+        throw BrowserBridgeError.unsupportedAction("createRoutine")
+    }
+
+    func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
+        -> AgentRoutineActionResult
+    {
+        throw BrowserBridgeError.unsupportedAction("updateRoutine(\(action.rawValue))")
     }
 
     func openBackgroundTab(url: URL) async throws -> AgentTabSummary {

@@ -1,5 +1,7 @@
+import CryptoKit
 import Darwin
 import Foundation
+import OhmMemory
 
 /// AI apps that can use Ohm as an MCP server. All config formats and command strings live here so `Apps/` code
 /// only calls these APIs.
@@ -92,10 +94,43 @@ public enum ExternalAgentInstallResult: String, Sendable, Codable, Equatable {
 public enum CLISymlinkStatus: Sendable, Equatable {
     case missing
     case linked
-    /// A symlink pointing somewhere else (for example an older copy of Ohm).
+    /// A symlink to another copy of Ohm, such as an older install; installing repoints it.
     case linkedElsewhere(String)
+    /// A symlink to something that isn't Ohm, left untouched.
+    case foreign(String)
     /// A regular file or directory that isn't ours, left untouched.
     case occupied
+}
+
+/// Ohm's skill file in one coding agent's skills folder.
+public struct ManagedSkillTargetStatus: Sendable, Codable, Equatable, Identifiable {
+    public enum State: String, Sendable, Codable, Equatable, CaseIterable {
+        /// Holds the current skill.
+        case installed
+        /// Holds an older skill Ohm wrote; installing updates it.
+        case stale
+        /// Ohm wrote it and the person changed it; never overwritten.
+        case edited
+        /// Something Ohm didn't write is there: the person's own folder or file, or a symlink. Never touched.
+        case foreign
+        /// Ohm wrote it and the person deleted it; never reinstalled.
+        case removedByUser
+        case notInstalled
+        case agentNotDetected
+    }
+
+    /// The agent's `ExternalAgentClient` raw value.
+    public let id: String
+    public let agentName: String
+    public let destinationPath: String
+    public let state: State
+
+    public init(id: String, agentName: String, destinationPath: String, state: State) {
+        self.id = id
+        self.agentName = agentName
+        self.destinationPath = destinationPath
+        self.state = state
+    }
 }
 
 public enum ExternalAgentSetupError: LocalizedError, Sendable, Equatable {
@@ -266,11 +301,12 @@ public struct ExternalAgentSetup: Sendable {
         guard (st.st_mode & S_IFMT) == S_IFLNK else { return .occupied }
         let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) ?? ""
         let resolved = URL(fileURLWithPath: target, relativeTo: URL(fileURLWithPath: path).deletingLastPathComponent()).standardizedFileURL.path
-        return resolved == URL(fileURLWithPath: expand(expectedTarget)).standardizedFileURL.path ? .linked : .linkedElsewhere(resolved)
+        if resolved == URL(fileURLWithPath: expand(expectedTarget)).standardizedFileURL.path { return .linked }
+        return Self.isBundledCLI(resolved) ? .linkedElsewhere(resolved) : .foreign(resolved)
     }
 
-    /// Links `destinationPath` (default `~/.local/bin/ohm`) to the bundled CLI, replacing an old link but never a
-    /// real file.
+    /// Links `destinationPath` (default `~/.local/bin/ohm`) to the bundled CLI. Repoints a link to another copy of
+    /// Ohm in one step, and throws `pathOccupied` for a real file or a link to anything else.
     @discardableResult
     public func installCLISymlink(
         from bundledBinaryPath: String,
@@ -280,20 +316,181 @@ public struct ExternalAgentSetup: Sendable {
         switch cliSymlinkStatus(at: path, expectedTarget: bundledBinaryPath) {
         case .linked:
             return .linked
-        case .occupied:
+        case .occupied, .foreign:
             throw ExternalAgentSetupError.pathOccupied(path)
         case .linkedElsewhere:
-            unlink(path)
+            let staged = path + ".\(UUID().uuidString)"
+            guard symlink(expand(bundledBinaryPath), staged) == 0, rename(staged, path) == 0 else {
+                let reason = String(cString: strerror(errno))
+                unlink(staged)
+                throw ExternalAgentSetupError.writeFailed(path: path, reason: reason)
+            }
         case .missing:
-            break
-        }
-        do {
-            try FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: expand(bundledBinaryPath))
-        } catch {
-            throw ExternalAgentSetupError.writeFailed(path: path, reason: error.localizedDescription)
+            do {
+                try FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: expand(bundledBinaryPath))
+            } catch {
+                throw ExternalAgentSetupError.writeFailed(path: path, reason: error.localizedDescription)
+            }
         }
         return cliSymlinkStatus(at: path, expectedTarget: bundledBinaryPath)
+    }
+
+    /// Removes the link when it points at `bundledBinaryPath` or another copy of Ohm; returns false and leaves
+    /// anything else alone.
+    @discardableResult
+    public func removeCLISymlink(
+        from bundledBinaryPath: String,
+        at destinationPath: String = ExternalAgentSetup.defaultCLILinkPath
+    ) throws -> Bool {
+        let path = expand(destinationPath)
+        switch cliSymlinkStatus(at: path, expectedTarget: bundledBinaryPath) {
+        case .missing, .occupied, .foreign:
+            return false
+        case .linked, .linkedElsewhere:
+            guard unlink(path) == 0 else {
+                throw ExternalAgentSetupError.writeFailed(path: path, reason: String(cString: strerror(errno)))
+            }
+            return true
+        }
+    }
+
+    /// Whether `path` is the `ohm` tool inside an Ohm app (`Ohm.app/Contents/Helpers/ohm`). A deleted app leaves only
+    /// its name to go by.
+    private static func isBundledCLI(_ path: String) -> Bool {
+        let tool = URL(fileURLWithPath: path)
+        let contents = tool.deletingLastPathComponent().deletingLastPathComponent()
+        let app = contents.deletingLastPathComponent()
+        guard tool.lastPathComponent == "ohm", contents.lastPathComponent == "Contents", app.pathExtension == "app" else {
+            return false
+        }
+        if let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")) {
+            return info["CFBundleIdentifier"] as? String == OhmUnixMCPServer.appBundleIdentifier
+        }
+        let name = app.deletingPathExtension().lastPathComponent
+        return name.hasPrefix("Ohm") && !name.dropFirst(3).contains(where: \.isLetter)
+    }
+
+    // MARK: - Managed Skill
+
+    /// The agents whose skills folder Ohm can fill.
+    private static let skillClients: [ExternalAgentClient] = [.claude, .codex]
+
+    /// What Ohm last wrote for each agent, so it can tell its own copy from an edited, deleted or foreign one.
+    private struct SkillManifest: Codable, Equatable {
+        struct Entry: Codable, Equatable {
+            var path: String
+            var sha256: String
+        }
+
+        var version = 1
+        var skills: [String: Entry] = [:]
+    }
+
+    /// Where each agent's copy of the Ohm skill stands. Writes nothing. Finding the agents can run the login shell for
+    /// up to three seconds, so call it off the main thread. Tests pass `detectedAgents` and `manifestURL`.
+    public static func skillsStatus(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        detectedAgents: Set<ExternalAgentClient>? = nil,
+        manifestURL: URL? = nil
+    ) -> [ManagedSkillTargetStatus] {
+        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
+        let manifest = (try? setup.readSkillManifest(at: manifestURL)) ?? SkillManifest()
+        let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
+        return skillClients.map { setup.skillStatus(for: $0, isDetected: detected.contains($0), manifest: manifest) }
+    }
+
+    /// Writes the Ohm skill for each detected agent that has none and updates copies Ohm wrote. Everything else is left
+    /// as it is: edited and deleted copies, the person's own `ohm` folder, and symlinks. Returns the resulting status,
+    /// or throws the first failure once every agent was tried.
+    @discardableResult
+    public static func installSkillsAuto(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        detectedAgents: Set<ExternalAgentClient>? = nil,
+        manifestURL: URL? = nil
+    ) throws -> [ManagedSkillTargetStatus] {
+        let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
+        // An unreadable manifest stops the install: without it, deleted copies would come back.
+        let saved = try setup.readSkillManifest(at: manifestURL)
+        var manifest = saved
+        let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
+        let skill = Data(SkillsCatalog.agentSkillFile.utf8)
+        var failure: Error?
+        for client in skillClients {
+            let status = setup.skillStatus(for: client, isDetected: detected.contains(client), manifest: manifest)
+            guard [.notInstalled, .stale, .installed].contains(status.state) else { continue }
+            do {
+                if status.state != .installed {
+                    try setup.writeAtomically(skill, to: URL(fileURLWithPath: status.destinationPath), scope: .project)
+                }
+                manifest.skills[client.rawValue] = .init(path: status.destinationPath, sha256: sha256(skill))
+            } catch {
+                failure = failure ?? error
+            }
+        }
+        if manifest != saved {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            try setup.writeAtomically(encoder.encode(manifest), to: setup.skillManifestURL(manifestURL), scope: .user)
+        }
+        if let failure { throw failure }
+        return skillClients.map { setup.skillStatus(for: $0, isDetected: detected.contains($0), manifest: manifest) }
+    }
+
+    private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
+        let found = DevSetupScanner.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID)
+        return Set(skillClients.filter { found.contains($0.rawValue) })
+    }
+
+    private static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func skillManifestURL(_ override: URL?) -> URL {
+        override ?? home("Library/Application Support/Ohm/cli-skills-manifest.json")
+    }
+
+    private func readSkillManifest(at override: URL?) throws -> SkillManifest {
+        let url = skillManifestURL(override)
+        guard FileManager.default.fileExists(atPath: url.path) else { return SkillManifest() }
+        do {
+            return try JSONDecoder().decode(SkillManifest.self, from: Data(contentsOf: url))
+        } catch {
+            throw ExternalAgentSetupError.unreadableConfig(path: url.path, reason: error.localizedDescription)
+        }
+    }
+
+    private func skillStatus(
+        for client: ExternalAgentClient, isDetected: Bool, manifest: SkillManifest
+    ) -> ManagedSkillTargetStatus {
+        let components = [".\(client.rawValue)", "skills", "ohm", "SKILL.md"]
+        let destination = components.reduce(homeDirectory) { $0.appendingPathComponent($1) }
+        let written = manifest.skills[client.rawValue].flatMap { $0.path == destination.path ? $0.sha256 : nil }
+        let state = isDetected ? skillState(components: components, writtenSHA256: written) : .agentNotDetected
+        return ManagedSkillTargetStatus(
+            id: client.rawValue, agentName: client.displayName, destinationPath: destination.path, state: state)
+    }
+
+    private func skillState(components: [String], writtenSHA256: String?) -> ManagedSkillTargetStatus.State {
+        var url = homeDirectory
+        for (index, component) in components.enumerated() {
+            url.appendPathComponent(component)
+            let isFile = index == components.count - 1
+            var st = stat()
+            guard lstat(url.path, &st) == 0 else {
+                guard errno == ENOENT else { return .foreign }
+                if writtenSHA256 != nil { return .removedByUser }
+                // An `ohm` folder without our file is the person's own.
+                return isFile ? .foreign : .notInstalled
+            }
+            // A symlink anywhere on the way leads into a folder the person manages elsewhere.
+            guard st.st_mode & S_IFMT == (isFile ? S_IFREG : S_IFDIR) else { return .foreign }
+        }
+        guard let data = try? Data(contentsOf: url) else { return .foreign }
+        let found = Self.sha256(data)
+        if found == Self.sha256(Data(SkillsCatalog.agentSkillFile.utf8)) { return .installed }
+        guard let writtenSHA256 else { return .foreign }
+        return found == writtenSHA256 ? .stale : .edited
     }
 
     // MARK: - Helpers

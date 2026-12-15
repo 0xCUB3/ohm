@@ -86,6 +86,15 @@ final class BrowserAgentApprovals {
         return answer
     }
 
+    /// Whether the person let `waiter`'s agent do `action`; no when too many
+    /// questions already wait.
+    func allows(_ action: BrowserAgentAction, for waiter: ObjectIdentifier) async -> Bool {
+        let answer = try? await ask(about: nil, for: waiter) { [dialogs] dismissal in
+            await dialogs.approveAction(action, dismissal: dismissal) ? .once : .declined
+        }
+        return answer?.allows == true
+    }
+
     /// Asks `question` once the questions before it are answered, and answers
     /// declined when it closes unanswered.
     private func ask(
