@@ -35,7 +35,7 @@ struct OrbitSettingsView: View {
             #if os(macOS)
                 case .extensions: String(localized: "Extensions")
             #endif
-            case .aiAndMemory: String(localized: "AI & Memory")
+            case .aiAndMemory: String(localized: "Providers")
             case .devices: String(localized: "Devices")
             case .privacy: String(localized: "Privacy")
             }
@@ -49,11 +49,39 @@ struct OrbitSettingsView: View {
             #if os(macOS)
                 case .extensions: "puzzlepiece.extension"
             #endif
-            case .aiAndMemory: "circle.inset.filled"
+            case .aiAndMemory: "cpu"
             case .devices: "laptopcomputer.and.iphone"
             case .privacy: "hand.raised"
             }
         }
+
+        #if os(macOS)
+            struct SidebarGroup: Identifiable {
+                let id: String
+                let title: String
+                let items: [SectionID]
+            }
+
+            static var sidebarGroups: [SidebarGroup] {
+                [
+                    SidebarGroup(
+                        id: "browser", title: String(localized: "Browser"),
+                        items: [
+                            .general, .spaces, .adBlocker, .extensions,
+                        ]),
+                    SidebarGroup(
+                        id: "agents", title: String(localized: "Agents"),
+                        items: [
+                            .aiAndMemory, .devices,
+                        ]),
+                    SidebarGroup(
+                        id: "privacy", title: String(localized: "Privacy"),
+                        items: [
+                            .privacy
+                        ]),
+                ]
+            }
+        #endif
 
         static func from(_ destination: BrowserSettingsDestination?) -> SectionID {
             guard let destination else { return .general }
@@ -114,46 +142,83 @@ struct OrbitSettingsView: View {
     var body: some View {
         #if os(macOS)
             HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(SectionID.allCases) { section in
-                        let isSelected = selection == section
-                        Button {
-                            selection = section
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: section.symbol)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                    .frame(width: 18)
-                                Text(section.title)
-                                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.85))
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 10)
-                            .frame(height: 30)
-                            .background {
-                                if isSelected {
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(Color.primary.opacity(0.10))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        ForEach(SectionID.sidebarGroups) { group in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(group.title)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.bottom, 3)
+
+                                ForEach(group.items) { section in
+                                    let isSelected = selection == section
+                                    Button {
+                                        selection = section
+                                    } label: {
+                                        HStack(spacing: 9) {
+                                            Image(systemName: section.symbol)
+                                                .font(.system(size: 13.5, weight: .medium))
+                                                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                                .frame(width: 20, alignment: .center)
+                                            Text(section.title)
+                                                .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                                                .foregroundStyle(
+                                                    isSelected ? Color.primary : Color.primary.opacity(0.84))
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 31)
+                                        .background {
+                                            if isSelected {
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(Color.primary.opacity(0.085))
+                                            }
+                                        }
+                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
-                        .buttonStyle(.plain)
                     }
-                    Spacer(minLength: 0)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 16)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 12)
-                .frame(width: 186)
+                .frame(width: 208)
+                .background {
+                    Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.55))
+                }
 
                 Rectangle()
-                    .fill(Color.primary.opacity(0.08))
+                    .fill(Color(nsColor: .separatorColor).opacity(0.5))
                     .frame(width: 0.5)
 
-                sectionView(for: selection)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text("Settings")
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(.secondary)
+                        Text("/")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.quaternary)
+                        Text(selection.title)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 28)
+                    .frame(height: 44)
+
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor).opacity(0.45))
+                        .frame(height: 0.5)
+
+                    sectionView(for: selection)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .onChange(of: initialSection) { _, newValue in
                 selection = newValue
@@ -322,6 +387,9 @@ private struct OrbitGeneralSettingsPane: View {
     @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
     @State private var showsSidebarRowCustomizer = false
     @State private var engineFailure: String?
+    #if os(macOS)
+        @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
+    #endif
 
     private var defaultEngine: EngineKind {
         browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
@@ -348,6 +416,7 @@ private struct OrbitGeneralSettingsPane: View {
                 #if os(macOS)
                     OrbitAppIconPicker()
                     Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
+                    Toggle("Show favorites on blank page", isOn: $showsFavoritesOnBlankPage)
                 #endif
                 LabeledContent {
                     HStack(spacing: 8) {
@@ -889,58 +958,79 @@ private struct OrbitAIMemorySettingsPane: View {
     #endif
 
     var body: some View {
-        VStack(spacing: 0) {
-            #if os(macOS)
-                if let ask = ohm?.intelligence?.ask,
-                    let deviceLink = ohm?.intelligence?.deviceLink,
-                    ProviderSettingsScope.showsScopeBar(linkedMacCount: deviceLink.pairedMacs.count)
-                {
-                    machineScopeBar(ask: ask, deviceLink: deviceLink)
-                }
-            #endif
-
-            Form {
-                #if os(macOS)
+        #if os(macOS)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
                     if let ask = ohm?.intelligence?.ask {
+                        if let deviceLink = ohm?.intelligence?.deviceLink,
+                            ProviderSettingsScope.showsScopeBar(linkedMacCount: deviceLink.pairedMacs.count)
+                        {
+                            machineScopeBar(ask: ask, deviceLink: deviceLink)
+                        }
                         providersSection(ask)
                         permissionsSection(ask)
                         OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
                     } else {
-                        Section("Providers") {
-                            ProgressView("Starting Ohm intelligence…")
+                        OrbitSettingsCard {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small)
+                                Text("Starting Ohm intelligence…")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
                         }
                     }
-                #else
-                    if let deviceLink = ohm?.intelligence?.deviceLink {
-                        mobileAskSection(deviceLink)
-                    } else {
-                        Section("Ask") {
-                            ProgressView("Starting Ohm intelligence…")
-                        }
+
+                    if let memory = ohm?.intelligence?.memory {
+                        memorySections(memory)
                     }
-                #endif
+                }
+                .frame(maxWidth: 620, alignment: .leading)
+                .padding(.horizontal, 28)
+                .padding(.vertical, 22)
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+            .task {
+                guard let intel = ohm?.activate() else { return }
+                if intel.ask.providers.isEmpty {
+                    await intel.ask.refreshProviders()
+                }
+                await loadProviderSettings(ask: intel.ask, forceRefresh: false)
+                intel.memory.access = BrowserMemoryAccess(
+                    spaceID: browser.selectedSpaceID,
+                    isPrivate: browser.isPrivateBrowsing
+                )
+                await intel.memory.refresh()
+                memoryNotes = await intel.memory.blocks(matching: memoryQuery)
+            }
+        #else
+            Form {
+                if let deviceLink = ohm?.intelligence?.deviceLink {
+                    mobileAskSection(deviceLink)
+                } else {
+                    Section("Ask") {
+                        ProgressView("Starting Ohm intelligence…")
+                    }
+                }
 
                 if let memory = ohm?.intelligence?.memory {
                     memorySections(memory)
                 }
             }
             .formStyle(.grouped)
-        }
-        .task {
-            guard let intel = ohm?.activate() else { return }
-            #if os(macOS)
-                if intel.ask.providers.isEmpty {
-                    await intel.ask.refreshProviders()
-                }
-                await loadProviderSettings(ask: intel.ask, forceRefresh: false)
-            #endif
-            intel.memory.access = BrowserMemoryAccess(
-                spaceID: browser.selectedSpaceID,
-                isPrivate: browser.isPrivateBrowsing
-            )
-            await intel.memory.refresh()
-            memoryNotes = await intel.memory.blocks(matching: memoryQuery)
-        }
+            .task {
+                guard let intel = ohm?.activate() else { return }
+                intel.memory.access = BrowserMemoryAccess(
+                    spaceID: browser.selectedSpaceID,
+                    isPrivate: browser.isPrivateBrowsing
+                )
+                await intel.memory.refresh()
+                memoryNotes = await intel.memory.blocks(matching: memoryQuery)
+            }
+        #endif
     }
 
     #if os(macOS)
@@ -1007,13 +1097,10 @@ private struct OrbitAIMemorySettingsPane: View {
 
                 if let scopeNotice {
                     Text(scopeNotice)
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 4)
             .onChange(of: deviceLink.pairedMacs.map(\.id)) { _, ids in
                 if case .linkedMac(let id) = settingsScope, !ids.contains(id) {
                     selectScope(.thisMac, ask: ask)
@@ -1058,54 +1145,19 @@ private struct OrbitAIMemorySettingsPane: View {
             let catalog = providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries
             let selected = providers.first(where: { $0.id == selectedProviderID }) ?? providers.first
 
-            Section {
-                VStack(spacing: 0) {
-                    if providers.isEmpty {
-                        HStack(spacing: 8) {
-                            if isCheckingProviders {
-                                ProgressView().controlSize(.small)
-                                Text("Checking providers…")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(scopeNotice ?? String(localized: "No local providers detected."))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                    } else {
-                        ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
-                            if index > 0 {
-                                Divider().opacity(0.45)
-                            }
-                            providerRow(provider, isSelected: selected?.id == provider.id, ask: ask)
-                        }
-                    }
-
-                    Divider().opacity(0.45)
-
-                    addProviderRow(catalog: catalog, ask: ask)
-
-                    if let selected {
-                        Divider().opacity(0.7)
-                        providerDetailCard(selected, ask: ask)
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
-            } header: {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 6) {
                     Text("Providers")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.primary)
 
                     Menu {
                         addProviderMenuItems(catalog: catalog, ask: ask)
                     } label: {
                         Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
+                            .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
                     .menuStyle(.borderlessButton)
@@ -1119,15 +1171,15 @@ private struct OrbitAIMemorySettingsPane: View {
                         Button {
                             Task { await loadProviderSettings(ask: ask, forceRefresh: true) }
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 if isCheckingProviders {
                                     ProgressView().controlSize(.mini)
                                 } else {
                                     Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 10.5, weight: .medium))
+                                        .font(.system(size: 11, weight: .medium))
                                 }
                                 Text(checkedCaption(now: context.date))
-                                    .font(.system(size: 11.5))
+                                    .font(.system(size: 12))
                             }
                             .foregroundStyle(.secondary)
                         }
@@ -1135,7 +1187,45 @@ private struct OrbitAIMemorySettingsPane: View {
                         .disabled(isCheckingProviders)
                     }
                 }
-                .textCase(nil)
+
+                OrbitSettingsCard {
+                    VStack(spacing: 0) {
+                        if providers.isEmpty {
+                            HStack(spacing: 10) {
+                                if isCheckingProviders {
+                                    ProgressView().controlSize(.small)
+                                    Text("Checking providers…")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text(scopeNotice ?? String(localized: "No local providers detected."))
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                        } else {
+                            ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
+                                if index > 0 {
+                                    Divider().opacity(0.5)
+                                }
+                                providerRow(provider, isSelected: selected?.id == provider.id, ask: ask)
+                            }
+                        }
+
+                        Divider().opacity(0.5)
+
+                        addProviderRow(catalog: catalog, ask: ask)
+                    }
+                }
+
+                if let selected {
+                    OrbitSettingsCard {
+                        providerDetailCard(selected, ask: ask)
+                    }
+                }
             }
             .sheet(isPresented: $showsCustomACPSheet) {
                 customACPProviderSheet(ask: ask)
@@ -1182,27 +1272,28 @@ private struct OrbitAIMemorySettingsPane: View {
             catalog: [RemoteProviderCatalogEntry],
             ask: AskSessionStore
         ) -> some View {
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 Menu {
                     addProviderMenuItems(catalog: catalog, ask: ask)
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         Image(systemName: "plus")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                            .frame(width: 22)
+                            .frame(width: 20, alignment: .center)
                         Text("Add provider")
-                            .font(.system(size: 12.5))
+                            .font(.system(size: 13))
                             .foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .fixedSize()
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
         }
 
         private func customACPProviderSheet(ask: AskSessionStore) -> some View {
@@ -1276,10 +1367,10 @@ private struct OrbitAIMemorySettingsPane: View {
                 Image(systemName: provider.symbol)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(provider.isEnabled && provider.isInstalled ? Color.primary : Color.secondary)
-                    .frame(width: 22)
+                    .frame(width: 20, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Text(provider.title)
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(
@@ -1287,18 +1378,18 @@ private struct OrbitAIMemorySettingsPane: View {
 
                         if let version = provider.version {
                             Text(version)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
                     }
 
                     Text(provider.compactStatusLine)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 12)
 
                 Toggle(
                     "",
@@ -1319,8 +1410,8 @@ private struct OrbitAIMemorySettingsPane: View {
                 .controlSize(.small)
                 .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .background {
                 if isSelected {
                     Rectangle().fill(Color.primary.opacity(0.055))
@@ -1346,17 +1437,17 @@ private struct OrbitAIMemorySettingsPane: View {
                 || (provider.customArguments?.isEmpty == false)
 
             return VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     Image(systemName: provider.symbol)
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.primary)
-                        .frame(width: 20)
+                        .frame(width: 20, alignment: .center)
                     Text(provider.title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                     Spacer()
                     if let version = provider.version {
                         Text(version)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
                     if hasOverrides {
@@ -1369,7 +1460,7 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
@@ -1385,47 +1476,47 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
                         } label: {
                             Image(systemName: "trash")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Remove \(provider.title)")
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
-                Divider().opacity(0.45)
+                Divider().opacity(0.5)
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Status")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13, weight: .medium))
                         Text(detailStatusCaption(for: provider))
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
                     }
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 12)
                     Button("Recheck") {
                         Task { await loadProviderSettings(ask: ask, forceRefresh: true) }
                     }
                     .controlSize(.small)
                     .disabled(isCheckingProviders)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
-                Divider().opacity(0.45)
+                Divider().opacity(0.5)
 
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
                     Text("Display name")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer(minLength: 8)
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer(minLength: 12)
                     TextField(provider.title, text: $displayNameDraft)
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12))
-                        .frame(maxWidth: 210)
+                        .font(.system(size: 12.5))
+                        .frame(width: 240)
                         .focused($focusedField, equals: .displayName)
                         .onSubmit {
                             commitDisplayName(for: provider, ask: ask)
@@ -1440,16 +1531,16 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
                         }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
 
                 if !provider.models.isEmpty {
-                    Divider().opacity(0.45)
+                    Divider().opacity(0.5)
 
                     HStack(spacing: 12) {
                         Text("Default model")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Spacer(minLength: 8)
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer(minLength: 12)
                         Picker(
                             "",
                             selection: Binding(
@@ -1474,19 +1565,19 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 210)
+                        .frame(width: 240, alignment: .trailing)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
                 }
 
                 if let activeModel, activeModel.efforts.count > 1 {
-                    Divider().opacity(0.45)
+                    Divider().opacity(0.5)
 
                     HStack(spacing: 12) {
                         Text("Effort")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Spacer(minLength: 8)
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer(minLength: 12)
                         Picker(
                             "",
                             selection: Binding(
@@ -1509,30 +1600,18 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(maxWidth: 160)
+                        .frame(width: 180, alignment: .trailing)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
                 }
 
-                Divider().opacity(0.45)
+                Divider().opacity(0.5)
 
                 HStack(spacing: 8) {
                     Text("CLI path")
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer(minLength: 8)
-                    TextField(
-                        provider.detectedBinaryPath ?? "Auto-detected from PATH",
-                        text: $customPathDraft
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .frame(maxWidth: 230)
-                    .focused($focusedField, equals: .customPath)
-                    .onSubmit {
-                        commitCustomPath(for: provider, ask: ask)
-                    }
-
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer(minLength: 12)
                     if !customPathDraft.isEmpty || provider.customBinaryPath != nil {
                         Button {
                             customPathDraft = ""
@@ -1544,23 +1623,34 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 11, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Use auto-detected CLI path")
                     }
+                    TextField(
+                        provider.detectedBinaryPath ?? "Auto-detected from PATH",
+                        text: $customPathDraft
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, design: .monospaced))
+                    .frame(width: 240)
+                    .focused($focusedField, equals: .customPath)
+                    .onSubmit {
+                        commitCustomPath(for: provider, ask: ask)
+                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
 
                 if provider.supportsCustomArguments {
-                    Divider().opacity(0.45)
+                    Divider().opacity(0.5)
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 12) {
                         Text("Arguments")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Spacer(minLength: 8)
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer(minLength: 12)
                         TextField(
                             provider.defaultArguments.isEmpty
                                 ? "None"
@@ -1568,15 +1658,15 @@ private struct OrbitAIMemorySettingsPane: View {
                             text: $customArgsDraft
                         )
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(maxWidth: 230)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 240)
                         .focused($focusedField, equals: .customArgs)
                         .onSubmit {
                             commitCustomArgs(for: provider, ask: ask)
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
                 }
             }
         }
@@ -1688,27 +1778,65 @@ private struct OrbitAIMemorySettingsPane: View {
 
         @ViewBuilder
         private func permissionsSection(_ ask: AskSessionStore) -> some View {
-            Section("Permissions") {
-                Picker(
-                    "Agents May",
-                    selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })
-                ) {
-                    ForEach(TrustDialMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                Toggle(
-                    "Edit files and run commands in project folder",
-                    isOn: Binding(
-                        get: { ask.grantsFullAccess },
-                        set: { ask.grantsFullAccess = $0 }
-                    )
-                )
-                ForEach(ask.trust.trustedSites, id: \.self) { site in
-                    LabeledContent(site) {
-                        Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Permissions")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                OrbitSettingsCard {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            Text("Agents May")
+                                .font(.system(size: 13, weight: .medium))
+                            Spacer(minLength: 12)
+                            Picker(
+                                "",
+                                selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })
+                            ) {
+                                ForEach(TrustDialMode.allCases, id: \.self) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 220, alignment: .trailing)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        Divider().opacity(0.5)
+
+                        HStack(spacing: 12) {
+                            Text("Edit files and run commands in project folder")
+                                .font(.system(size: 13, weight: .medium))
+                            Spacer(minLength: 12)
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { ask.grantsFullAccess },
+                                    set: { ask.grantsFullAccess = $0 }
+                                )
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        ForEach(ask.trust.trustedSites, id: \.self) { site in
+                            Divider().opacity(0.5)
+                            HStack(spacing: 12) {
+                                Text(site)
+                                    .font(.system(size: 13))
+                                Spacer(minLength: 12)
+                                Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                        }
                     }
                 }
             }
@@ -1754,52 +1882,151 @@ private struct OrbitAIMemorySettingsPane: View {
 
     @ViewBuilder
     private func memorySections(_ memory: MemorySessionStore) -> some View {
-        Section("Memory Vault") {
-            if let summary = memory.summary {
-                LabeledContent("Shared Notes", value: "\(summary.sharedNotes)")
-                LabeledContent("Space Notes", value: "\(summary.spaceNotes)")
-                #if os(macOS)
-                    if let vaultURL = summary.vaultURL {
-                        Button("Reveal Vault in Finder", systemImage: "folder") {
+        #if os(macOS)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Memory Vault")
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    if let vaultURL = memory.summary?.vaultURL {
+                        Button {
                             NSWorkspace.shared.activateFileViewerSelecting([vaultURL])
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "folder")
+                                .font(.system(size: 12))
                         }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
                     }
-                #endif
-            }
-
-            TextField("Filter memory notes…", text: $memoryQuery)
-                .onChange(of: memoryQuery) { _, query in
-                    Task { memoryNotes = await memory.blocks(matching: query) }
                 }
 
-            if memoryNotes.isEmpty {
-                Text("No saved memory notes")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(memoryNotes.prefix(30)) { note in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(note.title)
-                                .fontWeight(.medium)
-                            Text(note.excerpt)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                OrbitSettingsCard {
+                    VStack(spacing: 0) {
+                        if let summary = memory.summary {
+                            HStack(spacing: 12) {
+                                Text("Notes")
+                                    .font(.system(size: 13, weight: .medium))
+                                Spacer()
+                                Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+
+                            Divider().opacity(0.5)
                         }
-                        Spacer()
-                        Button("Forget", role: .destructive) {
-                            Task {
-                                await memory.forget(blockID: note.id)
-                                memoryNotes = await memory.blocks(matching: memoryQuery)
+
+                        TextField("Filter memory notes…", text: $memoryQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .onChange(of: memoryQuery) { _, query in
+                                Task { memoryNotes = await memory.blocks(matching: query) }
+                            }
+
+                        if memoryNotes.isEmpty {
+                            Divider().opacity(0.5)
+                            HStack {
+                                Text("No saved memory notes")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                        } else {
+                            ForEach(memoryNotes.prefix(30)) { note in
+                                Divider().opacity(0.5)
+                                HStack(alignment: .top, spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(note.title)
+                                            .font(.system(size: 13, weight: .medium))
+                                        Text(note.excerpt)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                    Spacer()
+                                    Button("Forget", role: .destructive) {
+                                        Task {
+                                            await memory.forget(blockID: note.id)
+                                            memoryNotes = await memory.blocks(matching: memoryQuery)
+                                        }
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .controlSize(.small)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
                             }
                         }
-                        .buttonStyle(.borderless)
                     }
                 }
             }
-        }
+        #else
+            Section("Memory Vault") {
+                if let summary = memory.summary {
+                    LabeledContent("Shared Notes", value: "\(summary.sharedNotes)")
+                    LabeledContent("Space Notes", value: "\(summary.spaceNotes)")
+                }
+
+                TextField("Filter memory notes…", text: $memoryQuery)
+                    .onChange(of: memoryQuery) { _, query in
+                        Task { memoryNotes = await memory.blocks(matching: query) }
+                    }
+
+                if memoryNotes.isEmpty {
+                    Text("No saved memory notes")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(memoryNotes.prefix(30)) { note in
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(note.title)
+                                    .fontWeight(.medium)
+                                Text(note.excerpt)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button("Forget", role: .destructive) {
+                                Task {
+                                    await memory.forget(blockID: note.id)
+                                    memoryNotes = await memory.blocks(matching: memoryQuery)
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
+        #endif
     }
 }
+
+#if os(macOS)
+    /// Native rounded surface card used across Settings panes for calm hierarchy and alignment.
+    private struct OrbitSettingsCard<Content: View>: View {
+        @ViewBuilder let content: () -> Content
+
+        var body: some View {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+#endif
 
 // MARK: - Command Line (macOS)
 
@@ -1831,52 +2058,103 @@ private struct OrbitAIMemorySettingsPane: View {
         // MARK: - Body
 
         var body: some View {
-            Section {
-                Toggle(isOn: Binding(get: { isEnabled }, set: setEnabled)) {
-                    Text("Use Ohm from the Command Line")
-                    Text(verbatim: linkSummary)
-                }
-                .disabled(isIsolated)
-                if let failure = failure ?? linkFailure {
-                    Text(verbatim: failure).font(.caption).foregroundStyle(.red)
-                }
-
-                ForEach(skills ?? []) { skill in
-                    LabeledContent {
-                        Text(title(of: skill.state))
-                    } label: {
-                        Text("\(skill.agentName) Skill")
-                    }
-                    .help(skill.destinationPath)
-                }
-                HStack {
-                    if let skillFailure {
-                        Text(verbatim: skillFailure).font(.caption).foregroundStyle(.red)
-                    }
-                    Spacer()
-                    if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
-                    Button("Install / Refresh Skills") { Task { await installSkills() } }
-                        .disabled(isIsolated || isUpdatingSkills || skills == nil)
-                }
-
-                Toggle(isOn: $usesComputer) {
-                    Text("Allow Desktop Computer Use")
-                    Text("Agents can see and control your other apps, except password managers and password fields.")
-                }
-                .disabled(isIsolated)
-                if usesComputer {
-                    permissionRow("Accessibility", isAllowed: controlsApps, pane: "Privacy_Accessibility") {
-                        // Puts Ohm in the pane's list, so the person only has to turn it on.
-                        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-                    }
-                    permissionRow("Screen Recording", isAllowed: recordsScreen, pane: "Privacy_ScreenCapture") {
-                        _ = CGRequestScreenCaptureAccess()
-                    }
-                }
-            } header: {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("Command Line")
-            } footer: {
-                Text("Agents that run ohm follow Agent Permissions. Only programs on your account can connect.")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.primary)
+
+                OrbitSettingsCard {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Use Ohm from the Command Line")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text(verbatim: linkSummary)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                if let failure = failure ?? linkFailure {
+                                    Text(verbatim: failure)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.red)
+                                }
+                            }
+                            Spacer(minLength: 12)
+                            Toggle("", isOn: Binding(get: { isEnabled }, set: setEnabled))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .disabled(isIsolated)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+
+                        ForEach(skills ?? []) { skill in
+                            Divider().opacity(0.5)
+                            HStack(spacing: 12) {
+                                Text("\(skill.agentName) Skill")
+                                    .font(.system(size: 13, weight: .medium))
+                                Spacer(minLength: 12)
+                                Text(title(of: skill.state))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .help(skill.destinationPath)
+                        }
+
+                        Divider().opacity(0.5)
+
+                        HStack(spacing: 12) {
+                            if let skillFailure {
+                                Text(verbatim: skillFailure)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.red)
+                            } else {
+                                Text("Agent Skills")
+                                    .font(.system(size: 13, weight: .medium))
+                            }
+                            Spacer(minLength: 12)
+                            if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
+                            Button("Install / Refresh Skills") { Task { await installSkills() } }
+                                .controlSize(.small)
+                                .disabled(isIsolated || isUpdatingSkills || skills == nil)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+
+                        Divider().opacity(0.5)
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Allow Desktop Computer Use")
+                                    .font(.system(size: 13, weight: .medium))
+                                Text("See and control other apps, excluding password managers and password fields.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 12)
+                            Toggle("", isOn: $usesComputer)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .disabled(isIsolated)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+
+                        if usesComputer {
+                            Divider().opacity(0.5)
+                            permissionRow("Accessibility", isAllowed: controlsApps, pane: "Privacy_Accessibility") {
+                                _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                            }
+                            Divider().opacity(0.5)
+                            permissionRow("Screen Recording", isAllowed: recordsScreen, pane: "Privacy_ScreenCapture") {
+                                _ = CGRequestScreenCaptureAccess()
+                            }
+                        }
+                    }
+                }
             }
             .task {
                 refresh()
@@ -1892,9 +2170,14 @@ private struct OrbitAIMemorySettingsPane: View {
         private func permissionRow(
             _ title: LocalizedStringKey, isAllowed: Bool, pane: String, request: @escaping () -> Void
         ) -> some View {
-            LabeledContent(title) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 12)
                 if isAllowed {
-                    Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                    Label("Allowed", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
                 } else {
                     Button("Open System Settings…") {
                         request()
@@ -1902,8 +2185,11 @@ private struct OrbitAIMemorySettingsPane: View {
                             NSWorkspace.shared.open(url)
                         }
                     }
+                    .controlSize(.small)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
 
         // MARK: - Actions

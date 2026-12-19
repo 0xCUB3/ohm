@@ -42,14 +42,14 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         let settingsWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         settingsWindow.title = String(localized: "Settings")
         settingsWindow.identifier = NSUserInterfaceItemIdentifier("orbit.settings")
-        settingsWindow.minSize = NSSize(width: 640, height: 440)
+        settingsWindow.minSize = NSSize(width: 740, height: 520)
         settingsWindow.toolbarStyle = .unified
         settingsWindow.titlebarAppearsTransparent = false
         settingsWindow.isReleasedWhenClosed = false
@@ -69,7 +69,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
 
         let hosting = NSHostingController(rootView: rootView)
         settingsWindow.contentViewController = hosting
-        settingsWindow.setContentSize(NSSize(width: 680, height: 480))
+        settingsWindow.setContentSize(NSSize(width: 860, height: 620))
         settingsWindow.center()
 
         window = settingsWindow
