@@ -2,6 +2,46 @@ import Foundation
 
 // MARK: - Provider Settings & Multi-Mac Sync Models
 
+/// Supported authentication methods for Antigravity instances.
+public enum AntigravityAuthMethod: String, CaseIterable, Codable, Sendable, Identifiable {
+    case oauthPersonal = "oauth-personal"
+    case oauthBusiness = "oauth-business"
+    case geminiAPIKey = "gemini-api-key"
+    case agentPlatform = "agent-platform"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .oauthPersonal: "Google account"
+        case .oauthBusiness: "Gemini Enterprise"
+        case .geminiAPIKey: "Gemini API key"
+        case .agentPlatform: "Vertex AI / Agent Platform"
+        }
+    }
+
+    public var symbol: String {
+        switch self {
+        case .oauthPersonal: "person.crop.circle"
+        case .oauthBusiness: "building.2"
+        case .geminiAPIKey: "key"
+        case .agentPlatform: "cloud"
+        }
+    }
+
+    public var usesBrowser: Bool {
+        self == .oauthPersonal || self == .oauthBusiness
+    }
+
+    public var supportsAPIKey: Bool {
+        self == .geminiAPIKey || self == .agentPlatform
+    }
+
+    public var supportsGCP: Bool {
+        self == .oauthBusiness || self == .agentPlatform
+    }
+}
+
 /// Persisted per-provider configuration on a Mac (`Application Support/Ohm/Ask/providers.json`).
 public struct ProviderUserConfig: Codable, Sendable, Equatable {
     public var isEnabled: Bool
@@ -12,6 +52,14 @@ public struct ProviderUserConfig: Codable, Sendable, Equatable {
     public var defaultEffortID: String?
     public var customBinaryPath: String?
     public var customArguments: [String]?
+    /// Auth method identifier (for Antigravity: `oauth-personal`, `oauth-business`, `gemini-api-key`, `agent-platform`).
+    public var authMethod: String?
+    /// Custom CLI home/config directory (`CODEX_HOME` for Codex, `CLAUDE_CONFIG_DIR` for Claude).
+    public var homePath: String?
+    public var gcpProject: String?
+    public var gcpLocation: String?
+    /// Stored locally for API-key auth modes; never echoed in `RemoteProviderStatus`.
+    public var apiKey: String?
     /// True when explicitly added by the user via `+ Add provider`.
     public var isAdded: Bool
 
@@ -23,6 +71,11 @@ public struct ProviderUserConfig: Codable, Sendable, Equatable {
         defaultEffortID: String? = nil,
         customBinaryPath: String? = nil,
         customArguments: [String]? = nil,
+        authMethod: String? = nil,
+        homePath: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        apiKey: String? = nil,
         isAdded: Bool = false
     ) {
         self.isEnabled = isEnabled
@@ -32,6 +85,11 @@ public struct ProviderUserConfig: Codable, Sendable, Equatable {
         self.defaultEffortID = defaultEffortID
         self.customBinaryPath = customBinaryPath
         self.customArguments = customArguments
+        self.authMethod = authMethod
+        self.homePath = homePath
+        self.gcpProject = gcpProject
+        self.gcpLocation = gcpLocation
+        self.apiKey = apiKey
         self.isAdded = isAdded
     }
 
@@ -44,6 +102,11 @@ public struct ProviderUserConfig: Codable, Sendable, Equatable {
         defaultEffortID = try c.decodeIfPresent(String.self, forKey: .defaultEffortID)
         customBinaryPath = try c.decodeIfPresent(String.self, forKey: .customBinaryPath)
         customArguments = try c.decodeIfPresent([String].self, forKey: .customArguments)
+        authMethod = try c.decodeIfPresent(String.self, forKey: .authMethod)
+        homePath = try c.decodeIfPresent(String.self, forKey: .homePath)
+        gcpProject = try c.decodeIfPresent(String.self, forKey: .gcpProject)
+        gcpLocation = try c.decodeIfPresent(String.self, forKey: .gcpLocation)
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey)
         isAdded = try c.decodeIfPresent(Bool.self, forKey: .isAdded) ?? false
     }
 }
@@ -152,6 +215,12 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     public let isRemovable: Bool
     public let defaultModelID: String?
     public let defaultEffortID: String?
+    public let authMethod: String?
+    public let homePath: String?
+    public let gcpProject: String?
+    public let gcpLocation: String?
+    /// Indicates whether an API key is stored locally without ever echoing the secret.
+    public let hasAPIKey: Bool
     public let models: [RemoteProviderModel]
 
     public init(
@@ -174,6 +243,11 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         isRemovable: Bool = false,
         defaultModelID: String? = nil,
         defaultEffortID: String? = nil,
+        authMethod: String? = nil,
+        homePath: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        hasAPIKey: Bool = false,
         models: [RemoteProviderModel] = []
     ) {
         self.id = id
@@ -195,6 +269,11 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         self.isRemovable = isRemovable
         self.defaultModelID = defaultModelID
         self.defaultEffortID = defaultEffortID
+        self.authMethod = authMethod
+        self.homePath = homePath
+        self.gcpProject = gcpProject
+        self.gcpLocation = gcpLocation
+        self.hasAPIKey = hasAPIKey
         self.models = models
     }
 
@@ -219,6 +298,11 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         isRemovable = try c.decodeIfPresent(Bool.self, forKey: .isRemovable) ?? false
         defaultModelID = try c.decodeIfPresent(String.self, forKey: .defaultModelID)
         defaultEffortID = try c.decodeIfPresent(String.self, forKey: .defaultEffortID)
+        authMethod = try c.decodeIfPresent(String.self, forKey: .authMethod)
+        homePath = try c.decodeIfPresent(String.self, forKey: .homePath)
+        gcpProject = try c.decodeIfPresent(String.self, forKey: .gcpProject)
+        gcpLocation = try c.decodeIfPresent(String.self, forKey: .gcpLocation)
+        hasAPIKey = try c.decodeIfPresent(Bool.self, forKey: .hasAPIKey) ?? false
         models = try c.decodeIfPresent([RemoteProviderModel].self, forKey: .models) ?? []
     }
 
@@ -238,6 +322,9 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
             }
             return "Not signed in"
         default:
+            if baseKindID == "antigravity" {
+                return "Installed · Sign-in not checked"
+            }
             return "Installed"
         }
     }
@@ -294,6 +381,16 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
     /// Empty string clears the custom CLI binary path; nil leaves it unchanged.
     public var customBinaryPath: String?
     public var customArguments: [String]?
+    /// Auth method identifier; empty string resets to provider default.
+    public var authMethod: String?
+    /// Custom config home directory (`CODEX_HOME` / `CLAUDE_CONFIG_DIR`); empty string clears.
+    public var homePath: String?
+    /// GCP project for Antigravity enterprise / agent-platform auth; empty string clears.
+    public var gcpProject: String?
+    /// GCP location for Antigravity enterprise / agent-platform auth; empty string clears.
+    public var gcpLocation: String?
+    /// Write-only API key update; empty string clears the stored key, nil leaves unchanged.
+    public var apiKey: String?
     /// Adds a provider instance of this catalog kind (`codex`, `claude`, `antigravity`, `pi`, `opencode`, `cursor`, `grok`, `kiro`, `muse`, `fx`, or `custom`).
     public var addProviderKindID: String?
     /// When true, removes the user-added or custom provider instance `providerID`.
@@ -310,6 +407,11 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         defaultEffortID: String? = nil,
         customBinaryPath: String? = nil,
         customArguments: [String]? = nil,
+        authMethod: String? = nil,
+        homePath: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        apiKey: String? = nil,
         addProviderKindID: String? = nil,
         removeProvider: Bool? = nil,
         resetProvider: Bool? = nil
@@ -322,6 +424,11 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         self.defaultEffortID = defaultEffortID
         self.customBinaryPath = customBinaryPath
         self.customArguments = customArguments
+        self.authMethod = authMethod
+        self.homePath = homePath
+        self.gcpProject = gcpProject
+        self.gcpLocation = gcpLocation
+        self.apiKey = apiKey
         self.addProviderKindID = addProviderKindID
         self.removeProvider = removeProvider
         self.resetProvider = resetProvider

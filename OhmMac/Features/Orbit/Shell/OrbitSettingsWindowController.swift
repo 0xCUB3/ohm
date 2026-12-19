@@ -51,7 +51,12 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         settingsWindow.identifier = NSUserInterfaceItemIdentifier("orbit.settings")
         settingsWindow.minSize = NSSize(width: 740, height: 520)
         settingsWindow.toolbarStyle = .unified
-        settingsWindow.titlebarAppearsTransparent = false
+        settingsWindow.titleVisibility = .hidden
+        settingsWindow.titlebarAppearsTransparent = true
+        settingsWindow.titlebarSeparatorStyle = .none
+        settingsWindow.isOpaque = false
+        settingsWindow.backgroundColor = .clear
+        settingsWindow.isMovableByWindowBackground = true
         settingsWindow.isReleasedWhenClosed = false
         settingsWindow.tabbingMode = .disallowed
         settingsWindow.delegate = self
@@ -92,6 +97,9 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         let spaceAccess: BrowserSpaceAccessController
         let dataDeleter: any BrowserSpaceDataDeleting
 
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
         var body: some View {
             OrbitSettingsView(
                 browser: browser,
@@ -99,6 +107,22 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
                 dataDeleter: dataDeleter,
                 initialSection: sectionStore.section
             )
+            .background {
+                if reduceTransparency {
+                    Color(nsColor: .windowBackgroundColor)
+                        .ignoresSafeArea()
+                } else {
+                    ZStack {
+                        OrbitVisualEffectRepresentable(
+                            material: .sidebar,
+                            blendingMode: .behindWindow,
+                            state: .followsWindowActiveState
+                        )
+                        OrbitTokens.windowTint(for: colorScheme)
+                    }
+                    .ignoresSafeArea()
+                }
+            }
         }
     }
 }

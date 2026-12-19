@@ -123,8 +123,7 @@ struct OrbitSidebarView: View {
             }
         }
         .animation(OrbitTokens.microSpring, value: showsAgentFooter)
-        .frame(width: OrbitTokens.sidebarWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - 40 pt Header Row

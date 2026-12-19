@@ -5,15 +5,21 @@ import SwiftUI
 /// quiet collapsible `Worked for 3s ›` steps, optional Memory footnotes, inline
 /// approvals, and a slim bottom composer with zero legacy Ohm UI dependencies.
 struct OrbitMobileAskView: View {
+    // MARK: - Static Variables
+
     static let attachesPageDefaultsKey = "ohm.ask.attachesPage"
     static let defaultMacDefaultsKey = "ohm.ask.defaultMac"
 
+    // MARK: - Variables
+
     var showsHeader: Bool = true
+    var space: SpaceModel? = nil
     var pageContext: BrowserAskPageContext? = nil
     var bottomOverlayInset: CGFloat = 0
     var onOpenDevicesSettings: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(OhmKernel.self) private var core: OhmKernel?
     @Environment(\.colorScheme) private var colorScheme
 
     static var prefersAttachingPage: Bool {
@@ -31,6 +37,7 @@ struct OrbitMobileAskView: View {
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
                     showsHeader: showsHeader,
+                    space: resolvedSpace,
                     pageContext: pageContext,
                     bottomOverlayInset: bottomOverlayInset,
                     onOpenDevicesSettings: onOpenDevicesSettings
@@ -45,17 +52,36 @@ struct OrbitMobileAskView: View {
         }
         .task { ohm?.activate() }
     }
+
+    private var resolvedSpace: SpaceModel? {
+        if let space { return space }
+        guard let core else { return nil }
+        guard let window = core.state.windows.values.first else {
+            return core.state.workspaces.values.first?.spaces.models.first
+        }
+        return core.state.workspaces[window.workspaceID]?.spaces.model(window.shownSpaceID)
+    }
 }
 
 private struct OrbitMobileAskContent: View {
+    // MARK: - Static Variables
+
+    private static let readingColumnWidth: CGFloat = 680
+
+    // MARK: - Variables
+
     let ask: AskSessionStore
     let deviceLink: DeviceLinkSessionStore
     let showsHeader: Bool
+    let space: SpaceModel?
     let pageContext: BrowserAskPageContext?
     let bottomOverlayInset: CGFloat
     let onOpenDevicesSettings: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var attachesPage = OrbitMobileAskView.prefersAttachingPage
     @FocusState private var isComposerFocused: Bool
 
@@ -70,6 +96,26 @@ private struct OrbitMobileAskContent: View {
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
 
+    private var horizontalMargin: CGFloat {
+        horizontalSizeClass == .regular ? 24 : 16
+    }
+
+    private var spaceTint: Color {
+        OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: palette.isDark)
+    }
+
+    private var spaceTintKey: String? {
+        guard let space else { return nil }
+        let color = space.settings.look.primaryColor
+        return "\(space.id.uuidString):\(color.red),\(color.green),\(color.blue)"
+    }
+
+    private var baseSurfaceColor: Color {
+        palette.isDark
+            ? Color(red: 22 / 255, green: 22 / 255, blue: 25 / 255)
+            : Color(red: 251 / 255, green: 251 / 255, blue: 250 / 255)
+    }
+
     private var activeThread: BrowserAskThread? {
         if let selected = ask.selectedThread { return selected }
         return ask.threads.first
@@ -81,33 +127,57 @@ private struct OrbitMobileAskContent: View {
     }
 
     var body: some View {
-        if deviceLink.pairedMacs.isEmpty {
-            pairingEmptyState
-        } else {
-            VStack(spacing: 0) {
-                if showsHeader {
-                    headerBar
-                    Rectangle()
-                        .fill(palette.hairline)
-                        .frame(height: 0.5)
-                }
+        Group {
+            if deviceLink.pairedMacs.isEmpty {
+                pairingEmptyState
+            } else {
+                VStack(spacing: 0) {
+                    if showsHeader {
+                        headerBar
+                    }
 
-                transcriptArea
-                composerBar
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                palette.isDark
-                    ? Color(red: 22 / 255, green: 22 / 255, blue: 25 / 255)
-                    : Color(red: 251 / 255, green: 251 / 255, blue: 250 / 255)
-            )
-            .onAppear(perform: ensureThread)
-            .task(id: activeThread?.id) {
-                if let id = activeThread?.id {
-                    await ask.refreshMemoryReceipts(in: id)
+                    transcriptArea
+                    composerBar
+                }
+                .onAppear(perform: ensureThread)
+                .task(id: activeThread?.id) {
+                    if let id = activeThread?.id {
+                        await ask.refreshMemoryReceipts(in: id)
+                    }
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(askBackdrop)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTintKey)
+    }
+
+    private var askBackdrop: some View {
+        ZStack {
+            baseSurfaceColor
+
+            if !reduceTransparency {
+                LinearGradient(
+                    colors: [
+                        spaceTint.opacity(palette.isDark ? 0.14 : 0.10),
+                        spaceTint.opacity(palette.isDark ? 0.04 : 0.025),
+                        Color.clear,
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                LinearGradient(
+                    colors: [
+                        palette.chromeGlassTint.opacity(palette.isDark ? 0.24 : 0.34),
+                        Color.clear,
+                    ],
+                    startPoint: .top,
+                    endPoint: .center
+                )
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     private var headerBar: some View {
@@ -147,21 +217,11 @@ private struct OrbitMobileAskContent: View {
 
                 if let thread = activeThread, thread.canSettle || thread.isSettled {
                     Divider()
-                    Button {
-                        if thread.isSettled {
-                            ask.unsettleThread(thread.id)
-                        } else {
-                            ask.settleThread(thread.id)
-                        }
-                    } label: {
-                        Label(
-                            thread.isSettled ? "Un-settle" : "Settle",
-                            systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                        )
-                    }
+                    settleButton(for: thread, inMenu: true)
                 }
             } label: {
                 HStack(spacing: 5) {
+                    OrbitProviderIcon(providerID: activeThread?.providerID ?? ask.defaultProviderID, size: 13)
                     Text(activeThread?.title ?? String(localized: "Ask"))
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(palette.primaryText)
@@ -178,21 +238,7 @@ private struct OrbitMobileAskContent: View {
             Spacer(minLength: 8)
 
             if let thread = activeThread, thread.canSettle || thread.isSettled {
-                Button {
-                    if thread.isSettled {
-                        ask.unsettleThread(thread.id)
-                    } else {
-                        ask.settleThread(thread.id)
-                    }
-                } label: {
-                    Image(systemName: thread.isSettled ? "checkmark.circle.fill" : "checkmark.circle")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(thread.isSettled ? Color.green : palette.secondaryText)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle().inset(by: -6))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(thread.isSettled ? "Un-settle Thread" : "Settle Thread"))
+                settleButton(for: thread, inMenu: false)
             }
 
             if let thread = activeThread, deviceLink.pairedMacs.count > 1 || host(for: thread)?.isReachable == false {
@@ -211,8 +257,52 @@ private struct OrbitMobileAskContent: View {
             .buttonStyle(.plain)
             .accessibilityLabel(Text("New Thread"))
         }
-        .padding(.horizontal, 14)
-        .frame(height: 40)
+        .frame(maxWidth: Self.readingColumnWidth)
+        .padding(.horizontal, horizontalMargin)
+        .frame(maxWidth: .infinity)
+        .frame(height: 44)
+        .overlay(alignment: .bottom) {
+            LinearGradient(
+                colors: [
+                    Color.clear,
+                    palette.hairline.opacity(0.65),
+                    Color.clear,
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(height: 0.5)
+            .padding(.horizontal, horizontalMargin)
+        }
+    }
+
+    @ViewBuilder
+    private func settleButton(for thread: BrowserAskThread, inMenu: Bool) -> some View {
+        let action = {
+            if thread.isSettled {
+                ask.unsettleThread(thread.id)
+            } else {
+                ask.settleThread(thread.id)
+            }
+        }
+        if inMenu {
+            Button(action: action) {
+                Label(
+                    thread.isSettled ? "Un-settle" : "Settle",
+                    systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                )
+            }
+        } else {
+            Button(action: action) {
+                Image(systemName: thread.isSettled ? "checkmark.circle.fill" : "checkmark.circle")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(thread.isSettled ? Color.green : palette.secondaryText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle().inset(by: -6))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(thread.isSettled ? "Un-settle Thread" : "Settle Thread"))
+        }
     }
 
     private func threadMenuButton(_ thread: BrowserAskThread) -> some View {
@@ -224,14 +314,19 @@ private struct OrbitMobileAskContent: View {
                 ? " · Needs input"
                 : (thread.isRunning ? " · Working" : (thread.hasUnread ? " · Done" : ""))
             let folder = thread.workspaceName.map { " [\($0)]" } ?? ""
-            Label(
-                "\(thread.title)\(folder)\(badge)",
-                systemImage: thread.id == activeThread?.id
-                    ? "checkmark"
-                    : (thread.pendingApproval != nil
-                        ? "exclamationmark.circle"
-                        : (thread.isRunning ? "ellipsis.circle" : "bubble.left"))
-            )
+            Label {
+                Text(verbatim: "\(thread.title)\(folder)\(badge)")
+            } icon: {
+                if thread.id == activeThread?.id {
+                    Image(systemName: "checkmark")
+                } else if thread.pendingApproval != nil {
+                    Image(systemName: "exclamationmark.circle")
+                } else if thread.isRunning {
+                    Image(systemName: "ellipsis.circle")
+                } else {
+                    OrbitProviderIcon.menuImage(providerID: thread.providerID ?? ask.defaultProviderID, size: 14)
+                }
+            }
         }
     }
 
@@ -270,35 +365,70 @@ private struct OrbitMobileAskContent: View {
             ScrollView {
                 if let thread = activeThread, !thread.turns.isEmpty {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(thread.turns) { turn in
-                            OrbitAskTurnContentView(
-                                turn: turn,
-                                showsPrompt: true,
-                                onAnswerApproval: { approvalID, allowed, path in
-                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-                                },
-                                onRetry: { prompt in
-                                    ask.setDraft(prompt, for: thread.id)
-                                    isComposerFocused = true
+                        ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
+                            VStack(alignment: .leading, spacing: 14) {
+                                if index > 0,
+                                    let handoff = OrbitAskHandoffRow.transition(
+                                        from: thread.turns[index - 1],
+                                        to: turn,
+                                        fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
+                                        ask: ask
+                                    )
+                                {
+                                    OrbitAskHandoffRow(
+                                        from: handoff.from,
+                                        to: handoff.to,
+                                        hairlineColor: palette.hairline
+                                    )
                                 }
-                            )
+                                OrbitAskTurnContentView(
+                                    turn: turn,
+                                    showsPrompt: true,
+                                    onAnswerApproval: { approvalID, allowed, path in
+                                        ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
+                                    },
+                                    onRetry: { prompt in
+                                        ask.setDraft(prompt, for: thread.id)
+                                        isComposerFocused = true
+                                    }
+                                )
+                            }
                             .id(turn.id)
                         }
                     }
-                    .padding(.horizontal, 16)
                     .padding(.vertical, 16)
-                    .frame(maxWidth: 680, alignment: .leading)
+                    .frame(maxWidth: Self.readingColumnWidth, alignment: .leading)
+                    .padding(.horizontal, horizontalMargin)
                     .frame(maxWidth: .infinity)
                 } else {
                     VStack(spacing: 12) {
-                        OrbitOhmEmblem(size: 46)
-                            .foregroundStyle(palette.primaryText.opacity(0.18))
+                        ZStack {
+                            if !reduceTransparency {
+                                Circle()
+                                    .fill(
+                                        RadialGradient(
+                                            colors: [
+                                                spaceTint.opacity(palette.isDark ? 0.16 : 0.12),
+                                                Color.clear,
+                                            ],
+                                            center: .center,
+                                            startRadius: 4,
+                                            endRadius: 56
+                                        )
+                                    )
+                                    .frame(width: 112, height: 112)
+                            }
+                            OrbitOhmEmblem(size: 46)
+                                .foregroundStyle(palette.primaryText.opacity(0.18))
+                        }
                         Text("Ask anything")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(palette.secondaryText)
                     }
+                    .frame(maxWidth: Self.readingColumnWidth)
+                    .padding(.horizontal, horizontalMargin)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 96)
+                    .padding(.top, 84)
                 }
             }
             .defaultScrollAnchor(.bottom)
@@ -363,10 +493,10 @@ private struct OrbitMobileAskContent: View {
                     )
             )
         }
-        .padding(.horizontal, 14)
+        .frame(maxWidth: Self.readingColumnWidth)
+        .padding(.horizontal, horizontalMargin)
         .padding(.top, 8)
         .padding(.bottom, 12 + (isComposerFocused ? 0 : bottomOverlayInset))
-        .frame(maxWidth: 680)
         .frame(maxWidth: .infinity)
     }
 
@@ -475,10 +605,12 @@ struct OrbitAskTurnContentView: View {
     let onRetry: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsSteps = false
     @State private var showsMemory = false
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
+    private var hasStepDetails: Bool { !turn.steps.isEmpty || !turn.reasoning.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -498,8 +630,8 @@ struct OrbitAskTurnContentView: View {
                 }
             }
 
-            if turn.state.isRunning || !turn.steps.isEmpty || turn.workedDurationLabel != nil {
-                workedRow
+            if turn.state.isRunning || hasStepDetails || turn.workedDurationLabel != nil {
+                stepsDisclosure
             }
 
             if !turn.reply.isEmpty {
@@ -545,86 +677,266 @@ struct OrbitAskTurnContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private var workedRow: some View {
-        if turn.state.isRunning {
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text(liveWorkingSummary)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                    .lineLimit(1)
+    private static func durationLabel(from start: Date, to end: Date) -> String {
+        let total = max(1, Int(end.timeIntervalSince(start).rounded()))
+        if total < 60 { return "\(total)s" }
+        let mins = total / 60
+        let secs = total % 60
+        return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+    }
+
+    private var finishedHeaderLabel: String {
+        if turn.state.endedEarly {
+            if let end = turn.finishedAt {
+                return "You stopped after \(Self.durationLabel(from: turn.startedAt, to: end))"
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(palette.subtleControlFill, in: Capsule())
-        } else if let label = workedLabel {
-            VStack(alignment: .leading, spacing: 6) {
+            return "You stopped"
+        }
+        if let end = turn.finishedAt {
+            return "Worked for \(Self.durationLabel(from: turn.startedAt, to: end))"
+        }
+        let count = turn.steps.count
+        if count == 0 { return "Thought" }
+        return count == 1 ? "1 step" : "\(count) steps"
+    }
+
+    private var stepsDisclosure: some View {
+        TimelineView(.periodic(from: .now, by: turn.state.isRunning ? 1 : 3600)) { context in
+            if turn.state.isRunning {
+                liveStepsBody(now: context.date)
+            } else {
+                finishedStepsBody
+            }
+        }
+    }
+
+    private func liveStepsBody(now: Date) -> some View {
+        let elapsed = Self.durationLabel(from: turn.startedAt, to: now)
+        let thought = OrbitAskWorkSummary.liveThoughtLine(from: turn.reasoning)
+        let completedSteps = turn.steps.filter(\.isFinished)
+        let activeStep = turn.steps.last(where: { !$0.isFinished })
+        let completedSummary = OrbitAskWorkSummary.describe(steps: completedSteps)
+        let showsThinking = turn.reply.isEmpty && turn.approval == nil && activeStep == nil
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text(verbatim: "Working for \(elapsed)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.secondaryText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.vertical, 2)
+
+            if hasStepDetails {
+                Rectangle()
+                    .fill(palette.hairline)
+                    .frame(height: 0.5)
+            }
+
+            if let completedSummary {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                         showsSteps.toggle()
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "wrench.and.screwdriver")
-                            .font(.system(size: 10))
-                        Text(label)
-                            .font(.system(size: 11.5, weight: .medium))
-                        if !turn.steps.isEmpty {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .rotationEffect(.degrees(showsSteps ? 90 : 0))
-                        }
+                    HStack(spacing: 6) {
+                        Image(systemName: completedSummary.symbol)
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.secondaryText)
+                            .frame(width: 20, alignment: .center)
+                        Text(verbatim: completedSummary.text)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(palette.secondaryText)
+                            .lineLimit(1)
+                        Image(systemName: showsSteps ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText.opacity(0.7))
+                        Spacer(minLength: 0)
                     }
-                    .foregroundStyle(palette.secondaryText)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(palette.subtleControlFill, in: Capsule())
+                    .frame(minHeight: 22)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(turn.steps.isEmpty)
 
-                if showsSteps, !turn.steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(turn.steps) { step in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Image(
-                                    systemName: step.isError
-                                        ? "xmark.circle"
-                                        : (step.isFinished ? "checkmark.circle" : "circle.dotted")
-                                )
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(step.isError ? Color.red.opacity(0.8) : palette.secondaryText)
-                                Text(step.detail.map { "\(step.toolName) · \($0)" } ?? step.toolName)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.secondaryText)
-                                    .lineLimit(2)
-                            }
+                if showsSteps {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(completedSteps) { step in
+                            stepRow(step)
                         }
                     }
-                    .padding(.leading, 6)
-                    .padding(.vertical, 2)
+                    .padding(.leading, 16)
                 }
             }
+
+            if !thought.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .frame(width: 20, height: 18, alignment: .center)
+                    Text(verbatim: thought)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if let activeStep {
+                stepRow(activeStep)
+            } else if showsThinking {
+                OrbitAskThinkingPulseRow(reduceMotion: reduceMotion)
+            }
+
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 0.5)
+                .padding(.top, 2)
         }
     }
 
-    private var liveWorkingSummary: String {
-        if let activeStep = turn.steps.last(where: { !$0.isFinished }) {
-            return activeStep.detail.map { "\(activeStep.toolName): \($0)" } ?? activeStep.toolName
+    private var finishedStepsBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                guard hasStepDetails else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    showsSteps.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: finishedHeaderLabel)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.secondaryText)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    if hasStepDetails {
+                        Image(systemName: showsSteps ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(palette.secondaryText.opacity(0.7))
+                    }
+                    Spacer(minLength: 8)
+                    Text(
+                        verbatim: (turn.finishedAt ?? turn.startedAt).formatted(date: .omitted, time: .shortened)
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.secondaryText.opacity(0.7))
+                    .monospacedDigit()
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if showsSteps, hasStepDetails {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let summary = OrbitAskWorkSummary.describe(steps: turn.steps) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                Image(systemName: summary.symbol)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.secondaryText)
+                                    .frame(width: 20, alignment: .center)
+                                Text(verbatim: summary.text)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(palette.secondaryText)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(turn.steps) { step in
+                                    stepRow(step)
+                                }
+                            }
+                            .padding(.leading, 16)
+                        }
+                    }
+
+                    if !turn.reasoning.isEmpty {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "brain")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(palette.secondaryText)
+                                .frame(width: 20, height: 18, alignment: .center)
+                            ScrollView(showsIndicators: false) {
+                                Text(verbatim: turn.reasoning)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.secondaryText)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: 220)
+                        }
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+
+            Rectangle()
+                .fill(palette.hairline)
+                .frame(height: 0.5)
         }
-        return String(localized: "Thinking…")
     }
 
-    private var workedLabel: String? {
-        if let duration = turn.workedDurationLabel {
-            return duration
+    private func stepRow(_ step: BrowserAskStep) -> some View {
+        let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)
+        let isActive = !step.isFinished && !step.isError
+        let label =
+            isActive
+            ? OrbitAskWorkSummary.activeActionLabel(for: step.toolName)
+            : OrbitAskWorkSummary.actionLabel(for: step.toolName)
+
+        return HStack(spacing: 6) {
+            Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName))
+                .font(.system(size: 11.5))
+                .foregroundStyle(palette.secondaryText)
+                .frame(width: 20, alignment: .center)
+
+            if isActive {
+                OrbitActivityShimmer(active: true, reduceMotion: reduceMotion) {
+                    HStack(spacing: 5) {
+                        Text(verbatim: label)
+                            .font(.system(size: 12.5))
+                            .lineLimit(1)
+                        if let detail {
+                            Text(verbatim: detail)
+                                .font(.system(size: 12.5, design: detail.hasPrefix("/") ? .monospaced : .default))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            } else {
+                Text(verbatim: label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.primaryText.opacity(0.86))
+                    .lineLimit(1)
+                if let detail {
+                    Text(verbatim: detail)
+                        .font(.system(size: 12, design: detail.hasPrefix("/") ? .monospaced : .default))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Spacer(minLength: 4)
+            if step.isError {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Color.red.opacity(0.8))
+                    .frame(width: 14, height: 14)
+            } else if step.isFinished {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText.opacity(0.7))
+                    .frame(width: 14, height: 14)
+            }
         }
-        if !turn.steps.isEmpty {
-            return turn.steps.count == 1 ? String(localized: "1 step") : String(localized: "\(turn.steps.count) steps")
-        }
-        return nil
+        .frame(minHeight: 22)
     }
 
     private var memoryRow: some View {

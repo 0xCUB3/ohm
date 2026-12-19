@@ -13,6 +13,8 @@ struct OrbitEmptyWebView: View {
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OrbitEmptyWebView.showsFavoritesKey) private var showsFavorites = false
 
     private static let maxFavorites = 8
@@ -24,11 +26,28 @@ struct OrbitEmptyWebView: View {
     }
 
     var body: some View {
+        let isDark = (colorScheme == .dark)
+        let spaceTint = OrbitWindowBackgroundView.spaceTint(for: model)
+        let washColor =
+            spaceTint?.opacity(isDark ? 0.11 : 0.08)
+            ?? OrbitTokens.emptyCanvasTint(for: colorScheme)
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
-                .contentShape(Rectangle())
-                .onTapGesture { onOpenCommandPalette() }
-                .accessibilityHidden(true)
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                    .opacity(reduceTransparency ? 1 : (isDark ? 0.72 : 0.86))
+                if !reduceTransparency {
+                    RadialGradient(
+                        colors: [washColor, .clear],
+                        center: .top,
+                        startRadius: 20,
+                        endRadius: 520
+                    )
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTint)
+            .contentShape(Rectangle())
+            .onTapGesture { onOpenCommandPalette() }
+            .accessibilityHidden(true)
 
             let shownFavorites = self.favorites
             if let model, !shownFavorites.isEmpty {
@@ -53,7 +72,7 @@ struct OrbitEmptyWebView: View {
 
 // MARK: - Optional Favorites
 
-private struct OrbitStartFavoritesGrid: View {
+struct OrbitStartFavoritesGrid: View {
     let tabs: [TabStateModel]
     let model: BrowserRootModel
 
@@ -95,6 +114,7 @@ private struct OrbitStartFavoriteTile: View {
                         .shadow(
                             color: Color.black.opacity(isHovered ? 0.10 : 0.05), radius: isHovered ? 6 : 3, y: 1.5)
                 }
+                .offset(y: isHovered ? -1.5 : 0)
                 Text(verbatim: title)
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(.secondary)

@@ -10,39 +10,353 @@ public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
     case unknown
 }
 
+public enum AntigravityProfileSupport {
+    public static let strippedEnvironmentKeys: Set<String> = [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_CLOUD_QUOTA_PROJECT",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GCLOUD_PROJECT",
+        "CLOUDSDK_CORE_PROJECT",
+        "AGY_ACP_CCPA_PROJECT",
+        "AGY_ACP_ENABLE_OAUTH",
+        "GEMINI_HOME",
+        "AGY_ACP_FORCE_FILE_STORAGE",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "AGY_CLI_DISABLE_AUTO_UPDATE",
+        "PYTHONUNBUFFERED",
+    ]
+
+    public static var defaultBaseDirectory: URL {
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                "Library/Application Support", isDirectory: true)
+        return appSupport.appendingPathComponent("Ohm/Ask", isDirectory: true)
+    }
+
+    public static func sanitizedInstanceSegment(_ instanceID: String) -> String {
+        let trimmed = instanceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "antigravity" }
+        let safe = trimmed.unicodeScalars.map { scalar -> Character in
+            let ch = Character(scalar)
+            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_" || ch == ".") {
+                return ch
+            }
+            return "-"
+        }
+        let result = String(safe).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return result.isEmpty ? "antigravity" : result
+    }
+
+    public static func profileDirectory(
+        for instanceID: String,
+        baseDirectory: URL? = nil
+    ) -> URL {
+        let base = baseDirectory ?? defaultBaseDirectory
+        return
+            base
+            .appendingPathComponent("providers", isDirectory: true)
+            .appendingPathComponent("antigravity", isDirectory: true)
+            .appendingPathComponent(sanitizedInstanceSegment(instanceID), isDirectory: true)
+    }
+
+    public static func acpDirectory(for profileDir: URL) -> URL {
+        profileDir.appendingPathComponent("antigravity-acp", isDirectory: true)
+    }
+
+    public static func settingsFileURL(for profileDir: URL) -> URL {
+        acpDirectory(for: profileDir).appendingPathComponent("settings.json")
+    }
+
+    public static func tokenFileURL(for profileDir: URL) -> URL {
+        acpDirectory(for: profileDir).appendingPathComponent("antigravity-oauth-token")
+    }
+
+    public static func signedOutMarkerURL(for profileDir: URL) -> URL {
+        acpDirectory(for: profileDir).appendingPathComponent(".signed-out")
+    }
+
+    public static func globalTokenFileURL(
+        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        userHomeDirectory
+            .appendingPathComponent(".gemini", isDirectory: true)
+            .appendingPathComponent("antigravity-acp", isDirectory: true)
+            .appendingPathComponent("antigravity-oauth-token")
+    }
+
+    public static func settingsJSONData(
+        authMethod: String,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil
+    ) -> Data? {
+        var root: [String: Any] = [
+            "auth": ["type": authMethod]
+        ]
+        var gcp: [String: String] = [:]
+        if let project = gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty {
+            gcp["project"] = project
+        }
+        if let location = gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines), !location.isEmpty {
+            gcp["location"] = location
+        }
+        if !gcp.isEmpty {
+            root["gcp"] = gcp
+        }
+        return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+    }
+
+    /// Creates the per-instance Antigravity profile directory, writes `settings.json` (without API keys),
+    /// and copies `~/.gemini/antigravity-acp/antigravity-oauth-token` once with `0600` permissions if present
+    /// and the user has not explicitly signed out of this Ohm profile.
+    @discardableResult
+    public static func prepareProfile(
+        instanceID: String,
+        authMethod: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        baseDirectory: URL? = nil,
+        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        let profileDir = profileDirectory(for: instanceID, baseDirectory: baseDirectory)
+        return prepareProfileDirectory(
+            profileDir,
+            authMethod: authMethod,
+            gcpProject: gcpProject,
+            gcpLocation: gcpLocation,
+            userHomeDirectory: userHomeDirectory
+        )
+    }
+
+    @discardableResult
+    public static func prepareProfileDirectory(
+        _ profileDir: URL,
+        authMethod: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        let fm = FileManager.default
+        let acpDir = acpDirectory(for: profileDir)
+        let dirAttrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        for dir in [profileDir, acpDir] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
+            try? fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
+        }
+
+        let effectiveMethod = normalizedAuthMethod(authMethod)
+        let settingsURL = settingsFileURL(for: profileDir)
+        if let data = settingsJSONData(
+            authMethod: effectiveMethod,
+            gcpProject: gcpProject,
+            gcpLocation: gcpLocation
+        ) {
+            try? data.write(to: settingsURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        }
+
+        let tokenURL = tokenFileURL(for: profileDir)
+        let markerURL = signedOutMarkerURL(for: profileDir)
+        let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
+        if !fm.fileExists(atPath: tokenURL.path),
+            !fm.fileExists(atPath: markerURL.path),
+            fm.fileExists(atPath: globalTokenURL.path),
+            let data = try? Data(contentsOf: globalTokenURL)
+        {
+            try? data.write(to: tokenURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+        }
+
+        return profileDir
+    }
+
+    public static func markSignedOut(profileDir: URL) {
+        let fm = FileManager.default
+        let tokenURL = tokenFileURL(for: profileDir)
+        try? fm.removeItem(at: tokenURL)
+        let acpDir = acpDirectory(for: profileDir)
+        try? fm.createDirectory(
+            at: acpDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let markerURL = signedOutMarkerURL(for: profileDir)
+        try? Data().write(to: markerURL, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
+    }
+
+    public static func clearSignedOutMarker(profileDir: URL) {
+        try? FileManager.default.removeItem(at: signedOutMarkerURL(for: profileDir))
+    }
+
+    public static func normalizedAuthMethod(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let valid = AntigravityAuthMethod(rawValue: trimmed) {
+            return valid.rawValue
+        }
+        return AntigravityAuthMethod.oauthPersonal.rawValue
+    }
+
+    public static func arguments(profileDir: URL, baseArguments: [String] = ["acp"]) -> [String] {
+        if baseArguments.contains("--gemini-dir") {
+            return baseArguments
+        }
+        var args = ["acp", "--gemini-dir", profileDir.path, "--app-data-dir", "antigravity-acp"]
+        let extra: ArraySlice<String>
+        if baseArguments.first == "acp" {
+            extra = baseArguments.dropFirst()
+        } else {
+            extra = baseArguments[...]
+        }
+        args.append(contentsOf: extra)
+        return args
+    }
+
+    public static func environment(
+        profileDir: URL,
+        authMethod: String? = nil,
+        apiKey: String? = nil,
+        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        let effectiveMethod = normalizedAuthMethod(authMethod)
+        var env: [String: String] = [
+            "GEMINI_HOME": profileDir.path,
+            "AGY_ACP_FORCE_FILE_STORAGE": "1",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+            "PYTHONUNBUFFERED": "1",
+        ]
+        if effectiveMethod == AntigravityAuthMethod.oauthPersonal.rawValue {
+            let existingSSH = baseEnvironment["SSH_CONNECTION"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            env["SSH_CONNECTION"] = (existingSSH?.isEmpty == false) ? existingSSH! : "127.0.0.1 0 127.0.0.1 0"
+            env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        }
+        let cleanKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !cleanKey.isEmpty {
+            if effectiveMethod == AntigravityAuthMethod.geminiAPIKey.rawValue {
+                env["GEMINI_API_KEY"] = cleanKey
+            } else if effectiveMethod == AntigravityAuthMethod.agentPlatform.rawValue {
+                env["GOOGLE_API_KEY"] = cleanKey
+            }
+        }
+        return env
+    }
+
+    public static func probeAuth(
+        profileDir: URL,
+        authMethod: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        hasAPIKey: Bool = false,
+        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> (status: HarnessAuthStatus, detail: String?) {
+        let fm = FileManager.default
+        let effectiveMethod = AntigravityAuthMethod(rawValue: normalizedAuthMethod(authMethod)) ?? .oauthPersonal
+        let hasProject = !(gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasLocation = !(gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasProfileToken = fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
+        let isSignedOut = fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path)
+        let hasGlobalToken =
+            !isSignedOut && fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
+        let hasToken = hasProfileToken || hasGlobalToken
+
+        switch effectiveMethod {
+        case .geminiAPIKey:
+            return hasAPIKey ? (.authenticated, "API key") : (.unauthenticated, nil)
+        case .agentPlatform:
+            if hasAPIKey {
+                return (.authenticated, "API key")
+            }
+            if hasProject && hasLocation, let project = gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return (.authenticated, "Vertex AI · \(project)")
+            }
+            return (.unauthenticated, nil)
+        case .oauthBusiness:
+            if hasToken {
+                return (.authenticated, "Gemini Enterprise")
+            }
+            return (.unauthenticated, nil)
+        case .oauthPersonal:
+            if hasToken {
+                return (.authenticated, "Google account")
+            }
+            return (.unauthenticated, nil)
+        }
+    }
+}
+
 public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     public var id: String { providerID }
     public let name: String
     public let providerID: String
+    public let baseKindID: String?
     public let executablePath: String
     public let authStatus: HarnessAuthStatus
     public let version: String?
     public let authDetail: String?
     public let customArguments: [String]?
     public let displayNameOverride: String?
+    public let authMethod: String?
+    public let homePath: String?
+    public let gcpProject: String?
+    public let gcpLocation: String?
+    public let hasAPIKey: Bool
+    public let extraEnvironment: [String: String]
+    public let strippedEnvironmentKeys: Set<String>
+    public let profileDirectoryPath: String?
 
     public init(
         name: String,
         executablePath: String,
         authStatus: HarnessAuthStatus,
         providerID: String? = nil,
+        baseKindID: String? = nil,
         version: String? = nil,
         authDetail: String? = nil,
         customArguments: [String]? = nil,
-        displayNameOverride: String? = nil
+        displayNameOverride: String? = nil,
+        authMethod: String? = nil,
+        homePath: String? = nil,
+        gcpProject: String? = nil,
+        gcpLocation: String? = nil,
+        hasAPIKey: Bool = false,
+        extraEnvironment: [String: String] = [:],
+        strippedEnvironmentKeys: Set<String> = [],
+        profileDirectoryPath: String? = nil
     ) {
         self.name = name
         self.providerID = providerID ?? HarnessProviderDescriptor.canonicalID(for: name)
+        self.baseKindID = baseKindID
         self.executablePath = executablePath
         self.authStatus = authStatus
         self.version = version
         self.authDetail = authDetail
         self.customArguments = customArguments
         self.displayNameOverride = displayNameOverride
+        self.authMethod = authMethod
+        self.homePath = homePath
+        self.gcpProject = gcpProject
+        self.gcpLocation = gcpLocation
+        self.hasAPIKey = hasAPIKey
+        self.extraEnvironment = extraEnvironment
+        self.strippedEnvironmentKeys = strippedEnvironmentKeys
+        self.profileDirectoryPath = profileDirectoryPath
+    }
+
+    public var effectiveBaseKindID: String {
+        baseKindID ?? providerID
+    }
+
+    public var isAntigravity: Bool {
+        effectiveBaseKindID == "antigravity" || providerID == "antigravity"
     }
 
     public var harnessKind: HarnessKind {
-        if let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: providerID)
+        if let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: effectiveBaseKindID)
+            ?? HarnessProviderDescriptor.descriptor(forIDOrBinary: providerID)
             ?? HarnessProviderDescriptor.descriptor(forIDOrBinary: name)
         {
             return descriptor.harnessKind
@@ -54,7 +368,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
         if let override = displayNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
             return override
         }
-        if let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: providerID)
+        if let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: effectiveBaseKindID)
+            ?? HarnessProviderDescriptor.descriptor(forIDOrBinary: providerID)
             ?? HarnessProviderDescriptor.descriptor(forIDOrBinary: name)
         {
             return descriptor.displayName
@@ -67,10 +382,11 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
             return customArguments
         }
         let baseName = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
-        if providerID == "antigravity" && (baseName == "antigravity" || baseName == "agy") {
+        if isAntigravity && (baseName == "antigravity" || baseName == "agy" || baseName == "antigravity-acp") {
             return ["acp"]
         }
-        if let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: providerID)
+        if let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: effectiveBaseKindID)
+            ?? HarnessProviderDescriptor.descriptor(forIDOrBinary: providerID)
             ?? HarnessProviderDescriptor.descriptor(forIDOrBinary: name)
         {
             return descriptor.defaultArguments
@@ -82,15 +398,75 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     public func makeTransport(ohmBinaryPath: String = OhmCLIArgParser.currentExecutablePath()) -> any HarnessTransport {
         switch harnessKind {
         case .claudeCode:
-            return ClaudeCodeHarness(executablePath: executablePath, ohmBinaryPath: ohmBinaryPath)
+            var resolvedExtraEnv = extraEnvironment
+            if resolvedExtraEnv["CLAUDE_CONFIG_DIR"] == nil,
+                let expandedHome = HarnessDiscovery.expandTildePath(homePath)
+            {
+                resolvedExtraEnv["CLAUDE_CONFIG_DIR"] = expandedHome
+            }
+            return ClaudeCodeHarness(
+                executablePath: executablePath,
+                ohmBinaryPath: ohmBinaryPath,
+                extraEnvironment: resolvedExtraEnv
+            )
         case .codex:
-            return CodexHarness(executablePath: executablePath, mode: .appServer, ohmBinaryPath: ohmBinaryPath)
+            var resolvedExtraEnv = extraEnvironment
+            if resolvedExtraEnv["CODEX_HOME"] == nil,
+                let expandedHome = HarnessDiscovery.expandTildePath(homePath)
+            {
+                resolvedExtraEnv["CODEX_HOME"] = expandedHome
+            }
+            return CodexHarness(
+                executablePath: executablePath,
+                mode: .appServer,
+                ohmBinaryPath: ohmBinaryPath,
+                extraEnvironment: resolvedExtraEnv
+            )
         case .acp, .foundationModels, .swiftLite:
+            var args = acpArguments
+            var resolvedAuthMethod = authMethod
+            var resolvedExtraEnv = extraEnvironment
+            var resolvedStrippedEnv = strippedEnvironmentKeys
+
+            if isAntigravity {
+                let profileDir: URL
+                if let profileDirectoryPath, !profileDirectoryPath.isEmpty {
+                    profileDir = AntigravityProfileSupport.prepareProfileDirectory(
+                        URL(fileURLWithPath: profileDirectoryPath, isDirectory: true),
+                        authMethod: authMethod,
+                        gcpProject: gcpProject,
+                        gcpLocation: gcpLocation
+                    )
+                } else {
+                    profileDir = AntigravityProfileSupport.prepareProfile(
+                        instanceID: providerID,
+                        authMethod: authMethod,
+                        gcpProject: gcpProject,
+                        gcpLocation: gcpLocation
+                    )
+                }
+                let method = AntigravityProfileSupport.normalizedAuthMethod(authMethod)
+                resolvedAuthMethod = method
+                args = AntigravityProfileSupport.arguments(profileDir: profileDir, baseArguments: args)
+                if resolvedExtraEnv.isEmpty {
+                    resolvedExtraEnv = AntigravityProfileSupport.environment(
+                        profileDir: profileDir,
+                        authMethod: method
+                    )
+                }
+                if resolvedStrippedEnv.isEmpty {
+                    resolvedStrippedEnv = AntigravityProfileSupport.strippedEnvironmentKeys
+                }
+            }
+
             return ACPHarness(
                 executablePath: executablePath,
-                arguments: acpArguments,
+                arguments: args,
                 displayName: displayName,
-                ohmExecutablePath: ohmBinaryPath
+                ohmExecutablePath: ohmBinaryPath,
+                authMethodID: resolvedAuthMethod,
+                extraEnvironment: resolvedExtraEnv,
+                strippedEnvironmentKeys: resolvedStrippedEnv
             )
         }
     }
@@ -314,26 +690,53 @@ public enum HarnessDiscovery {
         return nil
     }
 
-    private static func probeAuth(providerID: String, executablePath: String, pathEntries: [String])
-        -> (status: HarnessAuthStatus, detail: String?)
-    {
+    public static func probeAuth(
+        providerID: String,
+        executablePath: String,
+        pathEntries: [String],
+        homePath: String? = nil
+    ) -> (status: HarnessAuthStatus, detail: String?) {
         let args: [String]
-        switch providerID {
-        case "claude": args = ["auth", "status"]
-        case "codex": args = ["login", "status"]
-        default: return (.unknown, nil)
-        }
         var env = ProcessInfo.processInfo.environment
         if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
+        let expandedHome = expandTildePath(homePath)
+        switch providerID {
+        case "claude":
+            args = ["auth", "status"]
+            if let expandedHome { env["CLAUDE_CONFIG_DIR"] = expandedHome }
+        case "codex":
+            args = ["login", "status"]
+            if let expandedHome { env["CODEX_HOME"] = expandedHome }
+        case "antigravity":
+            let profileDir = AntigravityProfileSupport.profileDirectory(for: providerID)
+            return AntigravityProfileSupport.probeAuth(profileDir: profileDir)
+        default:
+            return (.unknown, nil)
+        }
         guard
+            let expandedExecutable = expandTildePath(executablePath),
             let result = runProbeWithStatus(
-                executable: executablePath, arguments: args, environment: env, timeoutSeconds: 2.5)
+                executable: expandedExecutable, arguments: args, environment: env, timeoutSeconds: 2.5)
         else {
             return (.unknown, nil)
         }
         let status: HarnessAuthStatus = result.exitCode == 0 ? .authenticated : .unauthenticated
         guard status == .authenticated else { return (status, nil) }
         return (status, parseAuthDetail(providerID: providerID, output: result.output))
+    }
+
+    public static func expandTildePath(
+        _ raw: String?,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed == "~" { return homeDirectory.path }
+        if trimmed.hasPrefix("~/") {
+            return homeDirectory.path + String(trimmed.dropFirst(1))
+        }
+        return trimmed
     }
 
     public static func parseAuthDetail(providerID: String, output: String) -> String? {
@@ -386,9 +789,11 @@ public enum HarnessDiscovery {
         environment: [String: String]? = nil,
         timeoutSeconds: TimeInterval
     ) -> (exitCode: Int32, output: String)? {
-        guard FileManager.default.isExecutableFile(atPath: executable) else { return nil }
+        guard let expandedExecutable = expandTildePath(executable),
+            FileManager.default.isExecutableFile(atPath: expandedExecutable)
+        else { return nil }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.executableURL = URL(fileURLWithPath: expandedExecutable)
         proc.arguments = arguments
         if let environment { proc.environment = environment }
         let out = Pipe()
@@ -445,15 +850,21 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     }
 
     private let storageURL: URL
+    private let antigravityBaseDirectory: URL?
+    private let userHomeDirectory: URL
     private let catalog = HarnessModelCatalog()
     private let scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)?
     private let lock = Mutex<Void>(())
 
     public init(
         storageURL: URL = LocalProviderSettingsService.defaultStorageURL,
+        antigravityBaseDirectory: URL? = nil,
+        userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)? = nil
     ) {
         self.storageURL = storageURL
+        self.antigravityBaseDirectory = antigravityBaseDirectory
+        self.userHomeDirectory = userHomeDirectory
         self.scanOverride = scanOverride
     }
 
@@ -477,8 +888,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     public func apply(_ patch: RemoteProviderSettingsPatch, forceRefresh: Bool = false)
         -> RemoteProviderSettingsSnapshot
     {
-        let updated = lock.withLock { _ -> MacProviderSettingsData in
+        let (updated, antigravityToPrepare) = lock.withLock { _ -> (MacProviderSettingsData, String?) in
             var config = readConfigUnlocked()
+            var prepareID: String?
 
             if let defaultProviderID = patch.defaultProviderID {
                 config.defaultProviderID = defaultProviderID.isEmpty ? nil : defaultProviderID
@@ -490,6 +902,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 let newID = Self.allocateInstanceID(for: addKind, existing: config)
                 let cleanName = patch.displayNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanPath = patch.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanAuthMethod = patch.authMethod?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanHome = patch.homePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanProject = patch.gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanLocation = patch.gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanKey = patch.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
                 var entry = ProviderUserConfig(
                     isEnabled: patch.isEnabled ?? true,
                     baseKindID: addKind,
@@ -498,6 +915,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     defaultEffortID: patch.defaultEffortID,
                     customBinaryPath: (cleanPath?.isEmpty == false) ? cleanPath : nil,
                     customArguments: patch.customArguments,
+                    authMethod: (cleanAuthMethod?.isEmpty == false) ? cleanAuthMethod : nil,
+                    homePath: (cleanHome?.isEmpty == false) ? cleanHome : nil,
+                    gcpProject: (cleanProject?.isEmpty == false) ? cleanProject : nil,
+                    gcpLocation: (cleanLocation?.isEmpty == false) ? cleanLocation : nil,
+                    apiKey: (cleanKey?.isEmpty == false) ? cleanKey : nil,
                     isAdded: true
                 )
                 if addKind != "custom", newID != addKind, entry.displayNameOverride == nil {
@@ -510,6 +932,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 config.providers[newID] = entry
                 if !config.addedOrder.contains(newID) {
                     config.addedOrder.append(newID)
+                }
+                if addKind == "antigravity" {
+                    prepareID = newID
                 }
             } else if let providerID = patch.providerID {
                 if patch.removeProvider == true {
@@ -526,6 +951,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         entry.defaultEffortID = nil
                         entry.customBinaryPath = nil
                         entry.customArguments = nil
+                        entry.authMethod = nil
+                        entry.homePath = nil
+                        entry.gcpProject = nil
+                        entry.gcpLocation = nil
+                        entry.apiKey = nil
                     }
                     if let isEnabled = patch.isEnabled {
                         entry.isEnabled = isEnabled
@@ -547,17 +977,56 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     if let customArguments = patch.customArguments {
                         entry.customArguments = customArguments.isEmpty ? nil : customArguments
                     }
+                    if let authMethod = patch.authMethod {
+                        let trimmed = authMethod.trimmingCharacters(in: .whitespacesAndNewlines)
+                        entry.authMethod = trimmed.isEmpty ? nil : trimmed
+                    }
+                    if let homePath = patch.homePath {
+                        let trimmed = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        entry.homePath = trimmed.isEmpty ? nil : trimmed
+                    }
+                    if let gcpProject = patch.gcpProject {
+                        let trimmed = gcpProject.trimmingCharacters(in: .whitespacesAndNewlines)
+                        entry.gcpProject = trimmed.isEmpty ? nil : trimmed
+                    }
+                    if let gcpLocation = patch.gcpLocation {
+                        let trimmed = gcpLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+                        entry.gcpLocation = trimmed.isEmpty ? nil : trimmed
+                    }
+                    if let apiKey = patch.apiKey {
+                        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                        entry.apiKey = trimmed.isEmpty ? nil : trimmed
+                    }
                     config.providers[providerID] = entry
+                    let effectiveKind = entry.baseKindID ?? providerID
+                    if effectiveKind == "antigravity",
+                        patch.authMethod != nil || patch.gcpProject != nil || patch.gcpLocation != nil
+                            || patch.resetProvider == true
+                    {
+                        prepareID = providerID
+                    }
                 }
             }
 
             writeConfigUnlocked(config)
-            return config
+            return (config, prepareID)
+        }
+
+        if let prepareID = antigravityToPrepare, let entry = updated.providers[prepareID] {
+            _ = AntigravityProfileSupport.prepareProfile(
+                instanceID: prepareID,
+                authMethod: entry.authMethod,
+                gcpProject: entry.gcpProject,
+                gcpLocation: entry.gcpLocation,
+                baseDirectory: antigravityBaseDirectory,
+                userHomeDirectory: userHomeDirectory
+            )
         }
 
         let shouldRescan =
             forceRefresh || patch.customBinaryPath != nil || patch.resetProvider == true
-            || patch.addProviderKindID != nil
+            || patch.addProviderKindID != nil || patch.authMethod != nil || patch.homePath != nil
+            || patch.gcpProject != nil || patch.gcpLocation != nil || patch.apiKey != nil
         let report = runScan(config: updated, forceRefresh: shouldRescan)
         return buildSnapshot(config: updated, report: report)
     }
@@ -576,7 +1045,14 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         for id in orderedVisibleIDs(config: config, discoveredByID: byID) {
             let userConfig = config.providers[id] ?? ProviderUserConfig()
             guard userConfig.isEnabled else { continue }
-            guard let harness = resolvedHarness(id: id, userConfig: userConfig, discoveredByID: byID) else {
+            guard
+                let harness = resolvedHarness(
+                    id: id,
+                    userConfig: userConfig,
+                    discoveredByID: byID,
+                    discoveryPATH: report.discoveryPATH
+                )
+            else {
                 continue
             }
             if seen.insert(harness.providerID).inserted {
@@ -640,17 +1116,56 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     private func resolvedHarness(
         id: String,
         userConfig: ProviderUserConfig,
-        discoveredByID: [String: DiscoveredHarness]
+        discoveredByID: [String: DiscoveredHarness],
+        discoveryPATH: [String] = []
     ) -> DiscoveredHarness? {
         let baseKindID = userConfig.baseKindID ?? id
         let customPath = userConfig.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         let expandedCustomPath: String? = {
             guard let customPath, !customPath.isEmpty else { return nil }
             if customPath.hasPrefix("~/") {
-                return FileManager.default.homeDirectoryForCurrentUser.path + String(customPath.dropFirst(1))
+                return userHomeDirectory.path + String(customPath.dropFirst(1))
             }
             return customPath
         }()
+
+        let hasAPIKey = !(userConfig.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let isAntigravity = baseKindID == "antigravity"
+        let profileDir: URL? =
+            isAntigravity
+            ? AntigravityProfileSupport.profileDirectory(
+                for: id,
+                baseDirectory: antigravityBaseDirectory
+            )
+            : nil
+        let effectiveAuthMethod: String? =
+            isAntigravity
+            ? AntigravityProfileSupport.normalizedAuthMethod(userConfig.authMethod)
+            : userConfig.authMethod
+        let extraEnv: [String: String]
+        let strippedKeys: Set<String>
+        if let profileDir {
+            extraEnv = AntigravityProfileSupport.environment(
+                profileDir: profileDir,
+                authMethod: effectiveAuthMethod,
+                apiKey: userConfig.apiKey
+            )
+            strippedKeys = AntigravityProfileSupport.strippedEnvironmentKeys
+        } else if let expandedHome = HarnessDiscovery.expandTildePath(
+            userConfig.homePath, homeDirectory: userHomeDirectory)
+        {
+            if baseKindID == "codex" {
+                extraEnv = ["CODEX_HOME": expandedHome]
+            } else if baseKindID == "claude" {
+                extraEnv = ["CLAUDE_CONFIG_DIR": expandedHome]
+            } else {
+                extraEnv = [:]
+            }
+            strippedKeys = []
+        } else {
+            extraEnv = [:]
+            strippedKeys = []
+        }
 
         if let base = discoveredByID[id] ?? (baseKindID != "custom" ? discoveredByID[baseKindID] : nil) {
             let executablePath: String
@@ -659,34 +1174,105 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             } else {
                 executablePath = base.executablePath
             }
+
+            let resolvedAuth: (status: HarnessAuthStatus, detail: String?)
+            if let profileDir {
+                resolvedAuth = AntigravityProfileSupport.probeAuth(
+                    profileDir: profileDir,
+                    authMethod: effectiveAuthMethod,
+                    gcpProject: userConfig.gcpProject,
+                    gcpLocation: userConfig.gcpLocation,
+                    hasAPIKey: hasAPIKey,
+                    userHomeDirectory: userHomeDirectory
+                )
+            } else if scanOverride == nil,
+                baseKindID == "codex" || baseKindID == "claude",
+                let expandedHome = HarnessDiscovery.expandTildePath(
+                    userConfig.homePath, homeDirectory: userHomeDirectory)
+            {
+                resolvedAuth = HarnessDiscovery.probeAuth(
+                    providerID: baseKindID,
+                    executablePath: executablePath,
+                    pathEntries: discoveryPATH,
+                    homePath: expandedHome
+                )
+            } else {
+                resolvedAuth = (base.authStatus, base.authDetail)
+            }
+
+            let resolvedArgs: [String]?
+            if let profileDir {
+                let rawBase = userConfig.customArguments ?? base.customArguments ?? ["acp"]
+                resolvedArgs = AntigravityProfileSupport.arguments(profileDir: profileDir, baseArguments: rawBase)
+            } else {
+                resolvedArgs = userConfig.customArguments ?? base.customArguments
+            }
+
             return DiscoveredHarness(
                 name: baseKindID == "custom" ? URL(fileURLWithPath: executablePath).lastPathComponent : base.name,
                 executablePath: executablePath,
-                authStatus: base.authStatus,
+                authStatus: resolvedAuth.status,
                 providerID: id,
+                baseKindID: baseKindID,
                 version: base.version,
-                authDetail: base.authDetail,
-                customArguments: userConfig.customArguments ?? base.customArguments,
-                displayNameOverride: userConfig.displayNameOverride ?? base.displayNameOverride
+                authDetail: resolvedAuth.detail,
+                customArguments: resolvedArgs,
+                displayNameOverride: userConfig.displayNameOverride ?? base.displayNameOverride,
+                authMethod: effectiveAuthMethod,
+                homePath: userConfig.homePath,
+                gcpProject: userConfig.gcpProject,
+                gcpLocation: userConfig.gcpLocation,
+                hasAPIKey: hasAPIKey,
+                extraEnvironment: extraEnv,
+                strippedEnvironmentKeys: strippedKeys,
+                profileDirectoryPath: profileDir?.path
             )
         }
 
         if let expandedCustomPath, FileManager.default.isExecutableFile(atPath: expandedCustomPath) {
             let binaryName = URL(fileURLWithPath: expandedCustomPath).lastPathComponent
             let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: baseKindID)
-            let args =
+            let baseArgs =
                 userConfig.customArguments
                 ?? descriptor.map { Self.defaultArguments(for: baseKindID, descriptor: $0) }
                 ?? []
+            let resolvedArgs: [String]
+            let resolvedAuth: (status: HarnessAuthStatus, detail: String?)
+            if let profileDir {
+                resolvedArgs = AntigravityProfileSupport.arguments(
+                    profileDir: profileDir,
+                    baseArguments: baseArgs.isEmpty ? ["acp"] : baseArgs
+                )
+                resolvedAuth = AntigravityProfileSupport.probeAuth(
+                    profileDir: profileDir,
+                    authMethod: effectiveAuthMethod,
+                    gcpProject: userConfig.gcpProject,
+                    gcpLocation: userConfig.gcpLocation,
+                    hasAPIKey: hasAPIKey,
+                    userHomeDirectory: userHomeDirectory
+                )
+            } else {
+                resolvedArgs = baseArgs
+                resolvedAuth = (.unknown, nil)
+            }
             return DiscoveredHarness(
                 name: baseKindID == "custom" ? binaryName : baseKindID,
                 executablePath: expandedCustomPath,
-                authStatus: .unknown,
+                authStatus: resolvedAuth.status,
                 providerID: id,
+                baseKindID: baseKindID,
                 version: nil,
-                authDetail: nil,
-                customArguments: args,
-                displayNameOverride: userConfig.displayNameOverride
+                authDetail: resolvedAuth.detail,
+                customArguments: resolvedArgs,
+                displayNameOverride: userConfig.displayNameOverride,
+                authMethod: effectiveAuthMethod,
+                homePath: userConfig.homePath,
+                gcpProject: userConfig.gcpProject,
+                gcpLocation: userConfig.gcpLocation,
+                hasAPIKey: hasAPIKey,
+                extraEnvironment: extraEnv,
+                strippedEnvironmentKeys: strippedKeys,
+                profileDirectoryPath: profileDir?.path
             )
         }
 
@@ -705,7 +1291,12 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             let userConfig = config.providers[id] ?? ProviderUserConfig()
             let baseKindID = userConfig.baseKindID ?? id
             let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == baseKindID })
-            let resolved = resolvedHarness(id: id, userConfig: userConfig, discoveredByID: byID)
+            let resolved = resolvedHarness(
+                id: id,
+                userConfig: userConfig,
+                discoveredByID: byID,
+                discoveryPATH: report.discoveryPATH
+            )
 
             let models: [RemoteProviderModel]
             if let descriptor {
@@ -733,6 +1324,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             let supportsCustomArgs = descriptor?.supportsCustomArguments ?? true
             let isBuiltInInstalled = Self.catalogProviderIDs.contains(id) && byID[id] != nil
             let isRemovable = userConfig.isAdded || !isBuiltInInstalled
+            let hasAPIKey = !(userConfig.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let effectiveAuthMethod =
+                baseKindID == "antigravity"
+                ? AntigravityProfileSupport.normalizedAuthMethod(userConfig.authMethod)
+                : userConfig.authMethod
 
             return RemoteProviderStatus(
                 id: id,
@@ -754,6 +1350,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 isRemovable: isRemovable,
                 defaultModelID: userConfig.defaultModelID,
                 defaultEffortID: userConfig.defaultEffortID,
+                authMethod: effectiveAuthMethod,
+                homePath: userConfig.homePath,
+                gcpProject: userConfig.gcpProject,
+                gcpLocation: userConfig.gcpLocation,
+                hasAPIKey: hasAPIKey,
                 models: models
             )
         }
@@ -811,6 +1412,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(config) {
             try? data.write(to: storageURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
         }
     }
 }

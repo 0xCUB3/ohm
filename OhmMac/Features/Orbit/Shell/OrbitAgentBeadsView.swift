@@ -181,6 +181,8 @@ struct OrbitAgentBeadsCardOverlay: View {
     let controller: OrbitAgentBeadsController
     let showsSidebar: Bool
     let sidebarOnRight: Bool
+    var sidebarWidth: CGFloat = OrbitTokens.sidebarWidth
+    var askDrawerWidth: CGFloat = OrbitTokens.askDrawerWidth
     var activeDrawerThreadID: UUID? = nil
     var currentSpaceID: UUID? = nil
     var isAskDrawerVisible: Bool = false
@@ -214,8 +216,8 @@ struct OrbitAgentBeadsCardOverlay: View {
         if showsSidebar && !sidebarOnRight { return 0 }
         let base: CGFloat = (!showsSidebar || sidebarOnRight) ? 10 : 0
         if isAskDrawerVisible {
-            let rightSidebarOffset: CGFloat = (showsSidebar && sidebarOnRight) ? OrbitTokens.sidebarWidth : 0
-            return rightSidebarOffset + OrbitTokens.askDrawerWidth + OrbitTokens.bezel + 14
+            let rightSidebarOffset: CGFloat = (showsSidebar && sidebarOnRight) ? sidebarWidth : 0
+            return rightSidebarOffset + askDrawerWidth + OrbitTokens.bezel + 14
         }
         return base
     }
@@ -303,7 +305,7 @@ struct OrbitAgentBeadsCardOverlay: View {
                 OrbitNeedsYouPopover(
                     thread: thread,
                     approval: approval,
-                    maxWidth: showsSidebar ? (OrbitTokens.sidebarWidth - 20) : 304,
+                    maxWidth: showsSidebar ? (sidebarWidth - 20) : 304,
                     onAllow: {
                         OrbitHaptics.tick()
                         ask?.answer(

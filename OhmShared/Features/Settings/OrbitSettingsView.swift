@@ -43,19 +43,74 @@ struct OrbitSettingsView: View {
 
         var symbol: String {
             switch self {
-            case .general: "gearshape"
+            case .general: "gearshape.fill"
             case .adBlocker: "shield.lefthalf.filled"
-            case .spaces: "square.grid.2x2"
+            case .spaces: "square.grid.2x2.fill"
             #if os(macOS)
-                case .extensions: "puzzlepiece.extension"
+                case .extensions: "puzzlepiece.extension.fill"
             #endif
-            case .aiAndMemory: "cpu"
+            case .aiAndMemory: "cpu.fill"
             case .devices: "laptopcomputer.and.iphone"
-            case .privacy: "hand.raised"
+            case .privacy: "hand.raised.fill"
             }
         }
 
         #if os(macOS)
+            var tileColor: Color {
+                switch self {
+                case .general: .accentColor
+                case .spaces: Color(red: 0.27, green: 0.52, blue: 0.90)
+                case .adBlocker: Color(red: 0.18, green: 0.64, blue: 0.44)
+                case .extensions: Color(red: 0.88, green: 0.52, blue: 0.18)
+                case .aiAndMemory: Color(red: 0.44, green: 0.36, blue: 0.88)
+                case .devices: Color(red: 0.14, green: 0.62, blue: 0.68)
+                case .privacy: Color(red: 0.20, green: 0.66, blue: 0.40)
+                }
+            }
+
+            private var searchKeywords: [String] {
+                switch self {
+                case .general:
+                    [
+                        "appearance", "theme", "dark", "light", "app icon", "sidebar", "favorites",
+                        "search", "search engine", "command bar", "browser engine", "engine", "webkit",
+                        "chromium", "shortcut", "shortcuts", "thread rows", "working",
+                    ]
+                case .adBlocker:
+                    [
+                        "ad block", "adblock", "ad blocker", "blocker", "content blocking", "filter",
+                        "filter lists", "exception", "exceptions", "tracker", "trackers",
+                    ]
+                case .spaces:
+                    [
+                        "space", "spaces", "profile", "profiles", "cookies", "isolated", "workspace",
+                        "rename", "delete",
+                    ]
+                case .extensions:
+                    [
+                        "extension", "extensions", "addon", "add-on", "plugin", "mv3", "manifest",
+                        "chromium",
+                    ]
+                case .aiAndMemory:
+                    [
+                        "provider", "providers", "ai", "ask", "agent", "agents", "antigravity",
+                        "codex", "claude", "acp", "api key", "auth", "sign in", "login", "account",
+                        "oauth", "model", "effort", "memory", "vault", "notes", "cli", "skills",
+                        "computer use", "permissions", "gcp", "vertex", "shortcut",
+                    ]
+                case .devices:
+                    [
+                        "device", "devices", "sync", "link", "device link", "pair", "pairing", "mac",
+                        "iphone", "ipad", "handoff", "network", "nearby", "invite",
+                    ]
+                case .privacy:
+                    [
+                        "privacy", "security", "clear", "browsing data", "history", "cache", "cookies",
+                        "website data", "passwords", "storage", "remove",
+                    ]
+                }
+            }
+
             struct SidebarGroup: Identifiable {
                 let id: String
                 let title: String
@@ -80,6 +135,23 @@ struct OrbitSettingsView: View {
                             .privacy
                         ]),
                 ]
+            }
+
+            func matchesSearch(_ normalizedQuery: String, groupTitle: String) -> Bool {
+                if normalizedQuery.isEmpty { return true }
+                if title.lowercased().contains(normalizedQuery) { return true }
+                if groupTitle.lowercased().contains(normalizedQuery) { return true }
+                return searchKeywords.contains { $0.contains(normalizedQuery) }
+            }
+
+            static func filteredSidebarGroups(matching query: String) -> [SidebarGroup] {
+                let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if normalized.isEmpty { return sidebarGroups }
+                return sidebarGroups.compactMap { group in
+                    let matches = group.items.filter { $0.matchesSearch(normalized, groupTitle: group.title) }
+                    guard !matches.isEmpty else { return nil }
+                    return SidebarGroup(id: group.id, title: group.title, items: matches)
+                }
             }
         #endif
 
@@ -109,7 +181,11 @@ struct OrbitSettingsView: View {
     var onDismiss: (() -> Void)? = nil
 
     @State private var selection: SectionID
-    #if !os(macOS)
+    #if os(macOS)
+        @State private var searchQuery = ""
+        @State private var history: [SectionID]
+        @State private var historyIndex: Int = 0
+    #else
         @State private var splitSelection: SectionID?
         @State private var compactPath: [SectionID]
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -132,7 +208,9 @@ struct OrbitSettingsView: View {
         self.initialSection = initialSection
         self.onDismiss = onDismiss
         _selection = State(initialValue: initialSection)
-        #if !os(macOS)
+        #if os(macOS)
+            _history = State(initialValue: [initialSection])
+        #else
             _splitSelection = State(initialValue: initialSection)
             _compactPath = State(initialValue: initialSection == .general ? [] : [initialSection])
         #endif
@@ -141,87 +219,166 @@ struct OrbitSettingsView: View {
 
     var body: some View {
         #if os(macOS)
-            HStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        ForEach(SectionID.sidebarGroups) { group in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(group.title)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                                    .padding(.horizontal, 10)
-                                    .padding(.bottom, 3)
+            let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery)
 
-                                ForEach(group.items) { section in
-                                    let isSelected = selection == section
-                                    Button {
-                                        selection = section
-                                    } label: {
-                                        HStack(spacing: 9) {
-                                            Image(systemName: section.symbol)
-                                                .font(.system(size: 13.5, weight: .medium))
-                                                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                                .frame(width: 20, alignment: .center)
-                                            Text(section.title)
-                                                .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                                                .foregroundStyle(
-                                                    isSelected ? Color.primary : Color.primary.opacity(0.84))
-                                            Spacer(minLength: 0)
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 31)
-                                        .background {
-                                            if isSelected {
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .fill(Color.primary.opacity(0.085))
-                                            }
-                                        }
-                                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    Color.clear
+                        .frame(height: 38)
+                        .allowsHitTesting(false)
+
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        TextField("Search", text: $searchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                        if !searchQuery.isEmpty {
+                            Button {
+                                searchQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.tertiary)
                             }
+                            .buttonStyle(.plain)
+                            .help("Clear search")
+                            .accessibilityLabel("Clear search")
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.06))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                    }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 16)
+                    .padding(.bottom, 8)
+
+                    if filteredGroups.isEmpty {
+                        VStack {
+                            Spacer()
+                            Text("No results")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(filteredGroups) { group in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(group.title)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(.tertiary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.bottom, 3)
+
+                                        ForEach(group.items) { section in
+                                            OrbitSettingsSidebarRow(
+                                                section: section,
+                                                isSelected: selection == section
+                                            ) {
+                                                navigate(to: section)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.top, 4)
+                            .padding(.bottom, 16)
+                        }
+                    }
                 }
                 .frame(width: 208)
                 .background {
-                    Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.55))
+                    Rectangle().fill(Color(nsColor: .underPageBackgroundColor).opacity(0.14))
                 }
 
                 Rectangle()
-                    .fill(Color(nsColor: .separatorColor).opacity(0.5))
+                    .fill(Color(nsColor: .separatorColor).opacity(0.45))
                     .frame(width: 0.5)
 
                 VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        Text("Settings")
-                            .font(.system(size: 13, weight: .regular))
-                            .foregroundStyle(.secondary)
-                        Text("/")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.quaternary)
-                        Text(selection.title)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.primary)
+                    HStack(spacing: 12) {
+                        HStack(spacing: 0) {
+                            Button(action: goBack) {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(canGoBack ? Color.primary : Color.primary.opacity(0.28))
+                                    .frame(width: 24, height: 22)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canGoBack)
+                            .help("Back")
+                            .accessibilityLabel("Back")
+
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(width: 0.5, height: 12)
+
+                            Button(action: goForward) {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(canGoForward ? Color.primary : Color.primary.opacity(0.28))
+                                    .frame(width: 24, height: 22)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canGoForward)
+                            .help("Forward")
+                            .accessibilityLabel("Forward")
+                        }
+                        .padding(.horizontal, 2)
+                        .frame(height: 26)
+                        .background {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.045))
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                        }
+
+                        HStack(spacing: 6) {
+                            Text("Settings")
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(.secondary)
+                            Text("/")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.quaternary)
+                            Text(selection.title)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(.primary)
+                        }
+
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 28)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 28)
                     .frame(height: 44)
 
                     Rectangle()
-                        .fill(Color(nsColor: .separatorColor).opacity(0.45))
+                        .fill(Color(nsColor: .separatorColor).opacity(0.4))
                         .frame(height: 0.5)
 
                     sectionView(for: selection)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
             }
+            .ignoresSafeArea(.container, edges: .top)
             .onChange(of: initialSection) { _, newValue in
-                selection = newValue
+                navigate(to: newValue)
             }
         #else
             Group {
@@ -306,7 +463,93 @@ struct OrbitSettingsView: View {
             OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
         }
     }
+
+    #if os(macOS)
+        private var canGoBack: Bool { historyIndex > 0 }
+        private var canGoForward: Bool { historyIndex < history.count - 1 }
+
+        private func navigate(to section: SectionID) {
+            guard section != selection else { return }
+            if historyIndex < history.count - 1 {
+                history.removeSubrange((historyIndex + 1)...)
+            }
+            history.append(section)
+            historyIndex = history.count - 1
+            selection = section
+        }
+
+        private func goBack() {
+            guard canGoBack else { return }
+            historyIndex -= 1
+            selection = history[historyIndex]
+        }
+
+        private func goForward() {
+            guard canGoForward else { return }
+            historyIndex += 1
+            selection = history[historyIndex]
+        }
+    #endif
 }
+
+#if os(macOS)
+    private struct OrbitSettingsSidebarRow: View {
+        let section: OrbitSettingsView.SectionID
+        let isSelected: Bool
+        let action: () -> Void
+
+        @State private var isHovered = false
+
+        var body: some View {
+            Button(action: action) {
+                HStack(spacing: 9) {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [section.tileColor.opacity(0.9), section.tileColor],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                        }
+                        .frame(width: 20, height: 20)
+                        .overlay {
+                            Image(systemName: section.symbol)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+
+                    Text(section.title)
+                        .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.86))
+                        .lineLimit(1)
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.09))
+                    } else if isHovered {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.045))
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHovered = hovering
+            }
+            .animation(.easeOut(duration: 0.12), value: isHovered)
+        }
+    }
+#endif
 
 // MARK: - General & Appearance & Engine
 
@@ -937,6 +1180,10 @@ private struct OrbitAIMemorySettingsPane: View {
             case displayName
             case customPath
             case customArgs
+            case homePath
+            case gcpProject
+            case gcpLocation
+            case apiKey
         }
 
         @State private var settingsScope: ProviderSettingsScope = .thisMac
@@ -947,6 +1194,17 @@ private struct OrbitAIMemorySettingsPane: View {
         @State private var displayNameDraft = ""
         @State private var customPathDraft = ""
         @State private var customArgsDraft = ""
+        @State private var homePathDraft = ""
+        @State private var gcpProjectDraft = ""
+        @State private var gcpLocationDraft = ""
+        @State private var apiKeyDraft = ""
+        @State private var authCodeDraft = ""
+        @State private var antigravityMethodDraft = AntigravityAuthMethod.oauthPersonal.rawValue
+        @State private var codexSignInMethod = "chatgpt"
+        @State private var claudeSignInMethod = "claudeai"
+        @State private var authController = ProviderAuthController()
+        @State private var isPreparingAuth = false
+        @State private var pendingSignOutProvider: RemoteProviderStatus?
         @State private var showsCustomACPSheet = false
         @State private var customACPName = ""
         @State private var customACPBinary = ""
@@ -972,15 +1230,13 @@ private struct OrbitAIMemorySettingsPane: View {
                         OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
                     } else {
                         OrbitSettingsCard {
-                            HStack(spacing: 10) {
+                            settingsRow(spacing: 10, verticalPadding: 14) {
                                 ProgressView().controlSize(.small)
                                 Text("Starting Ohm intelligence…")
                                     .font(.system(size: 13))
                                     .foregroundStyle(.secondary)
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
                         }
                     }
 
@@ -988,7 +1244,7 @@ private struct OrbitAIMemorySettingsPane: View {
                         memorySections(memory)
                     }
                 }
-                .frame(maxWidth: 620, alignment: .leading)
+                .frame(maxWidth: 820, alignment: .leading)
                 .padding(.horizontal, 28)
                 .padding(.vertical, 22)
                 .frame(maxWidth: .infinity, alignment: .top)
@@ -1005,6 +1261,9 @@ private struct OrbitAIMemorySettingsPane: View {
                 )
                 await intel.memory.refresh()
                 memoryNotes = await intel.memory.blocks(matching: memoryQuery)
+            }
+            .onDisappear {
+                authController.cancel()
             }
         #else
             Form {
@@ -1189,9 +1448,9 @@ private struct OrbitAIMemorySettingsPane: View {
                 }
 
                 OrbitSettingsCard {
-                    VStack(spacing: 0) {
-                        if providers.isEmpty {
-                            HStack(spacing: 10) {
+                    if providers.isEmpty {
+                        VStack(spacing: 0) {
+                            settingsRow(spacing: 10, verticalPadding: 14) {
                                 if isCheckingProviders {
                                     ProgressView().controlSize(.small)
                                     Text("Checking providers…")
@@ -1204,31 +1463,62 @@ private struct OrbitAIMemorySettingsPane: View {
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                        } else {
-                            ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
-                                if index > 0 {
-                                    Divider().opacity(0.5)
+                            settingsDivider()
+                            addProviderRow(catalog: catalog, ask: ask)
+                        }
+                    } else {
+                        HStack(alignment: .top, spacing: 0) {
+                            VStack(spacing: 0) {
+                                ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
+                                    if index > 0 { settingsDivider(0.45) }
+                                    providerRow(provider, isSelected: selected?.id == provider.id, ask: ask)
                                 }
-                                providerRow(provider, isSelected: selected?.id == provider.id, ask: ask)
+                                Spacer(minLength: 0)
+                                settingsDivider()
+                                addProviderRow(catalog: catalog, ask: ask)
+                            }
+                            .frame(width: 224)
+                            .frame(maxHeight: .infinity, alignment: .top)
+
+                            if let selected {
+                                providerDetailCard(selected, ask: ask)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                                    .overlay(alignment: .leading) {
+                                        Rectangle()
+                                            .fill(Color(nsColor: .separatorColor).opacity(0.55))
+                                            .frame(width: 0.5)
+                                    }
                             }
                         }
-
-                        Divider().opacity(0.5)
-
-                        addProviderRow(catalog: catalog, ask: ask)
-                    }
-                }
-
-                if let selected {
-                    OrbitSettingsCard {
-                        providerDetailCard(selected, ask: ask)
                     }
                 }
             }
             .sheet(isPresented: $showsCustomACPSheet) {
                 customACPProviderSheet(ask: ask)
+            }
+            .confirmationDialog(
+                "Sign out of \(pendingSignOutProvider?.title ?? "")?",
+                isPresented: Binding(
+                    get: { pendingSignOutProvider != nil },
+                    set: { if !$0 { pendingSignOutProvider = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let provider = pendingSignOutProvider {
+                    Button("Sign out", role: .destructive) {
+                        pendingSignOutProvider = nil
+                        performSignOut(for: provider, ask: ask)
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingSignOutProvider = nil
+                }
+            } message: {
+                if let provider = pendingSignOutProvider {
+                    Text(
+                        "Sign out of \(provider.title)? This signs out of the \(provider.title) CLI everywhere on this Mac unless a separate config directory is set."
+                    )
+                }
             }
         }
 
@@ -1268,11 +1558,36 @@ private struct OrbitAIMemorySettingsPane: View {
             }
         }
 
+        private func settingsDivider(_ opacity: Double = 0.5) -> some View {
+            Divider().opacity(opacity)
+        }
+
+        private func settingsRow<Content: View>(
+            alignment: VerticalAlignment = .center,
+            spacing: CGFloat = 12,
+            verticalPadding: CGFloat = 10,
+            @ViewBuilder content: () -> Content
+        ) -> some View {
+            HStack(alignment: alignment, spacing: spacing, content: content)
+                .padding(.horizontal, 16)
+                .padding(.vertical, verticalPadding)
+        }
+
+        private func resetIconButton(help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+            Button(action: action) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(help)
+        }
+
         private func addProviderRow(
             catalog: [RemoteProviderCatalogEntry],
             ask: AskSessionStore
         ) -> some View {
-            HStack(spacing: 0) {
+            settingsRow(spacing: 0, verticalPadding: 11) {
                 Menu {
                     addProviderMenuItems(catalog: catalog, ask: ask)
                 } label: {
@@ -1292,8 +1607,6 @@ private struct OrbitAIMemorySettingsPane: View {
                 .fixedSize()
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
         }
 
         private func customACPProviderSheet(ask: AskSessionStore) -> some View {
@@ -1352,10 +1665,28 @@ private struct OrbitAIMemorySettingsPane: View {
             displayNameDraft = provider.displayNameOverride ?? provider.title
             customPathDraft = provider.customBinaryPath ?? ""
             customArgsDraft = (provider.customArguments ?? []).joined(separator: " ")
+            homePathDraft = provider.homePath ?? ""
+            gcpProjectDraft = provider.gcpProject ?? ""
+            gcpLocationDraft = provider.gcpLocation ?? ""
+            apiKeyDraft = ""
+            authCodeDraft = ""
+            antigravityMethodDraft =
+                provider.authMethod ?? AntigravityAuthMethod.oauthPersonal.rawValue
+            authController.resetIfIdle(for: provider.id)
         }
 
         private static func parseArguments(_ raw: String) -> [String] {
             raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        }
+
+        private func providerStatusDotColor(for provider: RemoteProviderStatus) -> Color {
+            if !provider.isInstalled { return OhmStatusTone.danger.color.opacity(0.85) }
+            if !provider.isEnabled { return .secondary.opacity(0.55) }
+            switch provider.authStatus {
+            case "authenticated": return OhmStatusTone.success.color
+            case "unauthenticated": return OhmStatusTone.warning.color
+            default: return .secondary.opacity(0.65)
+            }
         }
 
         private func providerRow(
@@ -1363,36 +1694,44 @@ private struct OrbitAIMemorySettingsPane: View {
             isSelected: Bool,
             ask: AskSessionStore
         ) -> some View {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 OrbitProviderIcon(
                     providerID: provider.baseKindID,
                     fallbackSymbol: provider.symbol,
                     size: 16,
                     muted: !(provider.isEnabled && provider.isInstalled)
                 )
-                .frame(width: 20, alignment: .center)
+                .frame(width: 18, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 5) {
                         Text(provider.title)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(
-                                provider.isEnabled && provider.isInstalled ? Color.primary : Color.secondary)
+                                provider.isEnabled && provider.isInstalled ? Color.primary : Color.secondary
+                            )
+                            .lineLimit(1)
 
                         if let version = provider.version {
                             Text(version)
-                                .font(.system(size: 11.5, design: .monospaced))
+                                .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(.tertiary)
+                                .lineLimit(1)
                         }
                     }
 
-                    Text(provider.compactStatusLine)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(providerStatusDotColor(for: provider))
+                            .frame(width: 6, height: 6)
+                        Text(provider.compactStatusLine)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
-                Spacer(minLength: 12)
+                Spacer(minLength: 4)
 
                 Toggle(
                     "",
@@ -1410,14 +1749,14 @@ private struct OrbitAIMemorySettingsPane: View {
                 )
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .controlSize(.mini)
                 .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .background {
                 if isSelected {
-                    Rectangle().fill(Color.primary.opacity(0.055))
+                    Rectangle().fill(Color.primary.opacity(0.065))
                 }
             }
             .contentShape(Rectangle())
@@ -1437,114 +1776,90 @@ private struct OrbitAIMemorySettingsPane: View {
             let hasOverrides =
                 provider.displayNameOverride != nil || provider.defaultModelID != nil
                 || provider.defaultEffortID != nil || (provider.customBinaryPath?.isEmpty == false)
-                || (provider.customArguments?.isEmpty == false)
+                || (provider.customArguments?.isEmpty == false) || (provider.homePath?.isEmpty == false)
+                || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
+                || (provider.gcpProject?.isEmpty == false) || (provider.gcpLocation?.isEmpty == false)
+                || provider.hasAPIKey
+            let supportsInAppAuth =
+                settingsScope == .thisMac
+                && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
             return VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    OrbitProviderIcon(
-                        providerID: provider.baseKindID,
-                        fallbackSymbol: provider.symbol,
-                        size: 16
-                    )
-                    .frame(width: 20, alignment: .center)
-                    Text(provider.title)
-                        .font(.system(size: 13.5, weight: .semibold))
+                settingsRow(spacing: 10, verticalPadding: 12) {
+                    OrbitProviderIcon(providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 16)
+                        .frame(width: 20, alignment: .center)
+                    Text(provider.title).font(.system(size: 13.5, weight: .semibold))
                     Spacer()
                     if let version = provider.version {
-                        Text(version)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                        Text(version).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.tertiary)
                     }
                     if hasOverrides {
-                        Button {
+                        resetIconButton(help: "Reset overrides for \(provider.title)") {
                             Task {
                                 await applyPatch(
-                                    RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true),
-                                    ask: ask
+                                    RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true), ask: ask
                                 )
                             }
-                        } label: {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .help("Reset overrides for \(provider.title)")
                     }
                     if provider.isRemovable {
                         Button {
                             Task {
                                 await applyPatch(
-                                    RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true),
-                                    ask: ask
+                                    RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true), ask: ask
                                 )
                             }
                         } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 11.5, weight: .medium))
+                            Image(systemName: "trash").font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
                         .help("Remove \(provider.title)")
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
 
-                Divider().opacity(0.5)
+                settingsDivider()
 
-                HStack(spacing: 12) {
+                settingsRow(verticalPadding: 11) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Status")
-                            .font(.system(size: 13, weight: .medium))
-                        Text(detailStatusCaption(for: provider))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
+                        Text("Status").font(.system(size: 13, weight: .medium))
+                        HStack(spacing: 6) {
+                            Circle().fill(providerStatusDotColor(for: provider)).frame(width: 6.5, height: 6.5)
+                            Text(detailStatusCaption(for: provider))
+                                .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                        }
                     }
                     Spacer(minLength: 12)
-                    Button("Recheck") {
-                        Task { await loadProviderSettings(ask: ask, forceRefresh: true) }
-                    }
-                    .controlSize(.small)
-                    .disabled(isCheckingProviders)
+                    Button("Recheck") { Task { await loadProviderSettings(ask: ask, forceRefresh: true) } }
+                        .controlSize(.small)
+                        .disabled(isCheckingProviders)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
 
-                Divider().opacity(0.5)
+                if supportsInAppAuth {
+                    settingsDivider()
+                    providerAuthSection(provider, ask: ask)
+                }
 
-                HStack(spacing: 12) {
-                    Text("Display name")
-                        .font(.system(size: 13, weight: .medium))
+                settingsDivider()
+
+                settingsRow {
+                    Text("Display name").font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 12)
                     TextField(provider.title, text: $displayNameDraft)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5))
                         .frame(width: 240)
                         .focused($focusedField, equals: .displayName)
-                        .onSubmit {
-                            commitDisplayName(for: provider, ask: ask)
-                        }
-                        .onChange(of: focusedField) { previous, next in
-                            if previous == .displayName && next != .displayName {
-                                commitDisplayName(for: provider, ask: ask)
-                            } else if previous == .customPath && next != .customPath {
-                                commitCustomPath(for: provider, ask: ask)
-                            } else if previous == .customArgs && next != .customArgs {
-                                commitCustomArgs(for: provider, ask: ask)
-                            }
-                        }
+                        .onSubmit { commitFocusedField(.displayName, for: provider, ask: ask) }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
+                .onChange(of: focusedField) { previous, next in
+                    if let previous, previous != next { commitFocusedField(previous, for: provider, ask: ask) }
+                }
 
                 if !provider.models.isEmpty {
-                    Divider().opacity(0.5)
-
-                    HStack(spacing: 12) {
-                        Text("Default model")
-                            .font(.system(size: 13, weight: .medium))
+                    settingsDivider()
+                    settingsRow {
+                        Text("Default model").font(.system(size: 13, weight: .medium))
                         Spacer(minLength: 12)
                         Picker(
                             "",
@@ -1565,23 +1880,17 @@ private struct OrbitAIMemorySettingsPane: View {
                                 }
                             )
                         ) {
-                            ForEach(provider.models) { model in
-                                Text(model.title).tag(model.id)
-                            }
+                            ForEach(provider.models) { model in Text(model.title).tag(model.id) }
                         }
                         .labelsHidden()
                         .frame(width: 240, alignment: .trailing)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
                 }
 
                 if let activeModel, activeModel.efforts.count > 1 {
-                    Divider().opacity(0.5)
-
-                    HStack(spacing: 12) {
-                        Text("Effort")
-                            .font(.system(size: 13, weight: .medium))
+                    settingsDivider()
+                    settingsRow {
+                        Text("Effort").font(.system(size: 13, weight: .medium))
                         Spacer(minLength: 12)
                         Picker(
                             "",
@@ -1591,8 +1900,7 @@ private struct OrbitAIMemorySettingsPane: View {
                                     Task {
                                         await applyPatch(
                                             RemoteProviderSettingsPatch(
-                                                providerID: provider.id,
-                                                defaultEffortID: nextEffort
+                                                providerID: provider.id, defaultEffortID: nextEffort
                                             ),
                                             ask: ask
                                         )
@@ -1600,80 +1908,440 @@ private struct OrbitAIMemorySettingsPane: View {
                                 }
                             )
                         ) {
-                            ForEach(activeModel.efforts) { effort in
-                                Text(effort.title).tag(effort.id)
-                            }
+                            ForEach(activeModel.efforts) { effort in Text(effort.title).tag(effort.id) }
                         }
                         .labelsHidden()
                         .frame(width: 180, alignment: .trailing)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
                 }
 
-                Divider().opacity(0.5)
+                if provider.baseKindID == "codex" || provider.baseKindID == "claude" {
+                    settingsDivider()
+                    settingsRow(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Config directory").font(.system(size: 13, weight: .medium))
+                            Text(provider.baseKindID == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR")
+                                .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.tertiary)
+                        }
+                        Spacer(minLength: 12)
+                        if !homePathDraft.isEmpty || provider.homePath != nil {
+                            resetIconButton(help: "Use default config directory") {
+                                homePathDraft = ""
+                                Task {
+                                    await applyPatch(
+                                        RemoteProviderSettingsPatch(providerID: provider.id, homePath: ""), ask: ask
+                                    )
+                                }
+                            }
+                        }
+                        TextField(provider.baseKindID == "codex" ? "~/.codex" : "~/.claude", text: $homePathDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(width: 240)
+                            .focused($focusedField, equals: .homePath)
+                            .help(HarnessDiscovery.expandTildePath(homePathDraft) ?? "")
+                            .onSubmit { commitFocusedField(.homePath, for: provider, ask: ask) }
+                    }
+                }
 
-                HStack(spacing: 8) {
-                    Text("CLI path")
-                        .font(.system(size: 13, weight: .medium))
+                settingsDivider()
+
+                settingsRow(spacing: 8) {
+                    Text("CLI path").font(.system(size: 13, weight: .medium))
                     Spacer(minLength: 12)
                     if !customPathDraft.isEmpty || provider.customBinaryPath != nil {
-                        Button {
+                        resetIconButton(help: "Use auto-detected CLI path") {
                             customPathDraft = ""
                             Task {
                                 await applyPatch(
-                                    RemoteProviderSettingsPatch(providerID: provider.id, customBinaryPath: ""),
-                                    ask: ask
+                                    RemoteProviderSettingsPatch(providerID: provider.id, customBinaryPath: ""), ask: ask
                                 )
                             }
-                        } label: {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .help("Use auto-detected CLI path")
                     }
-                    TextField(
-                        provider.detectedBinaryPath ?? "Auto-detected from PATH",
-                        text: $customPathDraft
-                    )
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(width: 240)
-                    .focused($focusedField, equals: .customPath)
-                    .onSubmit {
-                        commitCustomPath(for: provider, ask: ask)
-                    }
+                    TextField(provider.detectedBinaryPath ?? "Auto-detected from PATH", text: $customPathDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 240)
+                        .focused($focusedField, equals: .customPath)
+                        .help(HarnessDiscovery.expandTildePath(customPathDraft) ?? provider.detectedBinaryPath ?? "")
+                        .onSubmit { commitFocusedField(.customPath, for: provider, ask: ask) }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 11)
 
                 if provider.supportsCustomArguments {
-                    Divider().opacity(0.5)
-
-                    HStack(spacing: 12) {
-                        Text("Arguments")
-                            .font(.system(size: 13, weight: .medium))
+                    settingsDivider()
+                    settingsRow {
+                        Text("Arguments").font(.system(size: 13, weight: .medium))
                         Spacer(minLength: 12)
                         TextField(
                             provider.defaultArguments.isEmpty
-                                ? "None"
-                                : provider.defaultArguments.joined(separator: " "),
+                                ? "None" : provider.defaultArguments.joined(separator: " "),
                             text: $customArgsDraft
                         )
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
                         .frame(width: 240)
                         .focused($focusedField, equals: .customArgs)
-                        .onSubmit {
-                            commitCustomArgs(for: provider, ask: ask)
-                        }
+                        .onSubmit { commitFocusedField(.customArgs, for: provider, ask: ask) }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
                 }
             }
+        }
+
+        @ViewBuilder
+        private func providerAuthSection(
+            _ provider: RemoteProviderStatus,
+            ask: AskSessionStore
+        ) -> some View {
+            let isActiveHere = authController.activeProviderID == provider.id
+            let isBusyHere = isActiveHere && authController.isBusy
+            let isAnyAuthBusy = authController.isBusy || isPreparingAuth
+            let isSignedIn = provider.authStatus == "authenticated"
+            let agyMethod =
+                AntigravityAuthMethod(rawValue: antigravityMethodDraft) ?? .oauthPersonal
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Text("Account")
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer(minLength: 12)
+
+                    if provider.baseKindID == "antigravity" {
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { antigravityMethodDraft },
+                                set: { next in
+                                    antigravityMethodDraft = next
+                                    Task {
+                                        await applyPatch(
+                                            RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next),
+                                            ask: ask
+                                        )
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(AntigravityAuthMethod.allCases) { method in
+                                Label(method.title, systemImage: method.symbol).tag(method.rawValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220, alignment: .trailing)
+                        .disabled(isAnyAuthBusy)
+                    } else if provider.baseKindID == "codex" {
+                        Picker("", selection: $codexSignInMethod) {
+                            Label("ChatGPT", systemImage: "person.crop.circle").tag("chatgpt")
+                            Label("API key", systemImage: "key").tag("apiKey")
+                        }
+                        .labelsHidden()
+                        .frame(width: 150, alignment: .trailing)
+                        .disabled(isAnyAuthBusy)
+                    } else if provider.baseKindID == "claude" {
+                        Picker("", selection: $claudeSignInMethod) {
+                            Label("Claude.ai", systemImage: "person.crop.circle").tag("claudeai")
+                            Label("Console", systemImage: "key").tag("console")
+                            Label("SSO", systemImage: "building.2").tag("sso")
+                        }
+                        .labelsHidden()
+                        .frame(width: 150, alignment: .trailing)
+                        .disabled(isAnyAuthBusy)
+                    }
+                }
+
+                // Antigravity conditional API key / GCP rows
+                if provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey {
+                    HStack(spacing: 8) {
+                        Text("API key")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 12)
+                        if provider.hasAPIKey && apiKeyDraft.isEmpty {
+                            Button("Clear") {
+                                Task {
+                                    await applyPatch(
+                                        RemoteProviderSettingsPatch(providerID: provider.id, apiKey: ""),
+                                        ask: ask
+                                    )
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(isAnyAuthBusy)
+                        }
+                        SecureField(
+                            provider.hasAPIKey ? "Saved" : "Enter API key",
+                            text: $apiKeyDraft
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(width: 220)
+                        .focused($focusedField, equals: .apiKey)
+                        .onSubmit {
+                            commitAPIKey(for: provider, ask: ask)
+                        }
+                        if !apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("Save") {
+                                commitAPIKey(for: provider, ask: ask)
+                            }
+                            .controlSize(.small)
+                            .disabled(isAnyAuthBusy)
+                        }
+                    }
+                }
+
+                if provider.baseKindID == "antigravity" && agyMethod.supportsGCP {
+                    HStack(spacing: 8) {
+                        Text("GCP project")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 12)
+                        TextField("my-gcp-project", text: $gcpProjectDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(width: 220)
+                            .focused($focusedField, equals: .gcpProject)
+                            .onSubmit { commitFocusedField(.gcpProject, for: provider, ask: ask) }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("GCP location")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 12)
+                        TextField("us-central1", text: $gcpLocationDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(width: 220)
+                            .focused($focusedField, equals: .gcpLocation)
+                            .onSubmit { commitFocusedField(.gcpLocation, for: provider, ask: ask) }
+                    }
+                }
+
+                // Action buttons row
+                HStack(spacing: 8) {
+                    if isBusyHere {
+                        ProgressView().controlSize(.small)
+                        if let status = authController.statusMessage {
+                            Text(status)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        if let url = authController.authorizationURL {
+                            Button("Open browser") {
+                                authController.openAuthorizationURL()
+                            }
+                            .controlSize(.small)
+
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("Copy sign-in link")
+                        }
+                        Button("Cancel") {
+                            authController.cancel()
+                        }
+                        .controlSize(.small)
+                    } else {
+                        let primaryTitle: String = {
+                            if provider.baseKindID == "antigravity" && !agyMethod.usesBrowser {
+                                return isSignedIn ? String(localized: "Reconnect") : String(localized: "Connect")
+                            }
+                            return isSignedIn ? String(localized: "Change account") : String(localized: "Sign in")
+                        }()
+
+                        Button(primaryTitle) {
+                            startSignIn(for: provider, ask: ask)
+                        }
+                        .controlSize(.small)
+                        .disabled(!provider.isInstalled || !provider.isEnabled || isAnyAuthBusy)
+
+                        if isSignedIn {
+                            let isAntigravityAPIKey =
+                                provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey && provider.hasAPIKey
+                            Button(isAntigravityAPIKey ? "Remove key" : "Sign out") {
+                                requestSignOut(for: provider, ask: ask)
+                            }
+                            .controlSize(.small)
+                            .disabled(isAnyAuthBusy)
+                        }
+
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                // Inline code / API key prompt during active sign-in
+                if isBusyHere && authController.acceptsInput {
+                    HStack(spacing: 8) {
+                        if authController.inputKind == .apiKey {
+                            SecureField(
+                                authController.inputPrompt ?? "API key",
+                                text: $authCodeDraft
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .onSubmit {
+                                submitAuthInput()
+                            }
+                        } else {
+                            TextField(
+                                authController.inputPrompt ?? "Paste code",
+                                text: $authCodeDraft
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .onSubmit {
+                                submitAuthInput()
+                            }
+                        }
+
+                        Button("Connect") {
+                            submitAuthInput()
+                        }
+                        .controlSize(.small)
+                        .disabled(authCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+
+                // Inline success / error feedback banner
+                if isActiveHere, let error = authController.errorMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(OhmStatusTone.danger.color)
+                        Text(error)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(OhmStatusTone.danger.color)
+                    }
+                } else if isActiveHere, !isBusyHere, authController.phase == .succeeded,
+                    let msg = authController.statusMessage
+                {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(OhmStatusTone.success.color)
+                        Text(msg)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+        }
+
+        private func selectedAuthMethod(for provider: RemoteProviderStatus) -> String {
+            switch provider.baseKindID {
+            case "antigravity": return antigravityMethodDraft
+            case "codex": return codexSignInMethod
+            case "claude": return claudeSignInMethod
+            default: return ""
+            }
+        }
+
+        private func requestSignOut(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            guard !isPreparingAuth && !authController.isBusy else { return }
+            let isSharedCLI =
+                (provider.baseKindID == "codex" || provider.baseKindID == "claude")
+                && HarnessDiscovery.expandTildePath(provider.homePath) == nil
+            if isSharedCLI {
+                pendingSignOutProvider = provider
+            } else {
+                performSignOut(for: provider, ask: ask)
+            }
+        }
+
+        private func performSignOut(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            guard !isPreparingAuth && !authController.isBusy else { return }
+            let method = selectedAuthMethod(for: provider)
+            if provider.baseKindID == "antigravity",
+                let agyMethod = AntigravityAuthMethod(rawValue: method),
+                agyMethod.supportsAPIKey
+            {
+                isPreparingAuth = true
+                apiKeyDraft = ""
+                Task {
+                    defer { isPreparingAuth = false }
+                    await applyPatch(
+                        RemoteProviderSettingsPatch(providerID: provider.id, apiKey: ""),
+                        ask: ask
+                    )
+                    await ask.refreshProviders()
+                }
+                return
+            }
+
+            let executablePath =
+                HarnessDiscovery.expandTildePath(provider.customBinaryPath) ?? provider.detectedBinaryPath
+            let homePath = HarnessDiscovery.expandTildePath(provider.homePath)
+            authController.signOut(
+                providerID: provider.id,
+                baseKindID: provider.baseKindID,
+                executablePath: executablePath,
+                method: method,
+                homePath: homePath
+            ) {
+                await loadProviderSettings(ask: ask, forceRefresh: true)
+                await ask.refreshProviders()
+            }
+        }
+
+        private func startSignIn(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            guard !isPreparingAuth && !authController.isBusy else { return }
+            guard
+                let executablePath =
+                    HarnessDiscovery.expandTildePath(provider.customBinaryPath) ?? provider.detectedBinaryPath
+            else { return }
+            isPreparingAuth = true
+            authCodeDraft = ""
+            let method = selectedAuthMethod(for: provider)
+            let pendingAPIKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pendingProject = gcpProjectDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pendingLocation = gcpLocationDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasSavedAPIKey = provider.baseKindID == "antigravity" && provider.hasAPIKey
+
+            Task {
+                defer { isPreparingAuth = false }
+                if provider.baseKindID == "antigravity" {
+                    var patch = RemoteProviderSettingsPatch(providerID: provider.id, authMethod: method)
+                    if !pendingAPIKey.isEmpty { patch.apiKey = pendingAPIKey }
+                    if !pendingProject.isEmpty { patch.gcpProject = pendingProject }
+                    if !pendingLocation.isEmpty { patch.gcpLocation = pendingLocation }
+                    await applyPatch(patch, ask: ask)
+                    if !pendingAPIKey.isEmpty {
+                        apiKeyDraft = ""
+                    }
+                }
+
+                let request = ProviderAuthController.SignInRequest(
+                    providerID: provider.id,
+                    baseKindID: provider.baseKindID,
+                    executablePath: executablePath,
+                    method: method,
+                    homePath: HarnessDiscovery.expandTildePath(provider.homePath),
+                    gcpProject: pendingProject.isEmpty ? provider.gcpProject : pendingProject,
+                    gcpLocation: pendingLocation.isEmpty ? provider.gcpLocation : pendingLocation,
+                    apiKey: pendingAPIKey.isEmpty ? nil : pendingAPIKey,
+                    hasSavedAPIKey: hasSavedAPIKey
+                )
+                authController.startSignIn(request) {
+                    await loadProviderSettings(ask: ask, forceRefresh: true)
+                    await ask.refreshProviders()
+                }
+            }
+        }
+
+        private func submitAuthInput() {
+            let value = authCodeDraft
+            authCodeDraft = ""
+            authController.submitInput(value)
         }
 
         private func detailStatusCaption(for provider: RemoteProviderStatus) -> String {
@@ -1694,10 +2362,13 @@ private struct OrbitAIMemorySettingsPane: View {
                 return "Authenticated"
             case "unauthenticated":
                 if let hint = provider.signInHint {
-                    return "Not signed in · Run \(hint)"
+                    return "Not signed in · \(hint)"
                 }
                 return "Not signed in"
             default:
+                if provider.baseKindID == "antigravity" {
+                    return "Installed · Sign-in not checked"
+                }
                 return "Installed"
             }
         }
@@ -1714,38 +2385,49 @@ private struct OrbitAIMemorySettingsPane: View {
             return String(localized: "Checked \(minutes / 60)h ago")
         }
 
-        private func commitDisplayName(for provider: RemoteProviderStatus, ask: AskSessionStore) {
-            let trimmed = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            let current = provider.displayNameOverride ?? provider.title
-            guard trimmed != current else { return }
-            let nextOverride = (trimmed.isEmpty || trimmed == provider.title) ? "" : trimmed
-            Task {
-                await applyPatch(
-                    RemoteProviderSettingsPatch(providerID: provider.id, displayNameOverride: nextOverride),
-                    ask: ask
-                )
+        private func commitFocusedField(
+            _ field: ProviderFieldFocus, for provider: RemoteProviderStatus, ask: AskSessionStore
+        ) {
+            var patch: RemoteProviderSettingsPatch?
+            switch field {
+            case .displayName:
+                let trimmed = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed != (provider.displayNameOverride ?? provider.title) else { return }
+                let next = (trimmed.isEmpty || trimmed == provider.title) ? "" : trimmed
+                patch = RemoteProviderSettingsPatch(providerID: provider.id, displayNameOverride: next)
+            case .customPath:
+                let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed != (provider.customBinaryPath ?? "") else { return }
+                patch = RemoteProviderSettingsPatch(providerID: provider.id, customBinaryPath: trimmed)
+            case .customArgs:
+                let parsed = Self.parseArguments(customArgsDraft)
+                guard parsed != (provider.customArguments ?? []) else { return }
+                patch = RemoteProviderSettingsPatch(providerID: provider.id, customArguments: parsed)
+            case .homePath:
+                let trimmed = homePathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed != (provider.homePath ?? "") else { return }
+                patch = RemoteProviderSettingsPatch(providerID: provider.id, homePath: trimmed)
+            case .gcpProject:
+                let trimmed = gcpProjectDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed != (provider.gcpProject ?? "") else { return }
+                patch = RemoteProviderSettingsPatch(providerID: provider.id, gcpProject: trimmed)
+            case .gcpLocation:
+                let trimmed = gcpLocationDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed != (provider.gcpLocation ?? "") else { return }
+                patch = RemoteProviderSettingsPatch(providerID: provider.id, gcpLocation: trimmed)
+            case .apiKey:
+                return
             }
+            if let patch { Task { await applyPatch(patch, ask: ask) } }
         }
 
-        private func commitCustomPath(for provider: RemoteProviderStatus, ask: AskSessionStore) {
-            let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed != (provider.customBinaryPath ?? "") else { return }
+        private func commitAPIKey(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            let trimmed = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            apiKeyDraft = ""
             Task {
-                await applyPatch(
-                    RemoteProviderSettingsPatch(providerID: provider.id, customBinaryPath: trimmed),
-                    ask: ask
-                )
-            }
-        }
-
-        private func commitCustomArgs(for provider: RemoteProviderStatus, ask: AskSessionStore) {
-            let parsed = Self.parseArguments(customArgsDraft)
-            guard parsed != (provider.customArguments ?? []) else { return }
-            Task {
-                await applyPatch(
-                    RemoteProviderSettingsPatch(providerID: provider.id, customArguments: parsed),
-                    ask: ask
-                )
+                await applyPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: trimmed), ask: ask)
+                await ask.refreshProviders()
             }
         }
 
@@ -1790,9 +2472,8 @@ private struct OrbitAIMemorySettingsPane: View {
 
                 OrbitSettingsCard {
                     VStack(spacing: 0) {
-                        HStack(spacing: 12) {
-                            Text("Agents May")
-                                .font(.system(size: 13, weight: .medium))
+                        settingsRow(verticalPadding: 11) {
+                            Text("Agents May").font(.system(size: 13, weight: .medium))
                             Spacer(minLength: 12)
                             Picker(
                                 "",
@@ -1805,42 +2486,32 @@ private struct OrbitAIMemorySettingsPane: View {
                             .labelsHidden()
                             .frame(width: 220, alignment: .trailing)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
 
-                        Divider().opacity(0.5)
+                        settingsDivider()
 
-                        HStack(spacing: 12) {
+                        settingsRow(verticalPadding: 11) {
                             Text("Edit files and run commands in project folder")
                                 .font(.system(size: 13, weight: .medium))
                             Spacer(minLength: 12)
                             Toggle(
                                 "",
-                                isOn: Binding(
-                                    get: { ask.grantsFullAccess },
-                                    set: { ask.grantsFullAccess = $0 }
-                                )
+                                isOn: Binding(get: { ask.grantsFullAccess }, set: { ask.grantsFullAccess = $0 })
                             )
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .controlSize(.small)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 11)
 
                         ForEach(ask.trust.trustedSites, id: \.self) { site in
-                            Divider().opacity(0.5)
-                            HStack(spacing: 12) {
-                                Text(site)
-                                    .font(.system(size: 13))
+                            settingsDivider()
+                            settingsRow {
+                                Text(site).font(.system(size: 13))
                                 Spacer(minLength: 12)
                                 Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
                         }
                     }
                 }
@@ -1908,18 +2579,13 @@ private struct OrbitAIMemorySettingsPane: View {
                 OrbitSettingsCard {
                     VStack(spacing: 0) {
                         if let summary = memory.summary {
-                            HStack(spacing: 12) {
-                                Text("Notes")
-                                    .font(.system(size: 13, weight: .medium))
+                            settingsRow(verticalPadding: 11) {
+                                Text("Notes").font(.system(size: 13, weight: .medium))
                                 Spacer()
                                 Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 12)).foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
-
-                            Divider().opacity(0.5)
+                            settingsDivider()
                         }
 
                         TextField("Filter memory notes…", text: $memoryQuery)
@@ -1932,25 +2598,18 @@ private struct OrbitAIMemorySettingsPane: View {
                             }
 
                         if memoryNotes.isEmpty {
-                            Divider().opacity(0.5)
-                            HStack {
-                                Text("No saved memory notes")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(.secondary)
+                            settingsDivider()
+                            settingsRow(spacing: 0, verticalPadding: 11) {
+                                Text("No saved memory notes").font(.system(size: 12.5)).foregroundStyle(.secondary)
                                 Spacer()
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 11)
                         } else {
                             ForEach(memoryNotes.prefix(30)) { note in
-                                Divider().opacity(0.5)
-                                HStack(alignment: .top, spacing: 12) {
+                                settingsDivider()
+                                settingsRow(alignment: .top) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(note.title)
-                                            .font(.system(size: 13, weight: .medium))
-                                        Text(note.excerpt)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(.secondary)
+                                        Text(note.title).font(.system(size: 13, weight: .medium))
+                                        Text(note.excerpt).font(.system(size: 12)).foregroundStyle(.secondary)
                                             .lineLimit(2)
                                     }
                                     Spacer()
@@ -1963,8 +2622,6 @@ private struct OrbitAIMemorySettingsPane: View {
                                     .buttonStyle(.borderless)
                                     .controlSize(.small)
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
                             }
                         }
                     }

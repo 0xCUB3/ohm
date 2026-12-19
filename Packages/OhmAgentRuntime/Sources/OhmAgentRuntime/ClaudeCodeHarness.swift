@@ -66,6 +66,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let extraEnvironment: [String: String]
     private var activePID: pid_t?
     private var mcpConfigTempDir: URL?
     private var streamTask: Task<Void, Never>?
@@ -83,12 +84,14 @@ public actor ClaudeCodeHarness: HarnessTransport {
         executablePath: String,
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 60.0
+        idleTimeoutSeconds: TimeInterval = 60.0,
+        extraEnvironment: [String: String] = [:]
     ) {
         self.executablePath = executablePath
         self.ohmBinaryPath = ohmBinaryPath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        self.extraEnvironment = extraEnvironment
     }
 
     // MARK: - Actions - Lifecycle
@@ -106,6 +109,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let ohmPath = ohmBinaryPath
         let baseMCPArgs = ohmMCPBaseArgs
         let idleTimeout = idleTimeoutSeconds
+        let extraEnv = extraEnvironment
         let requestedKey = WarmKey(request: request)
 
         let resumeMatchesWarm =
@@ -147,7 +151,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 if persistentCandidate == nil, request.persistSession,
                     let spawned = Self.spawnPersistentSession(
                         execPath: execPath, ohmPath: ohmPath, baseMCPArgs: baseMCPArgs,
-                        request: request, key: requestedKey, overrideResumeID: effectiveResumeID)
+                        request: request, key: requestedKey, extraEnvironment: extraEnv,
+                        overrideResumeID: effectiveResumeID)
                 {
                     await self.recordSpawn(pid: spawned.child.pid)
                     persistentCandidate = spawned
@@ -227,7 +232,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 let handle: FileHandle
                 switch SubprocessLifecycle.spawnJSONLChild(
                     arguments: args,
-                    environment: Self.environment(for: request),
+                    environment: Self.environment(for: request, extraEnvironment: extraEnv),
                     workingDirectory: request.spawnDirectory
                 ) {
                 case .success(let child):
@@ -362,6 +367,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         baseMCPArgs: [String],
         request: HarnessRequest,
         key: WarmKey,
+        extraEnvironment: [String: String] = [:],
         overrideResumeID: String? = nil
     ) -> WarmSession? {
         let (tempDir, mcpConfigPath) = makeMCPConfig(ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
@@ -369,7 +375,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
             executablePath: execPath, request: request, mcpConfigPath: mcpConfigPath,
             inputFormatStreamJSON: true, overrideResumeID: overrideResumeID)
         switch SubprocessLifecycle.spawnPersistentChild(
-            arguments: args, environment: environment(for: request), workingDirectory: request.spawnDirectory
+            arguments: args,
+            environment: environment(for: request, extraEnvironment: extraEnvironment),
+            workingDirectory: request.spawnDirectory
         ) {
         case .success(let child):
             return WarmSession(
@@ -454,7 +462,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
             "--verbose",
             "--include-partial-messages",
             "--effort", request.reasoningEffort.claudeFlag,
-            "--settings", request.fastMode ? #"{"fastMode":true}"# : #"{"fastMode":false}"#,
+            "--settings",
+            request.fastMode
+                ? #"{"fastMode":true,"showThinkingSummaries":true}"#
+                : #"{"fastMode":false,"showThinkingSummaries":true}"#,
         ])
         if let resume = overrideResumeID ?? request.resumeSessionID, !resume.isEmpty {
             args.append(contentsOf: ["--resume", resume])
@@ -503,9 +514,13 @@ public actor ClaudeCodeHarness: HarnessTransport {
     /// leaks into Guard or Private Space turns.
     static func environment(
         for request: HarnessRequest,
+        extraEnvironment: [String: String] = [:],
         base: [String: String]? = nil
     ) -> [String: String] {
         var env = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
+        for (key, value) in extraEnvironment {
+            env[key] = value
+        }
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
         }

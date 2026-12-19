@@ -4,13 +4,29 @@ import SwiftUI
 /// Full-bleed behind-window frosted desktop vibrancy sheet that forms Orbit's
 /// entire browser chrome surface.
 struct OrbitWindowBackgroundView: View {
+    var spaceTint: Color? = nil
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Active Space's primary look color, or `nil` for private, locked, or missing Spaces.
+    @MainActor
+    static func spaceTint(for model: BrowserRootModel?) -> Color? {
+        guard let model,
+            !model.browser.isPrivateBrowsing,
+            !model.selectedSpaceIsLocked,
+            let space = model.browser.shownSpace
+        else { return nil }
+        let color = space.settings.look.primaryColor
+        return Color(red: color.red, green: color.green, blue: color.blue)
+    }
 
     var body: some View {
+        let isDark = (colorScheme == .dark)
         ZStack {
             if reduceTransparency {
-                (colorScheme == .dark
+                (isDark
                     ? Color(red: 28 / 255, green: 28 / 255, blue: 32 / 255)
                     : Color(red: 244 / 255, green: 243 / 255, blue: 240 / 255))
             } else {
@@ -20,8 +36,20 @@ struct OrbitWindowBackgroundView: View {
                     state: .followsWindowActiveState
                 )
                 OrbitTokens.windowTint(for: colorScheme)
+                if let spaceTint {
+                    LinearGradient(
+                        colors: [
+                            spaceTint.opacity(isDark ? 0.14 : 0.11),
+                            spaceTint.opacity(isDark ? 0.06 : 0.05),
+                            .clear,
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTint)
         .overlay {
             // Subtle 0.5 pt hairline rim, concentric with the rounded window perimeter.
             RoundedRectangle(cornerRadius: OrbitTokens.windowCornerRadius - 0.5, style: .continuous)
@@ -91,6 +119,74 @@ final class OrbitWindowDragHostView: NSView {
             return
         }
         window.performDrag(with: event)
+    }
+}
+
+/// Thin interactive resize handle overlaid along a sidebar or drawer edge.
+/// Double-clicking resets `width` to `defaultWidth`.
+struct OrbitSidebarResizeHandle: View {
+    @Binding var width: Double
+    let range: ClosedRange<Double>
+    let defaultWidth: Double
+    var invertDelta: Bool = false
+
+    @State private var dragStartWidth: Double?
+    @State private var isHovering = false
+    @State private var hasPushedCursor = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 6)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                isHovering = hovering
+                if hovering {
+                    pushResizeCursor()
+                } else if dragStartWidth == nil {
+                    popResizeCursor()
+                }
+            }
+            .onDisappear {
+                dragStartWidth = nil
+                isHovering = false
+                popResizeCursor()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = dragStartWidth ?? width
+                        if dragStartWidth == nil {
+                            dragStartWidth = start
+                        }
+                        let delta = invertDelta ? -Double(value.translation.width) : Double(value.translation.width)
+                        let next = min(range.upperBound, max(range.lowerBound, start + delta))
+                        if width != next {
+                            width = next
+                        }
+                    }
+                    .onEnded { _ in
+                        dragStartWidth = nil
+                        if !isHovering {
+                            popResizeCursor()
+                        }
+                    }
+            )
+            .onTapGesture(count: 2) {
+                width = defaultWidth
+            }
+    }
+
+    private func pushResizeCursor() {
+        guard !hasPushedCursor else { return }
+        NSCursor.resizeLeftRight.push()
+        hasPushedCursor = true
+    }
+
+    private func popResizeCursor() {
+        guard hasPushedCursor else { return }
+        NSCursor.pop()
+        hasPushedCursor = false
     }
 }
 

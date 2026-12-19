@@ -93,6 +93,220 @@ struct ACPWarmModelSelectionTests {
     }
 }
 
+@Suite("ACP authentication and environment")
+struct ACPAuthAndEnvironmentTests {
+    @Test("childEnvironment strips excluded keys and merges extra environment entries")
+    func childEnvironmentFiltering() {
+        let base = ["PATH": "/usr/bin", "GEMINI_API_KEY": "leaked", "KEEP": "1"]
+        let env = ACPHarness.childEnvironment(
+            nonce: "n1",
+            extraEnvironment: ["FOO": "bar", "KEEP": "override"],
+            strippedEnvironmentKeys: ["GEMINI_API_KEY"],
+            base: base
+        )
+        #expect(env["GEMINI_API_KEY"] == nil)
+        #expect(env["FOO"] == "bar")
+        #expect(env["KEEP"] == "override")
+        #expect(env["OHM_MCP_NONCE"] == "n1")
+    }
+
+    @Test("resolveAuthMethodID falls back from oauth-business to oauth-personal when unavailable")
+    func authMethodFallback() {
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: "oauth-business",
+                authMethods: ["oauth-personal"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "oauth-personal")
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: "oauth-business",
+                authMethods: ["oauth-business", "oauth-personal"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "oauth-business")
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: nil,
+                authMethods: ["oauth-personal"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "oauth-personal")
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: nil,
+                authMethods: ["custom-auth"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "custom-auth")
+    }
+
+    private func makeAuthMockAgent(mode: String) throws -> (dir: URL, script: URL, log: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-auth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let log = dir.appendingPathComponent("calls.jsonl")
+        let script = dir.appendingPathComponent("auth-acp.py")
+        try """
+        #!/usr/bin/env python3
+        import json, os, sys
+        mode, log_path = sys.argv[1], sys.argv[2]
+        authed = False
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            req = json.loads(raw)
+            with open(log_path, "a") as f:
+                f.write(json.dumps({"req": req, "env_extra": os.environ.get("OHM_TEST_EXTRA"), "env_strip": os.environ.get("OHM_TEST_STRIP")}) + "\\n")
+            rid, method = req.get("id"), req.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "authMethods": [{"id": "oauth-personal"}]}})
+            elif method == "authenticate":
+                if mode == "no-browser":
+                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "No browser is available here."}})
+                else:
+                    authed = True
+                    send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "session/new":
+                if mode == "retry" and not authed:
+                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
+                else:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "auth-sess-1"}})
+            elif method == "session/prompt":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"ok:{authed}"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+        return (dir, script, log)
+    }
+
+    private func loggedCalls(at log: URL) -> [[String: Any]] {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+    }
+
+    @Test("Eager authenticate runs before session/new with fallback methodId and filtered env")
+    func eagerAuthenticateAndEnv() async throws {
+        let mock = try makeAuthMockAgent(mode: "eager")
+        defer { try? FileManager.default.removeItem(at: mock.dir) }
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [mock.script.path, "eager", mock.log.path],
+            displayName: "Antigravity",
+            idleTimeoutSeconds: 10.0,
+            authMethodID: "oauth-business",
+            extraEnvironment: ["OHM_TEST_EXTRA": "yes"],
+            strippedEnvironmentKeys: ["OHM_TEST_STRIP"]
+        )
+        var events: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
+            events.append(event)
+        }
+        await harness.stop()
+        #expect(events.contains(.completed(finalText: "ok:True")))
+        let calls = loggedCalls(at: mock.log)
+        let methods = calls.compactMap { ($0["req"] as? [String: Any])?["method"] as? String }
+        #expect(methods == ["initialize", "authenticate", "session/new", "session/prompt"])
+        let authReq = calls[1]["req"] as? [String: Any]
+        #expect((authReq?["params"] as? [String: Any])?["methodId"] as? String == "oauth-personal")
+        #expect(calls[0]["env_extra"] as? String == "yes")
+        #expect(calls[0]["env_strip"] == nil || calls[0]["env_strip"] is NSNull)
+    }
+
+    @Test("session/new returning -32000 triggers authenticate and retries once")
+    func retryOnUnauthenticatedSessionNew() async throws {
+        let mock = try makeAuthMockAgent(mode: "retry")
+        defer { try? FileManager.default.removeItem(at: mock.dir) }
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [mock.script.path, "retry", mock.log.path],
+            displayName: "CustomACP",
+            idleTimeoutSeconds: 10.0
+        )
+        var events: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
+            events.append(event)
+        }
+        await harness.stop()
+        #expect(events.contains(.completed(finalText: "ok:True")))
+        let methods = loggedCalls(at: mock.log).compactMap { ($0["req"] as? [String: Any])?["method"] as? String }
+        #expect(methods == ["initialize", "session/new", "authenticate", "session/new", "session/prompt"])
+    }
+
+    @Test("No-browser authentication failure surfaces Settings sign-in guidance")
+    func noBrowserErrorMessage() async throws {
+        let mock = try makeAuthMockAgent(mode: "no-browser")
+        defer { try? FileManager.default.removeItem(at: mock.dir) }
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [mock.script.path, "no-browser", mock.log.path],
+            displayName: "Antigravity",
+            idleTimeoutSeconds: 10.0,
+            authMethodID: "oauth-personal"
+        )
+        var failure: String?
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
+            if case .failed(let message) = event { failure = message }
+        }
+        await harness.stop()
+        #expect(
+            failure?.contains("Authentication required. Sign in to Antigravity in Settings → Ask → Providers.") == true)
+    }
+
+    @Test("extractClaudeAuthURL requires oauth, authorize, or login path on allowed host")
+    func claudeAuthURLValidation() {
+        #expect(ProviderAuthController.extractClaudeAuthURL(from: "Docs: https://docs.anthropic.com/en/docs") == nil)
+        #expect(ProviderAuthController.extractClaudeAuthURL(from: "https://evil.example/oauth/authorize?x=1") == nil)
+        let oauthLine = "Read https://docs.anthropic.com then visit https://claude.ai/oauth/authorize?code=true)."
+        #expect(
+            ProviderAuthController.extractClaudeAuthURL(from: oauthLine)?.absoluteString
+                == "https://claude.ai/oauth/authorize?code=true")
+        #expect(
+            ProviderAuthController.extractClaudeAuthURL(from: "https://console.anthropic.com/login?next=/")?
+                .absoluteString == "https://console.anthropic.com/login?next=/")
+    }
+
+    @Test("Antigravity probeAuth is read-only and respects global token and signed-out marker")
+    func antigravityProbeAuthReadOnly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-agy-probe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let globalToken = AntigravityProfileSupport.globalTokenFileURL(userHomeDirectory: fakeHome)
+        try FileManager.default.createDirectory(
+            at: globalToken.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("token".utf8).write(to: globalToken)
+
+        let profileDir = root.appendingPathComponent("profile", isDirectory: true)
+        let result = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
+        #expect(result.status == .authenticated)
+        #expect(!FileManager.default.fileExists(atPath: profileDir.path))
+
+        AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+        let afterSignOut = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
+        #expect(afterSignOut.status == .unauthenticated)
+    }
+
+    @Test("Claude and Codex honor config directory overrides in extraEnvironment")
+    func configDirectoryOverrides() {
+        let req = HarnessRequest(prompt: "hi")
+        let claudeEnv = ClaudeCodeHarness.environment(
+            for: req,
+            extraEnvironment: ["CLAUDE_CONFIG_DIR": "/tmp/custom-claude"],
+            base: ["PATH": "/usr/bin"]
+        )
+        #expect(claudeEnv["CLAUDE_CONFIG_DIR"] == "/tmp/custom-claude")
+
+        let codexHome = CodexHarness.codexHomeURL(extraEnvironment: ["CODEX_HOME": "/tmp/custom-codex"])
+        #expect(codexHome.path == "/tmp/custom-codex")
+    }
+}
+
 @Suite("OhmContextLayer multi-tab @-mention attachments")
 struct OhmContextLayerMultiTabTests {
     private func tab(_ title: String, _ url: String, active: Bool = false, isPrivate: Bool = false) -> AgentTabSummary {

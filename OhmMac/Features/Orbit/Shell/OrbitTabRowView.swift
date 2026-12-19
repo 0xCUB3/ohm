@@ -243,7 +243,7 @@ struct OrbitTabRowView: View {
             )
 
             Text(verbatim: displayTitle)
-                .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(
                     isActive || isHovered
                         ? OrbitTokens.primaryInk(for: colorScheme)
@@ -389,14 +389,16 @@ struct OrbitTabRowView: View {
     }
 }
 
-// MARK: - Inline Split-Tab Row (Sidebar)
+// MARK: - Inline Split-Tab Row (Sidebar & Topbar)
 
-/// Renders 2 or 3 tabs belonging to the same split group inside a single `30 pt`
-/// Sidebar row (`[fav] A  |  [fav] B`) separated by an ultra-fine `0.5 pt` hairline.
+/// Renders 2 or more tabs belonging to the same split group inside a single `30 pt`
+/// row or horizontal Topbar pill (`[fav] A  |  [fav] B`) separated by an ultra-fine
+/// `0.5 pt` hairline.
 struct OrbitInlineSplitTabRowView: View {
     let members: [TabStateModel]
     let space: SpaceModel
     let model: BrowserRootModel
+    var layoutMode: OrbitTabRowView.LayoutMode = .sidebar
     var tabsNamespace: Namespace.ID? = nil
     let selectedTabID: UUID?
     /// Exactly one mounted row per tab may be the morph source.
@@ -422,6 +424,7 @@ struct OrbitInlineSplitTabRowView: View {
                     tab: member,
                     space: space,
                     model: model,
+                    layoutMode: layoutMode,
                     isActive: member.id == selectedTabID
                 )
                 .orbitTabMorph(id: member.id, in: tabsNamespace, isSource: isMorphSource)
@@ -436,6 +439,13 @@ struct OrbitInlineSplitTabRowView: View {
                         RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
                             .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
                     }
+            } else if layoutMode == .topbar {
+                RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+                    .fill(OrbitTokens.hoverFill(for: colorScheme).opacity(0.45))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+                            .strokeBorder(OrbitTokens.hairlineDivider(for: colorScheme), lineWidth: 0.5)
+                    }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
@@ -446,6 +456,7 @@ private struct OrbitSplitMemberCell: View {
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
+    let layoutMode: OrbitTabRowView.LayoutMode
     let isActive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
@@ -470,7 +481,7 @@ private struct OrbitSplitMemberCell: View {
             )
 
             Text(verbatim: tab.shownTitle(in: model.browser.core.state))
-                .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(
                     isActive || isHovered
                         ? OrbitTokens.primaryInk(for: colorScheme)
@@ -494,7 +505,12 @@ private struct OrbitSplitMemberCell: View {
                 }
         }
         .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .frame(
+            minWidth: layoutMode == .topbar ? 76 : nil,
+            maxWidth: layoutMode == .topbar ? 132 : .infinity,
+            maxHeight: .infinity,
+            alignment: .leading
+        )
         .overlay(alignment: .trailing) {
             if isHovered {
                 Button {
@@ -508,11 +524,14 @@ private struct OrbitSplitMemberCell: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 4)
+                .accessibilityLabel("Close Tab")
             }
         }
         .background {
             if isHovered {
                 OrbitTokens.hoverFill(for: colorScheme)
+            } else if isActive {
+                OrbitTokens.activeTabFill(for: colorScheme).opacity(0.55)
             }
         }
         .contentShape(Rectangle())
@@ -523,6 +542,7 @@ private struct OrbitSplitMemberCell: View {
         .onHover { hovering in
             withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
         }
+        .draggable(tab.id.uuidString)
         .contextMenu {
             OrbitTabContextMenuContent(
                 tab: tab,

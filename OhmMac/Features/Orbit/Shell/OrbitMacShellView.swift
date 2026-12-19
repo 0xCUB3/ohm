@@ -16,12 +16,26 @@ struct OrbitMacShellView: View {
 
     @Environment(\.browserRootStylesWindow) private var stylesWindow
     @Environment(\.browserMacWindows) private var windows
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
+    private static let sidebarWidthRange: ClosedRange<Double> = 200...420
+    private static let askDrawerWidthRange: ClosedRange<Double> = 300...640
+    private static let edgePeekGraceDelay: Duration = .milliseconds(180)
+
     @Namespace private var orbitTabsNamespace
+    @Namespace private var peekSidebarTabsNamespace
     @AppStorage("orbit.mac.showsSidebar") private var showsSidebar = false
+    @AppStorage("orbit.shell.sidebarWidth") private var storedSidebarWidth: Double = Double(OrbitTokens.sidebarWidth)
+    @AppStorage("orbit.shell.askDrawerWidth") private var storedAskDrawerWidth: Double = Double(
+        OrbitTokens.askDrawerWidth)
     @State private var showsAskDrawer = false
+    @State private var isEdgePeekVisible = false
+    @State private var isEdgePeekHovered = false
+    @State private var isEdgeTriggerHovered = false
+    @State private var edgePeekDismissTask: Task<Void, Never>?
     /// Independent thread selection for the Companion Ask Drawer (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
     /// Remembers the last drawer thread per web tab so closing a drawer auto-settles
@@ -56,6 +70,15 @@ struct OrbitMacShellView: View {
         return isAskDrawerVisible ? OrbitTokens.sidebarOpenSpring : OrbitTokens.sidebarCloseSpring
     }
 
+    private var effectiveSidebarWidth: CGFloat {
+        CGFloat(min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, storedSidebarWidth)))
+    }
+
+    private var effectiveAskDrawerWidth: CGFloat {
+        CGFloat(
+            min(Self.askDrawerWidthRange.upperBound, max(Self.askDrawerWidthRange.lowerBound, storedAskDrawerWidth)))
+    }
+
     private var sidebarOnRight: Bool {
         BrowserDeviceAppearanceStore.shared.sidebarOnRight
     }
@@ -83,7 +106,157 @@ struct OrbitMacShellView: View {
         return showsSidebar ? OrbitTokens.sidebarOpenSpring : OrbitTokens.sidebarCloseSpring
     }
 
+    private var activeSpaceTint: Color? {
+        OrbitWindowBackgroundView.spaceTint(for: model)
+    }
+
+    private var allowsEdgePeek: Bool {
+        !showsSidebar && !isReaderFocusMode && !paletteController.isPresented
+    }
+
+    private var edgePeekAnimation: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.15)
+    }
+
     var body: some View {
+        shellWithDrawerModifiers
+            // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
+            .onChange(of: model.chrome.commandPaletteMode) { _, mode in
+                let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+                if let mode {
+                    switch mode {
+                    case .newTab:
+                        paletteController.open(
+                            mode: nil,
+                            canUseAsk: canUseAsk,
+                            opensInNewTab: true
+                        )
+                    case .editLocation(let text):
+                        paletteController.open(
+                            mode: .search,
+                            canUseAsk: canUseAsk,
+                            opensInNewTab: false,
+                            initialQuery: text
+                        )
+                    case .ask(let attachingPage):
+                        paletteController.open(
+                            mode: .ask,
+                            canUseAsk: canUseAsk,
+                            opensInNewTab: false,
+                            attachPage: attachingPage
+                        )
+                    }
+                } else if paletteController.isPresented {
+                    paletteController.dismiss()
+                }
+            }
+            .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
+                guard let request, paletteController.isPresented else { return }
+                let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+                paletteController.attachesActivePage = request.attachPage
+                paletteController.setMode(request.isAsk ? .ask : .search, canUseAsk: canUseAsk)
+            }
+            // Sync `paletteController` dismissal back to `chrome.dismissCommandPalette()`.
+            .onChange(of: paletteController.isPresented) { _, isPresented in
+                if isPresented {
+                    quickSwitcher.cancel()
+                    selectionDot.hideDotIfCollapsed()
+                    agentBeads.isCardPresented = false
+                } else if model.chrome.isCommandPalettePresented {
+                    model.chrome.dismissCommandPalette()
+                }
+            }
+            .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
+            .onChange(of: model.browser.shownSpace?.id) { _, _ in
+                if showsAskDrawer { closeAskDrawer(settles: false) }
+                quickSwitcher.cancel()
+            }
+            .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
+            .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
+            .onChange(of: model.selectedSpaceIsLocked) { _, _ in quickSwitcher.cancel() }
+            .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
+                transientBrowsing.reconcilePeeks(in: model.browser)
+            }
+            .onChange(of: transientBrowsing.peekRequests, initial: true) {
+                model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
+            }
+            .onChange(of: allowsEdgePeek) { _, allowed in
+                if !allowed && isEdgePeekVisible {
+                    dismissEdgePeekImmediately()
+                }
+            }
+    }
+
+    private var shellWithDrawerModifiers: some View {
+        rootShellStack
+            .environment(model)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.container, edges: .top)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .orbitOptionDoubleTap {
+                if paletteController.isPresented {
+                    paletteController.dismiss()
+                } else {
+                    openCommandPalette(mode: .ask)
+                }
+            }
+            .onChange(of: model.chrome.askDrawerToggleRequest) { _, _ in
+                guard !paletteController.isPresented else { return }
+                if isReaderFocusMode {
+                    // Leaving focus brings back a drawer it tucked away; only a closed one opens.
+                    let wasOpen = isAskDrawerVisible
+                    setReaderFocusMode(false)
+                    if wasOpen { return }
+                }
+                toggleAskDrawer()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .orbitToggleReaderFocus)) { note in
+                // A window ID names one window; without one only the focused window answers.
+                if let windowID = note.object as? UUID {
+                    guard windowID == model.windowID else { return }
+                } else {
+                    guard model.isWindowFocused else { return }
+                }
+                setReaderFocusMode(!isReaderFocusMode)
+            }
+            .animation(reduceMotion ? nil : OrbitTokens.floatAppearSpring, value: quickSwitcher.isVisible)
+            .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
+                if model.chrome.isAskDrawerPresented != visible {
+                    model.chrome.isAskDrawerPresented = visible
+                }
+            }
+            .onAppear {
+                syncInitialColumnVisibility()
+                agentBeads.onSelectThread = { threadID in
+                    handleStatusThreadClick(threadID: threadID)
+                }
+            }
+            // Remember the last drawer thread per web tab cleanly.
+            .onChange(of: activeDrawerThreadID) { _, newID in
+                if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
+                    lastDrawerThreadByTabID[tabID] = newID
+                }
+            }
+            // Switching to the unified New Tab / Ask surface closes the side drawer cleanly without settling.
+            .onChange(of: model.isShowingAskSurface) { _, showingAsk in
+                if showingAsk && showsAskDrawer {
+                    closeAskDrawer(settles: false)
+                }
+            }
+            // Sync ⌘S / menu-bar toggleSidebar (`chrome.columnVisibility`) with Orbit's spring morph.
+            .onChange(of: model.chrome.columnVisibility) { _, visibility in
+                if isReaderFocusMode { setReaderFocusMode(false) }
+                let targetShowsSidebar = (visibility != .detailOnly)
+                guard targetShowsSidebar != showsSidebar else { return }
+                withAnimation(morphAnimation) {
+                    showsSidebar = targetShowsSidebar
+                }
+            }
+    }
+
+    // MARK: - Root Shell Stack
+
+    private var rootShellStack: some View {
         ZStack {
             if isContentFullscreen, let fullscreenPage = model.pages.activePage {
                 BrowserPlatformWebView(
@@ -109,7 +282,7 @@ struct OrbitMacShellView: View {
             if stylesWindow {
                 OrbitTrafficLightsHost(
                     alignToRightSidebar: showsSidebarChrome && sidebarOnRight,
-                    sidebarWidth: OrbitTokens.sidebarWidth,
+                    sidebarWidth: effectiveSidebarWidth,
                     isVisible: !isContentFullscreen,
                     onFullScreenChanged: { fullScreen in
                         if isFullScreen != fullScreen { isFullScreen = fullScreen }
@@ -126,7 +299,7 @@ struct OrbitMacShellView: View {
                     .padding(.top, (showsSidebarChrome ? OrbitTokens.bezel : OrbitTokens.topbarHeight) + 10)
                     .padding(
                         .trailing,
-                        (showsSidebarChrome && sidebarOnRight ? OrbitTokens.sidebarWidth : OrbitTokens.bezel) + 10
+                        (showsSidebarChrome && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel) + 10
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .allowsHitTesting(false)
@@ -144,6 +317,8 @@ struct OrbitMacShellView: View {
                     controller: agentBeads,
                     showsSidebar: showsSidebarChrome,
                     sidebarOnRight: sidebarOnRight,
+                    sidebarWidth: effectiveSidebarWidth,
+                    askDrawerWidth: effectiveAskDrawerWidth,
                     activeDrawerThreadID: activeDrawerThreadID,
                     currentSpaceID: model.browser.shownSpace?.id,
                     isAskDrawerVisible: showsAskDrawerCard,
@@ -177,129 +352,6 @@ struct OrbitMacShellView: View {
             )
             .zIndex(100)
         }
-        .environment(model)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .ignoresSafeArea(.container, edges: .top)
-        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .orbitOptionDoubleTap {
-            if paletteController.isPresented {
-                paletteController.dismiss()
-            } else {
-                openCommandPalette(mode: .ask)
-            }
-        }
-        .onChange(of: model.chrome.askDrawerToggleRequest) { _, _ in
-            guard !paletteController.isPresented else { return }
-            if isReaderFocusMode {
-                // Leaving focus brings back a drawer it tucked away; only a closed one opens.
-                let wasOpen = isAskDrawerVisible
-                setReaderFocusMode(false)
-                if wasOpen { return }
-            }
-            toggleAskDrawer()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .orbitToggleReaderFocus)) { note in
-            // A window ID names one window; without one only the focused window answers.
-            if let windowID = note.object as? UUID {
-                guard windowID == model.windowID else { return }
-            } else {
-                guard model.isWindowFocused else { return }
-            }
-            setReaderFocusMode(!isReaderFocusMode)
-        }
-        .animation(reduceMotion ? nil : OrbitTokens.floatAppearSpring, value: quickSwitcher.isVisible)
-        .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
-            if model.chrome.isAskDrawerPresented != visible {
-                model.chrome.isAskDrawerPresented = visible
-            }
-        }
-        .onAppear {
-            syncInitialColumnVisibility()
-            agentBeads.onSelectThread = { threadID in
-                handleStatusThreadClick(threadID: threadID)
-            }
-        }
-        // Remember the last drawer thread per web tab cleanly.
-        .onChange(of: activeDrawerThreadID) { _, newID in
-            if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
-                lastDrawerThreadByTabID[tabID] = newID
-            }
-        }
-        // Switching to the unified New Tab / Ask surface closes the side drawer cleanly without settling.
-        .onChange(of: model.isShowingAskSurface) { _, showingAsk in
-            if showingAsk && showsAskDrawer {
-                closeAskDrawer(settles: false)
-            }
-        }
-        // Sync ⌘S / menu-bar toggleSidebar (`chrome.columnVisibility`) with Orbit's spring morph.
-        .onChange(of: model.chrome.columnVisibility) { _, visibility in
-            if isReaderFocusMode { setReaderFocusMode(false) }
-            let targetShowsSidebar = (visibility != .detailOnly)
-            guard targetShowsSidebar != showsSidebar else { return }
-            withAnimation(morphAnimation) {
-                showsSidebar = targetShowsSidebar
-            }
-        }
-        // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
-        .onChange(of: model.chrome.commandPaletteMode) { _, mode in
-            let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-            if let mode {
-                switch mode {
-                case .newTab:
-                    paletteController.open(
-                        mode: nil,
-                        canUseAsk: canUseAsk,
-                        opensInNewTab: true
-                    )
-                case .editLocation(let text):
-                    paletteController.open(
-                        mode: .search,
-                        canUseAsk: canUseAsk,
-                        opensInNewTab: false,
-                        initialQuery: text
-                    )
-                case .ask(let attachingPage):
-                    paletteController.open(
-                        mode: .ask,
-                        canUseAsk: canUseAsk,
-                        opensInNewTab: false,
-                        attachPage: attachingPage
-                    )
-                }
-            } else if paletteController.isPresented {
-                paletteController.dismiss()
-            }
-        }
-        .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
-            guard let request, paletteController.isPresented else { return }
-            let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-            paletteController.attachesActivePage = request.attachPage
-            paletteController.setMode(request.isAsk ? .ask : .search, canUseAsk: canUseAsk)
-        }
-        // Sync `paletteController` dismissal back to `chrome.dismissCommandPalette()`.
-        .onChange(of: paletteController.isPresented) { _, isPresented in
-            if isPresented {
-                quickSwitcher.cancel()
-                selectionDot.hideDotIfCollapsed()
-                agentBeads.isCardPresented = false
-            } else if model.chrome.isCommandPalettePresented {
-                model.chrome.dismissCommandPalette()
-            }
-        }
-        .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
-        .onChange(of: model.browser.shownSpace?.id) { _, _ in
-            if showsAskDrawer { closeAskDrawer(settles: false) }
-            quickSwitcher.cancel()
-        }
-        .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
-        .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
-        .onChange(of: model.selectedSpaceIsLocked) { _, _ in quickSwitcher.cancel() }
-        .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
-            transientBrowsing.reconcilePeeks(in: model.browser)
-        }
-        .onChange(of: transientBrowsing.peekRequests, initial: true) {
-            model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
-        }
     }
 
     // MARK: - Standard Shell (Topbar <-> Sidebar Spring Morph)
@@ -307,7 +359,7 @@ struct OrbitMacShellView: View {
     private var standardShell: some View {
         ZStack(alignment: .topLeading) {
             // 1. Behind-window frosted desktop vibrancy sheet.
-            OrbitWindowBackgroundView()
+            OrbitWindowBackgroundView(spaceTint: activeSpaceTint)
 
             // 2. Sidebar clipped in exact lockstep with the sliding WebView so ⌘S reveals & covers
             //    populated Sidebar content at 100% opacity with ZERO empty grey panel!
@@ -323,67 +375,30 @@ struct OrbitMacShellView: View {
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
+                .frame(width: effectiveSidebarWidth)
                 .opacity(showsSidebarChrome ? 1.0 : 0.50)
                 .offset(x: showsSidebarChrome ? 0 : (sidebarOnRight ? 6 : -6))
                 .frame(
-                    width: showsSidebarChrome ? OrbitTokens.sidebarWidth : 0,
+                    width: showsSidebarChrome ? effectiveSidebarWidth : 0,
                     alignment: sidebarOnRight ? .trailing : .leading
                 )
                 .clipped()
+                .overlay(alignment: sidebarOnRight ? .leading : .trailing) {
+                    if showsSidebarChrome && !paletteController.isPresented {
+                        OrbitSidebarResizeHandle(
+                            width: $storedSidebarWidth,
+                            range: Self.sidebarWidthRange,
+                            defaultWidth: Double(OrbitTokens.sidebarWidth),
+                            invertDelta: sidebarOnRight
+                        )
+                    }
+                }
                 .allowsHitTesting(showsSidebarChrome && !paletteController.isPresented)
                 .accessibilityHidden(!showsSidebarChrome)
                 if !sidebarOnRight { Spacer(minLength: 0) }
             }
 
-            // Split pages keep their widths when the inspector opens.
-            let split = model.browser.shownCards.count > 1
-            ZStack(alignment: .trailing) {
-                ZStack {
-                    OrbitWebContentSurface(
-                        model: model,
-                        transientBrowsing: transientBrowsing,
-                        onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
-                        onOpenSettings: { destination in openSettingsDestination(destination) },
-                        onDockAskToSidebar: { threadID in dockAskTabToSidebar(threadID: threadID) }
-                    )
-                    .environment(\.browserPagePresentationWindowID, model.pages.windowID)
-
-                    // Quiet Aside-simple selection dot + bare caret card inside page bounds (0 bezel dependency).
-                    if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
-                        OrbitSelectionDotOverlay(
-                            controller: selectionDot,
-                            ohm: ohm,
-                            spaceID: model.browser.shownSpace?.id,
-                            onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) }
-                        )
-                        .zIndex(20)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.trailing, showsAskDrawerCard && !split ? OrbitTokens.askDrawerWidth + OrbitTokens.bezel : 0)
-
-                if showsAskDrawerCard {
-                    OrbitAskDrawerCard(
-                        boundThreadID: $drawerSelectedThreadID,
-                        isPresented: isAskDrawerVisible,
-                        isPalettePresented: paletteController.isPresented,
-                        isSelectionDotExpanded: selectionDot.isExpanded,
-                        onOpenSettings: { destination in openSettingsDestination(destination) },
-                        onExpandToFullTab: { promoteDrawerToFullTab() },
-                        onCloseDrawer: { closeAskDrawer() }
-                    )
-                    .padding(split ? 8 : 0)
-                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(x: 10)))
-                }
-            }
-            .frame(maxWidth: isReaderFocusMode ? Self.readerFocusMaxWidth : CGFloat.infinity)
-            .padding(.top, isReaderFocusMode || !showsSidebar ? OrbitTokens.topbarHeight : OrbitTokens.bezel)
-            .padding(.leading, webColumnLeadingInset)
-            .padding(.trailing, webColumnTrailingInset)
-            .padding(.bottom, isReaderFocusMode ? Self.readerFocusVerticalInset : OrbitTokens.bezel)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(!paletteController.isPresented)
-            .animation(askDrawerAnimation, value: isAskDrawerVisible)
+            webAndAskDrawerColumn
 
             // Reader Focus Mode's quiet way out, tucked into the empty top band.
             if isReaderFocusMode {
@@ -398,6 +413,7 @@ struct OrbitMacShellView: View {
             OrbitShellKeyMonitor(
                 isPalettePresented: paletteController.isPresented,
                 isReaderFocusMode: isReaderFocusMode,
+                isEdgePeekVisible: allowsEdgePeek && isEdgePeekVisible,
                 isEscapeClaimed: selectionDot.isExpanded,
                 allowsTabSwitcher: !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked,
                 switcher: quickSwitcher,
@@ -407,6 +423,7 @@ struct OrbitMacShellView: View {
                     model.pages.select()
                 },
                 onToggleReaderFocus: { setReaderFocusMode(!isReaderFocusMode) },
+                onDismissEdgePeek: { dismissEdgePeekImmediately() },
                 onToggleCommandBar: {
                     if paletteController.isPresented {
                         paletteController.dismiss()
@@ -454,10 +471,199 @@ struct OrbitMacShellView: View {
                 .allowsHitTesting(!paletteController.isPresented)
                 .transition(.opacity)
             }
+
+            // 5. Floating Edge-Peek Sidebar trigger & frosted overlay when docked Sidebar is hidden.
+            if allowsEdgePeek {
+                edgePeekSidebarOverlay
+            }
         }
         .animation(morphAnimation, value: showsSidebar)
         .animation(morphAnimation, value: sidebarOnRight)
         .animation(readerFocusAnimation, value: isReaderFocusMode)
+    }
+
+    // MARK: - Web Content & Companion Ask Drawer
+
+    private var webAndAskDrawerColumn: some View {
+        let split = model.browser.shownCards.count > 1
+        return ZStack(alignment: .trailing) {
+            ZStack {
+                OrbitWebContentSurface(
+                    model: model,
+                    transientBrowsing: transientBrowsing,
+                    onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
+                    onOpenSettings: { destination in openSettingsDestination(destination) },
+                    onDockAskToSidebar: { threadID in dockAskTabToSidebar(threadID: threadID) }
+                )
+                .environment(\.browserPagePresentationWindowID, model.pages.windowID)
+
+                // Quiet Aside-simple selection dot + bare caret card inside page bounds (0 bezel dependency).
+                if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
+                    OrbitSelectionDotOverlay(
+                        controller: selectionDot,
+                        ohm: ohm,
+                        spaceID: model.browser.shownSpace?.id,
+                        onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) }
+                    )
+                    .zIndex(20)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.trailing, showsAskDrawerCard && !split ? effectiveAskDrawerWidth + OrbitTokens.bezel : 0)
+
+            if canShowAskDrawer {
+                OrbitAskDrawerCard(
+                    width: effectiveAskDrawerWidth,
+                    boundThreadID: $drawerSelectedThreadID,
+                    isPresented: isAskDrawerVisible,
+                    isPalettePresented: paletteController.isPresented,
+                    isSelectionDotExpanded: selectionDot.isExpanded,
+                    onOpenSettings: { destination in openSettingsDestination(destination) },
+                    onExpandToFullTab: { promoteDrawerToFullTab() },
+                    onCloseDrawer: { closeAskDrawer() }
+                )
+                .overlay(alignment: .leading) {
+                    if showsAskDrawerCard && !paletteController.isPresented {
+                        OrbitSidebarResizeHandle(
+                            width: $storedAskDrawerWidth,
+                            range: Self.askDrawerWidthRange,
+                            defaultWidth: Double(OrbitTokens.askDrawerWidth),
+                            invertDelta: true
+                        )
+                    }
+                }
+                .padding(split ? 8 : 0)
+                .offset(x: showsAskDrawerCard ? 0 : 24)
+                .opacity(showsAskDrawerCard ? 1 : 0)
+                .frame(
+                    width: showsAskDrawerCard ? (effectiveAskDrawerWidth + (split ? 16 : 0)) : 0,
+                    alignment: .leading
+                )
+                .clipped()
+                .allowsHitTesting(showsAskDrawerCard)
+                .accessibilityHidden(!showsAskDrawerCard)
+            }
+        }
+        .frame(maxWidth: isReaderFocusMode ? Self.readerFocusMaxWidth : CGFloat.infinity)
+        .padding(.top, isReaderFocusMode || !showsSidebar ? OrbitTokens.topbarHeight : OrbitTokens.bezel)
+        .padding(.leading, webColumnLeadingInset)
+        .padding(.trailing, webColumnTrailingInset)
+        .padding(.bottom, isReaderFocusMode ? Self.readerFocusVerticalInset : OrbitTokens.bezel)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(!paletteController.isPresented)
+        .animation(askDrawerAnimation, value: showsAskDrawerCard)
+    }
+
+    // MARK: - Floating Edge-Peek Sidebar
+
+    private var edgePeekSidebarOverlay: some View {
+        let edgeAlignment: Alignment = sidebarOnRight ? .trailing : .leading
+        let edge: Edge = sidebarOnRight ? .trailing : .leading
+        let peekShape = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
+
+        return ZStack(alignment: edgeAlignment) {
+            Color.clear
+                .frame(width: 4)
+                .frame(maxHeight: .infinity)
+                .padding(.top, OrbitTokens.topbarHeight)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    isEdgeTriggerHovered = hovering
+                    if hovering {
+                        showEdgePeek()
+                    } else {
+                        scheduleEdgePeekDismiss()
+                    }
+                }
+
+            if isEdgePeekVisible {
+                OrbitSidebarView(
+                    model: model,
+                    tabsNamespace: peekSidebarTabsNamespace,
+                    isFullScreen: isFullScreen,
+                    sidebarOnRight: sidebarOnRight,
+                    onToggleSidebar: toggleSidebarLayout,
+                    onOpenCommandPalette: {
+                        dismissEdgePeekImmediately()
+                        openUnifiedNewTab()
+                    },
+                    agentBeads: agentBeads,
+                    activeDrawerThreadID: activeDrawerThreadID
+                )
+                .frame(width: effectiveSidebarWidth)
+                .frame(maxHeight: .infinity)
+                .background {
+                    if reduceTransparency {
+                        Color(nsColor: .windowBackgroundColor)
+                    } else {
+                        OrbitVisualEffectRepresentable(
+                            material: .sidebar,
+                            blendingMode: .withinWindow,
+                            state: .active
+                        )
+                    }
+                }
+                .clipShape(peekShape)
+                .overlay {
+                    peekShape
+                        .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .shadow(
+                    color: OrbitTokens.webCardShadow(for: colorScheme),
+                    radius: 14,
+                    x: sidebarOnRight ? -4 : 4,
+                    y: 4
+                )
+                .padding(OrbitTokens.bezel)
+                .onHover { hovering in
+                    isEdgePeekHovered = hovering
+                    if hovering {
+                        edgePeekDismissTask?.cancel()
+                        edgePeekDismissTask = nil
+                    } else {
+                        scheduleEdgePeekDismiss()
+                    }
+                }
+                .onDisappear {
+                    isEdgePeekHovered = false
+                }
+                .transition(.move(edge: edge).combined(with: .opacity))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edgeAlignment)
+        .zIndex(40)
+    }
+
+    private func showEdgePeek() {
+        edgePeekDismissTask?.cancel()
+        edgePeekDismissTask = nil
+        guard allowsEdgePeek, !isEdgePeekVisible else { return }
+        withAnimation(edgePeekAnimation) {
+            isEdgePeekVisible = true
+        }
+    }
+
+    private func scheduleEdgePeekDismiss() {
+        edgePeekDismissTask?.cancel()
+        edgePeekDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.edgePeekGraceDelay)
+            guard !Task.isCancelled, !isEdgeTriggerHovered, !isEdgePeekHovered else { return }
+            withAnimation(edgePeekAnimation) {
+                isEdgePeekVisible = false
+            }
+        }
+    }
+
+    private func dismissEdgePeekImmediately() {
+        edgePeekDismissTask?.cancel()
+        edgePeekDismissTask = nil
+        isEdgeTriggerHovered = false
+        isEdgePeekHovered = false
+        guard isEdgePeekVisible else { return }
+        withAnimation(edgePeekAnimation) {
+            isEdgePeekVisible = false
+        }
     }
 
     // MARK: - Reader Focus Layout
@@ -467,12 +673,12 @@ struct OrbitMacShellView: View {
 
     private var webColumnLeadingInset: CGFloat {
         if isReaderFocusMode { return Self.readerFocusVerticalInset }
-        return showsSidebar && !sidebarOnRight ? OrbitTokens.sidebarWidth : OrbitTokens.bezel
+        return showsSidebar && !sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel
     }
 
     private var webColumnTrailingInset: CGFloat {
         if isReaderFocusMode { return Self.readerFocusVerticalInset }
-        return showsSidebar && sidebarOnRight ? OrbitTokens.sidebarWidth : OrbitTokens.bezel
+        return showsSidebar && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel
     }
 
     // MARK: - Actions
@@ -539,6 +745,7 @@ struct OrbitMacShellView: View {
     }
 
     private func toggleSidebarLayout() {
+        dismissEdgePeekImmediately()
         if isReaderFocusMode {
             setReaderFocusMode(false)
             if showsSidebar { return }
@@ -801,6 +1008,7 @@ private struct OrbitNoticeToastView: View {
 }
 
 private struct OrbitAskDrawerCard: View {
+    let width: CGFloat
     @Binding var boundThreadID: UUID?
     let isPresented: Bool
     let isPalettePresented: Bool
@@ -821,7 +1029,7 @@ private struct OrbitAskDrawerCard: View {
             onExpandToFullTab: onExpandToFullTab,
             onCloseDrawer: onCloseDrawer
         )
-        .frame(width: OrbitTokens.askDrawerWidth)
+        .frame(width: width)
         .frame(maxHeight: .infinity)
         .background {
             OrbitDrawerEscapeMonitor(
@@ -883,6 +1091,7 @@ private struct OrbitDrawerEscapeMonitor: NSViewRepresentable {
         v.isSourcePickerPresented = isSourcePickerPresented
         v.onDismissSourcePicker = onDismissSourcePicker
         v.onClose = onClose
+        v.syncMonitor()
     }
 
     final class MonitorView: NSView {
@@ -897,8 +1106,15 @@ private struct OrbitDrawerEscapeMonitor: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            removeMonitor()
-            guard window != nil else { return }
+            syncMonitor()
+        }
+
+        func syncMonitor() {
+            guard window != nil, isPresented else {
+                removeMonitor()
+                return
+            }
+            guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let win = self.window, event.window === win else { return event }
                 guard self.isPresented, !self.isBlocked,
@@ -1147,6 +1363,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
 private struct OrbitShellKeyMonitor: NSViewRepresentable {
     let isPalettePresented: Bool
     let isReaderFocusMode: Bool
+    let isEdgePeekVisible: Bool
     /// Something else in the shell (the selection card) owns Escape right now.
     let isEscapeClaimed: Bool
     let allowsTabSwitcher: Bool
@@ -1154,6 +1371,7 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
     let recentItems: () -> [RecentTabItem]
     let onCommitRecent: (RecentTabItem) -> Void
     let onToggleReaderFocus: () -> Void
+    let onDismissEdgePeek: () -> Void
     let onToggleCommandBar: () -> Void
     let onOpenAskFullTab: () -> Void
     let onToggleAskSidebar: () -> Void
@@ -1175,12 +1393,14 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
     private func update(_ view: MonitorView) {
         view.isPalettePresented = isPalettePresented
         view.isReaderFocusMode = isReaderFocusMode
+        view.isEdgePeekVisible = isEdgePeekVisible
         view.isEscapeClaimed = isEscapeClaimed
         view.allowsTabSwitcher = allowsTabSwitcher
         view.switcher = switcher
         view.recentItems = recentItems
         view.onCommitRecent = onCommitRecent
         view.onToggleReaderFocus = onToggleReaderFocus
+        view.onDismissEdgePeek = onDismissEdgePeek
         view.onToggleCommandBar = onToggleCommandBar
         view.onOpenAskFullTab = onOpenAskFullTab
         view.onToggleAskSidebar = onToggleAskSidebar
@@ -1194,12 +1414,14 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
 
         var isPalettePresented = false
         var isReaderFocusMode = false
+        var isEdgePeekVisible = false
         var isEscapeClaimed = false
         var allowsTabSwitcher = false
         weak var switcher: OrbitQuickTabSwitcherController?
         var recentItems: (() -> [RecentTabItem])?
         var onCommitRecent: ((RecentTabItem) -> Void)?
         var onToggleReaderFocus: (() -> Void)?
+        var onDismissEdgePeek: (() -> Void)?
         var onToggleCommandBar: (() -> Void)?
         var onOpenAskFullTab: (() -> Void)?
         var onToggleAskSidebar: (() -> Void)?
@@ -1305,6 +1527,11 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
 
             if modifiers == Self.readerFocusModifiers, event.charactersIgnoringModifiers?.lowercased() == "r" {
                 onToggleReaderFocus?()
+                return nil
+            }
+
+            if isEdgePeekVisible, event.keyCode == Self.escapeKeyCode, modifiers.isEmpty, !isEscapeClaimed {
+                onDismissEdgePeek?()
                 return nil
             }
 

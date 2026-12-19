@@ -129,8 +129,96 @@ struct UnifiedGrammarTests {
         #expect(
             mcpEvents == [
                 .toolCallStarted(name: "browser_snapshot", callID: "m1"),
-                .toolCallDetail(callID: "m1", kind: .mcp, target: "ohm/browser_snapshot", count: nil),
+                .toolCallDetail(callID: "m1", kind: .mcp, target: nil, count: nil),
             ])
+
+        let mcpWithURLDict = Data(
+            #"{"type":"item.started","item":{"id":"m2","type":"mcpToolCall","server":"ohm","tool":"browser_open","arguments":{"url":"https://example.com/path?token=secret"}}}"#
+                .utf8)
+        #expect(
+            CodexHarness.parseJSONLEvents(mcpWithURLDict, finalText: &finalText) == [
+                .toolCallStarted(name: "browser_open", callID: "m2"),
+                .toolCallDetail(callID: "m2", kind: .mcp, target: "https://example.com/path", count: nil),
+            ])
+
+        let mcpWithURLString = Data(
+            #"{"type":"item.started","item":{"id":"m3","type":"mcpToolCall","server":"ohm","tool":"browser_fetch","arguments":"{\"url\":\"https://ohm.app/docs?ref=1\"}"}}"#
+                .utf8)
+        #expect(
+            CodexHarness.parseJSONLEvents(mcpWithURLString, finalText: &finalText) == [
+                .toolCallStarted(name: "browser_fetch", callID: "m3"),
+                .toolCallDetail(callID: "m3", kind: .mcp, target: "https://ohm.app/docs", count: nil),
+            ])
+
+        let mcpExternalFallback = Data(
+            #"{"type":"item.started","item":{"id":"m4","type":"mcpToolCall","server":"github","tool":"list_prs","arguments":{}}}"#
+                .utf8)
+        #expect(
+            CodexHarness.parseJSONLEvents(mcpExternalFallback, finalText: &finalText) == [
+                .toolCallStarted(name: "list_prs", callID: "m4"),
+                .toolCallDetail(callID: "m4", kind: .mcp, target: "github/list_prs", count: nil),
+            ])
+
+        let mcpOhmNoTarget = Data(
+            #"{"type":"item.started","item":{"id":"m5","type":"mcpToolCall","server":"ohm","tool":"browser_focus","arguments":{}}}"#
+                .utf8)
+        #expect(
+            CodexHarness.parseJSONLEvents(mcpOhmNoTarget, finalText: &finalText) == [
+                .toolCallStarted(name: "browser_focus", callID: "m5"),
+                .toolCallDetail(callID: "m5", kind: .mcp, target: nil, count: nil),
+            ])
+    }
+
+    @Test("Codex and Claude launch flags enable live reasoning summaries and omit default service tier")
+    func reasoningSummaryAndLaunchDefaults() throws {
+        for feature in ["hooks", "codex_hooks", "connectors"] {
+            #expect(CodexHarness.leanDisabledFeatures.contains(feature))
+        }
+        #expect(CodexHarness.optionalAppServerConfigOverrides.contains("thread_unload_delay_secs=0"))
+        #expect(CodexHarness.leanConfigOverrides.contains("model_reasoning_summary=\"auto\""))
+        #expect(!CodexHarness.leanConfigOverrides.contains("thread_unload_delay_secs=0"))
+        #expect(CodexHarness.appServerFailureTTL == 30.0)
+
+        let parsed = CodexHarness.parseSupportedFeatures(
+            from: """
+                apps           stable   true
+                hooks          stable   true
+                skill_search   removed  false
+                shell_tool     stable   true
+                """)
+        #expect(parsed == ["apps", "hooks", "shell_tool"])
+        #expect(CodexHarness.effectiveDisabledFeatures(supportedFeatures: parsed) == ["shell_tool", "apps", "hooks"])
+        #expect(
+            CodexHarness.effectiveDisabledFeatures(supportedFeatures: nil)
+                == CodexHarness.fallbackLeanDisabledFeatures)
+
+        let normalReq = HarnessRequest(prompt: "hi", reasoningEffort: .medium, fastMode: false)
+        let (method, threadParams) = CodexHarness.appServerThreadParams(
+            request: normalReq, baseInstructions: nil, resumeThreadID: nil)
+        #expect(method == "thread/start")
+        let config = threadParams["config"] as? [String: Any]
+        #expect(config?["features.concurrent_reasoning_summaries"] as? Bool == true)
+        #expect(config?["model_reasoning_summary"] as? String == "auto")
+
+        let normalTurn = CodexHarness.appServerTurnStartParams(threadID: "t1", request: normalReq)
+        #expect(normalTurn["summary"] as? String == "auto")
+        #expect(normalTurn["serviceTierForTurn"] == nil)
+
+        let fastReq = HarnessRequest(prompt: "hi", reasoningEffort: .medium, fastMode: true, fastTierID: "priority")
+        let fastTurn = CodexHarness.appServerTurnStartParams(threadID: "t1", request: fastReq)
+        #expect(fastTurn["summary"] as? String == "auto")
+        #expect(fastTurn["serviceTierForTurn"] as? String == "priority")
+
+        for fast in [false, true] {
+            let req = HarnessRequest(prompt: "hi", fastMode: fast)
+            let args = ClaudeCodeHarness.buildArguments(executablePath: "claude", request: req, mcpConfigPath: nil)
+            #expect(!args.contains("--thinking-display"))
+            let settingsIdx = args.firstIndex(of: "--settings")
+            let rawSettings = settingsIdx.map { args[$0 + 1] } ?? ""
+            let settings = try JSONSerialization.jsonObject(with: Data(rawSettings.utf8)) as? [String: Any]
+            #expect(settings?["showThinkingSummaries"] as? Bool == true)
+            #expect(settings?["fastMode"] as? Bool == fast)
+        }
     }
 
     @Test("Pi turn statistics are not answer text")
@@ -243,7 +331,7 @@ struct UnifiedGrammarTests {
         #expect(
             CodexHarness.parseJSONLEvents(execFailed, finalText: &finalText) == [
                 .toolCallFinished(name: "browser_read", callID: "item_err", isError: true),
-                .toolCallDetail(callID: "item_err", kind: .mcp, target: "ohm/browser_read", count: nil),
+                .toolCallDetail(callID: "item_err", kind: .mcp, target: nil, count: nil),
             ])
 
         // Real captured codex app-server notification (codex-cli 0.172)

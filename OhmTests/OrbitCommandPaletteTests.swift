@@ -142,6 +142,68 @@ final class OrbitCommandPaletteTests: XCTestCase {
             OrbitPaletteCompletionHelper.dedupKey(for: "https://reddit.com")
         )
     }
+
+    func testHybridNewTabOmniboxRouting() {
+        // Direct URLs, domains, and localhost navigate by default.
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("github.com"))
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("localhost:3000"))
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("https://news.ycombinator.com"))
+        XCTAssertFalse(OrbitNewTabOmniboxRouter.looksLikeAddress("weather hamden"))
+
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "github.com", topKind: .openAddress, hasAskContext: false, override: nil
+            )
+        )
+        // Calculations, open tabs, and single-token history hits prefer navigation/action.
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "2+2", topKind: .calculation, hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "reddit", topKind: .history, hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "weather hamden", topKind: .search, hasAskContext: false, override: nil
+            )
+        )
+        // Natural-language questions, imperatives, and long prompts prefer Ask.
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "what is rust ownership?", topKind: .tab, hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "what's on the front page of reddit rn", topKind: .search, hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "explain swift actors", topKind: .search, hasAskContext: false, override: nil
+            )
+        )
+        // Attached context always prefers Ask; Tab override flips either way.
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "github.com", topKind: .openAddress, hasAskContext: true, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "weather hamden", topKind: .search, hasAskContext: false, override: true
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "explain swift actors", topKind: .search, hasAskContext: false, override: false
+            )
+        )
+    }
 }
 
 @MainActor

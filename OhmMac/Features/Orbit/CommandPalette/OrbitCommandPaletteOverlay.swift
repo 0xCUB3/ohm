@@ -1139,9 +1139,10 @@ enum OrbitPaletteCompletionHelper {
 
 @MainActor
 @Observable
-private final class OrbitPaletteSearchEngine {
+final class OrbitPaletteSearchEngine {
     private(set) var rankedRows: [PaletteRankedRow] = []
     private(set) var inlineCompletion: AddressCompletion? = nil
+    private(set) var lastQueryText: String = ""
 
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -1152,6 +1153,7 @@ private final class OrbitPaletteSearchEngine {
         task = nil
         if !rankedRows.isEmpty { rankedRows = [] }
         if inlineCompletion != nil { inlineCompletion = nil }
+        if !lastQueryText.isEmpty { lastQueryText = "" }
     }
 
     func cancel() {
@@ -1160,7 +1162,13 @@ private final class OrbitPaletteSearchEngine {
         task = nil
     }
 
-    func query(text: String, origin: PaletteOrigin, core: OhmKernel, allowsCompletion: Bool) {
+    func query(
+        text: String,
+        origin: PaletteOrigin,
+        core: OhmKernel,
+        allowsCompletion: Bool,
+        allowsRemoteSuggestions: Bool = true
+    ) {
         sequence &+= 1
         let revision = sequence
         task?.cancel()
@@ -1183,12 +1191,15 @@ private final class OrbitPaletteSearchEngine {
             guard let frame = initial else {
                 self.rankedRows = []
                 self.inlineCompletion = nil
+                self.lastQueryText = text
                 return
             }
             self.rankedRows = frame.groups.flatMap(\.rows)
             self.inlineCompletion = frame.continuation?.completion
+            self.lastQueryText = text
 
-            guard let suggestionAddress = frame.suggestionAddress,
+            guard allowsRemoteSuggestions,
+                let suggestionAddress = frame.suggestionAddress,
                 let url = URL(string: suggestionAddress)
             else { return }
 
@@ -1222,6 +1233,7 @@ private final class OrbitPaletteSearchEngine {
             guard !Task.isCancelled, revision == self.sequence, let merged else { return }
             self.rankedRows = merged.groups.flatMap(\.rows)
             self.inlineCompletion = merged.continuation?.completion
+            self.lastQueryText = text
         }
     }
 }

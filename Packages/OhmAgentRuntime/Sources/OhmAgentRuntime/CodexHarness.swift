@@ -89,14 +89,25 @@ public actor CodexHarness: HarnessTransport {
 
     // MARK: - Static Variables
 
-    static let appServerFailureTTL: TimeInterval = 300
+    private enum CachedFeatures: Sendable {
+        case advertised(Set<String>)
+        case unavailable
+    }
+
+    static let appServerFailureTTL: TimeInterval = 30.0
     private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
+    private static let supportedFeaturesCache = Mutex<[String: CachedFeatures]>([:])
 
     /// Codex features and context blocks that only serve a local coding agent.
     static let leanDisabledFeatures = [
         "shell_tool", "apps", "browser_use", "skill_search", "multi_agent",
         "sleep_tool", "view_image", "image_generation", "plugins",
+        "hooks", "codex_hooks", "connectors",
+    ]
+    /// Long-standing feature flags safe to disable when `codex features list` is unavailable.
+    static let fallbackLeanDisabledFeatures = [
+        "shell_tool", "apps", "browser_use", "multi_agent", "plugins",
     ]
     static let leanConfigOverrides = [
         "project_doc_max_bytes=0",
@@ -105,6 +116,10 @@ public actor CodexHarness: HarnessTransport {
         "include_permissions_instructions=false",
         "include_apps_instructions=false",
         "include_collaboration_mode_instructions=false",
+        "model_reasoning_summary=\"auto\"",
+    ]
+    static let optionalAppServerConfigOverrides = [
+        "thread_unload_delay_secs=0"
     ]
 
     // MARK: - Variables
@@ -115,6 +130,7 @@ public actor CodexHarness: HarnessTransport {
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let extraEnvironment: [String: String]
     private var activePID: pid_t?
     private let liveHandshakePID = LivePIDBox()
     private var profileTempDir: URL?
@@ -138,7 +154,8 @@ public actor CodexHarness: HarnessTransport {
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
         idleTimeoutSeconds: TimeInterval = 60.0,
-        priorThreadUsage: CodexThreadUsage? = nil
+        priorThreadUsage: CodexThreadUsage? = nil,
+        extraEnvironment: [String: String] = [:]
     ) {
         let native = Self.resolveNativeExecutable(executablePath)
         self.executablePath = native?.binary ?? executablePath
@@ -148,6 +165,7 @@ public actor CodexHarness: HarnessTransport {
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
         self.priorThreadUsage = priorThreadUsage
+        self.extraEnvironment = extraEnvironment
     }
 
     // MARK: - Actions - Lifecycle
@@ -174,6 +192,8 @@ public actor CodexHarness: HarnessTransport {
         let baseMCPArgs = ohmMCPBaseArgs
         let idleTimeout = idleTimeoutSeconds
         let transportMode = mode
+        let extraEnv = extraEnvironment
+        let codexHome = Self.codexHomeURL(extraEnvironment: extraEnv)
 
         let resumeMatchesWarm = explicitResume == nil || explicitResume == warmSession?.threadID
         var reusableWarm: WarmAppServerSession?
@@ -208,12 +228,14 @@ public actor CodexHarness: HarnessTransport {
                     activeWarm = Self.spawnAndStartAppServer(
                         executablePath: execPath,
                         packageRoot: packageRoot,
+                        extraEnvironment: extraEnv,
+                        codexHome: codexHome,
                         ohmBinaryPath: ohmPath,
                         ohmMCPBaseArgs: baseMCPArgs,
                         request: request,
                         key: requestedKey,
                         resumeThreadID: effectiveResumeID,
-                        timeoutSeconds: min(idleTimeout, 15.0),
+                        timeoutSeconds: min(idleTimeout, 20.0),
                         initialUsage: usageBaseline,
                         handshakePIDBox: self.liveHandshakePID
                     )
@@ -261,7 +283,10 @@ public actor CodexHarness: HarnessTransport {
                 }
                 var profile: CodexLeanProfile?
                 if request.isGuardBrowserTurn,
-                    let (dir, written) = try? Self.writeLeanProfile(instructions: request.leanBrowserInstructions)
+                    let (dir, written) = try? Self.writeLeanProfile(
+                        instructions: request.leanBrowserInstructions,
+                        codexHome: codexHome
+                    )
                 {
                     profile = written
                     await self.setTempDir(dir)
@@ -273,14 +298,18 @@ public actor CodexHarness: HarnessTransport {
                     ohmMCPBaseArgs: baseMCPArgs,
                     request: request,
                     leanProfile: profile,
-                    overrideResumeID: effectiveResumeID
+                    overrideResumeID: effectiveResumeID,
+                    packageRoot: packageRoot,
+                    extraEnvironment: extraEnv,
+                    codexHome: codexHome
                 )
 
                 let childPID: pid_t
                 let outHandle: FileHandle
                 switch SubprocessLifecycle.spawnJSONLChild(
                     arguments: args,
-                    environment: Self.childEnvironment(for: request, packageRoot: packageRoot),
+                    environment: Self.childEnvironment(
+                        for: request, packageRoot: packageRoot, extraEnvironment: extraEnv),
                     workingDirectory: request.spawnDirectory
                 ) {
                 case .success(let child):
@@ -484,14 +513,104 @@ public actor CodexHarness: HarnessTransport {
         failedAppServerExecutables.withLock { $0.removeAll() }
     }
 
+    static func resetSupportedFeaturesCache() {
+        supportedFeaturesCache.withLock { $0.removeAll() }
+    }
+
+    static func parseSupportedFeatures(from output: String) -> Set<String> {
+        var features: Set<String> = []
+        for rawLine in output.components(separatedBy: .newlines) {
+            let parts = rawLine.split(whereSeparator: \.isWhitespace)
+            guard let name = parts.first, !name.isEmpty else { continue }
+            if parts.count >= 2, parts[1].lowercased() == "removed" {
+                continue
+            }
+            features.insert(String(name))
+        }
+        return features
+    }
+
+    static func effectiveDisabledFeatures(supportedFeatures: Set<String>?) -> [String] {
+        guard let supportedFeatures, !supportedFeatures.isEmpty else {
+            return fallbackLeanDisabledFeatures
+        }
+        return leanDisabledFeatures.filter { supportedFeatures.contains($0) }
+    }
+
+    static func supportedFeatures(
+        forExecutable executablePath: String,
+        packageRoot: String? = nil,
+        extraEnvironment: [String: String] = [:]
+    ) -> Set<String>? {
+        let resolved = resolvedExecutablePath(executablePath)
+        if let cached = supportedFeaturesCache.withLock({ $0[resolved] }) {
+            switch cached {
+            case .advertised(let features): return features
+            case .unavailable: return nil
+            }
+        }
+        guard let expanded = HarnessDiscovery.expandTildePath(resolved),
+            FileManager.default.isExecutableFile(atPath: expanded)
+        else {
+            return nil
+        }
+        var env = SubprocessLifecycle.loginEnvironment(base: nil, nonce: nil)
+        for (key, value) in extraEnvironment {
+            env[key] = value
+        }
+        if let packageRoot {
+            env["CODEX_MANAGED_PACKAGE_ROOT"] = packageRoot
+            if !env.keys.contains(where: { $0.hasPrefix("CODEX_MANAGED_BY_") }) {
+                env["CODEX_MANAGED_BY_NPM"] = "1"
+            }
+        }
+        let parsed: Set<String>? = {
+            guard
+                case .success(let child) = SubprocessLifecycle.spawnChild(
+                    arguments: [expanded, "features", "list"],
+                    environment: env,
+                    workingDirectory: nil,
+                    pipeStdin: false,
+                    separateStderr: true
+                )
+            else { return nil }
+            if let errFD = child.stderr { close(errFD) }
+            let handle = FileHandle(fileDescriptor: child.stdout, closeOnDealloc: true)
+            let deadline = Date().addingTimeInterval(2.0)
+            var data = Data()
+            while Date() < deadline {
+                var pfd = pollfd(fd: child.stdout, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, 100)
+                if ready < 0 { break }
+                if ready == 0 { continue }
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                data.append(chunk)
+            }
+            SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+            guard !data.isEmpty else { return nil }
+            let output = String(decoding: data, as: UTF8.self)
+            let features = parseSupportedFeatures(from: output)
+            return features.isEmpty ? nil : features
+        }()
+        supportedFeaturesCache.withLock {
+            $0[resolved] = parsed.map(CachedFeatures.advertised) ?? .unavailable
+        }
+        return parsed
+    }
+
     // MARK: - Actions - App-Server Lifecycle & Turn Execution
 
     private static func childEnvironment(
         for request: HarnessRequest,
         packageRoot: String?,
+        extraEnvironment: [String: String] = [:],
         base: [String: String]? = nil
     ) -> [String: String] {
         var envPairs = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
+        for (key, value) in extraEnvironment {
+            envPairs[key] = value
+        }
         if let packageRoot {
             envPairs["CODEX_MANAGED_PACKAGE_ROOT"] = packageRoot
             if !envPairs.keys.contains(where: { $0.hasPrefix("CODEX_MANAGED_BY_") }) {
@@ -504,6 +623,8 @@ public actor CodexHarness: HarnessTransport {
     private static func spawnAndStartAppServer(
         executablePath: String,
         packageRoot: String?,
+        extraEnvironment: [String: String] = [:],
+        codexHome: URL = codexHomeURL(),
         ohmBinaryPath: String,
         ohmMCPBaseArgs: [String],
         request: HarnessRequest,
@@ -516,22 +637,22 @@ public actor CodexHarness: HarnessTransport {
         var profileDir: URL?
         var catalogPath: String?
         if request.isGuardBrowserTurn,
-            let (dir, written) = try? writeLeanProfile(
-                instructions: key.baseInstructions ?? request.staticLeanBrowserInstructions)
+            let (dir, path) = writeLeanModelCatalog(codexHome: codexHome)
         {
             profileDir = dir
-            catalogPath = written.modelCatalogPath
+            catalogPath = path
         }
         func cleanupProfileDir() {
             if let profileDir { SubprocessLifecycle.removePrivateTempDir(profileDir) }
         }
         let args = appServerArguments(
             executablePath: executablePath, ohmBinaryPath: ohmBinaryPath,
-            ohmMCPBaseArgs: ohmMCPBaseArgs, request: request, modelCatalogPath: catalogPath)
+            ohmMCPBaseArgs: ohmMCPBaseArgs, request: request, modelCatalogPath: catalogPath,
+            packageRoot: packageRoot, extraEnvironment: extraEnvironment, codexHome: codexHome)
         let child: SubprocessLifecycle.PersistentChild
         switch SubprocessLifecycle.spawnPersistentChild(
             arguments: args,
-            environment: childEnvironment(for: request, packageRoot: packageRoot),
+            environment: childEnvironment(for: request, packageRoot: packageRoot, extraEnvironment: extraEnvironment),
             workingDirectory: request.spawnDirectory
         ) {
         case .success(let spawned):
@@ -582,21 +703,11 @@ public actor CodexHarness: HarnessTransport {
                 ["jsonrpc": "2.0", "method": "initialized", "params": [:]], to: child.inWriteFD)
         else { return abortHandshake() }
 
-        var threadParams: [String: Any] = [
-            "cwd": request.spawnDirectory.path,
-            "sandbox": request.effectivePermissionMode == .fullAccess ? "danger-full-access" : "read-only",
-            "approvalPolicy": "never",
-        ]
-        if let model = request.model, !model.isEmpty { threadParams["model"] = model }
-        if let base = key.baseInstructions, !base.isEmpty { threadParams["baseInstructions"] = base }
-        let threadMethod: String
-        if let resumeID = resumeThreadID, !resumeID.isEmpty {
-            threadMethod = "thread/resume"
-            threadParams["threadId"] = resumeID
-        } else {
-            threadMethod = "thread/start"
-            threadParams["ephemeral"] = !request.persistSession
-        }
+        let (threadMethod, threadParams) = appServerThreadParams(
+            request: request,
+            baseInstructions: key.baseInstructions,
+            resumeThreadID: resumeThreadID
+        )
 
         guard
             SubprocessLifecycle.writeJSONLine(
@@ -652,13 +763,7 @@ public actor CodexHarness: HarnessTransport {
     ) -> (didDispatch: Bool, succeeded: Bool) {
         let rpcID = warm.nextRPCID
         warm.nextRPCID += 1
-        var turnParams: [String: Any] = [
-            "threadId": warm.threadID,
-            "input": [["type": "text", "text": request.userMessageForPersistentTurn]],
-            "effort": request.reasoningEffort.codexValue,
-            "serviceTierForTurn": request.fastMode ? (request.fastTierID ?? "priority") : "default",
-        ]
-        if let model = request.model, !model.isEmpty { turnParams["model"] = model }
+        let turnParams = appServerTurnStartParams(threadID: warm.threadID, request: request)
         guard !Task.isCancelled,
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "id": rpcID, "method": "turn/start", "params": turnParams], to: warm.child.inWriteFD)
@@ -912,9 +1017,26 @@ public actor CodexHarness: HarnessTransport {
         return request.prompt
     }
 
-    private static func appendLeanGuardOverrides(to args: inout [String], modelCatalogPath: String?) {
-        for feature in leanDisabledFeatures { args.append(contentsOf: ["--disable", feature]) }
+    private static func appendLeanGuardOverrides(
+        to args: inout [String],
+        modelCatalogPath: String?,
+        executablePath: String,
+        packageRoot: String?,
+        extraEnvironment: [String: String],
+        isAppServer: Bool
+    ) {
+        let supported = supportedFeatures(
+            forExecutable: executablePath,
+            packageRoot: packageRoot,
+            extraEnvironment: extraEnvironment
+        )
+        for feature in effectiveDisabledFeatures(supportedFeatures: supported) {
+            args.append(contentsOf: ["--disable", feature])
+        }
         for override in leanConfigOverrides { args.append(contentsOf: ["-c", override]) }
+        if isAppServer, supported != nil {
+            for override in optionalAppServerConfigOverrides { args.append(contentsOf: ["-c", override]) }
+        }
         if let catalog = modelCatalogPath {
             args.append(contentsOf: ["-c", "model_catalog_json=\(tomlQuotedString(catalog))"])
         }
@@ -925,11 +1047,13 @@ public actor CodexHarness: HarnessTransport {
         ohmBinaryPath: String,
         ohmMCPBaseArgs: [String],
         socketPath: String,
-        nonce: String?
+        nonce: String?,
+        codexHome: URL = codexHomeURL()
     ) {
         var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
         if let nonce, !nonce.isEmpty { mcpArgs.append(contentsOf: ["--nonce", nonce]) }
-        for otherServer in configuredExternalMCPServerNames() {
+        for otherServer in configuredExternalMCPServerNames(configURL: codexHome.appendingPathComponent("config.toml"))
+        {
             args.append(contentsOf: ["-c", "mcp_servers.\(otherServer).enabled=false"])
         }
         args.append(contentsOf: [
@@ -946,16 +1070,27 @@ public actor CodexHarness: HarnessTransport {
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
         request: HarnessRequest,
-        modelCatalogPath: String? = nil
+        modelCatalogPath: String? = nil,
+        packageRoot: String? = nil,
+        extraEnvironment: [String: String] = [:],
+        codexHome: URL? = nil
     ) -> [String] {
+        let resolvedCodexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
         var args = [executablePath, "app-server", "--listen", "stdio://"]
         if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
             if request.effectivePermissionMode != .fullAccess {
-                appendLeanGuardOverrides(to: &args, modelCatalogPath: modelCatalogPath)
+                appendLeanGuardOverrides(
+                    to: &args,
+                    modelCatalogPath: modelCatalogPath,
+                    executablePath: executablePath,
+                    packageRoot: packageRoot,
+                    extraEnvironment: extraEnvironment,
+                    isAppServer: true
+                )
             }
             appendMCPConfigOverrides(
                 to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-                socketPath: socketPath, nonce: request.mcpNonce)
+                socketPath: socketPath, nonce: request.mcpNonce, codexHome: resolvedCodexHome)
         }
         return args
     }
@@ -967,12 +1102,17 @@ public actor CodexHarness: HarnessTransport {
         ohmMCPBaseArgs: [String] = ["mcp"],
         request: HarnessRequest,
         leanProfile: CodexLeanProfile? = nil,
-        overrideResumeID: String? = nil
+        overrideResumeID: String? = nil,
+        packageRoot: String? = nil,
+        extraEnvironment: [String: String] = [:],
+        codexHome: URL? = nil
     ) -> [String] {
+        let resolvedCodexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
         if mode == .appServer {
             return appServerArguments(
                 executablePath: executablePath, ohmBinaryPath: ohmBinaryPath,
-                ohmMCPBaseArgs: ohmMCPBaseArgs, request: request, modelCatalogPath: leanProfile?.modelCatalogPath)
+                ohmMCPBaseArgs: ohmMCPBaseArgs, request: request, modelCatalogPath: leanProfile?.modelCatalogPath,
+                packageRoot: packageRoot, extraEnvironment: extraEnvironment, codexHome: resolvedCodexHome)
         }
         let resumeID = overrideResumeID ?? request.resumeSessionID
         let isResuming = !(resumeID ?? "").isEmpty
@@ -991,7 +1131,14 @@ public actor CodexHarness: HarnessTransport {
         } else {
             args.append(contentsOf: isResuming ? ["-c", "sandbox_mode=\"read-only\""] : ["--sandbox", "read-only"])
             if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
-                appendLeanGuardOverrides(to: &args, modelCatalogPath: leanProfile?.modelCatalogPath)
+                appendLeanGuardOverrides(
+                    to: &args,
+                    modelCatalogPath: leanProfile?.modelCatalogPath,
+                    executablePath: executablePath,
+                    packageRoot: packageRoot,
+                    extraEnvironment: extraEnvironment,
+                    isAppServer: false
+                )
                 if let leanProfile {
                     args.append(contentsOf: [
                         "-c", "model_instructions_file=\(tomlQuotedString(leanProfile.instructionsPath))",
@@ -1004,7 +1151,7 @@ public actor CodexHarness: HarnessTransport {
         if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
             appendMCPConfigOverrides(
                 to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-                socketPath: socketPath, nonce: request.mcpNonce)
+                socketPath: socketPath, nonce: request.mcpNonce, codexHome: resolvedCodexHome)
         }
         if let resumeID, !resumeID.isEmpty {
             args.append(contentsOf: [resumeID, request.prompt])
@@ -1039,6 +1186,58 @@ public actor CodexHarness: HarnessTransport {
         return catalog
     }
 
+    static func appServerThreadParams(
+        request: HarnessRequest,
+        baseInstructions: String?,
+        resumeThreadID: String?
+    ) -> (method: String, params: [String: Any]) {
+        var threadParams: [String: Any] = [
+            "cwd": request.spawnDirectory.path,
+            "sandbox": request.effectivePermissionMode == .fullAccess ? "danger-full-access" : "read-only",
+            "approvalPolicy": "never",
+        ]
+        if let model = request.model, !model.isEmpty { threadParams["model"] = model }
+        if let base = baseInstructions, !base.isEmpty { threadParams["baseInstructions"] = base }
+        if let resumeID = resumeThreadID, !resumeID.isEmpty {
+            threadParams["threadId"] = resumeID
+            return ("thread/resume", threadParams)
+        }
+        threadParams["ephemeral"] = !request.persistSession
+        threadParams["config"] = [
+            "features.concurrent_reasoning_summaries": true,
+            "model_reasoning_summary": "auto",
+        ]
+        return ("thread/start", threadParams)
+    }
+
+    static func appServerTurnStartParams(threadID: String, request: HarnessRequest) -> [String: Any] {
+        var turnParams: [String: Any] = [
+            "threadId": threadID,
+            "input": [["type": "text", "text": request.userMessageForPersistentTurn]],
+            "effort": request.reasoningEffort.codexValue,
+            "summary": "auto",
+        ]
+        if request.fastMode {
+            turnParams["serviceTierForTurn"] = request.fastTierID ?? "priority"
+        }
+        if let model = request.model, !model.isEmpty {
+            turnParams["model"] = model
+        }
+        return turnParams
+    }
+
+    private static func writeLeanModelCatalog(codexHome: URL = codexHomeURL()) -> (URL, String)? {
+        guard let catalog = cachedLeanModelCatalog(codexHome: codexHome),
+            let dir = try? SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-codex")
+        else { return nil }
+        guard let fileURL = try? SubprocessLifecycle.writePrivateFile(catalog, named: "model-catalog.json", in: dir)
+        else {
+            SubprocessLifecycle.removePrivateTempDir(dir)
+            return nil
+        }
+        return (dir, fileURL.path)
+    }
+
     static func writeLeanProfile(
         instructions: String,
         codexHome: URL = codexHomeURL()
@@ -1069,8 +1268,11 @@ public actor CodexHarness: HarnessTransport {
         return try? JSONSerialization.data(withJSONObject: ["models": lean], options: [.withoutEscapingSlashes])
     }
 
-    static func codexHomeURL() -> URL {
-        if let home = ProcessInfo.processInfo.environment["CODEX_HOME"], !home.isEmpty {
+    static func codexHomeURL(extraEnvironment: [String: String] = [:]) -> URL {
+        if let home = HarnessDiscovery.expandTildePath(extraEnvironment["CODEX_HOME"]) {
+            return URL(fileURLWithPath: home, isDirectory: true)
+        }
+        if let home = HarnessDiscovery.expandTildePath(ProcessInfo.processInfo.environment["CODEX_HOME"]) {
             return URL(fileURLWithPath: home, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex", isDirectory: true)
@@ -1292,9 +1494,30 @@ public actor CodexHarness: HarnessTransport {
         case "mcp_tool_call", "mcpToolCall":
             let tool = (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType
             let server = (item["server"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let arguments: [String: Any]? =
+                if let dict = item["arguments"] as? [String: Any] {
+                    dict
+                } else if let raw = item["arguments"] as? String,
+                    let data = raw.data(using: .utf8),
+                    let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                {
+                    dict
+                } else {
+                    nil
+                }
+            let extracted = HarnessToolKind.extractTarget(
+                from: arguments,
+                keys: ["url", "urls", "query", "file_path", "path", "pattern", "command", "cmd", "selector"]
+            )
             let target: String? =
-                if let server, !server.isEmpty { "\(server)/\(tool)" } else { tool == itemType ? nil : tool }
-            return (tool, .mcp, target.map(HarnessToolKind.scrubURLTarget), nil)
+                if let extractedTarget = extracted.target {
+                    extractedTarget
+                } else if let server, !server.isEmpty, server.lowercased() != "ohm" {
+                    "\(server)/\(tool)"
+                } else {
+                    nil
+                }
+            return (tool, .mcp, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
 
         default:
             return nil

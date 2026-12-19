@@ -22,7 +22,13 @@ public actor ACPHarness: HarnessTransport {
     }
 
     struct CallError: Error {
+        let code: Int?
         let message: String
+
+        init(code: Int? = nil, message: String) {
+            self.code = code
+            self.message = message
+        }
     }
 
     // MARK: - Variables
@@ -33,6 +39,9 @@ public actor ACPHarness: HarnessTransport {
     private let ohmExecutablePath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let authMethodID: String?
+    private let extraEnvironment: [String: String]
+    private let strippedEnvironmentKeys: Set<String>
     private var activePID: pid_t?
     private var streamTask: Task<Void, Never>?
     /// Bumped per turn so a cancelled turn finishing late can't clear the next turn's `streamTask`.
@@ -51,7 +60,10 @@ public actor ACPHarness: HarnessTransport {
         displayName: String = "ACP",
         ohmExecutablePath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 60.0
+        idleTimeoutSeconds: TimeInterval = 60.0,
+        authMethodID: String? = nil,
+        extraEnvironment: [String: String] = [:],
+        strippedEnvironmentKeys: Set<String> = []
     ) {
         self.executablePath = executablePath
         self.arguments = arguments
@@ -59,6 +71,9 @@ public actor ACPHarness: HarnessTransport {
         self.ohmExecutablePath = ohmExecutablePath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        self.authMethodID = authMethodID
+        self.extraEnvironment = extraEnvironment
+        self.strippedEnvironmentKeys = strippedEnvironmentKeys
     }
 
     // MARK: - Actions - Lifecycle
@@ -95,7 +110,11 @@ public actor ACPHarness: HarnessTransport {
         if let warm {
             child = warm.child
         } else {
-            let environment = SubprocessLifecycle.loginEnvironment(nonce: request.mcpNonce)
+            let environment = Self.childEnvironment(
+                nonce: request.mcpNonce,
+                extraEnvironment: extraEnvironment,
+                strippedEnvironmentKeys: strippedEnvironmentKeys
+            )
             switch SubprocessLifecycle.spawnPersistentChild(
                 arguments: [executablePath] + arguments,
                 environment: environment,
@@ -116,6 +135,8 @@ public actor ACPHarness: HarnessTransport {
         let ohmPath = ohmExecutablePath
         let resumed = warm
         let baseMCPArgs = ohmMCPBaseArgs
+        let execPath = executablePath
+        let configuredAuthMethod = authMethodID
 
         return AsyncStream { continuation in
             let task = Task.detached {
@@ -158,7 +179,8 @@ public actor ACPHarness: HarnessTransport {
                     var effortConfigID = resumed?.effortConfigID
                     var appliedEffortValue = resumed?.appliedEffortValue
                     if resumed == nil {
-                        _ = try call(
+                        var rpcID = 1
+                        let initResult = try call(
                             "initialize",
                             [
                                 "protocolVersion": 1,
@@ -166,19 +188,69 @@ public actor ACPHarness: HarnessTransport {
                                 "clientCapabilities": [
                                     "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
                                 ],
-                            ], id: 1)
-                        let session = try call(
-                            "session/new",
-                            [
-                                "cwd": cwd,
-                                "permissionMode": request.effectivePermissionMode.rawValue,
-                                "mcpServers": Self.buildMCPServersPayload(
-                                    ohmExecutablePath: ohmPath,
-                                    ohmMCPBaseArgs: baseMCPArgs,
-                                    socketPath: request.mcpSocketPath,
-                                    nonce: request.mcpNonce
-                                ),
-                            ], id: 2)
+                            ], id: rpcID)
+                        rpcID += 1
+                        let authMethods = Self.parseAuthMethodIDs(from: initResult)
+                        let resolvedAuthMethod = Self.resolveAuthMethodID(
+                            configured: configuredAuthMethod,
+                            authMethods: authMethods,
+                            displayName: agentName,
+                            executablePath: execPath
+                        )
+                        let hasConfiguredAuth =
+                            configuredAuthMethod?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                        let shouldAuthenticateEagerly =
+                            hasConfiguredAuth
+                            || Self.isAntigravityAgent(displayName: agentName, executablePath: execPath)
+                        var attemptedAuth = false
+                        if shouldAuthenticateEagerly, let methodID = resolvedAuthMethod {
+                            attemptedAuth = true
+                            do throws(CallError) {
+                                _ = try call("authenticate", ["methodId": methodID], id: rpcID)
+                                rpcID += 1
+                            } catch {
+                                throw CallError(
+                                    code: error.code,
+                                    message: Self.formatCallError(error, displayName: agentName)
+                                )
+                            }
+                        }
+                        let sessionParams: [String: Any] = [
+                            "cwd": cwd,
+                            "permissionMode": request.effectivePermissionMode.rawValue,
+                            "mcpServers": Self.buildMCPServersPayload(
+                                ohmExecutablePath: ohmPath,
+                                ohmMCPBaseArgs: baseMCPArgs,
+                                socketPath: request.mcpSocketPath,
+                                nonce: request.mcpNonce
+                            ),
+                        ]
+                        let session: [String: Any]
+                        do throws(CallError) {
+                            session = try call("session/new", sessionParams, id: rpcID)
+                            rpcID += 1
+                        } catch {
+                            rpcID += 1
+                            if error.code == -32000, !attemptedAuth, let methodID = resolvedAuthMethod {
+                                attemptedAuth = true
+                                do throws(CallError) {
+                                    _ = try call("authenticate", ["methodId": methodID], id: rpcID)
+                                    rpcID += 1
+                                    session = try call("session/new", sessionParams, id: rpcID)
+                                    rpcID += 1
+                                } catch {
+                                    throw CallError(
+                                        code: error.code,
+                                        message: Self.formatCallError(error, displayName: agentName)
+                                    )
+                                }
+                            } else {
+                                throw CallError(
+                                    code: error.code,
+                                    message: Self.formatCallError(error, displayName: agentName)
+                                )
+                            }
+                        }
                         sessionID = (session["sessionId"] as? String) ?? (session["session_id"] as? String) ?? ""
                         initialModelID = Self.currentModel(in: session)
                         resolvedModelID = initialModelID
@@ -186,7 +258,7 @@ public actor ACPHarness: HarnessTransport {
                         guard !sessionID.isEmpty else {
                             throw CallError(message: "\(agentName) session/new response missing sessionId")
                         }
-                        promptID = 3
+                        promptID = rpcID
                     }
                     let target = request.model == "default" ? initialModelID : request.model
                     if let requestedModel = target?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -334,6 +406,78 @@ public actor ACPHarness: HarnessTransport {
     }
 
     // MARK: - Actions - ACP Protocol & Stream Helpers
+
+    static func childEnvironment(
+        nonce: String?,
+        extraEnvironment: [String: String] = [:],
+        strippedEnvironmentKeys: Set<String> = [],
+        base: [String: String]? = nil
+    ) -> [String: String] {
+        var environment = SubprocessLifecycle.loginEnvironment(base: base, nonce: nonce)
+        for key in strippedEnvironmentKeys {
+            environment.removeValue(forKey: key)
+        }
+        for (key, value) in extraEnvironment {
+            environment[key] = value
+        }
+        return environment
+    }
+
+    static func parseAuthMethodIDs(from initializeResult: [String: Any]) -> [String] {
+        guard let methods = initializeResult["authMethods"] as? [[String: Any]] else { return [] }
+        return methods.compactMap {
+            let trimmed = ($0["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed?.isEmpty == false ? trimmed : nil
+        }
+    }
+
+    static func isAntigravityAgent(displayName: String, executablePath: String) -> Bool {
+        let lowerDisplay = displayName.lowercased()
+        let binaryName = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
+        return lowerDisplay.contains("antigravity")
+            || binaryName == "agy"
+            || binaryName.contains("antigravity")
+    }
+
+    static func resolveAuthMethodID(
+        configured: String?,
+        authMethods: [String],
+        displayName: String,
+        executablePath: String
+    ) -> String? {
+        if let configured = configured?.trimmingCharacters(in: .whitespacesAndNewlines), !configured.isEmpty {
+            if configured == "oauth-business",
+                !authMethods.contains("oauth-business"),
+                authMethods.contains("oauth-personal")
+            {
+                return "oauth-personal"
+            }
+            return configured
+        }
+        if authMethods.contains("oauth-personal") {
+            return "oauth-personal"
+        }
+        if isAntigravityAgent(displayName: displayName, executablePath: executablePath) {
+            return authMethods.first
+        }
+        return nil
+    }
+
+    private static func isAuthError(_ error: CallError) -> Bool {
+        if error.code == -32000 { return true }
+        let lower = error.message.lowercased()
+        return lower.contains("no browser is available")
+            || lower.contains("authentication required")
+            || lower.contains("not authenticated")
+            || lower.contains("unauthenticated")
+    }
+
+    private static func formatCallError(_ error: CallError, displayName: String) -> String {
+        if isAuthError(error) {
+            return "Authentication required. Sign in to \(displayName) in Settings → Ask → Providers."
+        }
+        return error.message
+    }
 
     static func currentModel(in session: [String: Any]) -> String? {
         let options = session["configOptions"] as? [[String: Any]]
@@ -645,7 +789,10 @@ public actor ACPHarness: HarnessTransport {
                 }
             } else if matchesRPCID(obj["id"], expected: id) {
                 if let err = obj["error"] as? [String: Any] {
-                    throw CallError(message: (err["message"] as? String) ?? "ACP JSON-RPC error")
+                    throw CallError(
+                        code: err["code"] as? Int,
+                        message: (err["message"] as? String) ?? "ACP JSON-RPC error"
+                    )
                 }
                 return (obj["result"] as? [String: Any]) ?? [:]
             }

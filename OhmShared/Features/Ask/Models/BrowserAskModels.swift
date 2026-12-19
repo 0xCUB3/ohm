@@ -274,6 +274,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     /// never overwrite or strand an earlier approval.
     var pendingApprovals: [BrowserAskApproval] = []
     var state = BrowserAskTurnState.running
+    var providerID: String? = nil
+    var modelID: String? = nil
     var modelTitle: String?
     var startedAt = Date()
     var finishedAt: Date? = nil
@@ -311,7 +313,9 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         id: UUID, prompt: String, reply: String = "", reasoning: String = "",
         steps: [BrowserAskStep] = [], approval: BrowserAskApproval? = nil,
         pendingApprovals: [BrowserAskApproval] = [], state: BrowserAskTurnState = .running,
-        modelTitle: String? = nil, startedAt: Date = Date(), finishedAt: Date? = nil, remoteMessageID: UUID? = nil,
+        providerID: String? = nil, modelID: String? = nil, modelTitle: String? = nil, startedAt: Date = Date(),
+        finishedAt: Date? = nil,
+        remoteMessageID: UUID? = nil,
         attachedPage: BrowserAskPageContext? = nil, spaceID: UUID? = nil,
         memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = [],
         attachments: [BrowserAskAttachment] = []
@@ -327,6 +331,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         }
         self.pendingApprovals = queue
         self.state = state
+        self.providerID = providerID
+        self.modelID = modelID
         self.modelTitle = modelTitle
         self.startedAt = startedAt
         self.finishedAt = finishedAt
@@ -352,8 +358,9 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, modelTitle, startedAt, finishedAt
-        case remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, attachments
+        case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
+            startedAt
+        case finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, attachments
     }
 }
 
@@ -374,6 +381,8 @@ extension BrowserAskTurn {
         }
         pendingApprovals = queue
         state = try values.decodeIfPresent(BrowserAskTurnState.self, forKey: .state) ?? .done
+        providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
+        modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
         modelTitle = try values.decodeIfPresent(String.self, forKey: .modelTitle)
         startedAt = try values.decodeIfPresent(Date.self, forKey: .startedAt) ?? Date()
         finishedAt = try values.decodeIfPresent(Date.self, forKey: .finishedAt)
@@ -395,6 +404,8 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(pendingApprovals.first, forKey: .approval)
         try container.encode(pendingApprovals, forKey: .pendingApprovals)
         try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(providerID, forKey: .providerID)
+        try container.encodeIfPresent(modelID, forKey: .modelID)
         try container.encodeIfPresent(modelTitle, forKey: .modelTitle)
         try container.encode(startedAt, forKey: .startedAt)
         try container.encodeIfPresent(finishedAt, forKey: .finishedAt)

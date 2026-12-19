@@ -112,7 +112,8 @@ final class AskSessionStore {
             }
             return thread
         }.sorted { $0.updatedAt > $1.updatedAt }
-        selectedThreadID = threads.first?.id
+        // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
+        selectedThreadID = nil
         if scrubbedLegacyRemoteExcerpts { save() }
     }
 
@@ -545,7 +546,12 @@ final class AskSessionStore {
             }
         }
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
-        let turn = BrowserAskTurn(id: UUID(), prompt: prompt, attachedPage: page, attachments: attachments)
+        let turnProviderID = thread.providerID ?? defaultProviderID
+        let turnModelID = thread.modelID ?? defaultModelID
+        let turnModelTitle = initialModelTitle(providerID: turnProviderID, modelID: turnModelID)
+        let turn = BrowserAskTurn(
+            id: UUID(), prompt: prompt, providerID: turnProviderID, modelID: turnModelID, modelTitle: turnModelTitle,
+            attachedPage: page, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         update(id) {
             if $0.turns.isEmpty { $0.title = Self.title(for: prompt) }
@@ -999,6 +1005,12 @@ final class AskSessionStore {
     private static func title(for prompt: String) -> String {
         let line = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
         return line.count > 60 ? String(line.prefix(59)) + "…" : line
+    }
+
+    private func initialModelTitle(providerID: String?, modelID: String?) -> String? {
+        let provider = provider(providerID)
+        let model = provider?.models.first { $0.id == modelID } ?? provider?.defaultModel
+        return model?.title
     }
 
     private static func isFolder(_ path: String) -> Bool {

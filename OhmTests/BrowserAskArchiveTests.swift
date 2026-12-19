@@ -220,6 +220,145 @@ final class BrowserAskArchiveTests: XCTestCase {
         let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: data)
         XCTAssertEqual(decoded.attachments, [attachment])
     }
+
+    func testTurnProviderIDPersistsAndLegacyDecodesAsNil() throws {
+        let turn = BrowserAskTurn(
+            id: UUID(),
+            prompt: "Explain this diff",
+            reply: "Looks good",
+            state: .done,
+            providerID: "antigravity",
+            modelID: "gemini-4-neon",
+            modelTitle: "Gemini 4 Neon"
+        )
+        let encoded = try JSONEncoder().encode(turn)
+        let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: encoded)
+        XCTAssertEqual(decoded.providerID, "antigravity")
+        XCTAssertEqual(decoded.modelID, "gemini-4-neon")
+        XCTAssertEqual(decoded.modelTitle, "Gemini 4 Neon")
+
+        let legacyJSON = Data(#"{"id":"\#(UUID().uuidString)","prompt":"Old turn","state":{"done":{}}}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(BrowserAskTurn.self, from: legacyJSON)
+        XCTAssertNil(legacyDecoded.providerID)
+        XCTAssertNil(legacyDecoded.modelID)
+        XCTAssertNil(legacyDecoded.modelTitle)
+    }
+
+    @MainActor
+    func testSendStampsProviderIDAndInitialModelTitle() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AskSessionStore(
+            local: StubLocalProviderBackend(providersList: [
+                BrowserAskProvider(
+                    id: "codex",
+                    title: "Codex",
+                    symbol: "terminal",
+                    models: [
+                        BrowserAskModel(
+                            id: "gpt-6.3-astra",
+                            title: "GPT-6.3 Astra",
+                            efforts: [],
+                            defaultEffortID: nil,
+                            isDefault: true
+                        )
+                    ],
+                    isReady: true
+                )
+            ]),
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+        await store.refreshProviders()
+
+        let thread = store.startThread()
+        store.send("Hello", in: thread.id)
+        let turn = try XCTUnwrap(store.thread(thread.id)?.turns.last)
+        XCTAssertEqual(turn.providerID, "codex")
+        XCTAssertEqual(turn.modelID, "gpt-6.3-astra")
+        XCTAssertEqual(turn.modelTitle, "GPT-6.3 Astra")
+    }
+
+    func testWorkSummaryGroupsToolsAndScrubsOhmPrefix() {
+        XCTAssertNil(OrbitAskWorkSummary.describe(steps: []))
+
+        let mixedSteps: [BrowserAskStep] = [
+            BrowserAskStep(id: "1", toolName: "bash"),
+            BrowserAskStep(id: "2", toolName: "shell"),
+            BrowserAskStep(id: "3", toolName: "run"),
+            BrowserAskStep(id: "4", toolName: "exec"),
+            BrowserAskStep(id: "5", toolName: "terminal"),
+            BrowserAskStep(id: "6", toolName: "workspace_read"),
+            BrowserAskStep(id: "7", toolName: "read"),
+            BrowserAskStep(id: "8", toolName: "custom_tool"),
+        ]
+        let mixed = OrbitAskWorkSummary.describe(steps: mixedSteps)
+        XCTAssertEqual(mixed?.text, "Ran 5 commands, read 2 files, and performed 1 other action")
+        XCTAssertEqual(mixed?.symbol, "hammer")
+
+        XCTAssertEqual(
+            OrbitAskWorkSummary.describe(steps: [BrowserAskStep(id: "1", toolName: "bash")]),
+            OrbitAskWorkSummary(text: "Ran 1 command", symbol: "terminal")
+        )
+        XCTAssertEqual(
+            OrbitAskWorkSummary.describe(steps: [
+                BrowserAskStep(id: "1", toolName: "workspace_read"),
+                BrowserAskStep(id: "2", toolName: "read"),
+            ]),
+            OrbitAskWorkSummary(text: "Read 2 files", symbol: "eye")
+        )
+        XCTAssertEqual(
+            OrbitAskWorkSummary.describe(steps: [BrowserAskStep(id: "1", toolName: "workspace_write")]),
+            OrbitAskWorkSummary(text: "Edited 1 file", symbol: "square.and.pencil")
+        )
+        XCTAssertEqual(
+            OrbitAskWorkSummary.describe(steps: [
+                BrowserAskStep(id: "1", toolName: "browser_focus"),
+                BrowserAskStep(id: "2", toolName: "browser_fetch"),
+            ]),
+            OrbitAskWorkSummary(text: "Ran 2 browser actions", symbol: "globe")
+        )
+        XCTAssertEqual(
+            OrbitAskWorkSummary.describe(steps: [BrowserAskStep(id: "1", toolName: "custom_thing")]),
+            OrbitAskWorkSummary(text: "Performed 1 action", symbol: "wrench")
+        )
+
+        XCTAssertEqual(OrbitAskWorkSummary.actionLabel(for: "ohm/browser_focus"), "Focused tab")
+        XCTAssertEqual(OrbitAskWorkSummary.actionLabel(for: "browser_fetch"), "Fetched page")
+        XCTAssertEqual(OrbitAskWorkSummary.actionLabel(for: "some_custom_op"), "Some custom op")
+        XCTAssertNotEqual(OrbitAskWorkSummary.category(for: "thread"), .read)
+        XCTAssertNotEqual(OrbitAskWorkSummary.category(for: "extract"), .browser)
+        XCTAssertNotEqual(OrbitAskWorkSummary.category(for: "truncate"), .command)
+        XCTAssertEqual(OrbitAskWorkSummary.category(for: "thread"), .other)
+        XCTAssertEqual(OrbitAskWorkSummary.category(for: "extract"), .other)
+        XCTAssertEqual(OrbitAskWorkSummary.category(for: "truncate"), .other)
+        XCTAssertNil(
+            OrbitAskWorkSummary.scrubbedDetail(
+                for: BrowserAskStep(id: "1", toolName: "browser_focus", detail: "ohm/browser_focus")
+            )
+        )
+        XCTAssertEqual(
+            OrbitAskWorkSummary.scrubbedDetail(
+                for: BrowserAskStep(id: "2", toolName: "browser_focus", detail: "Tab 2")
+            ),
+            "Tab 2"
+        )
+    }
+}
+
+@MainActor
+private final class StubLocalProviderBackend: BrowserAskBackend {
+    let providersList: [BrowserAskProvider]
+
+    init(providersList: [BrowserAskProvider]) { self.providersList = providersList }
+    func providers() async -> [BrowserAskProvider] { providersList }
+    func run(_ _: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
+        AsyncStream { $0.finish() }
+    }
+    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async {}
+    func shutdown() async {}
 }
 
 @MainActor
