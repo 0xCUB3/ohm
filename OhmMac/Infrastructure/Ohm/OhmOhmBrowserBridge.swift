@@ -3,7 +3,6 @@ import OhmAgentRuntime
 import OhmCore
 import OhmMemory
 import OhmPageProbe
-import WebKit
 
 /// Ohm's browser tools over Ohm: Ask's agents see and drive the tabs of
 /// the person's own Spaces through it, the same on WebKit and Chromium,
@@ -1238,14 +1237,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// activity observer does. Never in a private page, nor in a popup, whose
     /// content controller is its opener's.
     private func installNetworkTap(on page: BrowserPage) {
-        guard let webKitPage = page.webKitEnginePage, !webKitPage.isPrivate, webKitPage.ownsUserContentController
-        else { return }
-        let source = NetworkTapScript.installScript()
-        let controller = webKitPage.webView.configuration.userContentController
-        guard !controller.userScripts.contains(where: { $0.source == source }) else { return }
-        controller.addUserScript(
-            WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
-        webKitPage.webView.evaluateJavaScript(source, in: nil, in: .page) { _ in }
+        page.webKitEnginePage?.installNetworkTap(source: NetworkTapScript.installScript())
     }
 
     private func agentEnginePage(_ tabID: UUID) -> EnginePage? {

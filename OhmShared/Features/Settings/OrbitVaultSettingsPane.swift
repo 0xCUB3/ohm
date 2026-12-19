@@ -1,10 +1,6 @@
 import OhmCore
 import SwiftUI
 
-#if os(macOS)
-    import AppKit
-#endif
-
 /// Settings pane for Ohm Vault: saved logins (passwords + TOTP), Ohm Vault passkeys,
 /// per-Space and per-credential Agent Access Policy, Apple Passwords / FIDO CXF import,
 /// and the local secret-free agent audit log.
@@ -112,7 +108,7 @@ struct OrbitVaultSettingsPane: View {
                             .foregroundStyle(.secondary)
                         HStack {
                             Button("Open Apple Passwords…") {
-                                openApplePasswordsApp()
+                                OrbitSettingsPlatform.openApplePasswordsApp()
                             }
                             Spacer()
                             if vault.isImportingCXF {
@@ -286,16 +282,4 @@ struct OrbitVaultSettingsPane: View {
             statusMessage = error.localizedDescription
         }
     }
-
-    #if os(macOS)
-        private func openApplePasswordsApp() {
-            let passwordsURL = URL(fileURLWithPath: "/System/Applications/Passwords.app")
-            if FileManager.default.fileExists(atPath: passwordsURL.path) {
-                NSWorkspace.shared.openApplication(
-                    at: passwordsURL,
-                    configuration: NSWorkspace.OpenConfiguration()
-                )
-            }
-        }
-    #endif
 }
