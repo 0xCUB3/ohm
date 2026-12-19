@@ -28,7 +28,7 @@ struct OrbitCommandPaletteOverlay: View {
     private static let inputHeight: CGFloat = 46
     private static let rowHeight: CGFloat = 34
     private static let footerHeight: CGFloat = 30
-    private static let maxRows: Int = 5
+    private static let maxRows: Int = 6
 
     private var canUseAsk: Bool {
         !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
@@ -74,6 +74,10 @@ struct OrbitCommandPaletteOverlay: View {
         return "magnifyingglass"
     }
 
+    private var showsAskAccessoryBar: Bool {
+        activeMode == .ask && (currentPageContext != nil || hasOnlineLinkedMac)
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -82,10 +86,9 @@ struct OrbitCommandPaletteOverlay: View {
                 GeometryReader { proxy in
                     let items = visibleItems
                     let bodyHeight: CGFloat = {
-                        if activeMode == .ask { return Self.footerHeight }
+                        if showsAskAccessoryBar { return Self.footerHeight }
                         guard !items.isEmpty else { return 0 }
                         return CGFloat(items.count) * Self.rowHeight + CGFloat(max(0, items.count - 1)) * 2 + 12
-                            + Self.footerHeight
                     }()
                     let totalHeight = Self.inputHeight + (bodyHeight > 0 ? 0.5 + bodyHeight : 0)
                     let baseTopInset = max(60, proxy.size.height * 0.24)
@@ -154,7 +157,7 @@ struct OrbitCommandPaletteOverlay: View {
     // MARK: - Card Surface
 
     private func paletteCard(items: [OrbitPaletteItem]) -> some View {
-        let showsBottom = activeMode == .ask || !items.isEmpty
+        let showsBottom = showsAskAccessoryBar || !items.isEmpty
 
         return VStack(spacing: 0) {
             inputRow
@@ -165,11 +168,10 @@ struct OrbitCommandPaletteOverlay: View {
                     .frame(height: 0.5)
             }
 
-            if activeMode == .ask {
-                askFooterBar
+            if showsAskAccessoryBar {
+                askAccessoryBar
             } else if !items.isEmpty {
                 suggestionsList(items: items)
-                searchFooterBar
             }
         }
         .frame(width: Self.cardWidth)
@@ -331,20 +333,7 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private var searchFooterBar: some View {
-        let hints =
-            isCommandQuery
-            ? ["⏎ Run", "↑↓ Select"]
-            : (canUseAsk ? ["⏎ Open", "⌘⏎ New Tab", "⇥ Ask"] : ["⏎ Open", "⌘⏎ New Tab"])
-        return HStack(spacing: 10) {
-            Spacer(minLength: 0)
-            footerHintsView(hints)
-        }
-        .padding(.horizontal, 14)
-        .frame(height: Self.footerHeight)
-    }
-
-    private var askFooterBar: some View {
+    private var askAccessoryBar: some View {
         HStack(spacing: 8) {
             if let page = currentPageContext {
                 Button {
@@ -357,7 +346,7 @@ struct OrbitCommandPaletteOverlay: View {
                             .font(.system(size: 11, weight: controller.attachesActivePage ? .medium : .regular))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .frame(maxWidth: 140)
+                            .frame(maxWidth: 240)
                     }
                     .foregroundStyle(controller.attachesActivePage ? Color.accentColor : Color.secondary)
                     .padding(.horizontal, 7)
@@ -375,13 +364,11 @@ struct OrbitCommandPaletteOverlay: View {
                 .help(controller.attachesActivePage ? "Detach current page context" : "Attach current page context")
             }
 
+            Spacer(minLength: 6)
+
             if hasOnlineLinkedMac, let ask = ohm?.intelligence?.ask {
                 askHostPicker(ask: ask)
             }
-
-            Spacer(minLength: 6)
-
-            footerHintsView(["⏎ Ask", "⌘⏎ Background", "⇥ Search"])
         }
         .padding(.horizontal, 12)
         .frame(height: Self.footerHeight)
@@ -419,22 +406,6 @@ struct OrbitCommandPaletteOverlay: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-    }
-
-    private func footerHintsView(_ hints: [String]) -> some View {
-        HStack(spacing: 8) {
-            ForEach(Array(hints.enumerated()), id: \.offset) { idx, hint in
-                if idx > 0 {
-                    Text("·")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.quaternary)
-                }
-                Text(verbatim: hint)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize()
-            }
-        }
     }
 
     // MARK: - Keyboard & Dispatch
@@ -499,8 +470,27 @@ struct OrbitCommandPaletteOverlay: View {
             controller.dismiss()
             run()
 
+        case .copyText(let text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            model.chrome.showNotice(BrowserNotice(message: "Copied \(text)", systemImage: "doc.on.doc"))
+            controller.dismiss()
+
         case .switchToTab(let tabID):
             model.browser.selectTab(tabID)
+            model.pages.select()
+            model.paletteDidCommit()
+            controller.dismiss()
+
+        case .switchToSpace(let spaceID, let commit):
+            model.browser.selectSpace(spaceID)
+            _ = try? model.browser.core.send(commit)
+            model.pages.selectSpace(accessController: model.spaceAccess)
+            model.paletteDidCommit()
+            controller.dismiss()
+
+        case .commitDirect(let commit):
+            _ = try? model.browser.core.send(commit)
             model.pages.select()
             model.paletteDidCommit()
             controller.dismiss()
@@ -636,6 +626,32 @@ struct OrbitCommandPaletteOverlay: View {
         let host = row.address.flatMap { URL(string: $0)?.host() }.map(Self.stripWWW)
 
         switch row.kind {
+        case .calculation:
+            if case .paletteCopyMove(let copy) = ranked.primary.move {
+                return OrbitPaletteItem(
+                    id: ranked.id,
+                    title: row.title,
+                    subtitle: String(localized: "Copy"),
+                    symbol: "equal",
+                    faviconData: nil,
+                    action: .copyText(copy.text)
+                )
+            }
+            return nil
+
+        case .space:
+            if case .paletteSpaceMove(let spaceMove) = ranked.primary.move {
+                return OrbitPaletteItem(
+                    id: ranked.id,
+                    title: row.title,
+                    subtitle: String(localized: "Space"),
+                    symbol: "square.stack",
+                    faviconData: nil,
+                    action: .switchToSpace(spaceMove.spaceID, spaceMove.commit)
+                )
+            }
+            return nil
+
         case .tab, .pinnedTab, .savedTab:
             guard let tabID = row.tabID else { return nil }
             return OrbitPaletteItem(
@@ -646,6 +662,30 @@ struct OrbitCommandPaletteOverlay: View {
                 faviconData: faviconData,
                 action: .switchToTab(tabID)
             )
+
+        case .folder:
+            guard let tabID = row.tabID else { return nil }
+            return OrbitPaletteItem(
+                id: ranked.id,
+                title: row.title,
+                subtitle: row.subtitle.isEmpty ? String(localized: "Folder") : row.subtitle,
+                symbol: row.symbol ?? "folder",
+                faviconData: nil,
+                action: .switchToTab(tabID)
+            )
+
+        case .archivedTab:
+            if case .paletteCommitMove(let commitMove) = ranked.primary.move {
+                return OrbitPaletteItem(
+                    id: ranked.id,
+                    title: row.title,
+                    subtitle: host ?? (row.subtitle.isEmpty ? nil : row.subtitle),
+                    symbol: "archivebox",
+                    faviconData: faviconData,
+                    action: .commitDirect(commitMove.commit)
+                )
+            }
+            return nil
 
         case .openAddress, .search, .searchSuggestion, .history:
             let fallbackInput = row.address ?? row.title
@@ -914,7 +954,9 @@ struct OrbitCommandPaletteOverlay: View {
 
     private static func isNavigationRow(_ kind: PaletteRowKind) -> Bool {
         kind == .openAddress || kind == .search || kind == .searchSuggestion
-            || kind == .tab || kind == .pinnedTab || kind == .savedTab || kind == .history
+            || kind == .tab || kind == .pinnedTab || kind == .savedTab
+            || kind == .history || kind == .archivedTab || kind == .folder
+            || kind == .space || kind == .calculation
     }
 
     private static func looksLikeURL(_ text: String) -> Bool {
@@ -936,7 +978,10 @@ struct OrbitCommandPaletteOverlay: View {
 private struct OrbitPaletteItem: Identifiable {
     enum Action {
         case command(() -> Void)
+        case copyText(String)
         case switchToTab(UUID)
+        case switchToSpace(UUID, CommitPalettePick)
+        case commitDirect(CommitPalettePick)
         case commitPick(CommitPalettePick, fallbackInput: String)
         case openAddress(String)
     }
@@ -1002,7 +1047,7 @@ private final class OrbitPaletteSearchEngine {
                 let url = URL(string: suggestionAddress)
             else { return }
 
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, revision == self.sequence else { return }
 
             guard let data = try? await BrowserSearchSuggestionClient.shared.response(from: url),
