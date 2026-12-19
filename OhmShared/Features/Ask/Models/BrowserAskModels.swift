@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -273,6 +274,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     /// never overwrite or strand an earlier approval.
     var pendingApprovals: [BrowserAskApproval] = []
     var state = BrowserAskTurnState.running
+    var providerID: String? = nil
+    var modelID: String? = nil
     var modelTitle: String?
     var startedAt = Date()
     var finishedAt: Date? = nil
@@ -287,6 +290,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var memoryReceipts: [BrowserAskMemoryReceipt] = []
     /// Factual receipts for resolved approvals and workspace bindings in this turn.
     var actionReceipts: [BrowserAskActionReceipt] = []
+    /// Whether the prompt steered a running turn rather than starting a fresh one.
+    var isSteered: Bool = false
     /// The files the person attached to the prompt, which Retry sends again.
     var attachments: [BrowserAskAttachment] = []
 
@@ -310,9 +315,12 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         id: UUID, prompt: String, reply: String = "", reasoning: String = "",
         steps: [BrowserAskStep] = [], approval: BrowserAskApproval? = nil,
         pendingApprovals: [BrowserAskApproval] = [], state: BrowserAskTurnState = .running,
-        modelTitle: String? = nil, startedAt: Date = Date(), finishedAt: Date? = nil, remoteMessageID: UUID? = nil,
+        providerID: String? = nil, modelID: String? = nil, modelTitle: String? = nil, startedAt: Date = Date(),
+        finishedAt: Date? = nil,
+        remoteMessageID: UUID? = nil,
         attachedPage: BrowserAskPageContext? = nil, spaceID: UUID? = nil,
         memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = [],
+        isSteered: Bool = false,
         attachments: [BrowserAskAttachment] = []
     ) {
         self.id = id
@@ -326,6 +334,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         }
         self.pendingApprovals = queue
         self.state = state
+        self.providerID = providerID
+        self.modelID = modelID
         self.modelTitle = modelTitle
         self.startedAt = startedAt
         self.finishedAt = finishedAt
@@ -334,6 +344,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.spaceID = spaceID
         self.memoryReceipts = memoryReceipts
         self.actionReceipts = actionReceipts
+        self.isSteered = isSteered
         self.attachments = attachments
     }
 
@@ -351,8 +362,9 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, modelTitle, startedAt, finishedAt
-        case remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, attachments
+        case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
+            startedAt
+        case finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered, attachments
     }
 }
 
@@ -373,6 +385,8 @@ extension BrowserAskTurn {
         }
         pendingApprovals = queue
         state = try values.decodeIfPresent(BrowserAskTurnState.self, forKey: .state) ?? .done
+        providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
+        modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
         modelTitle = try values.decodeIfPresent(String.self, forKey: .modelTitle)
         startedAt = try values.decodeIfPresent(Date.self, forKey: .startedAt) ?? Date()
         finishedAt = try values.decodeIfPresent(Date.self, forKey: .finishedAt)
@@ -381,6 +395,7 @@ extension BrowserAskTurn {
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
         memoryReceipts = try values.decodeIfPresent([BrowserAskMemoryReceipt].self, forKey: .memoryReceipts) ?? []
         actionReceipts = try values.decodeIfPresent([BrowserAskActionReceipt].self, forKey: .actionReceipts) ?? []
+        isSteered = try values.decodeIfPresent(Bool.self, forKey: .isSteered) ?? false
         attachments = try values.decodeIfPresent([BrowserAskAttachment].self, forKey: .attachments) ?? []
     }
 
@@ -394,6 +409,8 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(pendingApprovals.first, forKey: .approval)
         try container.encode(pendingApprovals, forKey: .pendingApprovals)
         try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(providerID, forKey: .providerID)
+        try container.encodeIfPresent(modelID, forKey: .modelID)
         try container.encodeIfPresent(modelTitle, forKey: .modelTitle)
         try container.encode(startedAt, forKey: .startedAt)
         try container.encodeIfPresent(finishedAt, forKey: .finishedAt)
@@ -402,6 +419,131 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(spaceID, forKey: .spaceID)
         try container.encode(memoryReceipts, forKey: .memoryReceipts)
         try container.encode(actionReceipts, forKey: .actionReceipts)
+        if isSteered {
+            try container.encode(isSteered, forKey: .isSteered)
+        }
+        if !attachments.isEmpty {
+            try container.encode(attachments, forKey: .attachments)
+        }
+    }
+}
+
+/// Self-describing single source of truth for an Ask thread's lifecycle across
+/// the Ask tab, side drawer, top-bar status pill, popover, and iOS.
+struct BrowserAskLifecycleState: Hashable, Sendable {
+    enum Tone: Hashable, Sendable {
+        case neutral, working, warning, danger, positive
+    }
+
+    // MARK: - Static Variables
+
+    static let needsInput = Self(
+        id: "needsInput",
+        title: String(localized: "Needs input"),
+        pluralSuffix: String(localized: "need input"),
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: true,
+        tone: .warning,
+        shellRank: 0,
+        canSettle: false,
+        isShelfWorking: false
+    )
+    static let working = Self(
+        id: "working",
+        title: String(localized: "Working"),
+        pluralSuffix: String(localized: "working"),
+        symbol: nil,
+        showsSpinner: true,
+        showsDot: false,
+        tone: .working,
+        shellRank: 1,
+        canSettle: false,
+        isShelfWorking: true
+    )
+    static let failed = Self(
+        id: "failed",
+        title: String(localized: "Failed"),
+        pluralSuffix: String(localized: "failed"),
+        symbol: "exclamationmark.triangle.fill",
+        showsSpinner: false,
+        showsDot: false,
+        tone: .danger,
+        shellRank: 2,
+        canSettle: true,
+        isShelfWorking: false
+    )
+    static let unreadDone = Self(
+        id: "unreadDone",
+        title: String(localized: "Done"),
+        pluralSuffix: String(localized: "done"),
+        symbol: "checkmark.circle.fill",
+        showsSpinner: false,
+        showsDot: false,
+        tone: .positive,
+        shellRank: 3,
+        canSettle: true,
+        isShelfWorking: false
+    )
+    static let active = Self(
+        id: "active",
+        title: "",
+        pluralSuffix: "",
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: false,
+        tone: .neutral,
+        shellRank: nil,
+        canSettle: true,
+        isShelfWorking: false
+    )
+    static let settled = Self(
+        id: "settled",
+        title: String(localized: "Settled"),
+        pluralSuffix: "",
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: false,
+        tone: .neutral,
+        shellRank: nil,
+        canSettle: false,
+        isShelfWorking: false
+    )
+    static let draft = Self(
+        id: "draft",
+        title: "",
+        pluralSuffix: "",
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: false,
+        tone: .neutral,
+        shellRank: nil,
+        canSettle: false,
+        isShelfWorking: false
+    )
+
+    // MARK: - Variables
+
+    let id: String
+    let title: String
+    let pluralSuffix: String
+    let symbol: String?
+    let showsSpinner: Bool
+    let showsDot: Bool
+    let tone: Tone
+    let shellRank: Int?
+    let canSettle: Bool
+    let isShelfWorking: Bool
+
+    /// Whether this thread surfaces in the browser shell's compact status pill on web tabs.
+    var surfacesInShellStatus: Bool { shellRank != nil }
+
+    /// Priority rank for sorting shell status threads (lower = more urgent).
+    var shellStatusRank: Int { shellRank ?? 99 }
+
+    /// Compact summary label for 1 or N threads in this state.
+    func summaryLabel(count: Int) -> String {
+        count <= 1 ? title : "\(count) \(pluralSuffix)"
     }
 }
 
@@ -429,8 +571,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var isArchived = false
     /// Whether the thread stays on the Meniscus however old it gets.
     var isPinned = false
-    /// Whether the thread's hand reruns when its page changes.
-    var watchEnabled = false
+    /// When the user settled this thread into the calm Settled shelf; nil when active.
+    var settledAt: Date? = nil
+    /// Whether a turn completed or failed while this thread wasn't open.
+    var hasUnread = false
     /// Whether the person took the page back from the thread's hand.
     var leaseHeldByUser = false
 
@@ -438,6 +582,47 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var runningTurn: BrowserAskTurn? { turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { turns.last?.approval }
+    /// Actively running in the background without waiting on human input.
+    var isWorkingForShelf: Bool { lifecycleState.isShelfWorking }
+    /// Settled only when idle and not awaiting approval.
+    var isSettled: Bool { lifecycleState == .settled }
+    /// Whether the user can settle this thread right now.
+    var canSettle: Bool { lifecycleState.canSettle }
+    /// Whether the thread has at least one finished turn and is currently idle.
+    var hasCompletedRun: Bool {
+        !isRunning && turns.contains { $0.state == .done || $0.state.failureMessage != nil }
+    }
+
+    /// Single source-of-truth lifecycle state used by Ask sidebar, side drawer, and shell status pill.
+    var lifecycleState: BrowserAskLifecycleState {
+        if pendingApproval != nil { return .needsInput }
+        if isRunning { return .working }
+        if turns.isEmpty { return .draft }
+        if settledAt != nil { return .settled }
+        if turns.last?.state.failureMessage != nil { return .failed }
+        if hasUnread { return .unreadDone }
+        return .active
+    }
+
+    var surfacesInShellStatus: Bool {
+        !isArchived && lifecycleState.surfacesInShellStatus
+    }
+
+    /// Compact relative timestamp matching the sidebar cadence ("now", "2m", "3h", "4d").
+    func shortRelativeTime(relativeTo now: Date = Date()) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(updatedAt)))
+        if elapsed < 60 { return String(localized: "now") }
+        let minutes = elapsed / 60
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours)h" }
+        let days = hours / 24
+        if days < 14 { return "\(days)d" }
+        let weeks = days / 7
+        if weeks < 8 { return "\(weeks)w" }
+        let months = max(1, days / 30)
+        return "\(months)mo"
+    }
 
     /// Quiet context label shown beside a task title in the sidebar: project
     /// folder name if bound, else page host if attached.
@@ -530,20 +715,10 @@ extension BrowserAskThread {
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
         isArchived = try values.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         isPinned = try values.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
-        watchEnabled = try values.decodeIfPresent(Bool.self, forKey: .watchEnabled) ?? false
+        settledAt = try values.decodeIfPresent(Date.self, forKey: .settledAt)
+        hasUnread = try values.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
     }
-}
-
-/// Threads that share a Mac and a project folder, as the thread list groups
-/// them.
-struct BrowserAskThreadGroup: Identifiable, Hashable, Sendable {
-    let hostDeviceID: UUID?
-    let workspacePath: String?
-    var threads: [BrowserAskThread]
-
-    var id: String { "\(hostDeviceID?.uuidString ?? "local")|\(workspacePath ?? "")" }
-    var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
 }
 
 /// The page a prompt is about: its address as Super Copy hands it out, and
@@ -639,6 +814,9 @@ struct BrowserAskTurnRequest: Sendable {
     var spaceID: UUID? = nil
     /// Files attached to the prompt, read from this Mac's disk.
     var attachments: [BrowserAskAttachment] = []
+    /// Prior finished turns of this thread (oldest first), used to construct an in-memory
+    /// handoff packet whenever a fresh harness or paired Mac takes over mid-conversation.
+    var priorTurns: [BrowserAskTurn] = []
 }
 
 /// What a backend reports while a turn runs.
@@ -680,10 +858,13 @@ protocol BrowserAskBackend: AnyObject {
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent>
     /// Stops turn `turnID` of thread `threadID`, and nothing after it.
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async
-    /// Answers the approval `approvalID` asked for.
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async
+    /// Answers the approval `approvalID` asked for. Returns `false` if delivery failed.
+    @discardableResult
+    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool
     /// Answers a workspace approval, optionally supplying a folder chosen via the OS picker.
+    @discardableResult
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?) async
+        -> Bool
     /// The memory notes each reply of a paired Mac's session `sessionID`
     /// received, as that Mac has them now, by the reply's message ID; nil
     /// when the Mac can't be read.
@@ -696,13 +877,113 @@ protocol BrowserAskBackend: AnyObject {
     func revokeLease(threadID: UUID, tabID: UUID?) async
     /// Hands the page on tab `tabID` back to thread `threadID`'s hand.
     func restoreLease(threadID: UUID, tabID: UUID?) async
+    /// Reads the Mac's CLI provider status and persisted config snapshot.
+    func providerSettingsSnapshot(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot?
+    /// Persists a provider settings patch locally and returns the updated snapshot.
+    func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
 }
 
 extension BrowserAskBackend {
-    func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async {
+    @discardableResult
+    func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async
+        -> Bool
+    {
         await answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
     func revokeLease(threadID: UUID, tabID: UUID?) async {}
     func restoreLease(threadID: UUID, tabID: UUID?) async {}
+    func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
+    func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }
+}
+
+/// Which Mac(s) the Providers settings pane currently targets.
+enum ProviderSettingsScope: Hashable, Sendable {
+    case thisMac
+    case linkedMac(UUID)
+    case allMacs
+
+    /// The machine scope bar appears only when at least one remote Mac is linked.
+    static func showsScopeBar(linkedMacCount: Int) -> Bool {
+        linkedMacCount >= 1
+    }
+}
+
+/// Result of applying a provider settings patch across one or all Macs.
+struct ProviderSettingsApplyOutcome: Sendable, Equatable {
+    let primarySnapshot: RemoteProviderSettingsSnapshot?
+    let updatedRemoteIDs: [UUID]
+    let failedRemoteNames: [String]
+
+    /// Quiet inline status summary when one or more remote Macs could not be reached.
+    var warningMessage: String? {
+        guard !failedRemoteNames.isEmpty else { return nil }
+        let names = failedRemoteNames.joined(separator: ", ")
+        return "\(names) offline — applied to reachable Macs"
+    }
+}
+
+/// Coordinates provider settings reads and patches across This Mac, a linked Mac, or All Macs.
+enum ProviderSettingsCoordinator {
+    typealias LocalApply = @MainActor (RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
+    typealias RemoteApply =
+        @MainActor (UUID, RemoteProviderSettingsPatch) async throws ->
+        RemoteProviderSettingsSnapshot
+
+    @MainActor
+    static func apply(
+        _ patch: RemoteProviderSettingsPatch,
+        scope: ProviderSettingsScope,
+        linkedMacs: [(id: UUID, name: String)],
+        applyLocal: LocalApply,
+        applyRemote: @escaping RemoteApply
+    ) async -> ProviderSettingsApplyOutcome {
+        switch scope {
+        case .thisMac:
+            let snapshot = await applyLocal(patch)
+            return ProviderSettingsApplyOutcome(primarySnapshot: snapshot, updatedRemoteIDs: [], failedRemoteNames: [])
+
+        case .linkedMac(let macID):
+            let name = linkedMacs.first(where: { $0.id == macID })?.name ?? "Linked Mac"
+            do {
+                let snapshot = try await applyRemote(macID, patch)
+                return ProviderSettingsApplyOutcome(
+                    primarySnapshot: snapshot, updatedRemoteIDs: [macID], failedRemoteNames: [])
+            } catch {
+                return ProviderSettingsApplyOutcome(
+                    primarySnapshot: nil, updatedRemoteIDs: [], failedRemoteNames: [name])
+            }
+
+        case .allMacs:
+            let tasks = linkedMacs.map { mac in
+                (
+                    mac.id,
+                    mac.name,
+                    Task { @MainActor in
+                        do {
+                            _ = try await applyRemote(mac.id, patch)
+                            return true
+                        } catch {
+                            return false
+                        }
+                    }
+                )
+            }
+            let localSnapshot = await applyLocal(patch)
+            var updatedIDs: [UUID] = []
+            var failedNames: [String] = []
+            for (id, name, task) in tasks {
+                if await task.value {
+                    updatedIDs.append(id)
+                } else {
+                    failedNames.append(name)
+                }
+            }
+            return ProviderSettingsApplyOutcome(
+                primarySnapshot: localSnapshot,
+                updatedRemoteIDs: updatedIDs,
+                failedRemoteNames: failedNames.sorted()
+            )
+        }
+    }
 }

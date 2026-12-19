@@ -5,12 +5,6 @@ import OhmMemory
 import OhmPageProbe
 import WebKit
 
-/// Why a routine's run failed, as its status and alert say it.
-private struct RoutineFailure: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
-}
-
 /// Ohm's browser tools over Ohm: Ask's agents see and drive the tabs of
 /// the person's own Spaces through it, the same on WebKit and Chromium,
 /// since every page script runs in the page's agent world through
@@ -45,8 +39,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Called when the person stops Ask on a tab with the badge's Stop
     /// button, or disconnects it in Settings › Agents.
     var onPersonStopped: (() -> Void)?
-    /// The routines Ask's backend runs, which the `routine_*` tools manage.
-    weak var routines: OhmRoutineScheduler?
 
     private unowned let application: BrowserMacApplication
     /// What the agent badge calls this bridge's agent, and the client that
@@ -67,9 +59,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Ask's session in Ohm's agent badge, and the tabs it shows on.
     private var agentSessionID: UUID?
     private var badged: Set<UUID> = []
-    /// The replayable steps each traced tab's Ask turn took, in memory
-    /// only; none exist until a turn starts tracing its tab.
-    private var skillTraces: [UUID: OhmSkillTrace] = [:]
 
     // MARK: - Initializers
 
@@ -124,7 +113,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        poisonSkillTraces()
         guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
             let id = browser.openNewTab(url: url, in: space.id, selecting: !background)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
@@ -143,14 +131,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func closeTab(id: UUID) async -> Bool {
-        poisonSkillTraces()
         guard locate(id) != nil else { return false }
         forget(id)
         return browser.closeTab(id)
     }
 
     func focusTab(id: UUID) async -> Bool {
-        poisonSkillTraces()
         guard let (space, _) = locate(id) else { return false }
         browser.selectSpace(space.id)
         browser.selectTab(id)
@@ -168,14 +154,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard let target else { return false }
         if current == target { return true }
         guard page.corePage.otherEngines.contains(target), page.corePage.move(to: target) else { return false }
-        poisonSkillTraces(tabID)
         forget(tabID)
         return true
     }
 
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         let page = try page(tabID)
-        poisonSkillTraces(tabID)
         switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "goto":
             guard let url, url.webScheme != nil else { throw BrowserBridgeError.navigationFailed("Missing URL") }
@@ -531,7 +515,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// as the person does from a tab's menu or by dragging the divider.
     func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
         let (store, space) = try shownUnlockedSpace()
-        poisonSkillTraces()
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         let cards = store.cards(in: space).map(\.id)
         let noSplit = BrowserBridgeError.unsupportedAction("browser_split: the window shows one tab, not a split")
@@ -599,7 +582,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// the front window; the dispatcher already checked every Space id.
     func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
         let store = windowBrowser
-        poisonSkillTraces()
         let unavailable = BrowserBridgeError.unsupportedAction("browser_space: that Space is locked or gone")
         switch request.action {
         case .list:
@@ -708,7 +690,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             NotificationCenter.default.post(name: .orbitToggleReaderFocus, object: frontWindow?.id)
             return OhmJSON.string(["ok": true, "action": action, "detail": "Toggled Reader Focus."])
         case "undo":
-            poisonSkillTraces()
             let reopened = store.reopenClosedTab()
             if reopened { frontWindow?.pages.select() }
             return OhmJSON.string([
@@ -846,115 +827,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    // MARK: - Actions - Routines
-
-    func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine] {
-        let (routines, spaceID) = try routineScope(access)
-        return routines.list().filter { $0.spaceID == spaceID }.map(Self.agentRoutine)
-    }
-
-    /// Schedules `prompt` in `access`'s Space, delivered to the asking
-    /// thread, or to a new one when no thread asks.
-    func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
-        -> AgentRoutine
-    {
-        let (routines, spaceID) = try routineScope(access)
-        guard let parsed = RoutineSchedule(phrase: schedule) else {
-            throw BrowserBridgeError.unsupportedAction(
-                "routine_create: “\(schedule)” isn't a schedule; use a 5-field cron line, an ISO 8601 time, "
-                    + "or a phrase such as “every weekday at 8:00”")
-        }
-        let threadID = application.intelligence.flatMap { currentThreadID(access, in: $0.ask) } ?? UUID()
-        let routine = try routines.add(
-            OhmRoutine(title: title, prompt: prompt, spaceID: spaceID, threadID: threadID, schedule: parsed))
-        return Self.agentRoutine(routine)
-    }
-
-    func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
-        -> AgentRoutineActionResult
-    {
-        let (routines, spaceID) = try routineScope(access)
-        guard let routine = routines.routine(id: id), routine.spaceID == spaceID else {
-            throw BrowserBridgeError.unsupportedAction("routine: no routine \(id.uuidString) in this Space")
-        }
-        switch action {
-        case .pause: routines.pause(id: id)
-        case .resume: routines.resume(id: id)
-        case .delete:
-            routines.delete(id: id)
-            return AgentRoutineActionResult(ok: true, detail: "Deleted “\(routine.title)”.")
-        case .runNow:
-            guard routine.isEnabled else {
-                return AgentRoutineActionResult(
-                    ok: false, routine: Self.agentRoutine(routine), detail: "Resume the routine first.")
-            }
-            Task { await routines.runNow(id: id) }
-        }
-        let updated = routines.routine(id: id) ?? routine
-        return AgentRoutineActionResult(
-            ok: true, routine: Self.agentRoutine(updated),
-            detail: action == .runNow ? "Started; its reply lands in its thread." : "")
-    }
-
-    /// Runs `routine`'s prompt as a turn of its thread and waits for the
-    /// reply. A routine whose thread was archived or deleted gets a new one
-    /// in its Space, which it keeps. Throws when its Space is locked or
-    /// gone, its thread is busy, or the turn fails.
-    func runRoutine(_ routine: OhmRoutine) async throws -> OhmRoutineRunResult {
-        guard let ask = application.intelligence?.ask else { throw RoutineFailure("Ask isn’t running.") }
-        guard spaces().contains(where: { $0.id == routine.spaceID }) else {
-            throw RoutineFailure("Its Space is locked or no longer exists.")
-        }
-        var threadID = routine.threadID
-        if ask.thread(threadID).map(\.isArchived) ?? true {
-            threadID = ask.startThread(select: false).id
-            ask.bindThread(threadID, toTab: nil, spaceID: routine.spaceID)
-            var rehomed = routine
-            rehomed.threadID = threadID
-            try routines?.update(rehomed)
-        }
-        guard ask.thread(threadID)?.isRunning == false else { throw RoutineFailure("Its thread is busy.") }
-        ask.send(routine.prompt, in: threadID)
-        guard let turnID = ask.thread(threadID)?.turns.last?.id else { throw RoutineFailure("Ask didn’t start it.") }
-        let deadline = Date.now.addingTimeInterval(30 * 60)
-        while true {
-            try await Task.sleep(for: .seconds(1))
-            guard let turn = ask.thread(threadID)?.turns.first(where: { $0.id == turnID }) else {
-                throw RoutineFailure("Its thread was deleted.")
-            }
-            switch turn.state {
-            case .running:
-                guard Date.now < deadline else {
-                    ask.stop(threadID, turn: turnID)
-                    throw RoutineFailure("It ran for 30 minutes without finishing.")
-                }
-            case .done: return OhmRoutineRunResult(summary: Self.scrubbed(turn.reply, limit: 280))
-            case .failed(let message): throw RoutineFailure(message)
-            case .stopped, .redirected: throw RoutineFailure("It was stopped.")
-            }
-        }
-    }
-
-    /// Tells the person about a routine that failed or paused, in the front
-    /// window's notice; Settings › AI & Memory keeps its status.
-    func showRoutineAlert(_ alert: OhmRoutineAlert) {
-        frontWindow?.chrome.showNotice(BrowserNotice(message: alert.message, systemImage: "exclamationmark.triangle"))
-    }
-
-    private func routineScope(_ access: MemoryAccessContext) throws -> (OhmRoutineScheduler, UUID) {
-        guard let routines, let (_, spaceID) = askScope(access) else {
-            throw BrowserBridgeError.unsupportedAction("routines run only in an unlocked, non-private Space")
-        }
-        return (routines, spaceID)
-    }
-
-    private static func agentRoutine(_ routine: OhmRoutine) -> AgentRoutine {
-        AgentRoutine(
-            id: routine.id, title: routine.title, prompt: routine.prompt, schedule: routine.schedule.displayLabel,
-            isPaused: !routine.isEnabled, nextRunAt: routine.nextFireAt?.ISO8601Format(),
-            lastRunAt: routine.lastRunAt?.ISO8601Format())
-    }
-
     // MARK: - Actions - Pages
 
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
@@ -975,11 +847,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             rootRef: rootRef, previousTree: trees[tabID])
         refs[tabID] = snapshot.refs
         trees[tabID] = snapshot.tree
-        if rootRef == nil {
-            recordSkillStep(
-                CompiledSkillTraceStep(action: .extractText, selector: selector ?? "body", outputKey: "read"), on: tabID
-            )
-        }
         return AgentSnapshotResult(snapshot: snapshot)
     }
 
@@ -987,7 +854,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = try page(tabID)
         await settle(page)
         let content = try await probe(page).read()
-        recordSkillStep(CompiledSkillTraceStep(action: .extractText, selector: "body", outputKey: "read"), on: tabID)
         return AgentPageReadResult(
             title: content.title, url: page.live.url ?? "", paragraphs: content.blocks,
             links: content.links.map { AgentPageLink(text: $0.text, url: $0.url) })
@@ -1005,8 +871,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let kind = Self.action(action, text: text, clearFirst: clearFirst)
         let probe = probe(page)
         let target = known?.raw ?? ref
-        // Resolved before acting, while the element is still on the page.
-        let traced = skillTraces[tabID] == nil ? nil : await skillTraceStep(kind, ref: known, probe: probe)
         let result: PageActionResult
         var trusted = true
         if let native = try await actNatively(kind, on: target, origin: known?.origin, page: page, probe: probe) {
@@ -1015,20 +879,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             result = try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin)
         }
         if result.navigatedURL != nil { forget(tabID) }
-        switch traced {
-        case nil, .ignore?: break
-        case .poison?: poisonSkillTraces(tabID)
-        case .record(var step)?:
-            step.succeeded = result.succeeded
-            recordSkillStep(step, on: tabID)
-        }
         let detail = result.error ?? (trusted ? "" : Self.untrustedNote)
         return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail)
     }
 
     func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
         let page = try page(tabID)
-        poisonSkillTraces(tabID)
         let point = PagePoint(x: x, y: y)
         page.pointAgent(at: point, presses: true)
         let delivered = await deliver([.click(at: point)], to: page)
@@ -1041,7 +897,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         -> AgentActResult
     {
         let page = try page(tabID)
-        poisonSkillTraces(tabID)
         page.pointAgent(at: PagePoint(x: toX, y: toY), presses: true)
         let result = ProbeScript.decodeActionResult(
             from: try await probe(page).evaluateJSON(
@@ -1056,12 +911,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
-        let found = try await probe(page(tabID)).waitForSelector(selector, timeoutMs: timeoutMs)
-        if found {
-            recordSkillStep(
-                CompiledSkillTraceStep(action: .waitForSelector, selector: selector, timeoutMs: timeoutMs), on: tabID)
-        }
-        return found
+        try await probe(page(tabID)).waitForSelector(selector, timeoutMs: timeoutMs)
     }
 
     func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
@@ -1087,7 +937,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        poisonSkillTraces(tabID)
         let wrapped = ProbeScript.redactedEvaluateScript(expression)
         let raw = try await probe(page(tabID), world: inPageWorld ? .page : .agent).evaluate(wrapped)
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1115,8 +964,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        poisonSkillTraces(tabID)
-        return try await probe(page(tabID)).callWebMCPTool(name: name, argumentsJSON: argumentsJSON)
+        try await probe(page(tabID)).callWebMCPTool(name: name, argumentsJSON: argumentsJSON)
     }
 
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
@@ -1219,97 +1067,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard page.webKitEnginePage != nil else { return [] }
         let json = try await probe(page, world: .page).evaluate(
             NetworkTapScript.readScript(sinceMs: sinceMs, urlContains: urlContains))
-        let entries = NetworkTapScript.decodeEntries(fromJSON: json)
-        if let urlContains, !urlContains.isEmpty, !entries.isEmpty {
-            recordSkillStep(
-                CompiledSkillTraceStep(action: .readNetworkJSON, selector: urlContains, outputKey: "json"), on: tabID)
-        }
-        return entries
-    }
-
-    // MARK: - Actions - Compiled Skills
-
-    /// Starts tracing the replayable steps Ask takes on tab `tabID` this
-    /// turn, in memory only, when it shows a web page in an unlocked Space
-    /// of a window that isn't private; answers that page's address.
-    @discardableResult
-    func beginSkillTrace(tabID: UUID) -> URL? {
-        skillTraces[tabID] = nil
-        guard let url = skillPageURL(tabID: tabID) else { return nil }
-        skillTraces[tabID] = OhmSkillTrace(startURL: url)
-        return url
-    }
-
-    /// Stops tracing tab `tabID` and answers what its turn did there.
-    func endSkillTrace(tabID: UUID) -> OhmSkillTrace? {
-        skillTraces.removeValue(forKey: tabID)
-    }
-
-    /// The web address tab `tabID` shows when it is in an unlocked Space of
-    /// a window that isn't private, read without loading the tab.
-    func skillPageURL(tabID: UUID) -> URL? {
-        guard let (_, tab) = locate(tabID) else { return nil }
-        let resident = application.pages.residentPage(ofTab: tabID)
-        if resident?.webKitEnginePage?.isPrivate == true { return nil }
-        guard let address = resident?.live.url ?? tab.url, let url = URL(string: address), url.webScheme != nil,
-            url.host()?.isEmpty == false
-        else { return nil }
-        return url
-    }
-
-    /// Runs `script` in tab `tabID`'s page and answers its value as text,
-    /// for a compiled skill's replay.
-    func runSkillScript(tabID: UUID, _ script: String, world: PageScriptWorld = .agent) async throws -> String {
-        try await probe(page(tabID), world: world).evaluate(script)
-    }
-
-    /// Clicks tab `tabID` at `x`, `y` with the engine's trusted input, for a
-    /// compiled skill's replay; nil when the engine refused it.
-    func clickForSkill(tabID: UUID, x: Double, y: Double) async throws -> Bool? {
-        let page = try page(tabID)
-        let point = PagePoint(x: x, y: y)
-        page.pointAgent(at: point, presses: true)
-        return await deliver([.click(at: point)], to: page)
-    }
-
-    private func recordSkillStep(_ step: CompiledSkillTraceStep, on tabID: UUID) {
-        guard skillTraces[tabID] != nil else { return }
-        skillTraces[tabID]?.steps.append(step)
-    }
-
-    /// Marks tab `tabID`'s trace, or every trace, as holding a step a
-    /// compiled skill can't replay, so it is never distilled.
-    private func poisonSkillTraces(_ tabID: UUID? = nil) {
-        guard !skillTraces.isEmpty else { return }
-        for id in skillTraces.keys where tabID == nil || id == tabID {
-            skillTraces[id]?.isReplayable = false
-        }
-    }
-
-    /// The trace step `kind` on `ref` makes: a click, a fill or a choice on
-    /// a top-frame element that isn't sensitive, addressed by a CSS selector
-    /// with its role and name as fallback. Focus and scrolling leave no
-    /// step; anything else can't be replayed.
-    private func skillTraceStep(_ kind: PageActionKind, ref: PageRef?, probe: OhmPageProbeExecutor) async
-        -> OhmSkillTraceEvent
-    {
-        let action: CompiledSkillAction
-        var value: String?
-        switch kind {
-        case .click: action = .click
-        case .type(let text, _): (action, value) = (.fill, text)
-        case .select(let choice): (action, value) = (.select, choice)
-        case .focus, .scroll: return .ignore
-        default: return .poison
-        }
-        guard let ref, !ref.isSensitive, ref.frameID == 0 else { return .poison }
-        let selector = (try? await probe.evaluate(OhmLiveSkillPageDriver.selectorScript(forRef: ref.raw))) ?? ""
-        let name = ref.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !selector.isEmpty || (!ref.role.isEmpty && !name.isEmpty) else { return .poison }
-        return .record(
-            CompiledSkillTraceStep(
-                action: action, selector: selector, role: ref.role.isEmpty ? nil : ref.role,
-                name: name.isEmpty ? nil : name, value: value))
+        return NetworkTapScript.decodeEntries(fromJSON: json)
     }
 
     // MARK: - Actions - Input

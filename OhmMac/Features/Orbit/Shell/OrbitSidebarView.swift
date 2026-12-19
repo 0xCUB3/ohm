@@ -123,8 +123,7 @@ struct OrbitSidebarView: View {
             }
         }
         .animation(OrbitTokens.microSpring, value: showsAgentFooter)
-        .frame(width: OrbitTokens.sidebarWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - 40 pt Header Row
@@ -241,13 +240,16 @@ struct OrbitSidebarView: View {
 
     // MARK: - Ultra-Quiet Bottom Footer (Dedicated to Agent Activity — 0 pt when idle)
 
-    /// Mirrors `OrbitAgentBeadsButton`'s visibility so the footer takes no space when idle.
+    private var isOnAskTab: Bool {
+        model.isShowingAskSurface
+    }
+
+    /// Mirrors `OrbitAgentBeadsButton`'s visibility so the footer takes no space when idle or on Ask tab.
     private var showsAgentFooter: Bool {
-        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return false }
+        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked, !isOnAskTab else { return false }
         if agentBeads.isCardPresented { return true }
-        return !agentBeads.activeThreads(
+        return !agentBeads.statusThreads(
             in: ohm?.intelligence?.ask,
-            activeDrawerThreadID: activeDrawerThreadID,
             currentSpaceID: activeSpace?.id
         ).isEmpty
     }
@@ -259,7 +261,8 @@ struct OrbitSidebarView: View {
                 ohm: ohm,
                 controller: agentBeads,
                 activeDrawerThreadID: activeDrawerThreadID,
-                currentSpaceID: activeSpace?.id
+                currentSpaceID: activeSpace?.id,
+                isOnAskTab: isOnAskTab
             )
         }
         .padding(.horizontal, OrbitTokens.bezel)
@@ -352,7 +355,7 @@ private struct OrbitSidebarRowList: View {
                     depth: depth
                 )
             } else if row.kind == .split {
-                let members = row.members.compactMap { space.shownTab($0) }.filter { !$0.isStartPage }
+                let members = row.members.compactMap { space.shownTab($0) }
                 if !members.isEmpty {
                     OrbitInlineSplitTabRowView(
                         members: members,
@@ -364,7 +367,7 @@ private struct OrbitSidebarRowList: View {
                     )
                     .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
                 }
-            } else if let tab = space.shownTab(row.id), !tab.isStartPage {
+            } else if let tab = space.shownTab(row.id) {
                 OrbitTabRowView(
                     tab: tab,
                     space: space,

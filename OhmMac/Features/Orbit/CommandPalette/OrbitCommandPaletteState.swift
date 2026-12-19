@@ -2,48 +2,67 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Window-scoped presentation state for Orbit's unified Command Palette and inline Ask sheet.
+/// Window-scoped presentation state for Orbit's minimal two-mode Command Bar (`Search` | `Ask`).
 @MainActor
 @Observable
 final class OrbitCommandPaletteController {
     var isPresented: Bool = false
-    var initialAskMode: Bool = false
+    var mode: OrbitCommandBarMode = .search
     var opensInNewTab: Bool = false
     var query: String = ""
-    var activeAskThreadID: UUID?
-    var isShowingAskSheet: Bool = false
-
-    /// Incremented on every open/mode switch so the native text field reclaims focus reliably.
-    private(set) var focusRevision: Int = 0
+    /// Whether an Ask dispatch attaches the active web page as context (toggleable in the Ask footer).
+    var attachesActivePage: Bool = true
     /// Preferred host device for Ask when a linked Mac is online; `nil` targets this Mac.
     var selectedAskHostID: UUID? = nil
 
-    func open(askMode: Bool = false, opensInNewTab: Bool = false, initialQuery: String = "") {
-        initialAskMode = askMode
+    /// Incremented on every open/mode change so the native text field reclaims focus reliably.
+    private(set) var focusRevision: Int = 0
+    /// True only when opened with prefilled text (such as `⌘L` editing the current URL).
+    private(set) var selectAllOnFocus: Bool = false
+
+    func open(
+        mode explicitMode: OrbitCommandBarMode? = nil,
+        canUseAsk: Bool = true,
+        defaultMode: OrbitCommandBarMode = BrowserDeviceAppearanceStore.shared.defaultCommandBarMode,
+        opensInNewTab: Bool = false,
+        initialQuery: String = "",
+        attachPage: Bool = true
+    ) {
+        let requested = explicitMode ?? defaultMode
+        mode = (requested == .ask && !canUseAsk) ? .search : requested
         self.opensInNewTab = opensInNewTab
         query = initialQuery
-        if !isShowingAskSheet || !askMode {
-            isShowingAskSheet = false
-            activeAskThreadID = nil
-        }
+        attachesActivePage = attachPage
+        selectAllOnFocus = !initialQuery.isEmpty
         isPresented = true
         focusRevision &+= 1
     }
 
-    func presentAskThread(_ threadID: UUID) {
-        initialAskMode = true
-        opensInNewTab = false
-        query = ""
-        activeAskThreadID = threadID
-        isShowingAskSheet = true
-        isPresented = true
+    /// Switches explicitly between `.search` and `.ask` without mutating the user's typed query.
+    func setMode(_ next: OrbitCommandBarMode, canUseAsk: Bool) {
+        let resolved: OrbitCommandBarMode = (next == .ask && !canUseAsk) ? .search : next
+        guard resolved != mode else { return }
+        mode = resolved
+        selectAllOnFocus = false
         focusRevision &+= 1
+    }
+
+    /// Two-way `Tab` mode switch (`Search <-> Ask`) without mutating `query`.
+    /// Returns `false` when Ask is unavailable or when browsing `>` commands.
+    @discardableResult
+    func toggleMode(canUseAsk: Bool) -> Bool {
+        guard canUseAsk else { return false }
+        if mode == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
+            return false
+        }
+        mode = mode.toggled
+        selectAllOnFocus = false
+        focusRevision &+= 1
+        return true
     }
 
     func dismiss() {
         isPresented = false
-        // Keep query/mode intact during the brief dismiss fade so the placeholder never flashes;
-        // `open(...)` and `presentAskThread(...)` always reset them cleanly on next open.
     }
 }
 

@@ -1,8 +1,5 @@
 import Foundation
 import OhmCore
-#if canImport(FoundationModels)
-import FoundationModels
-#endif
 
 public struct HarnessModel: Sendable, Hashable, Identifiable, Codable {
     public let id: String
@@ -133,7 +130,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             defaultEffort: .medium,
             supportsFast: false,
             isDefault: false
-        )
+        ),
     ]
 
     /// Fallback Codex inventory before `model/list` returns or when Codex hasn't been probed yet.
@@ -193,29 +190,45 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             defaultEffort: .medium,
             supportsFast: true,
             isDefault: false
-        )
+        ),
     ]
 
     /// Fallback ACP provider catalogs matching T3 Code's providers before live ACP discovery responds.
     public static let defaultACPModelsByProvider: [String: [HarnessModel]] = [
         "antigravity": [
-            HarnessModel(id: "gemini-4-neon", name: "Gemini 4 Neon", efforts: [.off, .low, .medium, .high, .xhigh], defaultEffort: .high, isDefault: true),
-            HarnessModel(id: "gemini-4-carbon", name: "Gemini 4 Carbon", efforts: [.off, .low, .medium, .high], defaultEffort: .high),
-            HarnessModel(id: "gemini-4-argon", name: "Gemini 4 Argon", efforts: [.off, .low, .medium, .high], defaultEffort: .high),
-            HarnessModel(id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", efforts: [.off, .low, .medium, .high, .xhigh], defaultEffort: .high),
-            HarnessModel(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", efforts: [.off, .low, .medium, .high], defaultEffort: .medium),
+            HarnessModel(
+                id: "gemini-4-neon", name: "Gemini 4 Neon", efforts: [.off, .low, .medium, .high, .xhigh],
+                defaultEffort: .high, isDefault: true),
+            HarnessModel(
+                id: "gemini-4-carbon", name: "Gemini 4 Carbon", efforts: [.off, .low, .medium, .high],
+                defaultEffort: .high),
+            HarnessModel(
+                id: "gemini-4-argon", name: "Gemini 4 Argon", efforts: [.off, .low, .medium, .high],
+                defaultEffort: .high),
+            HarnessModel(
+                id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", efforts: [.off, .low, .medium, .high, .xhigh],
+                defaultEffort: .high),
+            HarnessModel(
+                id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", efforts: [.off, .low, .medium, .high],
+                defaultEffort: .medium),
         ],
         "grok": [
-            HarnessModel(id: "grok-build", name: "Grok Build", efforts: [], defaultEffort: .low, isDefault: true),
+            HarnessModel(id: "grok-build", name: "Grok Build", efforts: [], defaultEffort: .low, isDefault: true)
         ],
         "fx": [
-            HarnessModel(id: "default", name: "fx Default", efforts: [.off, .low, .medium, .high, .xhigh, .max], defaultEffort: .medium, isDefault: true),
+            HarnessModel(
+                id: "default", name: "fx Default", efforts: [.off, .low, .medium, .high, .xhigh, .max],
+                defaultEffort: .medium, isDefault: true)
         ],
         "kiro": [
-            HarnessModel(id: "default", name: "Kiro Default", efforts: [.off, .low, .medium, .high], defaultEffort: .medium, isDefault: true),
+            HarnessModel(
+                id: "default", name: "Kiro Default", efforts: [.off, .low, .medium, .high], defaultEffort: .medium,
+                isDefault: true)
         ],
         "pi": [
-            HarnessModel(id: "default", name: "Pi Default", efforts: [.off, .low, .medium, .high], defaultEffort: .medium, isDefault: true),
+            HarnessModel(
+                id: "default", name: "Pi Default", efforts: [.off, .low, .medium, .high], defaultEffort: .medium,
+                isDefault: true)
         ],
     ]
 
@@ -227,7 +240,8 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         if let preset = claudeModels.first(where: { $0.id == lower }) {
             return preset.name
         }
-        let bare = lower
+        let bare =
+            lower
             .replacingOccurrences(of: #"\[.*\]$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
         let parts = bare.split(separator: "-")
@@ -282,7 +296,8 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             case .codex: return providerConfigs["codex"]
             case .acp:
                 guard let agentName else { return nil }
-                return providerConfigs[agentName] ?? providerConfigs[HarnessProviderDescriptor.canonicalID(for: agentName)]
+                return providerConfigs[agentName]
+                    ?? providerConfigs[HarnessProviderDescriptor.canonicalID(for: agentName)]
             case .foundationModels, .swiftLite: return nil
             }
         }()
@@ -304,12 +319,13 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             for raw in custom {
                 let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !id.isEmpty, !existingIDs.contains(id) else { continue }
-                base.append(HarnessModel(
-                    id: id,
-                    name: displayName(for: id, engine: engine),
-                    efforts: engine == .acp ? [.off, .low, .medium, .high] : HarnessReasoningEffort.standardScale,
-                    defaultEffort: .medium
-                ))
+                base.append(
+                    HarnessModel(
+                        id: id,
+                        name: displayName(for: id, engine: engine),
+                        efforts: engine == .acp ? [.off, .low, .medium, .high] : HarnessReasoningEffort.standardScale,
+                        defaultEffort: .medium
+                    ))
             }
         }
         return base
@@ -357,12 +373,13 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         for raw in config.customModels {
             let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !id.isEmpty, !existingIDs.contains(id) else { continue }
-            combined.append(HarnessModel(
-                id: id,
-                name: id,
-                efforts: engine == .acp ? [.off, .low, .medium, .high] : HarnessReasoningEffort.standardScale,
-                defaultEffort: .medium
-            ))
+            combined.append(
+                HarnessModel(
+                    id: id,
+                    name: id,
+                    efforts: engine == .acp ? [.off, .low, .medium, .high] : HarnessReasoningEffort.standardScale,
+                    defaultEffort: .medium
+                ))
         }
         let hidden = Set(config.hiddenModels)
         if !hidden.isEmpty {
@@ -401,15 +418,9 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         if modelID == "apple-intelligence" {
             return "Apple Intelligence"
         }
-        return modelID
+        return
+            modelID
             .replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
-    }
-
-    public static func checkOnDeviceStatus() -> OnDeviceModelStatus {
-        if FoundationModelsHarness.isSystemModelAvailable {
-            return .ready
-        }
-        return .unavailable(reason: FoundationModelsHarness.unavailableReason)
     }
 
     // MARK: - Codex model/list parsing & cache
@@ -423,9 +434,10 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         let defaults = UserDefaults.standard
         let savedAt = defaults.double(forKey: codexCacheTimestampKey)
         guard savedAt > 0, now.timeIntervalSince1970 - savedAt < codexCacheDropTTL,
-              let data = defaults.data(forKey: codexCacheKey),
-              let decoded = try? JSONDecoder().decode([HarnessModel].self, from: data),
-              !decoded.isEmpty else {
+            let data = defaults.data(forKey: codexCacheKey),
+            let decoded = try? JSONDecoder().decode([HarnessModel].self, from: data),
+            !decoded.isEmpty
+        else {
             return defaultCodexModels
         }
         return decoded
@@ -450,19 +462,26 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             let hidden = (item["hidden"] as? Bool) ?? false
             if hidden { continue }
             let rawName = (item["displayName"] as? String) ?? (item["display_name"] as? String) ?? id
-            let name = rawName
+            let name =
+                rawName
                 .replacingOccurrences(of: "gpt-", with: "GPT-")
                 .replacingOccurrences(of: "-codex", with: " Codex")
 
             var efforts: [HarnessReasoningEffort] = []
-            if let rawEfforts = (item["supportedReasoningEfforts"] as? [[String: Any]]) ?? (item["supported_reasoning_efforts"] as? [[String: Any]]) {
+            if let rawEfforts = (item["supportedReasoningEfforts"] as? [[String: Any]])
+                ?? (item["supported_reasoning_efforts"] as? [[String: Any]])
+            {
                 for entry in rawEfforts {
-                    if let effortStr = (entry["reasoningEffort"] as? String) ?? (entry["reasoning_effort"] as? String) ?? (entry["effort"] as? String),
-                       let effort = mapCodexEffort(effortStr) {
+                    if let effortStr = (entry["reasoningEffort"] as? String) ?? (entry["reasoning_effort"] as? String)
+                        ?? (entry["effort"] as? String),
+                        let effort = mapCodexEffort(effortStr)
+                    {
                         if !efforts.contains(effort) { efforts.append(effort) }
                     }
                 }
-            } else if let rawEffortStrings = (item["supportedReasoningEfforts"] as? [String]) ?? (item["supported_reasoning_efforts"] as? [String]) {
+            } else if let rawEffortStrings = (item["supportedReasoningEfforts"] as? [String])
+                ?? (item["supported_reasoning_efforts"] as? [String])
+            {
                 for effortStr in rawEffortStrings {
                     if let effort = mapCodexEffort(effortStr), !efforts.contains(effort) {
                         efforts.append(effort)
@@ -473,27 +492,48 @@ public struct HarnessModelCatalog: Sendable, Equatable {
                 efforts = [.off, .low, .medium, .high, .xhigh]
             }
 
-            let rawDefault = (item["defaultReasoningEffort"] as? String) ?? (item["default_reasoning_effort"] as? String) ?? "medium"
+            let rawDefault =
+                (item["defaultReasoningEffort"] as? String) ?? (item["default_reasoning_effort"] as? String) ?? "medium"
             let defaultEffort = (mapCodexEffort(rawDefault) ?? .medium).clamped(to: efforts)
             let isDefault = (item["isDefault"] as? Bool) ?? (item["is_default"] as? Bool) ?? false
 
             let resolvedFastTier: String? = {
-                if let tiers = (item["serviceTiers"] as? [[String: Any]]) ?? (item["service_tiers"] as? [[String: Any]]) {
-                    let ids = tiers.compactMap { ($0["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-                    if let prio = ids.first(where: { $0.caseInsensitiveCompare("priority") == .orderedSame }) { return prio }
-                    if let fast = ids.first(where: { $0.caseInsensitiveCompare("fast") == .orderedSame }) { return fast }
-                    if let byName = tiers.first(where: { (($0["name"] as? String) ?? "").caseInsensitiveCompare("fast") == .orderedSame }),
-                       let tierID = byName["id"] as? String, !tierID.isEmpty {
+                if let tiers = (item["serviceTiers"] as? [[String: Any]]) ?? (item["service_tiers"] as? [[String: Any]])
+                {
+                    let ids = tiers.compactMap {
+                        ($0["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }.filter { !$0.isEmpty }
+                    if let prio = ids.first(where: { $0.caseInsensitiveCompare("priority") == .orderedSame }) {
+                        return prio
+                    }
+                    if let fast = ids.first(where: { $0.caseInsensitiveCompare("fast") == .orderedSame }) {
+                        return fast
+                    }
+                    if let byName = tiers.first(where: {
+                        (($0["name"] as? String) ?? "").caseInsensitiveCompare("fast") == .orderedSame
+                    }),
+                        let tierID = byName["id"] as? String, !tierID.isEmpty
+                    {
                         return tierID
                     }
                 }
                 if let tierStrings = (item["serviceTiers"] as? [String]) ?? (item["service_tiers"] as? [String]) {
-                    if let prio = tierStrings.first(where: { $0.caseInsensitiveCompare("priority") == .orderedSame }) { return prio }
-                    if let fast = tierStrings.first(where: { $0.caseInsensitiveCompare("fast") == .orderedSame }) { return fast }
+                    if let prio = tierStrings.first(where: { $0.caseInsensitiveCompare("priority") == .orderedSame }) {
+                        return prio
+                    }
+                    if let fast = tierStrings.first(where: { $0.caseInsensitiveCompare("fast") == .orderedSame }) {
+                        return fast
+                    }
                 }
-                if let additional = (item["additionalSpeedTiers"] as? [String]) ?? (item["additional_speed_tiers"] as? [String]) {
-                    if let prio = additional.first(where: { $0.caseInsensitiveCompare("priority") == .orderedSame }) { return prio }
-                    if let fast = additional.first(where: { $0.caseInsensitiveCompare("fast") == .orderedSame }) { return fast }
+                if let additional = (item["additionalSpeedTiers"] as? [String])
+                    ?? (item["additional_speed_tiers"] as? [String])
+                {
+                    if let prio = additional.first(where: { $0.caseInsensitiveCompare("priority") == .orderedSame }) {
+                        return prio
+                    }
+                    if let fast = additional.first(where: { $0.caseInsensitiveCompare("fast") == .orderedSame }) {
+                        return fast
+                    }
                 }
                 if (item["supportsFast"] as? Bool) == true || item["serviceTier"] != nil {
                     return "priority"
@@ -501,15 +541,16 @@ public struct HarnessModelCatalog: Sendable, Equatable {
                 return nil
             }()
 
-            parsed.append(HarnessModel(
-                id: id,
-                name: name,
-                efforts: efforts,
-                defaultEffort: defaultEffort,
-                supportsFast: resolvedFastTier != nil,
-                fastTierID: resolvedFastTier,
-                isDefault: isDefault
-            ))
+            parsed.append(
+                HarnessModel(
+                    id: id,
+                    name: name,
+                    efforts: efforts,
+                    defaultEffort: defaultEffort,
+                    supportsFast: resolvedFastTier != nil,
+                    fastTierID: resolvedFastTier,
+                    isDefault: isDefault
+                ))
         }
         return parsed
     }

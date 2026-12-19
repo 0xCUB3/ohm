@@ -256,11 +256,25 @@ struct OrbitUnboxedTabListView: View {
     private var savedRows: [SidebarRow] { space.sidebar.section(.saved).rows }
     private var currentRows: [SidebarRow] { space.sidebar.section(.current).rows }
 
+    private enum FlattenedSidebarEntry: Identifiable {
+        case folder(FolderStateModel, depth: Int)
+        case split(id: UUID, members: [TabStateModel], depth: Int)
+        case tab(TabStateModel, depth: Int)
+
+        var id: UUID {
+            switch self {
+            case .folder(let folder, _): folder.id
+            case .split(let id, _, _): id
+            case .tab(let tab, _): tab.id
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !savedRows.isEmpty {
-                ForEach(savedRows) { row in
-                    sidebarRowView(row, in: space, depth: 0)
+                ForEach(flattenRows(savedRows, in: space, depth: 0)) { entry in
+                    flattenedEntryView(entry, in: space)
                 }
 
                 Rectangle()
@@ -288,65 +302,75 @@ struct OrbitUnboxedTabListView: View {
             }
             .buttonStyle(.plain)
 
-            ForEach(currentRows) { row in
-                sidebarRowView(row, in: space, depth: 0)
+            ForEach(flattenRows(currentRows, in: space, depth: 0)) { entry in
+                flattenedEntryView(entry, in: space)
             }
         }
     }
 
-    private func sidebarRowView(_ row: SidebarRow, in space: SpaceModel, depth: Int) -> AnyView {
-        if row.kind.opensList, let folder = space.folders.model(row.id) {
-            return AnyView(folderRowView(folder: folder, space: space, depth: depth))
-        } else if row.kind.groupsTabs {
-            let members = row.members.compactMap { space.shownTab($0) }.filter(OrbitMobileTokens.isVisibleMobileTab)
-            if members.count > 1 {
-                return AnyView(inlineSplitRow(members: members, depth: depth))
-            } else if let sole = members.first {
-                return AnyView(tabRow(sole, depth: depth))
+    private func flattenRows(_ rows: [SidebarRow], in space: SpaceModel, depth: Int) -> [FlattenedSidebarEntry] {
+        var result: [FlattenedSidebarEntry] = []
+        for row in rows {
+            if row.kind.opensList, let folder = space.folders.model(row.id) {
+                result.append(.folder(folder, depth: depth))
+                if !folder.isCollapsed {
+                    let children = space.sidebar.inside(folder.id).rows
+                    result.append(contentsOf: flattenRows(children, in: space, depth: depth + 1))
+                }
+            } else if row.kind.groupsTabs {
+                let members = row.members.compactMap { space.shownTab($0) }.filter(OrbitMobileTokens.isVisibleMobileTab)
+                if members.count > 1 {
+                    result.append(.split(id: row.id, members: members, depth: depth))
+                } else if let sole = members.first {
+                    result.append(.tab(sole, depth: depth))
+                }
+            } else if let tabID = row.members.first ?? Optional(row.id),
+                let tab = space.shownTab(tabID),
+                OrbitMobileTokens.isVisibleMobileTab(tab)
+            {
+                result.append(.tab(tab, depth: depth))
             }
-        } else if let tabID = row.members.first ?? Optional(row.id),
-            let tab = space.shownTab(tabID),
-            OrbitMobileTokens.isVisibleMobileTab(tab)
-        {
-            return AnyView(tabRow(tab, depth: depth))
         }
-        return AnyView(EmptyView())
+        return result
     }
 
-    private func folderRowView(folder: FolderStateModel, space: SpaceModel, depth: Int) -> some View {
-        let children = space.sidebar.inside(folder.id).rows
-        return VStack(alignment: .leading, spacing: 3) {
-            Button {
-                browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 18)
-                    Text(folder.title.isEmpty ? String(localized: "Folder") : folder.title)
-                        .font(.system(size: rowHeight > 32 ? 14 : 13, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
-                        .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
-                }
-                .padding(.leading, 8 + CGFloat(depth) * 14)
-                .padding(.trailing, 8)
-                .frame(height: rowHeight)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            if !folder.isCollapsed {
-                ForEach(children) { child in
-                    sidebarRowView(child, in: space, depth: depth + 1)
-                }
-            }
+    @ViewBuilder
+    private func flattenedEntryView(_ entry: FlattenedSidebarEntry, in space: SpaceModel) -> some View {
+        switch entry {
+        case .folder(let folder, let depth):
+            folderHeaderRow(folder: folder, space: space, depth: depth)
+        case .split(_, let members, let depth):
+            inlineSplitRow(members: members, depth: depth)
+        case .tab(let tab, let depth):
+            tabRow(tab, depth: depth)
         }
+    }
+
+    private func folderHeaderRow(folder: FolderStateModel, space: SpaceModel, depth: Int) -> some View {
+        Button {
+            browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.secondaryText)
+                    .frame(width: 18)
+                Text(folder.title.isEmpty ? String(localized: "Folder") : folder.title)
+                    .font(.system(size: rowHeight > 32 ? 14 : 13, weight: .medium))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.secondaryText)
+                    .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
+            }
+            .padding(.leading, 8 + CGFloat(depth) * 14)
+            .padding(.trailing, 8)
+            .frame(height: rowHeight)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     /// Inline split-tab row (`[fav] A | [fav] B`) sharing one row height with a subtle 0.5 pt inner hairline.

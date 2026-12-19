@@ -1,0 +1,71 @@
+{
+  "entries": [
+    {
+      "id": "ask-multimac-thread-workspace",
+      "category": "new",
+      "message": "Ask now offers a multi-Mac thread workspace grouped by Mac and folder, with streamlined collapsed and expanded tool-call timelines.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "orbit-unified-new-tab-canvas",
+      "category": "new",
+      "message": "New Tab now combines search and Ask in one unified canvas.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "orbit-settings-providers-and-search",
+      "category": "improved",
+      "message": "Settings adds provider configuration and in-app sign-in alongside live search and back and forward history navigation.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "orbit-split-tabs-and-shell-chrome",
+      "category": "new",
+      "message": "The Mac shell adds paired split tab pills, live drag-to-split with hover pane controls, Space-tinted atmosphere, and a floating edge-peek sidebar.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-native-charts-diagrams-and-math",
+      "category": "new",
+      "message": "Ask now renders native charts, sandboxed diagrams and visuals, and typeset math inline in replies.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ohm-cli-auto-discovery",
+      "category": "improved",
+      "message": "The ohm command line tool automatically discovers your running Ohm browser without manual socket keys.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ohmd-headless-multimac-streaming",
+      "category": "new",
+      "message": "A headless ohmd service keeps linked Macs reachable and streams live agent tokens, tool updates, and approval prompts over Device Link.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "lean-agent-runtime",
+      "category": "internal",
+      "message": "Trimmed unused routing middleware and slimmed the agent tool catalog to reduce runtime overhead.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

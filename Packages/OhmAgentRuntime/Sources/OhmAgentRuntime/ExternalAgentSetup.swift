@@ -50,7 +50,10 @@ public enum ExternalAgentClient: String, CaseIterable, Sendable, Codable, Identi
         let lower = argument.lowercased()
         if let match = Self(rawValue: lower) {
             self = match
-        } else if let match = Self.allCases.first(where: { $0.executableNames.contains(lower) || lower == $0.displayName.lowercased().replacingOccurrences(of: " ", with: "-") }) {
+        } else if let match = Self.allCases.first(where: {
+            $0.executableNames.contains(lower)
+                || lower == $0.displayName.lowercased().replacingOccurrences(of: " ", with: "-")
+        }) {
             self = match
         } else {
             return nil
@@ -173,11 +176,12 @@ public struct ExternalAgentSetup: Sendable {
         self.homeDirectory = homeDirectory.standardizedFileURL
         self.projectDirectory = projectDirectory.standardizedFileURL
         let home = homeDirectory.path
-        let environmentPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let environmentPaths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(
+            String.init)
         // GUI apps get a bare PATH, so look where these CLIs usually install too.
         let wellKnown = [
             "\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.claude/local", "\(home)/.bun/bin",
-            "\(home)/.npm-global/bin", "\(home)/.cursor/bin", "\(home)/.opencode/bin", "\(home)/.antigravity/bin"
+            "\(home)/.npm-global/bin", "\(home)/.cursor/bin", "\(home)/.opencode/bin", "\(home)/.antigravity/bin",
         ]
         var seen = Set<String>()
         self.searchPaths = searchPaths ?? (environmentPaths + wellKnown).filter { seen.insert($0).inserted }
@@ -189,7 +193,8 @@ public struct ExternalAgentSetup: Sendable {
         ExternalAgentClient.allCases.map { status(for: $0) }
     }
 
-    public func status(for client: ExternalAgentClient, scope: ExternalAgentScope = .user) -> ExternalAgentClientStatus {
+    public func status(for client: ExternalAgentClient, scope: ExternalAgentScope = .user) -> ExternalAgentClientStatus
+    {
         let executable = client.executableNames.lazy.compactMap { findExecutable($0) }.first
         let configURL = try? configURL(for: client, scope: scope)
         let readURL = configURL ?? (client == .antigravity ? home(".gemini/antigravity/mcp_config.json") : nil)
@@ -223,7 +228,9 @@ public struct ExternalAgentSetup: Sendable {
 
     /// Registers `<binaryPath> mcp` as the `ohm` server, replacing a stale entry and keeping everything else.
     @discardableResult
-    public func install(client: ExternalAgentClient, scope: ExternalAgentScope = .user, binaryPath: String) throws -> ExternalAgentInstallResult {
+    public func install(client: ExternalAgentClient, scope: ExternalAgentScope = .user, binaryPath: String) throws
+        -> ExternalAgentInstallResult
+    {
         let url = try configURL(for: client, scope: scope).resolvingSymlinksInPath()
         let desired = [binaryPath] + Self.serverArguments
         let existing = try registeredCommand(for: client, at: url)
@@ -265,7 +272,8 @@ public struct ExternalAgentSetup: Sendable {
             return "codex mcp add \(serverName) -- \(command)"
         case .cursor:
             let config = OhmJSON.string(["command": binaryPath, "args": serverArguments])
-            let encoded = Data(config.utf8).base64EncodedString()
+            let encoded =
+                Data(config.utf8).base64EncodedString()
                 .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
             return "cursor://anysphere.cursor-deeplink/mcp/install?name=\(serverName)&config=\(encoded)"
         case .opencode, .antigravity:
@@ -280,7 +288,9 @@ public struct ExternalAgentSetup: Sendable {
         }
         var root: [String: Any] = [:]
         setJSONEntry(&root, client: client, value: jsonEntry(for: client, binaryPath: binaryPath))
-        let data = (try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
+        let data =
+            (try? JSONSerialization.data(
+                withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -294,13 +304,16 @@ public struct ExternalAgentSetup: Sendable {
 
     // MARK: - CLI Symlink
 
-    public func cliSymlinkStatus(at destinationPath: String = ExternalAgentSetup.defaultCLILinkPath, expectedTarget: String) -> CLISymlinkStatus {
+    public func cliSymlinkStatus(
+        at destinationPath: String = ExternalAgentSetup.defaultCLILinkPath, expectedTarget: String
+    ) -> CLISymlinkStatus {
         let path = expand(destinationPath)
         var st = stat()
         guard lstat(path, &st) == 0 else { return .missing }
         guard (st.st_mode & S_IFMT) == S_IFLNK else { return .occupied }
         let target = (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) ?? ""
-        let resolved = URL(fileURLWithPath: target, relativeTo: URL(fileURLWithPath: path).deletingLastPathComponent()).standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: target, relativeTo: URL(fileURLWithPath: path).deletingLastPathComponent())
+            .standardizedFileURL.path
         if resolved == URL(fileURLWithPath: expand(expectedTarget)).standardizedFileURL.path { return .linked }
         return Self.isBundledCLI(resolved) ? .linkedElsewhere(resolved) : .foreign(resolved)
     }
@@ -327,7 +340,8 @@ public struct ExternalAgentSetup: Sendable {
             }
         case .missing:
             do {
-                try FileManager.default.createDirectory(at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: path).deletingLastPathComponent(), withIntermediateDirectories: true)
                 try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: expand(bundledBinaryPath))
             } catch {
                 throw ExternalAgentSetupError.writeFailed(path: path, reason: error.localizedDescription)
@@ -361,7 +375,8 @@ public struct ExternalAgentSetup: Sendable {
         let tool = URL(fileURLWithPath: path)
         let contents = tool.deletingLastPathComponent().deletingLastPathComponent()
         let app = contents.deletingLastPathComponent()
-        guard tool.lastPathComponent == "ohm", contents.lastPathComponent == "Contents", app.pathExtension == "app" else {
+        guard tool.lastPathComponent == "ohm", contents.lastPathComponent == "Contents", app.pathExtension == "app"
+        else {
             return false
         }
         if let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")) {
@@ -373,10 +388,29 @@ public struct ExternalAgentSetup: Sendable {
 
     // MARK: - Managed Skill
 
-    /// The agents whose skills folder Ohm can fill.
-    private static let skillClients: [ExternalAgentClient] = [.claude, .codex]
+    private struct ManagedSkillTarget {
+        let id: String
+        let displayName: String
+        let client: ExternalAgentClient?
+        let pathComponents: [String]
+    }
 
-    /// What Ohm last wrote for each agent, so it can tell its own copy from an edited, deleted or foreign one.
+    /// Universal `~/.agents/skills/ohm/SKILL.md` plus per-agent skill paths for Claude Code, Codex, and Antigravity.
+    private static let skillTargets: [ManagedSkillTarget] = [
+        ManagedSkillTarget(
+            id: "agents", displayName: "Shared Agents", client: nil,
+            pathComponents: [".agents", "skills", "ohm", "SKILL.md"]),
+        ManagedSkillTarget(
+            id: "claude", displayName: "Claude Code", client: .claude,
+            pathComponents: [".claude", "skills", "ohm", "SKILL.md"]),
+        ManagedSkillTarget(
+            id: "codex", displayName: "Codex", client: .codex, pathComponents: [".codex", "skills", "ohm", "SKILL.md"]),
+        ManagedSkillTarget(
+            id: "antigravity", displayName: "Antigravity", client: .antigravity,
+            pathComponents: [".gemini", "antigravity", "skills", "ohm", "SKILL.md"]),
+    ]
+
+    /// What Ohm last wrote for each target, so it can tell its own copy from an edited, deleted or foreign one.
     private struct SkillManifest: Codable, Equatable {
         struct Entry: Codable, Equatable {
             var path: String
@@ -387,8 +421,7 @@ public struct ExternalAgentSetup: Sendable {
         var skills: [String: Entry] = [:]
     }
 
-    /// Where each agent's copy of the Ohm skill stands. Writes nothing. Finding the agents can run the login shell for
-    /// up to three seconds, so call it off the main thread. Tests pass `detectedAgents` and `manifestURL`.
+    /// Where each target's copy of the Ohm skill stands. Writes nothing.
     public static func skillsStatus(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         detectedAgents: Set<ExternalAgentClient>? = nil,
@@ -397,12 +430,14 @@ public struct ExternalAgentSetup: Sendable {
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
         let manifest = (try? setup.readSkillManifest(at: manifestURL)) ?? SkillManifest()
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
-        return skillClients.map { setup.skillStatus(for: $0, isDetected: detected.contains($0), manifest: manifest) }
+        return skillTargets.map { target in
+            let isDetected = target.client.map { detected.contains($0) } ?? true
+            return setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
+        }
     }
 
-    /// Writes the Ohm skill for each detected agent that has none and updates copies Ohm wrote. Everything else is left
-    /// as it is: edited and deleted copies, the person's own `ohm` folder, and symlinks. Returns the resulting status,
-    /// or throws the first failure once every agent was tried.
+    /// Writes the Ohm skill to `~/.agents/skills/ohm/SKILL.md` and each detected agent's skills folder.
+    /// Everything else is left untouched: edited and deleted copies, user-owned `ohm` folders, and symlinks.
     @discardableResult
     public static func installSkillsAuto(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -410,20 +445,20 @@ public struct ExternalAgentSetup: Sendable {
         manifestURL: URL? = nil
     ) throws -> [ManagedSkillTargetStatus] {
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
-        // An unreadable manifest stops the install: without it, deleted copies would come back.
         let saved = try setup.readSkillManifest(at: manifestURL)
         var manifest = saved
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
         let skill = Data(SkillsCatalog.agentSkillFile.utf8)
         var failure: Error?
-        for client in skillClients {
-            let status = setup.skillStatus(for: client, isDetected: detected.contains(client), manifest: manifest)
+        for target in skillTargets {
+            let isDetected = target.client.map { detected.contains($0) } ?? true
+            let status = setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
             guard [.notInstalled, .stale, .installed].contains(status.state) else { continue }
             do {
                 if status.state != .installed {
                     try setup.writeAtomically(skill, to: URL(fileURLWithPath: status.destinationPath), scope: .project)
                 }
-                manifest.skills[client.rawValue] = .init(path: status.destinationPath, sha256: sha256(skill))
+                manifest.skills[target.id] = .init(path: status.destinationPath, sha256: sha256(skill))
             } catch {
                 failure = failure ?? error
             }
@@ -434,12 +469,21 @@ public struct ExternalAgentSetup: Sendable {
             try setup.writeAtomically(encoder.encode(manifest), to: setup.skillManifestURL(manifestURL), scope: .user)
         }
         if let failure { throw failure }
-        return skillClients.map { setup.skillStatus(for: $0, isDetected: detected.contains($0), manifest: manifest) }
+        return skillTargets.map { target in
+            let isDetected = target.client.map { detected.contains($0) } ?? true
+            return setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
+        }
     }
 
     private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
-        let found = DevSetupScanner.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID)
-        return Set(skillClients.filter { found.contains($0.rawValue) })
+        let found = Set(
+            HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID))
+        let clients: [ExternalAgentClient] = [.claude, .codex, .antigravity]
+        return Set(
+            clients.filter { client in
+                found.contains(client.rawValue)
+                    || ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: []).markerExists(for: client)
+            })
     }
 
     private static func sha256(_ data: Data) -> String {
@@ -461,14 +505,14 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     private func skillStatus(
-        for client: ExternalAgentClient, isDetected: Bool, manifest: SkillManifest
+        for target: ManagedSkillTarget, isDetected: Bool, manifest: SkillManifest
     ) -> ManagedSkillTargetStatus {
-        let components = [".\(client.rawValue)", "skills", "ohm", "SKILL.md"]
-        let destination = components.reduce(homeDirectory) { $0.appendingPathComponent($1) }
-        let written = manifest.skills[client.rawValue].flatMap { $0.path == destination.path ? $0.sha256 : nil }
-        let state = isDetected ? skillState(components: components, writtenSHA256: written) : .agentNotDetected
+        let destination = target.pathComponents.reduce(homeDirectory) { $0.appendingPathComponent($1) }
+        let written = manifest.skills[target.id].flatMap { $0.path == destination.path ? $0.sha256 : nil }
+        let state =
+            isDetected ? skillState(components: target.pathComponents, writtenSHA256: written) : .agentNotDetected
         return ManagedSkillTargetStatus(
-            id: client.rawValue, agentName: client.displayName, destinationPath: destination.path, state: state)
+            id: target.id, agentName: target.displayName, destinationPath: destination.path, state: state)
     }
 
     private func skillState(components: [String], writtenSHA256: String?) -> ManagedSkillTargetStatus.State {
@@ -510,13 +554,14 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     private func markerExists(for client: ExternalAgentClient) -> Bool {
-        let markers: [String] = switch client {
-        case .claude: [home(".claude").path]
-        case .codex: [home(".codex").path]
-        case .cursor: [home(".cursor").path, "/Applications/Cursor.app"]
-        case .opencode: [home(".config/opencode").path]
-        case .antigravity: [home(".gemini/antigravity").path, "/Applications/Antigravity.app"]
-        }
+        let markers: [String] =
+            switch client {
+            case .claude: [home(".claude").path]
+            case .codex: [home(".codex").path]
+            case .cursor: [home(".cursor").path, "/Applications/Cursor.app"]
+            case .opencode: [home(".config/opencode").path]
+            case .antigravity: [home(".gemini/antigravity").path, "/Applications/Antigravity.app"]
+            }
         return markers.contains { FileManager.default.fileExists(atPath: $0) }
     }
 
@@ -528,7 +573,8 @@ public struct ExternalAgentSetup: Sendable {
             guard let block = Self.codexBlockRange(in: Self.lines(text)) else { return nil }
             let body = Self.lines(text)[block]
             let command = body.lazy.compactMap { Self.tomlValue(of: "command", in: $0).flatMap(Self.tomlString) }.first
-            let args = body.lazy.compactMap { Self.tomlValue(of: "args", in: $0).flatMap(Self.tomlStringArray) }.first ?? []
+            let args =
+                body.lazy.compactMap { Self.tomlValue(of: "args", in: $0).flatMap(Self.tomlStringArray) }.first ?? []
             return command.map { [$0] + args } ?? []
         }
         let root = try readJSONObject(url)
@@ -572,10 +618,14 @@ public struct ExternalAgentSetup: Sendable {
         return object
     }
 
-    private func updateJSONConfig(at url: URL, scope: ExternalAgentScope, _ edit: (inout [String: Any]) -> Void) throws {
+    private func updateJSONConfig(at url: URL, scope: ExternalAgentScope, _ edit: (inout [String: Any]) -> Void) throws
+    {
         var root = FileManager.default.fileExists(atPath: url.path) ? try readJSONObject(url) : [:]
         edit(&root)
-        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+        guard
+            let data = try? JSONSerialization.data(
+                withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else {
             throw ExternalAgentSetupError.writeFailed(path: url.path, reason: "couldn't encode JSON")
         }
         try writeAtomically(data + Data("\n".utf8), to: url, scope: scope)
@@ -584,7 +634,8 @@ public struct ExternalAgentSetup: Sendable {
     /// Atomic replace that keeps the file's permissions (new user-scope files are `0600`, project files `0644`).
     private func writeAtomically(_ data: Data, to url: URL, scope: ExternalAgentScope) throws {
         let fm = FileManager.default
-        let permissions = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+        let permissions =
+            (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
             ?? (scope == .user ? 0o600 : 0o644)
         do {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -609,12 +660,15 @@ public struct ExternalAgentSetup: Sendable {
         if lines.last == "" { lines.removeLast() }
         let block = Self.codexBlockRange(in: lines)
         if block == nil, Self.hasInlineCodexEntry(lines) {
-            throw ExternalAgentSetupError.unreadableConfig(path: url.path, reason: "Ohm is defined inline under [mcp_servers]; edit that entry by hand")
+            throw ExternalAgentSetupError.unreadableConfig(
+                path: url.path, reason: "Ohm is defined inline under [mcp_servers]; edit that entry by hand")
         }
-        var replacement = binaryPath.map { Self.lines(Self.codexBlock(binaryPath: $0)).dropLast() }.map(Array.init) ?? []
+        var replacement =
+            binaryPath.map { Self.lines(Self.codexBlock(binaryPath: $0)).dropLast() }.map(Array.init) ?? []
         if let block {
             if !replacement.isEmpty, block.upperBound < lines.count,
-               !lines[block.upperBound].trimmingCharacters(in: .whitespaces).isEmpty {
+                !lines[block.upperBound].trimmingCharacters(in: .whitespaces).isEmpty
+            {
                 replacement.append("")
             }
             lines.replaceSubrange(block, with: replacement)
@@ -632,7 +686,9 @@ public struct ExternalAgentSetup: Sendable {
 
     private static func tableName(_ line: String) -> String? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasPrefix("["), !trimmed.hasPrefix("[["), let close = trimmed.firstIndex(of: "]") else { return nil }
+        guard trimmed.hasPrefix("["), !trimmed.hasPrefix("[["), let close = trimmed.firstIndex(of: "]") else {
+            return nil
+        }
         return trimmed[trimmed.index(after: trimmed.startIndex)..<close]
             .replacingOccurrences(of: "\"", with: "")
             .replacingOccurrences(of: " ", with: "")
@@ -649,7 +705,10 @@ public struct ExternalAgentSetup: Sendable {
             end += 1
         }
         // Blank lines and comments just above the next table belong to it.
-        while end > start + 1, lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty || lines[end - 1].trimmingCharacters(in: .whitespaces).hasPrefix("#") {
+        while end > start + 1,
+            lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty
+                || lines[end - 1].trimmingCharacters(in: .whitespaces).hasPrefix("#")
+        {
             end -= 1
         }
         return start..<end
@@ -658,9 +717,16 @@ public struct ExternalAgentSetup: Sendable {
     private static func hasInlineCodexEntry(_ lines: [String]) -> Bool {
         var inServersTable = false
         for line in lines {
-            if let table = tableName(line) { inServersTable = table == "mcp_servers"; continue }
+            if let table = tableName(line) {
+                inServersTable = table == "mcp_servers"
+                continue
+            }
             let key = line.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
-            if key.hasPrefix("mcp_servers.\(serverName)") || (inServersTable && (key.hasPrefix("\(serverName) ") || key.hasPrefix("\(serverName)=") || key.hasPrefix("\(serverName)."))) {
+            if key.hasPrefix("mcp_servers.\(serverName)")
+                || (inServersTable
+                    && (key.hasPrefix("\(serverName) ") || key.hasPrefix("\(serverName)=")
+                        || key.hasPrefix("\(serverName).")))
+            {
                 return true
             }
         }
@@ -670,7 +736,8 @@ public struct ExternalAgentSetup: Sendable {
     private static func tomlValue(of key: String, in line: String) -> String? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix(key), let eq = trimmed.firstIndex(of: "="),
-              trimmed[..<eq].trimmingCharacters(in: .whitespaces) == key else { return nil }
+            trimmed[..<eq].trimmingCharacters(in: .whitespaces) == key
+        else { return nil }
         return trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: .whitespaces)
     }
 

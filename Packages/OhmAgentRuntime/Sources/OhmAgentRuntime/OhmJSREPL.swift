@@ -31,7 +31,7 @@ public enum OhmJSREPLError: Error, Sendable, Equatable, CustomStringConvertible 
             let stuck = pending.isEmpty ? "" : "\nStill waiting on: " + pending.joined(separator: "; ")
             return "Timed out after \(String(format: "%g", seconds))s" + stuck + Self.logSection(logs)
         case .bridgeFailed(let raw):
-            return OhmLiveClient.toolErrorMessage(raw)
+            return OhmSocketClient.toolErrorMessage(raw)
         }
     }
 
@@ -52,12 +52,13 @@ private final class JSContextBox: @unchecked Sendable {
     }
 }
 
-private typealias SetTimeLimitFn = @convention(c) (
-    JSContextGroupRef?,
-    Double,
-    (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool)?,
-    UnsafeMutableRawPointer?
-) -> Void
+private typealias SetTimeLimitFn =
+    @convention(c) (
+        JSContextGroupRef?,
+        Double,
+        (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool)?,
+        UnsafeMutableRawPointer?
+    ) -> Void
 
 private typealias ClearTimeLimitFn = @convention(c) (JSContextGroupRef?) -> Void
 
@@ -170,16 +171,17 @@ public final class REPLEvaluationToken: Sendable {
                 return await handler(request)
             }
         }
-        return await body(AgentPolicyContext(
-            isPrivateSpace: policy.isPrivateSpace,
-            trustDialMode: policy.trustDialMode,
-            keepOnThisMac: policy.keepOnThisMac,
-            autoStartDriving: policy.autoStartDriving,
-            isHumanDirectAction: policy.isHumanDirectAction,
-            computerUseEnabled: policy.computerUseEnabled,
-            memoryAccess: policy.memoryAccess,
-            approvalHandler: approvalHandler
-        ))
+        return await body(
+            AgentPolicyContext(
+                isPrivateSpace: policy.isPrivateSpace,
+                trustDialMode: policy.trustDialMode,
+                keepOnThisMac: policy.keepOnThisMac,
+                autoStartDriving: policy.autoStartDriving,
+                isHumanDirectAction: policy.isHumanDirectAction,
+                computerUseEnabled: policy.computerUseEnabled,
+                memoryAccess: policy.memoryAccess,
+                approvalHandler: approvalHandler
+            ))
     }
 
     func timedOut(after seconds: TimeInterval) -> OhmJSREPLError {
@@ -311,11 +313,12 @@ public final class OhmJSREPL: @unchecked Sendable {
                 }
 
                 if let rawResult,
-                   !rawResult.isUndefined,
-                   !rawResult.isNull,
-                   rawResult.isObject,
-                   let thenProp = rawResult.objectForKeyedSubscript("then"),
-                   !thenProp.isUndefined {
+                    !rawResult.isUndefined,
+                    !rawResult.isNull,
+                    rawResult.isObject,
+                    let thenProp = rawResult.objectForKeyedSubscript("then"),
+                    !thenProp.isUndefined
+                {
                     let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
                         hostTimer.cancel()
                         if self.activeEvaluationToken === token {
@@ -332,10 +335,12 @@ public final class OhmJSREPL: @unchecked Sendable {
                         let errMsg = SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
                         complete(.failure(token.failed(errMsg)))
                     }
-                    rawResult.invokeMethod("then", withArguments: [
-                        unsafeBitCast(onResolve, to: AnyObject.self),
-                        unsafeBitCast(onReject, to: AnyObject.self)
-                    ])
+                    rawResult.invokeMethod(
+                        "then",
+                        withArguments: [
+                            unsafeBitCast(onResolve, to: AnyObject.self),
+                            unsafeBitCast(onReject, to: AnyObject.self),
+                        ])
                 } else {
                     hostTimer.cancel()
                     if self.activeEvaluationToken === token {
@@ -353,7 +358,8 @@ public final class OhmJSREPL: @unchecked Sendable {
     private func installSandboxAndGlobals() {
         let ctx = box.context
 
-        ctx.evaluateScript("""
+        ctx.evaluateScript(
+            """
             globalThis.require = undefined;
             globalThis.process = undefined;
             globalThis.fetch = undefined;
@@ -381,7 +387,9 @@ public final class OhmJSREPL: @unchecked Sendable {
         let dispatchBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] toolVal, argsVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let toolName = toolVal.toString() ?? ""
-            var dict = (argsVal.isObject && !argsVal.isNull && !argsVal.isUndefined) ? (argsVal.toDictionary() as? [String: Any] ?? [:]) : [:]
+            var dict =
+                (argsVal.isObject && !argsVal.isNull && !argsVal.isUndefined)
+                ? (argsVal.toDictionary() as? [String: Any] ?? [:]) : [:]
             // Locator and page helpers resolve names and boxes from the structured refs the model-facing snapshot omits.
             if toolName == "browser_snapshot", dict["includeRefs"] == nil {
                 dict["includeRefs"] = true
@@ -393,7 +401,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                     throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                 }
                 let result = await token.track(toolName) { policy in
-                    await self.dispatcher.dispatch(AgentToolCall(name: toolName, argumentsJSON: argsJSON), context: policy)
+                    await self.dispatcher.dispatch(
+                        AgentToolCall(name: toolName, argumentsJSON: argsJSON), context: policy)
                 }
                 if result.isError {
                     throw OhmJSREPLError.bridgeFailed(result.contentJSON)
@@ -420,7 +429,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                 let result = await token.track("browser_open") { policy in
                     let opened = await self.dispatcher.dispatch(
                         AgentToolCall(name: "browser_open", argumentsJSON: argsJSON), context: policy)
-                    guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else { return opened }
+                    guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else {
+                        return opened
+                    }
                     if token.own(id) {
                         await self.dispatcher.waitForTabReady(id)
                     } else {
@@ -434,7 +445,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return OhmJSON.string(["id": id.uuidString])
             }
         }
-        ctx.setObject(unsafeBitCast(openOwnedTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmOpenOwnedTab" as NSString)
+        ctx.setObject(
+            unsafeBitCast(openOwnedTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmOpenOwnedTab" as NSString)
 
         let closeOwnedTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
@@ -445,12 +457,14 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return "null"
             }
         }
-        ctx.setObject(unsafeBitCast(closeOwnedTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmCloseOwnedTab" as NSString)
+        ctx.setObject(
+            unsafeBitCast(closeOwnedTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmCloseOwnedTab" as NSString)
 
         let closeTabsOnExitBlock: @convention(block) () -> Void = { [weak self] in
             self?.activeEvaluationToken?.ownEveryTab()
         }
-        ctx.setObject(unsafeBitCast(closeTabsOnExitBlock, to: AnyObject.self), forKeyedSubscript: "closeTabsOnExit" as NSString)
+        ctx.setObject(
+            unsafeBitCast(closeTabsOnExitBlock, to: AnyObject.self), forKeyedSubscript: "closeTabsOnExit" as NSString)
 
         let attachTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
@@ -470,14 +484,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
             }
         }
-        ctx.setObject(unsafeBitCast(attachTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmAttachTab" as NSString)
+        ctx.setObject(
+            unsafeBitCast(attachTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmAttachTab" as NSString)
 
         let attachActiveBlock: @convention(block) () -> JSValue = { [weak self] in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let token = self.activeEvaluationToken
             return self.makePromise(token: token) {
                 guard let bridge = self.dispatcher.bridge,
-                      let active = await bridge.activeTabID() else {
+                    let active = await bridge.activeTabID()
+                else {
                     throw OhmJSREPLError.bridgeFailed("No active browser tab")
                 }
                 let nonPrivate = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
@@ -488,9 +504,11 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return OhmJSON.string(["attached": active.uuidString, "id": active.uuidString])
             }
         }
-        ctx.setObject(unsafeBitCast(attachActiveBlock, to: AnyObject.self), forKeyedSubscript: "__ohmAttachActiveTab" as NSString)
+        ctx.setObject(
+            unsafeBitCast(attachActiveBlock, to: AnyObject.self), forKeyedSubscript: "__ohmAttachActiveTab" as NSString)
 
-        let writePDFArtifactBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] base64Val, pathVal in
+        let writePDFArtifactBlock: @convention(block) (JSValue, JSValue) -> JSValue = {
+            [weak self] base64Val, pathVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let base64 = base64Val.toString() ?? ""
             let rawPath = pathVal.toString() ?? ""
@@ -500,13 +518,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                     throw OhmJSREPLError.bridgeFailed("Invalid base64 PDF payload")
                 }
                 let destURL = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: true)
-                try FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(
+                    at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try data.write(to: destURL, options: .atomic)
                 let rel = self.artifactJail.relativePath(for: destURL)
                 return Self.encodeArgs(["byteCount": data.count, "path": rel])
             }
         }
-        ctx.setObject(unsafeBitCast(writePDFArtifactBlock, to: AnyObject.self), forKeyedSubscript: "__ohmWritePDFArtifact" as NSString)
+        ctx.setObject(
+            unsafeBitCast(writePDFArtifactBlock, to: AnyObject.self),
+            forKeyedSubscript: "__ohmWritePDFArtifact" as NSString)
 
         let sleepBlock: @convention(block) (JSValue) -> JSValue = { [weak self] msVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
@@ -533,7 +554,8 @@ public final class OhmJSREPL: @unchecked Sendable {
         let mkdirBlock: @convention(block) (JSValue, JSValue) -> JSValue = { [weak self] pathVal, optsVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let rawPath = pathVal.isString ? (pathVal.toString() ?? "") : ""
-            let recursive = (optsVal.isObject && !optsVal.isNull) ? ((optsVal.toDictionary()?["recursive"] as? Bool) ?? true) : true
+            let recursive =
+                (optsVal.isObject && !optsVal.isNull) ? ((optsVal.toDictionary()?["recursive"] as? Bool) ?? true) : true
             do {
                 let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: true)
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: recursive)
@@ -549,18 +571,21 @@ public final class OhmJSREPL: @unchecked Sendable {
             let rawPath = pathVal.isString ? (pathVal.toString() ?? "") : ""
             do {
                 let url = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: true)
-                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let data: Data
                 if contentVal.isObject,
-                   let dict = contentVal.toDictionary() as? [String: Any],
-                   let b64 = dict["base64"] as? String,
-                   let decoded = Data(base64Encoded: b64) {
+                    let dict = contentVal.toDictionary() as? [String: Any],
+                    let b64 = dict["base64"] as? String,
+                    let decoded = Data(base64Encoded: b64)
+                {
                     data = decoded
                 } else {
                     data = Data((contentVal.toString() ?? "").utf8)
                 }
                 try data.write(to: url, options: .atomic)
-                return JSValue(object: ["path": self.artifactJail.relativePath(for: url), "byteCount": data.count], in: ctx)
+                return JSValue(
+                    object: ["path": self.artifactJail.relativePath(for: url), "byteCount": data.count], in: ctx)
             } catch {
                 setJSError(error)
                 return JSValue(undefinedIn: ctx)
@@ -596,13 +621,14 @@ public final class OhmJSREPL: @unchecked Sendable {
                 let fileType = attrs[.type] as? FileAttributeType
                 let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
                 let mtimeMs = ((attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000.0
-                return JSValue(object: [
-                    "size": size,
-                    "isFile": fileType == .typeRegular,
-                    "isDirectory": fileType == .typeDirectory,
-                    "mtimeMs": mtimeMs,
-                    "path": self.artifactJail.relativePath(for: url)
-                ], in: ctx)
+                return JSValue(
+                    object: [
+                        "size": size,
+                        "isFile": fileType == .typeRegular,
+                        "isDirectory": fileType == .typeDirectory,
+                        "mtimeMs": mtimeMs,
+                        "path": self.artifactJail.relativePath(for: url),
+                    ], in: ctx)
             } catch {
                 setJSError(error)
                 return JSValue(undefinedIn: ctx)
@@ -632,476 +658,477 @@ public final class OhmJSREPL: @unchecked Sendable {
     }
 
     private func installPlaywrightWrapperJS(in ctx: JSContext) {
-        ctx.evaluateScript("""
-        (() => {
-          let currentPageTabID = null;
+        ctx.evaluateScript(
+            """
+            (() => {
+              let currentPageTabID = null;
 
-          const tabIDFrom = (pageOrID) => {
-            if (!pageOrID) return undefined;
-            if (typeof pageOrID === 'string') return pageOrID;
-            if (typeof pageOrID === 'object') return pageOrID.id || pageOrID.tabID || pageOrID.targetId || undefined;
-            return undefined;
-          };
-
-          const buildSnapshotArgs = (tabID, opts) => {
-            const o = (opts && typeof opts === 'object') ? opts : {};
-            const args = {};
-            const resolvedTabID = o.tabID || tabID;
-            if (resolvedTabID) args.tabID = resolvedTabID;
-            if (typeof o.interactiveOnly === 'boolean') {
-              args.interactiveOnly = o.interactiveOnly;
-            } else if (typeof o.interactive === 'boolean') {
-              args.interactiveOnly = o.interactive;
-            } else {
-              args.interactiveOnly = true;
-            }
-            if (typeof o.showHidden === 'boolean') args.showHidden = o.showHidden;
-            if (typeof o.selector === 'string') args.selector = o.selector;
-            if (typeof o.ref === 'string') args.ref = o.ref;
-            else if (typeof o.rootRef === 'string') args.ref = o.rootRef;
-            return args;
-          };
-
-          // One `browser_act` route for locator, page, and global helpers (`press` text = key names).
-          const act = (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
-            ...(tabID ? { tabID } : {}), ref: String(ref ?? ''), action, ...(extra || {})
-          });
-          const text = (value) => ({ text: String(value ?? '') });
-          const uploadArgs = (content, opts) => ({
-            text: String(content ?? ''),
-            ...(opts?.fileName ? { fileName: String(opts.fileName) } : {}),
-            ...(opts?.mimeType ? { mimeType: String(opts.mimeType) } : {}),
-            ...(opts?.path ? { path: String(opts.path) } : {}),
-            ...(opts?.base64 ? { contentBase64: String(opts.base64) } : {})
-          });
-          // Playwright's setInputFiles: a local path, or { name, mimeType, buffer: base64 }.
-          const fileArgs = (file) => typeof file === 'string'
-            ? uploadArgs('', { path: file })
-            : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
-          const download = (tabID, url, opts) => __ohmDispatch('browser_download', {
-            ...(tabID ? { tabID } : {}), url: String(url ?? ''),
-            ...(opts?.path || opts?.filename ? { filename: String(opts.path ?? opts.filename) } : {})
-          });
-          const requireKey = (key) => {
-            if (key === undefined || key === null || key === '') {
-              throw new Error("press(ref, key) needs the element ref that receives the key, e.g. press('e3', 'Enter')");
-            }
-            return text(key);
-          };
-
-          // Text of a snapshot tree: each `[ref] role "name" … value="…"` or `kind "text"` entry reads as its quoted
-          // name, else its value, else its unquoted words minus state flags. Hints, the truncation footer, and
-          // field syntax drop out; quoted values may span lines.
-          const STATE_WORDS = new Set(['required', 'invalid', 'checked', 'unchecked', 'mixed', 'disabled', 'busy',
-            'readonly', 'selected', 'pressed', 'unpressed', 'current', 'expanded', 'collapsed', 'multiple', 'richtext', 'upload']);
-          const entryText = (entry) => {
-            if (/^\\s*(#|\\.\\.\\. \\[truncated)/.test(entry)) return '';
-            const rest = entry.trim().replace(/^\\[[^\\]]*\\]\\s*/, '').replace(/^\\S+\\s*/, '');
-            const named = /^"((?:\\\\.|[^"\\\\])*)"/.exec(rest) || /(?:^|\\s)value="((?:\\\\.|[^"\\\\])*)"/.exec(rest);
-            if (named) return named[1].replace(/\\\\"/g, '"');
-            return rest.replace(/\\S+=("(?:\\\\.|[^"\\\\])*"|\\S*)/g, ' ')
-              .split(/\\s+/).filter((w) => w && !STATE_WORDS.has(w)).join(' ');
-          };
-          const treeText = (tree) => {
-            const entries = [''];
-            let quoted = false;
-            for (let i = 0; i < tree.length; i++) {
-              const c = tree[i];
-              if (c === '\\n' && !quoted) { entries.push(''); continue; }
-              if (c === '\\\\' && quoted) { entries[entries.length - 1] += c + (tree[++i] ?? ''); continue; }
-              if (c === '"') quoted = !quoted;
-              entries[entries.length - 1] += c;
-            }
-            return entries.map(entryText).filter(Boolean).join('\\n');
-          };
-
-          // A `ref`-scoped snapshot holds just that element's subtree, read inside the current generation so every
-          // ref on the page keeps naming the same element; its text is the element's text.
-          const refText = async (tabID, ref) => {
-            const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ref, interactiveOnly: false });
-            return treeText(String(snap?.tree ?? ''));
-          };
-
-          const makeLocator = (tabID, ref) => ({
-            ref,
-            click: () => act(tabID, ref, 'click'),
-            fill: (value) => act(tabID, ref, 'type', text(value)),
-            type: (value) => act(tabID, ref, 'type', text(value)),
-            press: (key) => act(tabID, ref, 'press', requireKey(key)),
-            selectOption: (value) => act(tabID, ref, 'select', text(value)),
-            hover: () => act(tabID, ref, 'hover'),
-            focus: () => act(tabID, ref, 'focus'),
-            scroll: (direction) => act(tabID, ref, 'scroll', text(direction ?? 'down')),
-            upload: (content, opts) => act(tabID, ref, 'upload', uploadArgs(content, opts)),
-            setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file)),
-            textContent: () => refText(tabID, ref),
-            innerText: () => refText(tabID, ref)
-          });
-
-          const makePage = (tabID, metadata) => {
-            const p = {
-              __isOhmPage: true,
-              id: tabID ?? null,
-              tabID: tabID ?? null,
-              targetId: tabID ?? null,
-              ...(metadata && typeof metadata === 'object' ? metadata : {}),
-              url: async () => {
-                const res = await __ohmDispatch('browser_evaluate', { ...(tabID ? { tabID } : {}), query: 'url' });
-                return res?.result ?? '';
-              },
-              title: async () => {
-                const res = await __ohmDispatch('browser_evaluate', { ...(tabID ? { tabID } : {}), query: 'title' });
-                return res?.result ?? '';
-              },
-              // Playwright-style: runs JS in the page (free on localhost; elsewhere the user approves) and returns its
-              // JSON-parsed result, or the raw text when it isn't JSON.
-              // `{ world: 'page' }` runs among the page's own scripts, e.g. to reach a CodeMirror view.
-              evaluate: async (expression, opts) => {
-                const source = typeof expression === 'function' ? `(${expression.toString()})()` : String(expression ?? '');
-                const res = await __ohmDispatch('browser_evaluate', {
-                  ...(tabID ? { tabID } : {}), expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {})
-                });
-                const out = res?.result;
-                if (typeof out !== 'string') return out;
-                try { return JSON.parse(out); } catch { return out; }
-              },
-              download: (url, opts) => download(tabID, url, opts),
-              console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
-              network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
-              // The page's own API responses (redacted), newest last; `json` is the parsed body or null.
-              networkTap: async (opts) => {
-                const res = await __ohmDispatch('browser_network_tap', { ...(tabID ? { tabID } : {}), ...(opts || {}) });
-                return (Array.isArray(res?.entries) ? res.entries : []).map((e) => {
-                  let json = null;
-                  try { json = JSON.parse(e.bodyPreview); } catch {}
-                  return { ...e, json };
-                });
-              },
-              snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
-              read: () => __ohmDispatch('browser_read', tabID ? { tabID } : {}),
-              screenshot: (opts) => __ohmDispatch('browser_screenshot', {
-                ...(tabID ? { tabID } : {}),
-                annotated: Boolean(opts && opts.annotated)
-              }),
-              annotatedScreenshot: () => __ohmDispatch('browser_screenshot', {
-                ...(tabID ? { tabID } : {}),
-                annotated: true
-              }),
-              pdf: async (opts) => {
-                const res = await __ohmDispatch('browser_pdf', tabID ? { tabID } : {});
-                if (opts && typeof opts.path === 'string' && opts.path.length > 0 && res?.base64PDF) {
-                  return await __ohmWritePDFArtifact(res.base64PDF, opts.path);
-                }
-                return res;
-              },
-              setViewportSize: (size) => __ohmDispatch('browser_viewport', {
-                ...(tabID ? { tabID } : {}),
-                width: Number(size?.width ?? 0),
-                height: Number(size?.height ?? 0)
-              }),
-              waitForSelector: (selector, opts) => __ohmDispatch('browser_wait', {
-                ...(tabID ? { tabID } : {}),
-                selector: String(selector ?? ''),
-                timeoutMs: Number(opts?.timeout ?? opts?.timeoutMs ?? 5000)
-              }),
-              goto: (url) => __ohmDispatch('browser_navigate', {
-                ...(tabID ? { tabID } : {}),
-                action: 'goto',
-                url: String(url ?? '')
-              }),
-              goBack: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'back' }),
-              goForward: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'forward' }),
-              reload: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'reload' }),
-              bringToFront: () => __ohmDispatch('browser_bring_to_front', tabID ? { tabID } : {}),
-              close: () => __ohmDispatch('browser_close', tabID ? { tabID } : {}),
-              listWebMCPTools: () => __ohmDispatch('browser_webmcp_list', tabID ? { tabID } : {}),
-              callWebMCPTool: (name, args) => __ohmDispatch('browser_webmcp_call', {
-                ...(tabID ? { tabID } : {}),
-                name: String(name ?? ''),
-                arguments: (args && typeof args === 'object') ? args : {}
-              }),
-              locator: (ref) => makeLocator(tabID, String(ref ?? '')),
-              click: (ref) => act(tabID, ref, 'click'),
-              fill: (ref, value) => act(tabID, ref, 'type', text(value)),
-              press: (ref, key) => act(tabID, ref, 'press', requireKey(key)),
-              hover: (ref) => act(tabID, ref, 'hover')
-            };
-            p.id = tabID ?? metadata?.id ?? null;
-            p.tabID = p.id;
-            p.targetId = p.id;
-            return p;
-          };
-
-          globalThis.listBrowserTabs = async () => {
-            const list = await __ohmDispatch('browser_tabs', {});
-            return Array.isArray(list)
-              ? list.map((t) => ({ ...t, targetId: t.id, url: t.urlString }))
-              : [];
-          };
-
-          globalThis.attachBrowserTab = async (targetId) => {
-            const res = await __ohmAttachTab(String(targetId ?? ''));
-            currentPageTabID = res?.id || String(targetId ?? '');
-            return makePage(currentPageTabID);
-          };
-
-          globalThis.attachActiveBrowserTab = async () => {
-            const res = await __ohmAttachActiveTab();
-            currentPageTabID = res?.id || null;
-            return makePage(currentPageTabID);
-          };
-
-          globalThis.getTabByTargetId = async (targetId) => {
-            const idStr = String(targetId ?? '');
-            const tabs = await globalThis.listBrowserTabs();
-            const found = tabs.find((t) => t.id === idStr || t.targetId === idStr);
-            if (!found) return null;
-            return makePage(found.id, found);
-          };
-
-          globalThis.openTab = async (url, background) => {
-            const bg = Boolean(background);
-            const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: bg });
-            if (!bg || !currentPageTabID) {
-              currentPageTabID = tab?.id || currentPageTabID;
-            }
-            return makePage(tab?.id, tab);
-          };
-
-          globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
-
-          globalThis.vault = {
-            list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
-            fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
-              credentialID: String(credentialID ?? ''),
-              ...(tabID ? { tabID: String(tabID) } : {})
-            }),
-            totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
-              credentialID: String(credentialID ?? ''),
-              ...(tabID ? { tabID: String(tabID) } : {})
-            }),
-            passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
-              credentialID: String(credentialID ?? ''),
-              ...(tabID ? { tabID: String(tabID) } : {})
-            })
-          };
-
-          // Runs `fn(p)` on its own background tab once it has loaded, and closes the tab however `fn` ends. `p` always
-          // means that tab, so calls never land on the tab a person is looking at.
-          const ownedPage = (tabID) => {
-            const p = makePage(tabID);
-            p.fill = (ref, value) => act(tabID, ref, 'fill', text(value));
-            p.eval = p.evaluate;
-            p.text = async () => {
-              const read = await p.read();
-              const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
-              if (body) return body;
-              const visible = await __ohmDispatch('browser_evaluate', { tabID, query: 'visible_text' });
-              return visible?.result ?? '';
-            };
-            return p;
-          };
-          const needsFunction = (name, fn) => {
-            if (typeof fn !== 'function') throw new TypeError(`${name} needs a function, e.g. ${name}(…, (p) => p.title())`);
-          };
-          globalThis.withTab = async (url, fn) => {
-            needsFunction('withTab', fn);
-            const { id } = await __ohmOpenOwnedTab(String(url ?? ''));
-            try {
-              return await fn(ownedPage(id));
-            } finally {
-              await __ohmCloseOwnedTab(id);
-            }
-          };
-          // `withTab` over many pages, four at a time. Results keep the order of `urls`; a page that fails becomes
-          // `{ url, error }`, like `openAll`, so one bad page never costs the others.
-          globalThis.withTabs = async (urls, fn) => {
-            needsFunction('withTabs', fn);
-            const list = Array.isArray(urls) ? urls.map(String) : [];
-            const results = new Array(list.length);
-            let next = 0;
-            const worker = async () => {
-              while (next < list.length) {
-                const i = next++;
-                try {
-                  results[i] = await globalThis.withTab(list[i], (p) => fn(p, list[i], i));
-                } catch (e) {
-                  const error = String(e?.message ?? e);
-                  // This evaluation is over; carrying on would open tabs on behalf of the next one.
-                  if (error === 'Evaluation expired') throw e;
-                  results[i] = { url: list[i], error };
-                }
-              }
-            };
-            await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
-            return results;
-          };
-          globalThis.openAll = (urls, opts) => __ohmDispatch('browser_open', {
-            urls: Array.isArray(urls) ? urls.map(String) : [],
-            returnSnapshot: opts?.returnSnapshot ?? true,
-            returnRead: Boolean(opts?.returnRead)
-          });
-          globalThis.fetchAll = (urls, opts) => __ohmDispatch('browser_fetch', {
-            urls: Array.isArray(urls) ? urls.map(String) : [String(urls ?? '')],
-            ...(opts?.maxChars ? { maxChars: Number(opts.maxChars) } : {}),
-            ...(opts?.maxLinks ? { maxLinks: Number(opts.maxLinks) } : {})
-          });
-          globalThis.readAll = (tabIDs) => __ohmDispatch('browser_read', {
-            tabIDs: Array.isArray(tabIDs) ? tabIDs.map(tabIDFrom).filter(Boolean) : []
-          });
-
-          globalThis.closeTab = (tabOrID) => __ohmDispatch('browser_close', { tabID: tabIDFrom(tabOrID) || '' });
-
-          globalThis.snapshot = (pageOrOpts, maybeOpts) => {
-            if (pageOrOpts && typeof pageOrOpts === 'object' && (pageOrOpts.__isOhmPage || typeof pageOrOpts.tabID === 'string' || typeof pageOrOpts.id === 'string')) {
-              return __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabIDFrom(pageOrOpts), maybeOpts));
-            }
-            if (typeof pageOrOpts === 'string') {
-              return __ohmDispatch('browser_snapshot', buildSnapshotArgs(pageOrOpts, maybeOpts));
-            }
-            return __ohmDispatch('browser_snapshot', buildSnapshotArgs(undefined, pageOrOpts));
-          };
-
-          globalThis.annotatedScreenshot = (pageOrID) => {
-            const tid = tabIDFrom(pageOrID);
-            return __ohmDispatch('browser_screenshot', { ...(tid ? { tabID: tid } : {}), annotated: true });
-          };
-
-          globalThis.click = (ref) => act(undefined, ref, 'click');
-          globalThis.type = (ref, value) => act(undefined, ref, 'type', text(value));
-          globalThis.fill = (ref, value) => act(undefined, ref, 'fill', text(value));
-          globalThis.press = (ref, key) => act(undefined, ref, 'press', requireKey(key));
-          globalThis.select = (ref, value) => act(undefined, ref, 'select', text(value));
-          globalThis.hover = (ref) => act(undefined, ref, 'hover');
-          globalThis.focus = (ref) => act(undefined, ref, 'focus');
-          globalThis.scroll = (ref, direction) => act(undefined, ref, 'scroll', text(direction ?? 'down'));
-          globalThis.upload = (ref, fileName, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: fileName ?? 'document.txt' }));
-          globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file));
-          // Fetches with the active tab's cookies into ./artifacts/downloads; returns { path, byteCount, mimeType, text? }.
-          globalThis.download = (url, opts) => download(opts?.tabID, url, opts);
-          globalThis.batch = (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] });
-          globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
-          globalThis.read = () => __ohmDispatch('browser_read', {});
-          globalThis.screenshot = (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) });
-
-          // Mac apps outside Ohm, when the person turned computer use on: `computer('tree', { app: 'Notes' })`.
-          globalThis.computer = (action, opts) => __ohmDispatch('computer', { ...(opts || {}), action: String(action ?? '') });
-
-          // MARK: - CAPTCHA helper global (checkbox click, slider drag, bitmap OCR).
-          const asBox = (value) => {
-            if (Array.isArray(value) && value.length >= 4) {
-              return { x: Number(value[0]), y: Number(value[1]), width: Number(value[2]), height: Number(value[3]) };
-            }
-            if (value && typeof value === 'object') {
-              return {
-                x: Number(value.x ?? value.left ?? 0),
-                y: Number(value.y ?? value.top ?? 0),
-                width: Number(value.width ?? 0),
-                height: Number(value.height ?? 0)
+              const tabIDFrom = (pageOrID) => {
+                if (!pageOrID) return undefined;
+                if (typeof pageOrID === 'string') return pageOrID;
+                if (typeof pageOrID === 'object') return pageOrID.id || pageOrID.tabID || pageOrID.targetId || undefined;
+                return undefined;
               };
-            }
-            return null;
-          };
 
-          const boxFromRef = async (tabID, ref) => {
-            const snap = await __ohmDispatch('browser_snapshot', {
-              ...(tabID ? { tabID } : {}),
-              ref: String(ref),
-              interactiveOnly: true
-            });
-            const list = Array.isArray(snap?.refs) ? snap.refs : [];
-            const match = list.find((r) => r && r.raw === String(ref)) || list[0];
-            return match ? asBox(match.rect) : null;
-          };
+              const buildSnapshotArgs = (tabID, opts) => {
+                const o = (opts && typeof opts === 'object') ? opts : {};
+                const args = {};
+                const resolvedTabID = o.tabID || tabID;
+                if (resolvedTabID) args.tabID = resolvedTabID;
+                if (typeof o.interactiveOnly === 'boolean') {
+                  args.interactiveOnly = o.interactiveOnly;
+                } else if (typeof o.interactive === 'boolean') {
+                  args.interactiveOnly = o.interactive;
+                } else {
+                  args.interactiveOnly = true;
+                }
+                if (typeof o.showHidden === 'boolean') args.showHidden = o.showHidden;
+                if (typeof o.selector === 'string') args.selector = o.selector;
+                if (typeof o.ref === 'string') args.ref = o.ref;
+                else if (typeof o.rootRef === 'string') args.ref = o.rootRef;
+                return args;
+              };
 
-          const resolveBox = async (tabID, bounds) => {
-            if (typeof bounds === 'string' && bounds.length > 0) return await boxFromRef(tabID, bounds);
-            return asBox(bounds);
-          };
+              // One `browser_act` route for locator, page, and global helpers (`press` text = key names).
+              const act = (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
+                ...(tabID ? { tabID } : {}), ref: String(ref ?? ''), action, ...(extra || {})
+              });
+              const text = (value) => ({ text: String(value ?? '') });
+              const uploadArgs = (content, opts) => ({
+                text: String(content ?? ''),
+                ...(opts?.fileName ? { fileName: String(opts.fileName) } : {}),
+                ...(opts?.mimeType ? { mimeType: String(opts.mimeType) } : {}),
+                ...(opts?.path ? { path: String(opts.path) } : {}),
+                ...(opts?.base64 ? { contentBase64: String(opts.base64) } : {})
+              });
+              // Playwright's setInputFiles: a local path, or { name, mimeType, buffer: base64 }.
+              const fileArgs = (file) => typeof file === 'string'
+                ? uploadArgs('', { path: file })
+                : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
+              const download = (tabID, url, opts) => __ohmDispatch('browser_download', {
+                ...(tabID ? { tabID } : {}), url: String(url ?? ''),
+                ...(opts?.path || opts?.filename ? { filename: String(opts.path ?? opts.filename) } : {})
+              });
+              const requireKey = (key) => {
+                if (key === undefined || key === null || key === '') {
+                  throw new Error("press(ref, key) needs the element ref that receives the key, e.g. press('e3', 'Enter')");
+                }
+                return text(key);
+              };
 
-          globalThis.captcha = {
-            // Checkbox widget: click the left-center of the widget bounds (where the box sits).
-            click: async (pageOrID, bounds) => {
-              const tabID = tabIDFrom(pageOrID);
-              const box = await resolveBox(tabID, bounds);
-              if (box && Number.isFinite(box.x) && Number.isFinite(box.y)) {
-                const inset = Number.isFinite(box.width) && box.width > 0
-                  ? Math.min(box.width * 0.12, 24)
-                  : 12;
-                return __ohmDispatch('browser_click_point', {
+              // Text of a snapshot tree: each `[ref] role "name" … value="…"` or `kind "text"` entry reads as its quoted
+              // name, else its value, else its unquoted words minus state flags. Hints, the truncation footer, and
+              // field syntax drop out; quoted values may span lines.
+              const STATE_WORDS = new Set(['required', 'invalid', 'checked', 'unchecked', 'mixed', 'disabled', 'busy',
+                'readonly', 'selected', 'pressed', 'unpressed', 'current', 'expanded', 'collapsed', 'multiple', 'richtext', 'upload']);
+              const entryText = (entry) => {
+                if (/^\\s*(#|\\.\\.\\. \\[truncated)/.test(entry)) return '';
+                const rest = entry.trim().replace(/^\\[[^\\]]*\\]\\s*/, '').replace(/^\\S+\\s*/, '');
+                const named = /^"((?:\\\\.|[^"\\\\])*)"/.exec(rest) || /(?:^|\\s)value="((?:\\\\.|[^"\\\\])*)"/.exec(rest);
+                if (named) return named[1].replace(/\\\\"/g, '"');
+                return rest.replace(/\\S+=("(?:\\\\.|[^"\\\\])*"|\\S*)/g, ' ')
+                  .split(/\\s+/).filter((w) => w && !STATE_WORDS.has(w)).join(' ');
+              };
+              const treeText = (tree) => {
+                const entries = [''];
+                let quoted = false;
+                for (let i = 0; i < tree.length; i++) {
+                  const c = tree[i];
+                  if (c === '\\n' && !quoted) { entries.push(''); continue; }
+                  if (c === '\\\\' && quoted) { entries[entries.length - 1] += c + (tree[++i] ?? ''); continue; }
+                  if (c === '"') quoted = !quoted;
+                  entries[entries.length - 1] += c;
+                }
+                return entries.map(entryText).filter(Boolean).join('\\n');
+              };
+
+              // A `ref`-scoped snapshot holds just that element's subtree, read inside the current generation so every
+              // ref on the page keeps naming the same element; its text is the element's text.
+              const refText = async (tabID, ref) => {
+                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ref, interactiveOnly: false });
+                return treeText(String(snap?.tree ?? ''));
+              };
+
+              const makeLocator = (tabID, ref) => ({
+                ref,
+                click: () => act(tabID, ref, 'click'),
+                fill: (value) => act(tabID, ref, 'type', text(value)),
+                type: (value) => act(tabID, ref, 'type', text(value)),
+                press: (key) => act(tabID, ref, 'press', requireKey(key)),
+                selectOption: (value) => act(tabID, ref, 'select', text(value)),
+                hover: () => act(tabID, ref, 'hover'),
+                focus: () => act(tabID, ref, 'focus'),
+                scroll: (direction) => act(tabID, ref, 'scroll', text(direction ?? 'down')),
+                upload: (content, opts) => act(tabID, ref, 'upload', uploadArgs(content, opts)),
+                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file)),
+                textContent: () => refText(tabID, ref),
+                innerText: () => refText(tabID, ref)
+              });
+
+              const makePage = (tabID, metadata) => {
+                const p = {
+                  __isOhmPage: true,
+                  id: tabID ?? null,
+                  tabID: tabID ?? null,
+                  targetId: tabID ?? null,
+                  ...(metadata && typeof metadata === 'object' ? metadata : {}),
+                  url: async () => {
+                    const res = await __ohmDispatch('browser_evaluate', { ...(tabID ? { tabID } : {}), query: 'url' });
+                    return res?.result ?? '';
+                  },
+                  title: async () => {
+                    const res = await __ohmDispatch('browser_evaluate', { ...(tabID ? { tabID } : {}), query: 'title' });
+                    return res?.result ?? '';
+                  },
+                  // Playwright-style: runs JS in the page (free on localhost; elsewhere the user approves) and returns its
+                  // JSON-parsed result, or the raw text when it isn't JSON.
+                  // `{ world: 'page' }` runs among the page's own scripts, e.g. to reach a CodeMirror view.
+                  evaluate: async (expression, opts) => {
+                    const source = typeof expression === 'function' ? `(${expression.toString()})()` : String(expression ?? '');
+                    const res = await __ohmDispatch('browser_evaluate', {
+                      ...(tabID ? { tabID } : {}), expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {})
+                    });
+                    const out = res?.result;
+                    if (typeof out !== 'string') return out;
+                    try { return JSON.parse(out); } catch { return out; }
+                  },
+                  download: (url, opts) => download(tabID, url, opts),
+                  console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
+                  network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
+                  // The page's own API responses (redacted), newest last; `json` is the parsed body or null.
+                  networkTap: async (opts) => {
+                    const res = await __ohmDispatch('browser_network_tap', { ...(tabID ? { tabID } : {}), ...(opts || {}) });
+                    return (Array.isArray(res?.entries) ? res.entries : []).map((e) => {
+                      let json = null;
+                      try { json = JSON.parse(e.bodyPreview); } catch {}
+                      return { ...e, json };
+                    });
+                  },
+                  snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
+                  read: () => __ohmDispatch('browser_read', tabID ? { tabID } : {}),
+                  screenshot: (opts) => __ohmDispatch('browser_screenshot', {
+                    ...(tabID ? { tabID } : {}),
+                    annotated: Boolean(opts && opts.annotated)
+                  }),
+                  annotatedScreenshot: () => __ohmDispatch('browser_screenshot', {
+                    ...(tabID ? { tabID } : {}),
+                    annotated: true
+                  }),
+                  pdf: async (opts) => {
+                    const res = await __ohmDispatch('browser_pdf', tabID ? { tabID } : {});
+                    if (opts && typeof opts.path === 'string' && opts.path.length > 0 && res?.base64PDF) {
+                      return await __ohmWritePDFArtifact(res.base64PDF, opts.path);
+                    }
+                    return res;
+                  },
+                  setViewportSize: (size) => __ohmDispatch('browser_viewport', {
+                    ...(tabID ? { tabID } : {}),
+                    width: Number(size?.width ?? 0),
+                    height: Number(size?.height ?? 0)
+                  }),
+                  waitForSelector: (selector, opts) => __ohmDispatch('browser_wait', {
+                    ...(tabID ? { tabID } : {}),
+                    selector: String(selector ?? ''),
+                    timeoutMs: Number(opts?.timeout ?? opts?.timeoutMs ?? 5000)
+                  }),
+                  goto: (url) => __ohmDispatch('browser_navigate', {
+                    ...(tabID ? { tabID } : {}),
+                    action: 'goto',
+                    url: String(url ?? '')
+                  }),
+                  goBack: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'back' }),
+                  goForward: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'forward' }),
+                  reload: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'reload' }),
+                  bringToFront: () => __ohmDispatch('browser_bring_to_front', tabID ? { tabID } : {}),
+                  close: () => __ohmDispatch('browser_close', tabID ? { tabID } : {}),
+                  listWebMCPTools: () => __ohmDispatch('browser_webmcp_list', tabID ? { tabID } : {}),
+                  callWebMCPTool: (name, args) => __ohmDispatch('browser_webmcp_call', {
+                    ...(tabID ? { tabID } : {}),
+                    name: String(name ?? ''),
+                    arguments: (args && typeof args === 'object') ? args : {}
+                  }),
+                  locator: (ref) => makeLocator(tabID, String(ref ?? '')),
+                  click: (ref) => act(tabID, ref, 'click'),
+                  fill: (ref, value) => act(tabID, ref, 'type', text(value)),
+                  press: (ref, key) => act(tabID, ref, 'press', requireKey(key)),
+                  hover: (ref) => act(tabID, ref, 'hover')
+                };
+                p.id = tabID ?? metadata?.id ?? null;
+                p.tabID = p.id;
+                p.targetId = p.id;
+                return p;
+              };
+
+              globalThis.listBrowserTabs = async () => {
+                const list = await __ohmDispatch('browser_tabs', {});
+                return Array.isArray(list)
+                  ? list.map((t) => ({ ...t, targetId: t.id, url: t.urlString }))
+                  : [];
+              };
+
+              globalThis.attachBrowserTab = async (targetId) => {
+                const res = await __ohmAttachTab(String(targetId ?? ''));
+                currentPageTabID = res?.id || String(targetId ?? '');
+                return makePage(currentPageTabID);
+              };
+
+              globalThis.attachActiveBrowserTab = async () => {
+                const res = await __ohmAttachActiveTab();
+                currentPageTabID = res?.id || null;
+                return makePage(currentPageTabID);
+              };
+
+              globalThis.getTabByTargetId = async (targetId) => {
+                const idStr = String(targetId ?? '');
+                const tabs = await globalThis.listBrowserTabs();
+                const found = tabs.find((t) => t.id === idStr || t.targetId === idStr);
+                if (!found) return null;
+                return makePage(found.id, found);
+              };
+
+              globalThis.openTab = async (url, background) => {
+                const bg = Boolean(background);
+                const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: bg });
+                if (!bg || !currentPageTabID) {
+                  currentPageTabID = tab?.id || currentPageTabID;
+                }
+                return makePage(tab?.id, tab);
+              };
+
+              globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
+
+              globalThis.vault = {
+                list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
+                fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
+                  credentialID: String(credentialID ?? ''),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                }),
+                totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
+                  credentialID: String(credentialID ?? ''),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                }),
+                passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
+                  credentialID: String(credentialID ?? ''),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                })
+              };
+
+              // Runs `fn(p)` on its own background tab once it has loaded, and closes the tab however `fn` ends. `p` always
+              // means that tab, so calls never land on the tab a person is looking at.
+              const ownedPage = (tabID) => {
+                const p = makePage(tabID);
+                p.fill = (ref, value) => act(tabID, ref, 'fill', text(value));
+                p.eval = p.evaluate;
+                p.text = async () => {
+                  const read = await p.read();
+                  const body = (Array.isArray(read?.paragraphs) ? read.paragraphs : []).join('\\n\\n');
+                  if (body) return body;
+                  const visible = await __ohmDispatch('browser_evaluate', { tabID, query: 'visible_text' });
+                  return visible?.result ?? '';
+                };
+                return p;
+              };
+              const needsFunction = (name, fn) => {
+                if (typeof fn !== 'function') throw new TypeError(`${name} needs a function, e.g. ${name}(…, (p) => p.title())`);
+              };
+              globalThis.withTab = async (url, fn) => {
+                needsFunction('withTab', fn);
+                const { id } = await __ohmOpenOwnedTab(String(url ?? ''));
+                try {
+                  return await fn(ownedPage(id));
+                } finally {
+                  await __ohmCloseOwnedTab(id);
+                }
+              };
+              // `withTab` over many pages, four at a time. Results keep the order of `urls`; a page that fails becomes
+              // `{ url, error }`, like `openAll`, so one bad page never costs the others.
+              globalThis.withTabs = async (urls, fn) => {
+                needsFunction('withTabs', fn);
+                const list = Array.isArray(urls) ? urls.map(String) : [];
+                const results = new Array(list.length);
+                let next = 0;
+                const worker = async () => {
+                  while (next < list.length) {
+                    const i = next++;
+                    try {
+                      results[i] = await globalThis.withTab(list[i], (p) => fn(p, list[i], i));
+                    } catch (e) {
+                      const error = String(e?.message ?? e);
+                      // This evaluation is over; carrying on would open tabs on behalf of the next one.
+                      if (error === 'Evaluation expired') throw e;
+                      results[i] = { url: list[i], error };
+                    }
+                  }
+                };
+                await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
+                return results;
+              };
+              globalThis.openAll = (urls, opts) => __ohmDispatch('browser_open', {
+                urls: Array.isArray(urls) ? urls.map(String) : [],
+                returnSnapshot: opts?.returnSnapshot ?? true,
+                returnRead: Boolean(opts?.returnRead)
+              });
+              globalThis.fetchAll = (urls, opts) => __ohmDispatch('browser_fetch', {
+                urls: Array.isArray(urls) ? urls.map(String) : [String(urls ?? '')],
+                ...(opts?.maxChars ? { maxChars: Number(opts.maxChars) } : {}),
+                ...(opts?.maxLinks ? { maxLinks: Number(opts.maxLinks) } : {})
+              });
+              globalThis.readAll = (tabIDs) => __ohmDispatch('browser_read', {
+                tabIDs: Array.isArray(tabIDs) ? tabIDs.map(tabIDFrom).filter(Boolean) : []
+              });
+
+              globalThis.closeTab = (tabOrID) => __ohmDispatch('browser_close', { tabID: tabIDFrom(tabOrID) || '' });
+
+              globalThis.snapshot = (pageOrOpts, maybeOpts) => {
+                if (pageOrOpts && typeof pageOrOpts === 'object' && (pageOrOpts.__isOhmPage || typeof pageOrOpts.tabID === 'string' || typeof pageOrOpts.id === 'string')) {
+                  return __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabIDFrom(pageOrOpts), maybeOpts));
+                }
+                if (typeof pageOrOpts === 'string') {
+                  return __ohmDispatch('browser_snapshot', buildSnapshotArgs(pageOrOpts, maybeOpts));
+                }
+                return __ohmDispatch('browser_snapshot', buildSnapshotArgs(undefined, pageOrOpts));
+              };
+
+              globalThis.annotatedScreenshot = (pageOrID) => {
+                const tid = tabIDFrom(pageOrID);
+                return __ohmDispatch('browser_screenshot', { ...(tid ? { tabID: tid } : {}), annotated: true });
+              };
+
+              globalThis.click = (ref) => act(undefined, ref, 'click');
+              globalThis.type = (ref, value) => act(undefined, ref, 'type', text(value));
+              globalThis.fill = (ref, value) => act(undefined, ref, 'fill', text(value));
+              globalThis.press = (ref, key) => act(undefined, ref, 'press', requireKey(key));
+              globalThis.select = (ref, value) => act(undefined, ref, 'select', text(value));
+              globalThis.hover = (ref) => act(undefined, ref, 'hover');
+              globalThis.focus = (ref) => act(undefined, ref, 'focus');
+              globalThis.scroll = (ref, direction) => act(undefined, ref, 'scroll', text(direction ?? 'down'));
+              globalThis.upload = (ref, fileName, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: fileName ?? 'document.txt' }));
+              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file));
+              // Fetches with the active tab's cookies into ./artifacts/downloads; returns { path, byteCount, mimeType, text? }.
+              globalThis.download = (url, opts) => download(opts?.tabID, url, opts);
+              globalThis.batch = (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] });
+              globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
+              globalThis.read = () => __ohmDispatch('browser_read', {});
+              globalThis.screenshot = (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) });
+
+              // Mac apps outside Ohm, when the person turned computer use on: `computer('tree', { app: 'Notes' })`.
+              globalThis.computer = (action, opts) => __ohmDispatch('computer', { ...(opts || {}), action: String(action ?? '') });
+
+              // MARK: - CAPTCHA helper global (checkbox click, slider drag, bitmap OCR).
+              const asBox = (value) => {
+                if (Array.isArray(value) && value.length >= 4) {
+                  return { x: Number(value[0]), y: Number(value[1]), width: Number(value[2]), height: Number(value[3]) };
+                }
+                if (value && typeof value === 'object') {
+                  return {
+                    x: Number(value.x ?? value.left ?? 0),
+                    y: Number(value.y ?? value.top ?? 0),
+                    width: Number(value.width ?? 0),
+                    height: Number(value.height ?? 0)
+                  };
+                }
+                return null;
+              };
+
+              const boxFromRef = async (tabID, ref) => {
+                const snap = await __ohmDispatch('browser_snapshot', {
                   ...(tabID ? { tabID } : {}),
-                  x: box.x + inset,
-                  y: box.y + (Number.isFinite(box.height) ? box.height / 2 : 0)
+                  ref: String(ref),
+                  interactiveOnly: true
                 });
-              }
-              const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), interactiveOnly: true });
-              const first = (Array.isArray(snap?.refs) ? snap.refs : [])[0];
-              return __ohmDispatch('browser_act', {
-                ...(tabID ? { tabID } : {}),
-                ref: String(first?.raw ?? ''),
-                action: 'click'
+                const list = Array.isArray(snap?.refs) ? snap.refs : [];
+                const match = list.find((r) => r && r.raw === String(ref)) || list[0];
+                return match ? asBox(match.rect) : null;
+              };
+
+              const resolveBox = async (tabID, bounds) => {
+                if (typeof bounds === 'string' && bounds.length > 0) return await boxFromRef(tabID, bounds);
+                return asBox(bounds);
+              };
+
+              globalThis.captcha = {
+                // Checkbox widget: click the left-center of the widget bounds (where the box sits).
+                click: async (pageOrID, bounds) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const box = await resolveBox(tabID, bounds);
+                  if (box && Number.isFinite(box.x) && Number.isFinite(box.y)) {
+                    const inset = Number.isFinite(box.width) && box.width > 0
+                      ? Math.min(box.width * 0.12, 24)
+                      : 12;
+                    return __ohmDispatch('browser_click_point', {
+                      ...(tabID ? { tabID } : {}),
+                      x: box.x + inset,
+                      y: box.y + (Number.isFinite(box.height) ? box.height / 2 : 0)
+                    });
+                  }
+                  const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), interactiveOnly: true });
+                  const first = (Array.isArray(snap?.refs) ? snap.refs : [])[0];
+                  return __ohmDispatch('browser_act', {
+                    ...(tabID ? { tabID } : {}),
+                    ref: String(first?.raw ?? ''),
+                    action: 'click'
+                  });
+                },
+
+                drag: async (pageOrID, from, to, opts) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const a = asBox(from) ?? { x: 0, y: 0, width: 0, height: 0 };
+                  const b = asBox(to) ?? { x: 0, y: 0, width: 0, height: 0 };
+                  return __ohmDispatch('browser_drag_point', {
+                    ...(tabID ? { tabID } : {}),
+                    fromX: a.x,
+                    fromY: a.y,
+                    toX: b.x,
+                    toY: b.y,
+                    steps: Number(opts?.steps ?? 20),
+                    settleMs: Number(opts?.settleMs ?? 1500)
+                  });
+                },
+
+                readText: async (pageOrID, bounds) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const box = await resolveBox(tabID, bounds);
+                  const args = { ...(tabID ? { tabID } : {}) };
+                  if (box && Number.isFinite(box.width) && Number.isFinite(box.height)
+                      && box.width > 0 && box.height > 0) {
+                    args.x = box.x;
+                    args.y = box.y;
+                    args.width = box.width;
+                    args.height = box.height;
+                  }
+                  const result = await __ohmDispatch('browser_ocr', args);
+                  return result?.text ?? null;
+                },
+
+                // Read-only: { kind, ref, rect } of the interstitial challenge, or null.
+                detect: async (pageOrID) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const result = await __ohmDispatch('browser_challenge', { ...(tabID ? { tabID } : {}) });
+                  return result?.challenge ?? null;
+                }
+              };
+              globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
+              globalThis.historySearch = (query, opts) => __ohmDispatch('history_search', {
+                query: String(query ?? ''), ...(opts?.domain ? { domain: String(opts.domain) } : {}),
+                ...(opts?.limit ? { limit: Number(opts.limit) } : {})
               });
-            },
+              globalThis.skillsList = () => __ohmDispatch('skills_list', {});
+              globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
 
-            drag: async (pageOrID, from, to, opts) => {
-              const tabID = tabIDFrom(pageOrID);
-              const a = asBox(from) ?? { x: 0, y: 0, width: 0, height: 0 };
-              const b = asBox(to) ?? { x: 0, y: 0, width: 0, height: 0 };
-              return __ohmDispatch('browser_drag_point', {
-                ...(tabID ? { tabID } : {}),
-                fromX: a.x,
-                fromY: a.y,
-                toX: b.x,
-                toY: b.y,
-                steps: Number(opts?.steps ?? 20),
-                settleMs: Number(opts?.settleMs ?? 1500)
+              // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` (rewritten to a
+              // globalThis assignment) replaces the getter with the user's value instead of silently dropping it.
+              const liveGlobal = (name, get) => Object.defineProperty(globalThis, name, {
+                configurable: true,
+                enumerable: true,
+                get,
+                set: (value) => Object.defineProperty(globalThis, name, {
+                  value, writable: true, configurable: true, enumerable: true
+                })
               });
-            },
-
-            readText: async (pageOrID, bounds) => {
-              const tabID = tabIDFrom(pageOrID);
-              const box = await resolveBox(tabID, bounds);
-              const args = { ...(tabID ? { tabID } : {}) };
-              if (box && Number.isFinite(box.width) && Number.isFinite(box.height)
-                  && box.width > 0 && box.height > 0) {
-                args.x = box.x;
-                args.y = box.y;
-                args.width = box.width;
-                args.height = box.height;
-              }
-              const result = await __ohmDispatch('browser_ocr', args);
-              return result?.text ?? null;
-            },
-
-            // Read-only: { kind, ref, rect } of the interstitial challenge, or null.
-            detect: async (pageOrID) => {
-              const tabID = tabIDFrom(pageOrID);
-              const result = await __ohmDispatch('browser_challenge', { ...(tabID ? { tabID } : {}) });
-              return result?.challenge ?? null;
-            }
-          };
-          globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
-          globalThis.historySearch = (query, opts) => __ohmDispatch('history_search', {
-            query: String(query ?? ''), ...(opts?.domain ? { domain: String(opts.domain) } : {}),
-            ...(opts?.limit ? { limit: Number(opts.limit) } : {})
-          });
-          globalThis.skillsList = () => __ohmDispatch('skills_list', {});
-          globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
-
-          // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` (rewritten to a
-          // globalThis assignment) replaces the getter with the user's value instead of silently dropping it.
-          const liveGlobal = (name, get) => Object.defineProperty(globalThis, name, {
-            configurable: true,
-            enumerable: true,
-            get,
-            set: (value) => Object.defineProperty(globalThis, name, {
-              value, writable: true, configurable: true, enumerable: true
-            })
-          });
-          liveGlobal('page', () => makePage(currentPageTabID));
-          liveGlobal('tabs', () => globalThis.listBrowserTabs());
-        })();
-        """)
+              liveGlobal('page', () => makePage(currentPageTabID));
+              liveGlobal('tabs', () => globalThis.listBrowserTabs());
+            })();
+            """)
     }
 
     private func makePromise(
@@ -1169,13 +1196,18 @@ public final class OhmJSREPL: @unchecked Sendable {
         let units = Array(core.utf16)
         let breaks = topLevelBreaks(units)
         // Try the longest trailing expression first: the whole body, then after the last `;`, then the last line.
-        let splits = [-1] + Set([
-            breaks.last { units[$0] == semicolon },
-            breaks.last { units[$0] == newline }
-        ].compactMap { $0 }).sorted()
+        let splits =
+            [-1]
+            + Set(
+                [
+                    breaks.last { units[$0] == semicolon },
+                    breaks.last { units[$0] == newline },
+                ].compactMap { $0 }
+            ).sorted()
         let returning = splits.compactMap { split -> String? in
             let head = String(decoding: units[..<(split + 1)], as: UTF16.self)
-            let tail = String(decoding: units[(split + 1)...], as: UTF16.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tail = String(decoding: units[(split + 1)...], as: UTF16.self).trimmingCharacters(
+                in: .whitespacesAndNewlines)
             let declares = ["function", "async function", "class", "{"].contains { tail.hasPrefix($0) }
             return tail.isEmpty || declares ? nil : "\(head)\nreturn (\(tail)\n);"
         }
@@ -1227,7 +1259,13 @@ public final class OhmJSREPL: @unchecked Sendable {
                 var inClass = false
                 i += 1
                 while i < s.count, s[i] != newline, inClass || s[i] != ascii("/") {
-                    if s[i] == ascii("\\") { i += 1 } else if s[i] == ascii("[") { inClass = true } else if s[i] == ascii("]") { inClass = false }
+                    if s[i] == ascii("\\") {
+                        i += 1
+                    } else if s[i] == ascii("[") {
+                        inClass = true
+                    } else if s[i] == ascii("]") {
+                        inClass = false
+                    }
                     i += 1
                 }
             case ascii("("), ascii("["), ascii("{"):
@@ -1239,8 +1277,11 @@ public final class OhmJSREPL: @unchecked Sendable {
             default:
                 break
             }
-            let isComment = s[start] == ascii("/") && start + 1 < s.count && [ascii("/"), ascii("*")].contains(s[start + 1])
-            if !isComment, ![ascii(" "), ascii("\t"), ascii("\r"), newline].contains(s[start]) { previous = min(i, s.count - 1) }
+            let isComment =
+                s[start] == ascii("/") && start + 1 < s.count && [ascii("/"), ascii("*")].contains(s[start + 1])
+            if !isComment, ![ascii(" "), ascii("\t"), ascii("\r"), newline].contains(s[start]) {
+                previous = min(i, s.count - 1)
+            }
             i += 1
         }
         return breaks
@@ -1254,11 +1295,16 @@ public final class OhmJSREPL: @unchecked Sendable {
         if "(,=:[!&|?{};+-*%<>~^".contains(scalar) { return true }
         guard scalar.isLetter || scalar == "_" || scalar == "$" else { return false }
         var wordStart = previous
-        while wordStart > 0, let c = Unicode.Scalar(s[wordStart - 1]).map(Character.init), c.isLetter || c.isNumber || c == "_" || c == "$" {
+        while wordStart > 0, let c = Unicode.Scalar(s[wordStart - 1]).map(Character.init),
+            c.isLetter || c.isNumber || c == "_" || c == "$"
+        {
             wordStart -= 1
         }
         let word = String(decoding: s[wordStart...previous], as: UTF16.self)
-        return ["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"].contains(word)
+        return [
+            "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else",
+            "yield", "await",
+        ].contains(word)
     }
 
     private static func hasValidSyntax(_ source: String, in ctx: JSContext) -> Bool {
@@ -1276,7 +1322,8 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     private static func parseJSONIntoJSValue(_ jsonString: String, in ctx: JSContext) -> JSValue {
         guard let data = jsonString.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            let obj = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        else {
             return JSValue(object: jsonString, in: ctx)
         }
         return JSValue(object: obj, in: ctx)
@@ -1291,17 +1338,19 @@ public final class OhmJSREPL: @unchecked Sendable {
         }
         if value.isString {
             if let str = value.toString(),
-               let data = try? JSONSerialization.data(withJSONObject: [str]),
-               let arr = String(data: data, encoding: .utf8),
-               arr.count >= 2 {
+                let data = try? JSONSerialization.data(withJSONObject: [str]),
+                let arr = String(data: data, encoding: .utf8),
+                arr.count >= 2
+            {
                 return String(arr.dropFirst().dropLast())
             }
             return "\"\""
         }
         let jsonFunc = ctx.objectForKeyedSubscript("JSON")?.objectForKeyedSubscript("stringify")
         if let stringified = jsonFunc?.call(withArguments: [value]),
-           stringified.isString,
-           let s = stringified.toString() {
+            stringified.isString,
+            let s = stringified.toString()
+        {
             return s
         }
         return value.toString() ?? "null"
@@ -1320,8 +1369,8 @@ public final class OhmJSREPL: @unchecked Sendable {
     private static func redactedResult(valueJSON: String, logs: [String]) -> JSREPLResult {
         let safeJSON: String
         if let data = valueJSON.data(using: .utf8),
-           let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
-           let scrubbedString = String(data: scrubbedData, encoding: .utf8)
+            let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
+            let scrubbedString = String(data: scrubbedData, encoding: .utf8)
         {
             safeJSON = scrubbedString
         } else {

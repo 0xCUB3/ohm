@@ -11,6 +11,8 @@ public actor LinkSession {
     public private(set) var gate: DeviceLinkGate
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
+    private var eventSubscribers:
+        [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
     private var receiveTask: Task<Void, Never>?
     private var isClosed = false
 
@@ -81,6 +83,36 @@ public actor LinkSession {
         }
     }
 
+    /// Sends a live server-pushed streaming event frame to the remote peer when authorized by `DeviceLinkGate`.
+    public func emit(event: LinkStreamEvent, requiredScope: DeviceLinkScope = .tabsOnly) async throws {
+        guard !isClosed, !gate.peerRevoked else {
+            throw DeviceLinkError.peerRevoked
+        }
+        guard gate.authorizeCapability(requiredScope: requiredScope.rank, targetIsPrivate: false) else {
+            return
+        }
+        try await channel.send(.event(event))
+    }
+
+    /// Subscribes to live server-pushed `LinkStreamEvent` frames for `capability` (optionally scoped to `sessionID`).
+    public func subscribeEvents(capability: String, sessionID: UUID? = nil) -> AsyncStream<LinkStreamEvent> {
+        let subscriberID = UUID()
+        return AsyncStream { continuation in
+            if isClosed || gate.peerRevoked {
+                continuation.finish()
+                return
+            }
+            eventSubscribers[subscriberID] = (capability, sessionID, continuation)
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeSubscriber(id: subscriberID) }
+            }
+        }
+    }
+
+    private func removeSubscriber(id: UUID) {
+        eventSubscribers.removeValue(forKey: id)
+    }
+
     /// Instant one-click revoke: marks the gate revoked, notifies peer best-effort, cancels all pending calls, and closes the pipe.
     public func revokeAndClose(reason: String = "Revoked by host") async {
         gate.revokePeer()
@@ -97,6 +129,10 @@ public actor LinkSession {
             cont.resume(throwing: DeviceLinkError.transportClosed)
         }
         pendingReplies.removeAll()
+        for (_, sub) in eventSubscribers {
+            sub.continuation.finish()
+        }
+        eventSubscribers.removeAll()
         await channel.close()
     }
 
@@ -118,6 +154,13 @@ public actor LinkSession {
                     if let cont = pendingReplies.removeValue(forKey: reply.callID) {
                         cont.resume(returning: reply)
                     }
+                case .event(let event):
+                    for (_, sub) in eventSubscribers
+                    where sub.capability == event.capability
+                        && (sub.sessionID == nil || sub.sessionID == event.sessionID)
+                    {
+                        sub.continuation.yield(event)
+                    }
                 case .ping(let date):
                     try? await channel.send(.pong(date))
                 case .pong:
@@ -136,7 +179,8 @@ public actor LinkSession {
     /// Single authorization choke point for EVERY remote RPC.
     private func handleIncomingCall(_ call: LinkCall) async -> LinkReply {
         guard let handler = capabilities[call.capability] else {
-            return .failure(callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
+            return .failure(
+                callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
         }
         let required = handler.minimumScope(for: call.method)
         let allowed = gate.authorizeCapability(requiredScope: required.rank, targetIsPrivate: false)
@@ -153,7 +197,8 @@ public actor LinkSession {
             }()
             return .failure(
                 callID: call.callID,
-                message: DeviceLinkError.unauthorizedScope(required: required, granted: currentScope).localizedDescription
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: currentScope)
+                    .localizedDescription
             )
         }
 
@@ -198,7 +243,9 @@ public struct RemoteAskRequest: Codable, Sendable, Equatable {
     public let activeTabTitle: String?
     public let workspacePath: String?
 
-    public init(prompt: String, activeTabURL: String? = nil, activeTabTitle: String? = nil, workspacePath: String? = nil) {
+    public init(
+        prompt: String, activeTabURL: String? = nil, activeTabTitle: String? = nil, workspacePath: String? = nil
+    ) {
         self.prompt = prompt
         self.activeTabURL = activeTabURL
         self.activeTabTitle = activeTabTitle
@@ -405,6 +452,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let activeTabTitle: String?
     public let workspacePath: String?
     public let clearWorkspace: Bool
+    /// Optional client-assigned turn identifier echoed on live streaming frames.
+    public let turnID: String?
 
     public init(
         sessionID: UUID? = nil,
@@ -413,7 +462,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabURL: String? = nil,
         activeTabTitle: String? = nil,
         workspacePath: String? = nil,
-        clearWorkspace: Bool = false
+        clearWorkspace: Bool = false,
+        turnID: String? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -422,6 +472,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.activeTabTitle = activeTabTitle
         self.workspacePath = workspacePath
         self.clearWorkspace = clearWorkspace
+        self.turnID = turnID
     }
 
     public init(from decoder: Decoder) throws {
@@ -433,6 +484,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabTitle = try c.decodeIfPresent(String.self, forKey: .activeTabTitle)
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
         clearWorkspace = try c.decodeIfPresent(Bool.self, forKey: .clearWorkspace) ?? false
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
     }
 }
 
@@ -470,12 +522,146 @@ public struct RemoteVitalsSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// Live streaming event frame with optional turn ownership and sequence metadata.
+public struct RemoteAgentStreamFrame: Sendable, Equatable {
+    public let sessionID: UUID
+    public let turnID: String?
+    public let sequence: Int?
+    public let event: RemoteAgentStreamEvent
+
+    public init(
+        sessionID: UUID,
+        turnID: String? = nil,
+        sequence: Int? = nil,
+        event: RemoteAgentStreamEvent
+    ) {
+        self.sessionID = sessionID
+        self.turnID = turnID
+        self.sequence = sequence
+        self.event = event
+    }
+}
+
+/// Filters live chat streaming frames so delayed or out-of-order frames from an earlier turn
+/// never mutate or terminate the active turn after steering.
+public struct AgentStreamTurnFilter: Sendable {
+    public var activeTurnID: String?
+    private var lastSequenceByTurn: [String: Int] = [:]
+
+    public init(activeTurnID: String? = nil) {
+        self.activeTurnID = activeTurnID
+    }
+
+    public mutating func accepts(_ frame: RemoteAgentStreamFrame) -> Bool {
+        if let activeTurnID, let frameTurnID = frame.turnID, frameTurnID != activeTurnID {
+            return false
+        }
+        if let frameTurnID = frame.turnID, let sequence = frame.sequence {
+            if let last = lastSequenceByTurn[frameTurnID], sequence <= last {
+                return false
+            }
+            lastSequenceByTurn[frameTurnID] = sequence
+        }
+        return true
+    }
+
+    public mutating func reset(to turnID: String?) {
+        activeTurnID = turnID
+        lastSequenceByTurn.removeAll(keepingCapacity: true)
+    }
+}
+
+/// Live streaming agent event pushed over an encrypted `SecureChannel` during a remote turn.
+public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
+    case textDelta(String)
+    case reasoningDelta(String)
+    case modelResolved(String)
+    case toolCallStarted(id: String, toolName: String)
+    case toolCallDetail(id: String, detail: String)
+    case toolCallFinished(id: String, isError: Bool)
+    case approvalRequired(RemoteChatApproval)
+    case completed(finalText: String?)
+    case failed(message: String)
+    case stopped
+
+    public static let capabilityID = "agents"
+    public static let wireKind = "agent.stream"
+
+    public func toLinkEvent(
+        sessionID: UUID,
+        turnID: String? = nil,
+        sequence: Int? = nil
+    ) throws -> LinkStreamEvent {
+        LinkStreamEvent(
+            capability: Self.capabilityID,
+            sessionID: sessionID,
+            kind: Self.wireKind,
+            payload: try JSONEncoder().encode(self),
+            turnID: turnID,
+            sequence: sequence
+        )
+    }
+
+    public static func decode(from event: LinkStreamEvent) -> RemoteAgentStreamEvent? {
+        guard event.capability == Self.capabilityID, event.kind == Self.wireKind else { return nil }
+        return try? JSONDecoder().decode(RemoteAgentStreamEvent.self, from: event.payload)
+    }
+
+    public static func decodeFrame(from event: LinkStreamEvent) -> RemoteAgentStreamFrame? {
+        guard let decoded = decode(from: event) else { return nil }
+        return RemoteAgentStreamFrame(
+            sessionID: event.sessionID,
+            turnID: event.turnID,
+            sequence: event.sequence,
+            event: decoded
+        )
+    }
+}
+
 /// Thin ergonomic client facade used by both OhmMac and OhmMobile over any `LinkSession`.
 public struct DeviceLinkClient: Sendable {
     private let session: LinkSession
 
     public init(session: LinkSession) {
         self.session = session
+    }
+
+    public func close() async {
+        await session.close()
+    }
+
+    /// Streams live `RemoteAgentStreamFrame` payloads (including optional `turnID` and `sequence`)
+    /// pushed from the host for `sessionID` (or all sessions if nil).
+    public func subscribeAgentFrames(sessionID: UUID? = nil) async -> AsyncStream<RemoteAgentStreamFrame> {
+        let rawStream = await session.subscribeEvents(
+            capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID)
+        return AsyncStream { continuation in
+            let task = Task {
+                for await frame in rawStream {
+                    if let decoded = RemoteAgentStreamEvent.decodeFrame(from: frame) {
+                        continuation.yield(decoded)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).
+    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<
+        (sessionID: UUID, event: RemoteAgentStreamEvent)
+    > {
+        let frameStream = await subscribeAgentFrames(sessionID: sessionID)
+        return AsyncStream { continuation in
+            let task = Task {
+                for await frame in frameStream {
+                    continuation.yield((frame.sessionID, frame.event))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     public func listShareableTabs() async throws -> [ShareableTab] {
@@ -522,6 +708,24 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "agents", method: "stop", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.stop failed") }
         return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true
+    }
+
+    public func fetchProviderSettings(forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {
+        let data = try JSONEncoder().encode(RemoteProviderSettingsRequest(forceRefresh: forceRefresh))
+        let reply = try await session.invoke(capability: "agents", method: "settings", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.settings failed") }
+        return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
+    }
+
+    public func updateProviderSettings(_ patch: RemoteProviderSettingsPatch) async throws
+        -> RemoteProviderSettingsSnapshot
+    {
+        let data = try JSONEncoder().encode(patch)
+        let reply = try await session.invoke(capability: "agents", method: "updateSettings", payload: data)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.updateSettings failed")
+        }
+        return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
     }
 
     public func respondApproval(approvalID: UUID, approved: Bool, chosenWorkspacePath: String? = nil) async throws {

@@ -50,12 +50,21 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onFetchChatSession: @Sendable (UUID) async -> RemoteChatSessionDetail?
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
     private let onStopChatSession: @Sendable (UUID, PeerContext) async -> Bool
+    private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
+    private let onUpdateProviderSettings:
+        @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot?
 
     public init(
         onListChatSessions: @escaping @Sendable () async -> [RemoteChatSessionSummary] = { [] },
         onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
-        onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? = { _, _ in nil },
+        onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
+            { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
+        onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
+        onUpdateProviderSettings:
+            @escaping @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot? = {
+                _, _ in nil
+            },
         onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     ) {
         self.onRunRemoteAsk = onRunRemoteAsk
@@ -63,12 +72,14 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onFetchChatSession = onFetchChatSession
         self.onSendChatMessage = onSendChatMessage
         self.onStopChatSession = onStopChatSession
+        self.onFetchProviderSettings = onFetchProviderSettings
+        self.onUpdateProviderSettings = onUpdateProviderSettings
     }
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
-        case "list", "sessions", "session": return .tabsOnly
-        case "send", "stop": return .approve
+        case "list", "sessions", "session", "settings": return .tabsOnly
+        case "send", "stop", "updateSettings": return .approve
         default: return .fullControl
         }
     }
@@ -91,7 +102,23 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "stop":
             let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
             let ok = await onStopChatSession(req.sessionID, peer)
-            return LinkReply(callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok), errorMessage: ok ? nil : Self.unavailable)
+            return LinkReply(
+                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                errorMessage: ok ? nil : Self.unavailable)
+        case "settings":
+            let req =
+                (try? JSONDecoder().decode(RemoteProviderSettingsRequest.self, from: call.payload))
+                ?? RemoteProviderSettingsRequest()
+            guard let snapshot = await onFetchProviderSettings(req.forceRefresh) else {
+                return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot))
+        case "updateSettings":
+            let patch = try JSONDecoder().decode(RemoteProviderSettingsPatch.self, from: call.payload)
+            guard let snapshot = await onUpdateProviderSettings(patch, peer) else {
+                return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot))
         default:
             return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
         }
@@ -152,7 +179,8 @@ public struct LinkChatView {
     }
 
     /// Running chats first, then most recently updated. `liveText` overrides a streaming message's buffered text.
-    public func summaries(threads: [RemoteChatThreadRef], liveText: [UUID: String] = [:]) -> [RemoteChatSessionSummary] {
+    public func summaries(threads: [RemoteChatThreadRef], liveText: [UUID: String] = [:]) -> [RemoteChatSessionSummary]
+    {
         threads.compactMap { detail(thread: $0, liveText: liveText)?.session }
             .sorted { ($0.isRunning ? 1 : 0, $0.updatedAt) > ($1.isRunning ? 1 : 0, $1.updatedAt) }
     }
@@ -179,7 +207,8 @@ public struct LinkChatView {
             title: thread.title,
             spaceName: space.name,
             preview: preview.count > 160 ? String(preview.prefix(160)) + "…" : preview,
-            modelLabel: mapped.last { $0.role == AskMessage.Role.assistant.rawValue && $0.routeLabel != nil }?.routeLabel,
+            modelLabel: mapped.last { $0.role == AskMessage.Role.assistant.rawValue && $0.routeLabel != nil }?
+                .routeLabel,
             workspaceName: thread.workspaceName,
             workspacePath: thread.workspacePath,
             updatedAt: max(thread.updatedAt, messages.last?.timestamp ?? .distantPast),
@@ -255,49 +284,57 @@ public enum TailscaleRouteProbe {
     /// Runs ONLY when the user opens the Pairing sheet or explicitly clicks "Detect Tailnet" — never at State 0.
     public static func detectTailscaleRoute() async -> LinkRoute? {
         #if os(macOS)
-        let candidates = [
-            "/usr/local/bin/tailscale",
-            "/opt/homebrew/bin/tailscale",
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-        ]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return nil
-        }
-        return await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .utility).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: bin)
-                proc.arguments = ["status", "--json"]
-                let pipe = Pipe()
-                proc.standardOutput = pipe
-                proc.standardError = FileHandle.nullDevice
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                    guard proc.terminationStatus == 0 else {
+            let candidates = [
+                "/usr/local/bin/tailscale",
+                "/opt/homebrew/bin/tailscale",
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            ]
+            guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                return nil
+            }
+            return await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .utility).async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: bin)
+                    proc.arguments = ["status", "--json"]
+                    let pipe = Pipe()
+                    proc.standardOutput = pipe
+                    proc.standardError = FileHandle.nullDevice
+                    do {
+                        try proc.run()
+                        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+                        timer.schedule(deadline: .now() + .seconds(3))
+                        timer.setEventHandler {
+                            if proc.isRunning { proc.terminate() }
+                        }
+                        timer.resume()
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        proc.waitUntilExit()
+                        timer.cancel()
+                        guard proc.terminationStatus == 0 else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                            let selfNode = json["Self"] as? [String: Any],
+                            let rawDNS = selfNode["DNSName"] as? String
+                        else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        let dns = rawDNS.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                        guard !dns.isEmpty else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        cont.resume(returning: LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://\(dns)"))
+                    } catch {
                         cont.resume(returning: nil)
-                        return
                     }
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let selfNode = json["Self"] as? [String: Any],
-                          let rawDNS = selfNode["DNSName"] as? String else {
-                        cont.resume(returning: nil)
-                        return
-                    }
-                    let dns = rawDNS.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                    guard !dns.isEmpty else {
-                        cont.resume(returning: nil)
-                        return
-                    }
-                    cont.resume(returning: LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://\(dns)"))
-                } catch {
-                    cont.resume(returning: nil)
                 }
             }
-        }
         #else
-        return nil
+            return nil
         #endif
     }
 }
@@ -383,6 +420,38 @@ public actor DeviceLinkHostServer {
         }
     }
 
+    public func updateAllTrustDials(_ trustDial: TrustDialMode) async {
+        for (peerID, session) in activeSessions {
+            if let existing = await lookupPeer(session.channel.peer.fingerprint) {
+                await session.updateScope(existing.grantedScope, hostTrustDial: trustDial)
+            } else {
+                activeSessions.removeValue(forKey: peerID)
+                await session.revokeAndClose()
+            }
+        }
+    }
+
+    /// Number of currently connected, authenticated peers.
+    public var connectedPeerCount: Int { activeSessions.count }
+
+    /// Pushes a live streaming event frame to all connected peers whose `DeviceLinkGate` authorizes `requiredScope`.
+    public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .approve) async {
+        for (peerID, session) in activeSessions {
+            do {
+                try await session.emit(event: event, requiredScope: requiredScope)
+            } catch {
+                activeSessions.removeValue(forKey: peerID)
+                await session.close()
+            }
+        }
+    }
+
+    /// Convenience helper to broadcast a live `RemoteAgentStreamEvent` for `sessionID` only to `.approve`+ peers.
+    public func broadcastAgentEvent(_ event: RemoteAgentStreamEvent, sessionID: UUID) async {
+        guard let wire = try? event.toLinkEvent(sessionID: sessionID) else { return }
+        await broadcastEvent(wire, requiredScope: .approve)
+    }
+
     private func acceptIncoming(pipe: any LinkPipe) async {
         let pairingSecret = activePairing?.invite.isExpired() == false ? activePairing?.invite.preSharedSecretData : nil
         do {
@@ -434,6 +503,9 @@ public actor DeviceLinkHostServer {
             let session = LinkSession(channel: channel, grantedScope: grantedScope, hostTrustDial: trust)
             for cap in capabilities {
                 await session.register(cap)
+            }
+            if let displaced = activeSessions.removeValue(forKey: peer.deviceID) {
+                await displaced.close()
             }
             activeSessions[peer.deviceID] = session
             await session.start()

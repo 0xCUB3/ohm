@@ -1,4 +1,6 @@
 import AppKit
+import OSLog
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -10,12 +12,17 @@ import OhmDeviceLinkHost
 /// never a private window.
 @MainActor
 final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
+    // MARK: - Static Variables
+
+    nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
+
     // MARK: - Variables
 
     private unowned let application: BrowserMacApplication
     private let bridge: OhmDeviceLinkBridge
     private let ask: @MainActor () -> AskSessionStore?
     private var server: DeviceLinkHostServer?
+    private var streamSequenceByTurn: [UUID: Int] = [:]
     private(set) var isHosting = false
 
     // MARK: - Initializers
@@ -52,9 +59,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     func beginPairing() async -> BrowserDeviceInvite? {
         guard let server else { return nil }
         let identity = await bridge.identity()
-        let invite = await server.startPairingCeremony(routes: [
-            OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)
-        ])
+        let routes = [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
+        let invite = await server.startPairingCeremony(routes: routes)
         guard let url = invite.toUniversalURL() else { return nil }
         return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt)
     }
@@ -68,7 +74,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
-        await server?.updatePeerScope(id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: .ask)
+        await server?.updatePeerScope(
+            id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: Self.currentTrustDial())
+    }
+
+    private static func currentTrustDial() -> TrustDialMode {
+        switch OhmAskTrust.saved.dial {
+        case .look: return .look
+        case .ask: return .ask
+        case .handsFree: return .handsFree
+        }
     }
 
     private func makeServer() async -> DeviceLinkHostServer {
@@ -76,18 +91,50 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let server = DeviceLinkHostServer(
             identity: identity, transport: LANLinkTransport(localDeviceID: identity.deviceID),
             lookupPeer: { [weak self] fingerprint in await self?.bridge.device(fingerprint: fingerprint) },
-            lookupTrustDial: { .ask },
+            lookupTrustDial: { await MainActor.run { Self.currentTrustDial() } },
             onPeerPaired: { [weak self] device in await self?.bridge.remember(device) })
         await server.register(
             TabsLinkCapability(
                 fetchShareableTabs: { [weak self] in await self?.shareableTabs() ?? [] },
                 onReceiveSharedTab: { [weak self] request, _ in await self?.open(request.urlString) ?? false }))
+        let providerSettings = LocalProviderSettingsService()
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: { [weak self] in await self?.sessions() ?? [] },
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, _ in await self?.stop(id) ?? false },
+                onFetchProviderSettings: { forceRefresh in
+                    await Task.detached(priority: .userInitiated) {
+                        providerSettings.snapshot(forceRefresh: forceRefresh)
+                    }.value
+                },
+                onUpdateProviderSettings: { [weak self] patch, _ in
+                    let updated: RemoteProviderSettingsSnapshot
+                    do {
+                        updated = try await Task.detached(priority: .userInitiated) {
+                            try providerSettings.applyOrThrow(patch)
+                        }.value
+                    } catch {
+                        Self.logger.error(
+                            "Failed to persist remote provider settings patch: \(error.localizedDescription, privacy: .public)"
+                        )
+                        return nil
+                    }
+                    if let providerID = patch.providerID,
+                        patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
+                            || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil
+                            || patch.gcpLocation != nil || patch.resetProvider == true || patch.isEnabled == false
+                    {
+                        ProviderAuthController.recordCredentialChange(for: providerID)
+                    }
+                    await MainActor.run {
+                        if let store = self?.ask() {
+                            Task { await store.refreshProviders() }
+                        }
+                    }
+                    return updated
+                },
                 onRunRemoteAsk: { [weak self] request, _ in
                     await self?.run(request)
                         ?? RemoteAskResponse(accepted: false, threadLabel: "", summary: "Ask is unavailable")
@@ -109,11 +156,17 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             .filter { !application.spaceAccess.isLocked($0) }
             .flatMap { space in
                 space.tabs.models.compactMap { tab -> OhmCore.ShareableTab? in
-                    guard tab.nativeView == nil, let address = tab.url, URL(string: address)?.webScheme != nil else {
+                    guard tab.nativeView == nil,
+                        let address = tab.url,
+                        let rawURL = URL(string: address),
+                        rawURL.webScheme != nil,
+                        let copiedURL = browser.core.linkToCopy(rawURL, title: tab.displayTitle).url
+                    else {
                         return nil
                     }
                     return OhmCore.ShareableTab(
-                        id: tab.id, spaceName: space.settings.name, title: tab.displayTitle, urlString: address,
+                        id: tab.id, spaceName: space.settings.name, title: tab.displayTitle,
+                        urlString: copiedURL.absoluteString,
                         isActive: tab.id == shown, lastActiveAt: tab.lastActivatedAt)
                 }
             }
@@ -128,24 +181,90 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     // MARK: - Actions - Ask
 
+    private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
+        guard thread.hostDeviceID == nil else { return false }
+        if let spaceID = thread.spaceID {
+            let spaces = application.browser.core.state.workspaces.values
+                .filter(\.kind.keepsAppPreferences)
+                .flatMap(\.spaces.models)
+            guard let space = spaces.first(where: { $0.id == spaceID }),
+                !application.spaceAccess.isLocked(space)
+            else { return false }
+        }
+        return true
+    }
+
+    private func installEventForwarderIfNeeded() {
+        guard let store = ask(), store.onTurnEvent == nil else { return }
+        store.onTurnEvent = { [weak self] threadID, turnID, event in
+            guard let self, let server = self.server,
+                let thread = self.ask()?.thread(threadID),
+                self.isShareableThread(thread),
+                let wire = Self.streamEvent(from: event)
+            else { return }
+            let sequence = self.nextSequence(for: turnID, event: wire)
+            guard let frame = try? wire.toLinkEvent(sessionID: threadID, turnID: turnID.uuidString, sequence: sequence)
+            else { return }
+            Task { await server.broadcastEvent(frame, requiredScope: .approve) }
+        }
+    }
+
+    private func nextSequence(for turnID: UUID, event: RemoteAgentStreamEvent) -> Int {
+        let next = streamSequenceByTurn[turnID, default: 0] + 1
+        switch event {
+        case .completed, .failed, .stopped:
+            streamSequenceByTurn.removeValue(forKey: turnID)
+        default:
+            streamSequenceByTurn[turnID] = next
+        }
+        return next
+    }
+
+    private static func streamEvent(from event: BrowserAskEvent) -> RemoteAgentStreamEvent? {
+        switch event {
+        case .textDelta(let chunk): return .textDelta(chunk)
+        case .reasoningDelta(let chunk): return .reasoningDelta(chunk)
+        case .modelResolved(let label): return .modelResolved(label)
+        case .stepStarted(let id, let toolName): return .toolCallStarted(id: id, toolName: toolName)
+        case .stepDetail(let id, let detail): return .toolCallDetail(id: id, detail: detail)
+        case .stepFinished(let id, let isError): return .toolCallFinished(id: id, isError: isError)
+        case .approval(let approval): return .approvalRequired(Self.approval(approval))
+        case .completed(let finalText): return .completed(finalText: finalText)
+        case .failed(let message): return .failed(message: message)
+        case .stopped: return .stopped
+        case .reply, .approvalResolved, .approvalsSynced, .actionReceiptsSynced,
+            .workspacePathSynced, .workspaceBound, .memoryUsed, .remoteSession:
+            return nil
+        }
+    }
+
     private func sessions() -> [RemoteChatSessionSummary] {
-        ask()?.threads.filter { $0.hostDeviceID == nil }.map(summary) ?? []
+        ask()?.threads.filter { isShareableThread($0) }.map(summary) ?? []
     }
 
     private func detail(_ id: UUID) -> RemoteChatSessionDetail? {
-        ask()?.thread(id).map(detail)
+        guard let thread = ask()?.thread(id), isShareableThread(thread) else { return nil }
+        return detail(thread)
     }
 
     private func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
-        ask()?.hostTurn(
-            sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
-            workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
-            page: page(request.activeTabURL, title: request.activeTabTitle)
-        ).map(detail)
+        installEventForwarderIfNeeded()
+        if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {
+            return nil
+        }
+        let requestedTurnID = request.turnID.flatMap(UUID.init(uuidString:))
+        guard
+            let thread = ask()?.hostTurn(
+                sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
+                workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
+                page: page(request.activeTabURL, title: request.activeTabTitle),
+                turnID: requestedTurnID)
+        else { return nil }
+        return detail(thread)
     }
 
     private func stop(_ id: UUID) -> Bool {
-        guard let ask = ask(), ask.thread(id) != nil else { return false }
+        guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }
         ask.stop(id)
         return true
     }

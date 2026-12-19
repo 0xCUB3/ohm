@@ -28,7 +28,9 @@ final class OhmMacExternalAgentHost {
         init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL) {
             self.bridge = bridge
             self.artifacts = artifacts
-            dispatcher = AgentToolDispatcher(bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts)
+            dispatcher = AgentToolDispatcher(
+                bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts,
+                allowedToolNames: AgentToolCatalog.mcpToolNames)
         }
     }
 
@@ -40,16 +42,18 @@ final class OhmMacExternalAgentHost {
     /// Where Settings keeps whether the command line may reach Ohm.
     static let enabledKey = "ohm.cli.isEnabled"
 
-    /// The socket this launch should listen on now, or nil for none. An
-    /// isolated launch shares the installed app's preferences and folders, so
-    /// it listens only when the launch asks, and only on a socket it names
-    /// away from the person's own.
+    /// The socket this launch should listen on now, or nil for none. On normal
+    /// launches, the user-owned local socket (`0700` dir, `0600` key, Private
+    /// Space excluded) is enabled by default unless turned off in Settings so
+    /// `ohm` works with zero copy-paste friction. Isolated test launches never
+    /// touch the user's socket unless explicitly pointed at a separate path.
     private static var wantedSocket: URL? {
         let environment = ProcessInfo.processInfo.environment
         let isForced = environment["OHM_ENABLE_EXTERNAL_CLI"] == "1"
         let standard = OhmUnixMCPServer.defaultSocketURL.standardizedFileURL
         guard BrowserLaunchEnvironment.current.requiresIsolation else {
-            return isForced || UserDefaults.standard.bool(forKey: enabledKey) ? standard : nil
+            let enabled = UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+            return isForced || enabled ? standard : nil
         }
         guard isForced, let path = environment["OHM_MCP_SOCKET"], path.hasPrefix("/") else { return nil }
         let socket = URL(filePath: path).standardizedFileURL
@@ -117,7 +121,19 @@ final class OhmMacExternalAgentHost {
         let artifacts = folder.appending(path: "artifacts", directoryHint: .isDirectory)
         do {
             // Earlier versions left Ohm's own folder readable by other accounts.
-            if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL { chmod(folder.path, 0o700) }
+            if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL {
+                chmod(folder.path, 0o700)
+                if let bundled = Bundle.main.url(
+                    forResource: "ohm", withExtension: nil, subdirectory: "Helpers"
+                )?.path ?? Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path as String?,
+                    FileManager.default.isExecutableFile(atPath: bundled)
+                {
+                    let setup = ExternalAgentSetup()
+                    if setup.cliSymlinkStatus(expectedTarget: bundled) == .missing {
+                        _ = try? setup.installCLISymlink(from: bundled)
+                    }
+                }
+            }
             let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
             // Captures outlive the one-call connection that made them, but not the next launch.
             try? FileManager.default.removeItem(at: artifacts)

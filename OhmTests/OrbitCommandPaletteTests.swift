@@ -1,0 +1,279 @@
+import XCTest
+
+@testable import Ohm
+
+@MainActor
+final class OrbitCommandPaletteTests: XCTestCase {
+    func testDefaultCommandBarModePersistence() {
+        let suiteName = "ohm.tests.commandbar.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = BrowserDeviceAppearanceStore(defaults: defaults)
+        XCTAssertEqual(store.defaultCommandBarMode, .search)
+
+        store.defaultCommandBarMode = .ask
+        let reloaded = BrowserDeviceAppearanceStore(defaults: defaults)
+        XCTAssertEqual(reloaded.defaultCommandBarMode, .ask)
+    }
+
+    func testTwoWayTabModeTogglePreservesTypedQuery() {
+        let controller = OrbitCommandPaletteController()
+        controller.open(mode: .search, canUseAsk: true, initialQuery: "https://example.com")
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertTrue(controller.selectAllOnFocus)
+
+        controller.query = "compare flight prices"
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertEqual(controller.query, "compare flight prices")
+        XCTAssertFalse(controller.selectAllOnFocus)
+
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertEqual(controller.query, "compare flight prices")
+    }
+
+    func testTabDoesNotToggleOnCommandsOrWhenAskUnavailable() {
+        let controller = OrbitCommandPaletteController()
+        controller.open(mode: .search, canUseAsk: true, initialQuery: "")
+        controller.query = "> sidebar"
+        XCTAssertFalse(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+
+        controller.query = "hello"
+        XCTAssertFalse(controller.toggleMode(canUseAsk: false))
+        XCTAssertEqual(controller.mode, .search)
+    }
+
+    func testOpenHonorsDefaultModeAndExplicitShortcutOverrides() {
+        let controller = OrbitCommandPaletteController()
+
+        // ⌘K / ⌘T (`mode: nil`) respects the persisted default mode when Ask is available.
+        controller.open(mode: nil, canUseAsk: true, defaultMode: .ask, opensInNewTab: true)
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertTrue(controller.opensInNewTab)
+
+        // Private / locked windows fall back cleanly to `.search`.
+        controller.open(mode: nil, canUseAsk: false, defaultMode: .ask)
+        XCTAssertEqual(controller.mode, .search)
+
+        // Explicit ⌘L (`mode: .search`) overrides an `.ask` default.
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .ask, initialQuery: "apple.com")
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertTrue(controller.selectAllOnFocus)
+
+        // Explicit Ask (`mode: .ask`) overrides a `.search` default.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.mode, .ask)
+    }
+
+    func testAskDispatchForegroundVsBackgroundWorkingShelf() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        let backend = HoldingAskBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: backend,
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: archive
+        )
+
+        var openedInSidebar: [UUID] = []
+
+        func dispatch(prompt: String, background: Bool) -> BrowserAskThread {
+            let thread = store.startTask(prompt: prompt, select: false)
+            if !background {
+                openedInSidebar.append(thread.id)
+            }
+            return thread
+        }
+
+        // Foreground Return dispatches and opens in the right-hand Ask sidebar.
+        let foreground = dispatch(prompt: "Summarize this page", background: false)
+        XCTAssertEqual(openedInSidebar, [foreground.id])
+        XCTAssertEqual(store.thread(foreground.id)?.lifecycleState, .working)
+
+        // Background ⌘Return launches straight into the Working shelf without opening the sidebar.
+        let background = dispatch(prompt: "Audit build times", background: true)
+        XCTAssertEqual(openedInSidebar, [foreground.id])
+        let buckets = store.triageBuckets(workingShelfEnabled: true)
+        XCTAssertTrue(buckets.working.contains { $0.id == background.id })
+        XCTAssertTrue(store.shellStatusThreads().contains { $0.id == background.id })
+
+        store.stop(foreground.id)
+        store.stop(background.id)
+    }
+
+    func testInlineURLAutocompletionFromRecentHistoryAndTabs() {
+        let history = [
+            "https://www.reddit.com/r/swift",
+            "https://github.com/0xCUB3/ohm",
+            "https://news.ycombinator.com/",
+        ]
+
+        // Strips www. and auto-completes recently visited host on 2+ characters.
+        let reddit = OrbitPaletteCompletionHelper.inlineCompletion(for: "red", historyURLs: history, tabURLs: [])
+        XCTAssertEqual(reddit?.typed, "red")
+        XCTAssertEqual(reddit?.suffix, "dit.com")
+        XCTAssertEqual(reddit?.accepted, "https://www.reddit.com")
+
+        // Matches host + path when the user types a slash.
+        let repo = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "github.com/0x", historyURLs: history, tabURLs: [])
+        XCTAssertEqual(repo?.suffix, "CUB3/ohm")
+        XCTAssertEqual(repo?.accepted, "https://github.com/0xCUB3/ohm")
+
+        // Prefers open tabs over older history entries.
+        let tabPreferred = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "gi",
+            historyURLs: ["https://gist.github.com/test"],
+            tabURLs: ["https://github.com/0xCUB3/ohm"]
+        )
+        XCTAssertEqual(tabPreferred?.suffix, "thub.com")
+
+        // Single characters and multi-word queries do not inline-complete.
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: []))
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "red swift", historyURLs: history, tabURLs: []))
+
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.dedupKey(for: "https://www.Reddit.com/"),
+            OrbitPaletteCompletionHelper.dedupKey(for: "https://reddit.com")
+        )
+    }
+
+    func testHybridNewTabOmniboxRouting() {
+        // Direct URLs, domains, and localhost navigate by default.
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("github.com"))
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("localhost:3000"))
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("https://news.ycombinator.com"))
+        XCTAssertFalse(OrbitNewTabOmniboxRouter.looksLikeAddress("weather boston"))
+
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "github.com", hasAskContext: false, override: nil
+            )
+        )
+        // Calculations, open tabs, and single-token history hits prefer navigation/action.
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "2+2", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "reddit", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "weather boston", hasAskContext: false, override: nil
+            )
+        )
+        // Natural-language questions, imperatives, multiline prompts, and long prompts prefer Ask.
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "what is rust ownership?", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "what's on the front page of reddit rn", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "explain swift actors", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "fix this\nbug", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: String(repeating: "a", count: 81), hasAskContext: false, override: nil
+            )
+        )
+        // Attached context always prefers Ask; Tab override flips either way.
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "github.com", hasAskContext: true, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "weather boston", hasAskContext: false, override: true
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "explain swift actors", hasAskContext: false, override: false
+            )
+        )
+    }
+
+    func testHybridOmniboxRemoteSuggestionPrivacy() {
+        // Ambiguous default-mode prefixes never leave the device.
+        for draft in ["my", "my boss", "my boss is", "weather boston"] {
+            XCTAssertFalse(
+                OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                    prompt: draft, hasAskContext: false, override: nil, isPrivateSpace: false
+                ),
+                "Expected default-mode draft '\(draft)' to suppress remote suggestions"
+            )
+        }
+
+        // Explicit Search mode allows remote suggestions only when safe.
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+        // Suppressed in private Spaces, with attachments/context, multiline, explicit Ask, or core opt-out.
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: false, isPrivateSpace: true
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: true, override: false, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "fix this\nbug", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: true, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: false, isPrivateSpace: false,
+                coreAllowsSuggestions: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "github.com", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+    }
+}
+
+@MainActor
+private final class HoldingAskBackend: BrowserAskBackend {
+    func providers() async -> [BrowserAskProvider] { [] }
+    func run(_ _: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
+        AsyncStream { _ in }
+    }
+    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
+    func shutdown() async {}
+}

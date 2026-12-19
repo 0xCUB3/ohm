@@ -152,7 +152,23 @@ extension BrowserRootModel {
         address = (page.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? ""
     }
 
+    /// True when the active window surface is the unified New Tab / Ask Home canvas
+    /// (non-private, unlocked Space showing an empty Space, Start Page, or Ask tab).
+    var isShowingAskSurface: Bool {
+        guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return false }
+        guard let tab = browser.shownTab else { return true }
+        return tab.isStartPage || tab.nativeView == .ask
+    }
+
     func openNewTab() {
+        if !browser.isPrivateBrowsing, !selectedSpaceIsLocked {
+            if browser.shownTab?.isStartPage != true {
+                _ = browser.openNewTab()
+                pages.select()
+            }
+            chrome.openNewTab(isStartPageSelected: true)
+            return
+        }
         chrome.openNewTab(isStartPageSelected: browser.shownTab?.surface == .startPage)
     }
 

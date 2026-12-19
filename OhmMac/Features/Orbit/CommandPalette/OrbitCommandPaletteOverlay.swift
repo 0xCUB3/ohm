@@ -1,16 +1,34 @@
 import AppKit
 import Observation
-import OhmAgentRuntime
-import OhmMemory
 import SwiftUI
 
-/// Orbit's unified Command Palette + Zero-Chrome Feature Hub & inline Ask sheet.
-/// A floating `.regularMaterial` card over an undimmed page: clicking outside it dismisses it.
+/// Destination when dispatching a prompt from Command Bar `Ask` mode.
+enum OrbitAskDispatchDestination: Equatable, Sendable {
+    /// Default `Return`: opens the full-screen Ask workspace tab.
+    case fullTab
+    /// `Option+Return`: opens side-by-side in the right-hand Ask sidebar.
+    case sidebar
+    /// `Cmd+Return`: launches in the background into the `Working` shelf.
+    case background
+
+    static func resolve(modifiers: NSEvent.ModifierFlags) -> OrbitAskDispatchDestination {
+        if modifiers.contains(.command) { return .background }
+        if modifiers.contains(.option) { return .sidebar }
+        return .fullTab
+    }
+}
+
+/// Minimal, native two-mode center Command Bar (`Search` | `Ask`).
+/// - `Tab` (or clicking the right-side segmented pill) switches cleanly between `Search` and `Ask`
+///   without mutating the user's typed query.
+/// - `Ask` mode dispatches straight to the full-screen Ask tab (`Return`), right-hand Ask sidebar
+///   (`⌥Return`), or background `Working` shelf (`⌘Return`).
+/// - `Search` mode shows up to 6 crisp rows (inline URL completion, open tabs, history, web search, and `>` commands).
 struct OrbitCommandPaletteOverlay: View {
     let model: BrowserRootModel
     let controller: OrbitCommandPaletteController
-    let onOpenInSplit: (UUID) -> Void
     let onOpenInTab: (UUID) -> Void
+    let onOpenInSplit: (UUID) -> Void
     let onToggleSidebar: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
 
@@ -18,33 +36,25 @@ struct OrbitCommandPaletteOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @Namespace private var paletteSelectionNamespace
     @State private var searchEngine = OrbitPaletteSearchEngine()
     @State private var selectedIndex: Int = 0
     @State private var hoveredIndex: Int? = nil
-    @State private var measuredAskContentHeight: CGFloat = 44
-    @State private var routeResult: OrbitRouteResult = .empty
-    @State private var userPicked: Bool = false
-    @State private var lastReorderedAt: Date = .distantPast
-    @State private var tieBreakTask: Task<Void, Never>?
-    @State private var siteSkill: OrbitPaletteSiteSkill?
-    @State private var siteSkillTask: Task<Void, Never>?
+    @State private var allowsInlineCompletion: Bool = true
+    @State private var lastObservedQuery: String = ""
 
-    private static let compactWidth: CGFloat = 456
-    private static let expandedAskWidth: CGFloat = 540
+    private static let cardWidth: CGFloat = 504
     private static let cornerRadius = OrbitTokens.peekCornerRadius
-    private static let inputHeight: CGFloat = 45
-    private static let rowHeight: CGFloat = 32
-    private static let subtitleRowHeight: CGFloat = 42
-    private static let footerHeight: CGFloat = 27
-    private static let maxRows: Int = 5
+    private static let inputHeight: CGFloat = 46
+    private static let rowHeight: CGFloat = 34
+    private static let footerHeight: CGFloat = 30
+    private static let maxRows: Int = 6
 
-    private var cardWidth: CGFloat {
-        controller.isShowingAskSheet ? Self.expandedAskWidth : Self.compactWidth
+    private var canUseAsk: Bool {
+        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
     }
 
-    private var springAnimation: Animation? {
-        reduceMotion ? nil : OrbitTokens.morphWidthSpring
+    private var activeMode: OrbitCommandBarMode {
+        (controller.mode == .ask && canUseAsk) ? .ask : .search
     }
 
     private var trimmedQuery: String {
@@ -52,40 +62,7 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var isCommandQuery: Bool {
-        trimmedQuery.hasPrefix(">")
-    }
-
-    private var isAskPrefixQuery: Bool {
-        trimmedQuery.hasPrefix("?")
-    }
-
-    private var isAskInputMode: Bool {
-        controller.isShowingAskSheet || controller.initialAskMode || isAskPrefixQuery
-    }
-
-    private var askPromptText: String {
-        isAskPrefixQuery
-            ? String(trimmedQuery.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-            : trimmedQuery
-    }
-
-    private var showsRoutedFooter: Bool {
-        !controller.isShowingAskSheet && (controller.initialAskMode || isAskPrefixQuery)
-            && !routeResult.candidates.isEmpty
-    }
-
-    /// Keyboard hints under the rows: what Return, Command-Return and Tab do in the current mode.
-    private var footerHints: [String] {
-        if showsRoutedFooter { return ["⏎ Answer", "⌘⏎ Background", "↑↓ Route"] }
-        if isAskInputMode { return ["⏎ Answer", "⌘⏎ Background"] }
-        if isCommandQuery { return ["⏎ Run", "↑↓ Select"] }
-        var hints = ["⏎ Open", "⌘⏎ New Tab"]
-        if canUseAsk { hints.append("⇥ Ask") }
-        return hints
-    }
-
-    private var canUseAsk: Bool {
-        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        activeMode == .search && trimmedQuery.hasPrefix(">")
     }
 
     private var activeWebPage: BrowserPage? {
@@ -97,30 +74,46 @@ struct OrbitCommandPaletteOverlay: View {
         canUseAsk ? BrowserAskPageContext(page: activeWebPage) : nil
     }
 
-    private var activeAskThread: BrowserAskThread? {
-        guard let threadID = controller.activeAskThreadID else { return nil }
-        return ohm?.intelligence?.ask.thread(threadID)
-    }
-
-    private var visibleItems: [OrbitPaletteItem] {
-        guard !controller.isShowingAskSheet else { return [] }
-        return buildVisibleItems()
-    }
-
     private var hasOnlineLinkedMac: Bool {
         ohm?.intelligence?.ask.hosts.contains { !$0.isLocal && $0.isReachable } == true
     }
 
+    private var activeInlineCompletion: AddressCompletion? {
+        guard activeMode == .search, allowsInlineCompletion, selectedIndex == 0, !isCommandQuery else { return nil }
+        let query = controller.query
+        guard !query.isEmpty else { return nil }
+        if let coreCompletion = searchEngine.inlineCompletion,
+            coreCompletion.typed.lowercased() == query.lowercased(),
+            !coreCompletion.suffix.isEmpty
+        {
+            return coreCompletion
+        }
+        let historyEntries = model.browser.shownSpace?.history.entries ?? []
+        let tabURLs = (model.browser.shownSpace?.tabs.models ?? []).compactMap(\.url)
+        return OrbitPaletteCompletionHelper.inlineCompletion(
+            for: query,
+            historyURLs: historyEntries.map(\.url),
+            tabURLs: tabURLs
+        )
+    }
+
+    private var visibleItems: [OrbitPaletteItem] {
+        guard activeMode == .search else { return [] }
+        return buildSearchItems()
+    }
+
     private var inputPlaceholder: String {
-        if controller.isShowingAskSheet { return "Follow up…" }
-        if controller.initialAskMode { return "Ask or route to page, split, or folder…" }
-        return "Search or enter address"
+        activeMode == .ask ? String(localized: "Ask anything…") : String(localized: "Search or enter address")
     }
 
     private var leadingIconName: String {
-        if isAskInputMode { return "text.bubble" }
+        if activeMode == .ask { return "sparkle" }
         if isCommandQuery { return "chevron.right" }
         return "magnifyingglass"
+    }
+
+    private var showsAskAccessoryBar: Bool {
+        activeMode == .ask && (currentPageContext != nil || hasOnlineLinkedMac)
     }
 
     // MARK: - Body
@@ -130,96 +123,71 @@ struct OrbitCommandPaletteOverlay: View {
             if controller.isPresented {
                 GeometryReader { proxy in
                     let items = visibleItems
-                    let linkedMacFooterHeight: CGFloat = hasOnlineLinkedMac ? 34 : 0
-                    let maxAskSheetHeight = max(
-                        160,
-                        min(460, proxy.size.height - 56 - Self.inputHeight - linkedMacFooterHeight - 28)
-                    )
-                    let currentAskSheetHeight = min(max(measuredAskContentHeight, 44), maxAskSheetHeight)
-                    let totalCardHeight: CGFloat = {
-                        if controller.isShowingAskSheet {
-                            return Self.inputHeight + 0.5 + currentAskSheetHeight + linkedMacFooterHeight
-                        }
-                        guard !items.isEmpty else { return Self.inputHeight }
-                        let rowsHeight =
-                            items.reduce(0) { $0 + ($1.subtitle == nil ? Self.rowHeight : Self.subtitleRowHeight) }
-                            + CGFloat(max(0, items.count - 1)) * 2 + 12 + Self.footerHeight
-                        return Self.inputHeight + 0.5 + rowsHeight
+                    let bodyHeight: CGFloat = {
+                        if showsAskAccessoryBar { return Self.footerHeight }
+                        guard !items.isEmpty else { return 0 }
+                        return CGFloat(items.count) * Self.rowHeight + CGFloat(max(0, items.count - 1)) * 2 + 12
                     }()
-                    let baseTopInset = max(56, proxy.size.height * 0.25)
-                    let topInset = max(28, min(baseTopInset, proxy.size.height - totalCardHeight - 28))
+                    let totalHeight = Self.inputHeight + (bodyHeight > 0 ? 0.5 + bodyHeight : 0)
+                    let baseTopInset = max(60, proxy.size.height * 0.24)
+                    let topInset = max(28, min(baseTopInset, proxy.size.height - totalHeight - 28))
 
                     ZStack(alignment: .top) {
-                        // No scrim: the page stays crisp behind the floating card.
                         Color.clear
                             .ignoresSafeArea()
                             .contentShape(Rectangle())
-                            .onTapGesture {
-                                controller.dismiss()
-                            }
+                            .onTapGesture { controller.dismiss() }
 
-                        paletteCard(items: items, maxAskSheetHeight: maxAskSheetHeight)
+                        paletteCard(items: items)
                             .padding(.top, topInset)
-                            .animation(springAnimation, value: controller.isShowingAskSheet)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .onExitCommand {
-                        controller.dismiss()
-                    }
-                    .background {
-                        OrbitPaletteEscapeFallback(onEscape: { controller.dismiss() })
-                    }
+                    .onExitCommand { controller.dismiss() }
+                    .background { OrbitPaletteEscapeFallback(onEscape: { controller.dismiss() }) }
                 }
                 .transition(
                     reduceMotion
                         ? .opacity
                         : .orbitFluidPop(
                             anchor: .center,
-                            appearScale: 0.94,
-                            dismissScale: 0.95,
-                            appearBlur: 4,
-                            dismissBlur: 4
+                            appearScale: 0.95,
+                            dismissScale: 0.96,
+                            appearBlur: 3,
+                            dismissBlur: 3
                         )
                 )
                 .onAppear {
                     selectedIndex = 0
                     hoveredIndex = nil
-                    userPicked = false
-                    measuredAskContentHeight = 44
+                    allowsInlineCompletion = false
+                    lastObservedQuery = controller.query
+                    model.chrome.setPaletteAskMode(activeMode == .ask)
                     scheduleSearchRefresh(for: controller.query)
-                    refreshRouting(for: controller.query)
-                    refreshSiteSkill()
                 }
                 .onChange(of: controller.query) { _, newValue in
+                    let grew = newValue.count > lastObservedQuery.count
+                    allowsInlineCompletion = grew && !newValue.isEmpty
+                    lastObservedQuery = newValue
                     selectedIndex = 0
                     hoveredIndex = nil
-                    userPicked = false
-                    if !controller.isShowingAskSheet {
-                        scheduleSearchRefresh(for: newValue)
-                        refreshRouting(for: newValue)
-                    }
+                    scheduleSearchRefresh(for: newValue)
+                }
+                .onChange(of: controller.mode) { _, newMode in
+                    selectedIndex = 0
+                    hoveredIndex = nil
+                    allowsInlineCompletion = false
+                    model.chrome.setPaletteAskMode(newMode == .ask && canUseAsk)
+                    scheduleSearchRefresh(for: controller.query)
                 }
                 .onChange(of: controller.focusRevision) { _, _ in
                     selectedIndex = 0
                     hoveredIndex = nil
-                    userPicked = false
-                    if !controller.isShowingAskSheet {
-                        scheduleSearchRefresh(for: controller.query)
-                        refreshRouting(for: controller.query)
-                    }
-                    refreshSiteSkill()
-                }
-                .onChange(of: controller.activeAskThreadID) { _, _ in
-                    measuredAskContentHeight = 44
+                    allowsInlineCompletion = false
+                    lastObservedQuery = controller.query
+                    scheduleSearchRefresh(for: controller.query)
                 }
                 .onDisappear {
                     searchEngine.cancel()
-                    tieBreakTask?.cancel()
-                    tieBreakTask = nil
-                    siteSkillTask?.cancel()
-                    siteSkillTask = nil
-                    routeResult = .empty
-                    userPicked = false
                 }
                 .accessibilityIdentifier("orbit-command-palette")
             }
@@ -234,53 +202,36 @@ struct OrbitCommandPaletteOverlay: View {
 
     // MARK: - Card Surface
 
-    private func paletteCard(items: [OrbitPaletteItem], maxAskSheetHeight: CGFloat) -> some View {
-        let showsDivider = controller.isShowingAskSheet || !items.isEmpty
+    private func paletteCard(items: [OrbitPaletteItem]) -> some View {
+        let showsBottom = showsAskAccessoryBar || !items.isEmpty
 
         return VStack(spacing: 0) {
             inputRow
 
-            if showsDivider {
+            if showsBottom {
                 Rectangle()
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                    .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                     .frame(height: 0.5)
             }
 
-            if controller.isShowingAskSheet {
-                askSheet(maxHeight: maxAskSheetHeight)
-                    .transition(.opacity)
+            if showsAskAccessoryBar {
+                askAccessoryBar
             } else if !items.isEmpty {
                 suggestionsList(items: items)
-                hintFooterBar
             }
         }
-        .frame(width: cardWidth)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-            if #available(macOS 26.0, *) {
-                shape
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.52 : 0.78))
-                    .glassEffect(.regular, in: shape)
-            } else {
-                OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow, state: .active)
-                    .clipShape(shape)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.45), lineWidth: 0.5)
-        }
-        .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
+        .frame(width: Self.cardWidth)
+        .orbitFloatCard(cornerRadius: Self.cornerRadius, colorScheme: colorScheme)
     }
-    // MARK: - Input Row (45 pt)
+
+    // MARK: - Input Row + Right-Side Mode Pill
 
     private var inputRow: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(systemName: leadingIconName)
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 18, height: 18)
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(activeMode == .ask ? Color.accentColor : Color.secondary)
+                .frame(width: 18)
 
             OrbitPaletteTextField(
                 text: Binding(
@@ -288,122 +239,115 @@ struct OrbitCommandPaletteOverlay: View {
                     set: { controller.query = $0 }
                 ),
                 placeholder: inputPlaceholder,
+                inlineSuffix: activeInlineCompletion?.suffix ?? "",
                 focusRevision: controller.focusRevision,
-                selectAllOnFocus: !controller.query.isEmpty && !controller.isShowingAskSheet,
-                onMoveUp: { moveSelection(by: -1) },
-                onMoveDown: { moveSelection(by: 1) },
-                onReturn: { modifiers in handleReturn(modifiers: modifiers) },
+                selectAllOnFocus: controller.selectAllOnFocus,
+                onMoveUp: activeMode == .search ? { moveSelectionUp() } : nil,
+                onMoveDown: activeMode == .search ? { moveSelectionDown() } : nil,
+                onReturn: { modifiers in
+                    handleReturn(modifiers: modifiers)
+                },
                 onEscape: { controller.dismiss() },
-                onStopShortcut: { stopActiveAskTurn() },
-                onTab: { switchToAskMode() }
-            )
-            .frame(height: 22)
-
-            if controller.isShowingAskSheet {
-                HStack(spacing: 4) {
-                    if let thread = activeAskThread, thread.isRunning {
-                        Button {
-                            stopActiveAskTurn()
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 22, height: 22)
-                                .background(Color.primary.opacity(0.07), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Stop (⌘.)")
+                onTab: { handleTabToggle() },
+                onAcceptInlineCompletion: {
+                    if let completion = activeInlineCompletion {
+                        allowsInlineCompletion = false
+                        let acceptedText = completion.typed + completion.suffix
+                        lastObservedQuery = acceptedText
+                        controller.query = acceptedText
                     }
-                    if let threadID = controller.activeAskThreadID {
-                        Button("Open in Ask", systemImage: "sidebar.right") {
-                            controller.dismiss()
-                            onOpenInSplit(threadID)
-                        }
-                        .help("Open in Ask")
-                        Button("Open as Full Tab", systemImage: "arrow.up.left.and.arrow.down.right") {
-                            controller.dismiss()
-                            onOpenInTab(threadID)
-                        }
-                        .help("Open as Full Tab")
-                    }
-                    Button("Close", systemImage: "xmark") {
-                        controller.dismiss()
-                    }
-                    .help("Close (Esc)")
+                },
+                onDeleteInlineCompletion: {
+                    allowsInlineCompletion = false
                 }
-                .buttonStyle(.borderless)
-                .labelStyle(.iconOnly)
-                .foregroundStyle(.secondary)
+            )
+            .frame(maxWidth: .infinity)
+
+            if canUseAsk {
+                modeTogglePill
             }
         }
-        .padding(.horizontal, 15)
+        .padding(.horizontal, 14)
         .frame(height: Self.inputHeight)
     }
 
-    // MARK: - Suggestions List (Max 5 Clean 32 pt Rows)
-
-    private func suggestionsList(items: [OrbitPaletteItem]) -> some View {
-        let clampedSelected = items.indices.contains(selectedIndex) ? selectedIndex : 0
-        return VStack(spacing: 2) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                let isSelected = index == clampedSelected
-                let isHovered = hoveredIndex == index
-                let hasSubtitle = item.subtitle != nil
+    private var modeTogglePill: some View {
+        HStack(spacing: 2) {
+            ForEach(OrbitCommandBarMode.allCases) { candidate in
+                let isSelected = activeMode == candidate
                 Button {
-                    // Proven 150 ms click-after-reorder guard: ignore misclicks right after tie-breaker reorder.
-                    guard Date().timeIntervalSince(lastReorderedAt) >= 0.15 else { return }
-                    let cmdPressed = NSEvent.modifierFlags.contains(.command)
-                    execute(item, openInNewTab: cmdPressed || controller.opensInNewTab, backgroundAsk: cmdPressed)
+                    withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
+                        controller.setMode(candidate, canUseAsk: canUseAsk)
+                    }
                 } label: {
-                    HStack(spacing: 10) {
-                        rowIcon(for: item)
-                            .frame(width: 16, height: 16)
-
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(verbatim: item.title)
-                                .font(.system(size: 13.5, weight: .regular))
-                                .foregroundStyle(.primary.opacity(0.92))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-
-                            if let subtitle = item.subtitle {
-                                Text(verbatim: subtitle)
-                                    .font(.system(size: 11, weight: .regular))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                    Text(candidate.title)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background {
+                            if isSelected {
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09))
                             }
                         }
+                        .contentShape(Capsule(style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("orbit-palette-mode-\(candidate.rawValue)")
+            }
+        }
+        .padding(2)
+        .background {
+            Capsule(style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045))
+        }
+        .fixedSize()
+    }
 
+    // MARK: - Search Results & Footers
+
+    private func suggestionsList(items: [OrbitPaletteItem]) -> some View {
+        VStack(spacing: 2) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                let isSelected = index == min(selectedIndex, max(0, items.count - 1))
+                let isHovered = hoveredIndex == index
+                Button {
+                    executeSearchItem(item, openInNewTab: controller.opensInNewTab)
+                } label: {
+                    HStack(spacing: 9) {
+                        rowIcon(for: item)
+                            .frame(width: 16, height: 16)
+                        Text(verbatim: item.title)
+                            .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                            .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.86))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                         Spacer(minLength: 8)
-
-                        if let badge = item.badge {
-                            Text(verbatim: badge)
-                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
-                                )
+                        if let subtitle = item.subtitle, !subtitle.isEmpty {
+                            Text(verbatim: subtitle)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 160, alignment: .trailing)
                         }
                     }
                     .padding(.horizontal, 10)
-                    .frame(height: hasSubtitle ? Self.subtitleRowHeight : Self.rowHeight)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: Self.rowHeight)
                     .background {
-                        if isSelected {
+                        if isSelected || isHovered {
                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.075))
-                                .matchedGeometryEffect(id: "orbit-palette-selection", in: paletteSelectionNamespace)
-                        } else if isHovered {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04))
+                                .fill(
+                                    Color.primary.opacity(
+                                        isSelected
+                                            ? (colorScheme == .dark ? 0.11 : 0.075)
+                                            : (colorScheme == .dark ? 0.05 : 0.035)
+                                    )
+                                )
                         }
                     }
-                    .animation(OrbitTokens.selectorSpring, value: clampedSelected)
-                    .contentShape(Rectangle())
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .onHover { hovering in
@@ -415,513 +359,150 @@ struct OrbitCommandPaletteOverlay: View {
         .padding(.vertical, 6)
     }
 
-    private var hintFooterBar: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
-                .frame(height: 0.5)
-            Text(verbatim: footerHints.joined(separator: "  ·  "))
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .frame(height: Self.footerHeight - 0.5)
-        }
-        .accessibilityHidden(true)
-    }
-
     @ViewBuilder
     private func rowIcon(for item: OrbitPaletteItem) -> some View {
-        if let faviconData = item.faviconData, let nsImage = NSImage(data: faviconData) {
+        if let data = item.faviconData, let nsImage = OrbitPaletteNavigationItem.faviconImage(for: data) {
             Image(nsImage: nsImage)
                 .resizable()
                 .interpolation(.high)
-                .scaledToFit()
-                .frame(width: 15, height: 15)
+                .aspectRatio(contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
         } else {
             Image(systemName: item.symbol)
-                .font(.system(size: 13, weight: .regular))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.secondary)
         }
     }
 
-    // MARK: - Expanded Inline Ask Sheet
-
-    @ViewBuilder
-    private func askSheet(maxHeight: CGFloat) -> some View {
-        if !canUseAsk {
-            Text("Ask isn’t available in a private window.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
-        } else if let ask = ohm?.intelligence?.ask, let thread = activeAskThread {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        ForEach(thread.turns) { turn in
-                            OrbitAskTurnView(
-                                turn: turn,
-                                isRemoteHost: thread.hostDeviceID != nil,
-                                bodyFontSize: OrbitTokens.prose,
-                                answer: { approvalID, allowed, path in
-                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-                                },
-                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
-                                retry: turn.id == thread.turns.last?.id ? { ask.retry(turn.id, in: thread.id) } : nil,
-                                retryBlocker: ask.sendBlocker(in: thread),
-                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil
+    private var askAccessoryBar: some View {
+        HStack(spacing: 8) {
+            if let page = currentPageContext {
+                Button {
+                    controller.attachesActivePage.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: controller.attachesActivePage ? "globe" : "globe.badge.chevron.backward")
+                            .font(.system(size: 10))
+                        Text(verbatim: page.displayTitle)
+                            .font(.system(size: 11, weight: controller.attachesActivePage ? .medium : .regular))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: 240)
+                    }
+                    .foregroundStyle(controller.attachesActivePage ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 20)
+                    .background {
+                        Capsule(style: .continuous)
+                            .fill(
+                                controller.attachesActivePage
+                                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.11)
+                                    : Color.primary.opacity(0.05)
                             )
-                        }
-
-                        if let blocker = ask.blocker(in: thread), blocker != .checking {
-                            HStack(spacing: 8) {
-                                Text(verbatim: blocker.guidance ?? blocker.title)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                                Spacer(minLength: 0)
-                                Button("Settings") {
-                                    controller.dismiss()
-                                    onOpenSettings(.ask)
-                                }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.primary)
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.height
-                    } action: { newHeight in
-                        if abs(measuredAskContentHeight - newHeight) > 0.5 {
-                            measuredAskContentHeight = newHeight
-                        }
                     }
                 }
-                .frame(height: min(max(measuredAskContentHeight, 44), maxHeight))
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.bottom, for: .sizeChanges)
-                .task(id: thread.id) {
-                    await ask.refreshMemoryReceipts(in: thread.id)
-                }
-
-                if hasOnlineLinkedMac {
-                    Rectangle()
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
-                        .frame(height: 0.5)
-                    HStack {
-                        OrbitAskHostMenu(
-                            ask: ask,
-                            selectedHostID: thread.hostDeviceID,
-                            isDisabled: thread.isRunning
-                        ) { hostID in
-                            controller.selectedAskHostID = hostID
-                            ask.setHost(hostID, for: thread.id)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                }
+                .buttonStyle(.plain)
+                .help(controller.attachesActivePage ? "Detach current page context" : "Attach current page context")
             }
-        } else {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.mini)
-                Text("Starting Ask…")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
+
+            Spacer(minLength: 6)
+
+            if hasOnlineLinkedMac, let ask = ohm?.intelligence?.ask {
+                OrbitAskHostMenu(
+                    ask: ask,
+                    selectedHostID: controller.selectedAskHostID,
+                    onSelect: { controller.selectedAskHostID = $0 }
+                )
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Self.footerHeight)
+    }
+
+    // MARK: - Keyboard & Dispatch
+
+    private func handleTabToggle() -> Bool {
+        let animation: Animation? = reduceMotion ? nil : OrbitTokens.microSpring
+        return withAnimation(animation) {
+            controller.toggleMode(canUseAsk: canUseAsk)
         }
     }
 
-    // MARK: - Keyboard Navigation & Dispatch
-
-    private func moveSelection(by delta: Int) {
-        guard !controller.isShowingAskSheet else { return }
-        let items = visibleItems
-        guard !items.isEmpty else { return }
-        // Lock selection against late on-device tie-breaker reorders once the user navigates.
-        userPicked = true
-        selectedIndex = (selectedIndex + delta + items.count) % items.count
-        hoveredIndex = nil
+    private func moveSelectionUp() {
+        let count = visibleItems.count
+        guard count > 0 else { return }
+        selectedIndex = (selectedIndex - 1 + count) % count
     }
 
-    /// Tab in the address mode turns the query into an Ask (`? query`), so the router offers its targets.
-    /// Returns false where Tab keeps moving the selection: Ask, command, or Ask-sheet modes.
-    private func switchToAskMode() -> Bool {
-        guard canUseAsk, !controller.isShowingAskSheet, !isAskInputMode, !isCommandQuery else { return false }
-        if trimmedQuery.isEmpty {
-            controller.initialAskMode = true
-            refreshRouting(for: controller.query)
-        } else {
-            controller.query = "? " + trimmedQuery
-        }
-        return true
+    private func moveSelectionDown() {
+        let count = visibleItems.count
+        guard count > 0 else { return }
+        selectedIndex = (selectedIndex + 1) % count
     }
 
     private func handleReturn(modifiers: NSEvent.ModifierFlags) {
-        let raw = trimmedQuery
-
-        // 1. Active Ask sheet: send follow-up seamlessly in the same thread.
-        if controller.isShowingAskSheet {
-            guard !raw.isEmpty else { return }
-            dispatchAsk(prompt: raw, background: false)
+        if activeMode == .ask {
+            dispatchAsk(destination: OrbitAskDispatchDestination.resolve(modifiers: modifiers))
             return
         }
 
-        // 2. Explicit Ask mode (`⌥⌥` or `? <question>`):
-        //    Consistent across every route (page, split, past thread, or local folder):
-        //    `⏎` answers inline right away, `⌘⏎` runs in background as a dot.
-        if controller.initialAskMode || isAskPrefixQuery {
-            let prompt = askPromptText
-            guard !prompt.isEmpty else { return }
-            let cmdPressed = modifiers.contains(.command)
-            let items = visibleItems
-            if items.indices.contains(selectedIndex),
-                case .routedAsk(let p, let candidate) = items[selectedIndex].action
-            {
-                dispatchRoutedAsk(prompt: p, candidate: candidate, openInline: !cmdPressed)
-                return
-            }
-            dispatchAsk(prompt: prompt, background: cmdPressed)
-            return
-        }
-
-        // 3. Shift+Return in normal `⌘L` mode opens inline Ask directly.
-        if modifiers.contains(.shift) {
-            guard !raw.isEmpty else { return }
-            dispatchAsk(prompt: raw, background: false)
-            return
-        }
-
-        // 4. Activate the currently highlighted row.
         let items = visibleItems
-        let cmdPressed = modifiers.contains(.command)
-        let openInNewTab = cmdPressed || controller.opensInNewTab
-        if items.indices.contains(selectedIndex) {
-            let item = items[selectedIndex]
-            // Guard against async searchEngine lag when typing a URL quickly and hitting Return:
-            // never submit a stale prefix from an earlier search pass.
-            if Self.looksLikeURL(raw) {
-                switch item.action {
-                case .openAddress(let input) where input != raw:
-                    navigateDirect(raw, openInNewTab: openInNewTab)
-                    return
-                case .commitPick(_, let fallbackInput) where fallbackInput != raw:
-                    navigateDirect(raw, openInNewTab: openInNewTab)
-                    return
-                default:
-                    break
-                }
-            }
-            execute(item, openInNewTab: openInNewTab, backgroundAsk: cmdPressed)
-            return
-        }
-
-        // 5. Fallback direct navigation / search if query is non-empty.
-        if !raw.isEmpty {
-            navigateDirect(raw, openInNewTab: openInNewTab)
+        let openInNewTab = controller.opensInNewTab || modifiers.contains(.command)
+        if !items.isEmpty {
+            let index = min(max(0, selectedIndex), items.count - 1)
+            executeSearchItem(items[index], openInNewTab: openInNewTab)
+        } else if !trimmedQuery.isEmpty {
+            navigateDirect(trimmedQuery, openInNewTab: openInNewTab)
         }
     }
 
-    private func execute(_ item: OrbitPaletteItem, openInNewTab: Bool, backgroundAsk: Bool = false) {
+    private func dispatchAsk(destination: OrbitAskDispatchDestination) {
+        let prompt = trimmedQuery
+        guard !prompt.isEmpty, canUseAsk, let ask = ohm?.activate().ask else { return }
+        let host = controller.selectedAskHostID
+        let page = controller.attachesActivePage ? currentPageContext : nil
+        let thread = ask.startTask(
+            prompt: prompt,
+            page: page,
+            tabID: page != nil && host == nil ? model.browser.shownTab?.id : nil,
+            spaceID: model.browser.shownSpace?.id,
+            hostDeviceID: host,
+            select: destination == .fullTab
+        )
+        controller.dismiss()
+        switch destination {
+        case .fullTab:
+            onOpenInTab(thread.id)
+        case .sidebar:
+            onOpenInSplit(thread.id)
+        case .background:
+            break
+        }
+    }
+
+    private func executeSearchItem(_ item: OrbitPaletteItem, openInNewTab: Bool) {
         switch item.action {
         case .command(let run):
             controller.dismiss()
             run()
-
-        case .ask(let prompt):
-            dispatchAsk(prompt: prompt, background: backgroundAsk)
-
-        case .routedAsk(let prompt, let candidate):
-            dispatchRoutedAsk(prompt: prompt, candidate: candidate, openInline: !backgroundAsk)
-
-        case .switchToTab(let tabID):
-            model.browser.selectTab(tabID)
-            model.pages.select()
-            model.paletteDidCommit()
-            controller.dismiss()
-
-        case .commitPick(let commit, let fallbackInput):
-            if !openInNewTab, model.browser.shownTab != nil,
-                (try? model.browser.core.send(commit)) != nil
-            {
-                model.paletteDidCommit()
+        case .navigation(let action):
+            if action.execute(in: model, openInNewTab: openInNewTab) {
                 controller.dismiss()
-            } else {
-                navigateDirect(fallbackInput, openInNewTab: openInNewTab)
             }
-
-        case .openAddress(let input):
-            navigateDirect(input, openInNewTab: openInNewTab)
         }
     }
 
     private func navigateDirect(_ input: String, openInNewTab: Bool) {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        let resolved = try? model.browser.core.query(
-            ResolveAddress(
-                workspaceID: model.browser.family.workspaceID,
-                spaceID: model.browser.shownSpace?.id,
-                input: trimmed
-            )
-        )
-        let resolvedURL = resolved?.url.flatMap(URL.init(string:))
-
-        if openInNewTab || model.browser.shownTab == nil {
-            if let url = resolvedURL {
-                _ = model.browser.openNewTab(url: url)
-                model.pages.select()
-                model.paletteDidCommit()
-            } else if model.browser.openNewTab() != nil {
-                _ = model.browser.navigateSelectedTab(to: trimmed)
-                model.pages.select()
-                model.paletteDidCommit()
-            }
-            controller.dismiss()
-            return
-        }
-
-        if model.browser.shownTab?.surface.showsPage == false {
-            if model.browser.navigateSelectedTab(to: trimmed) {
-                model.pages.select()
-                model.paletteDidCommit()
-            } else if let url = resolvedURL {
-                _ = model.browser.openNewTab(url: url)
-                model.pages.select()
-                model.paletteDidCommit()
-            }
-        } else {
-            model.pages.select()
-            _ = model.pages.navigate(to: trimmed)
-            model.paletteDidCommit()
-        }
-        controller.dismiss()
-    }
-
-    // MARK: - Zero-System-1 Hybrid Routing & Inline/Background Ask Dispatch
-
-    private func refreshRouting(for rawText: String) {
-        tieBreakTask?.cancel()
-        tieBreakTask = nil
-
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canUseAsk, !controller.isShowingAskSheet, !trimmed.hasPrefix(">") else {
-            routeResult = .empty
-            return
-        }
-
-        let isExplicitAsk = controller.initialAskMode || trimmed.hasPrefix("?")
-        let prompt =
-            trimmed.hasPrefix("?")
-            ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
-            : trimmed
-
-        guard !prompt.isEmpty, isExplicitAsk || OrbitAskRouter.looksLikeRoutableRequest(prompt) else {
-            routeResult = .empty
-            return
-        }
-
-        let space = model.browser.shownSpace
-        let activeTabID = model.browser.shownTab?.id
-        let activeTitle: String? = {
-            if let live = activeWebPage?.live.title, !live.isEmpty { return live }
-            return model.browser.shownTab?.shownTitle(in: model.browser.core.state)
-        }()
-        let activeURL =
-            activeWebPage?.live.documentURL?.absoluteString
-            ?? activeWebPage?.linkToCopy?.url?.absoluteString
-            ?? model.browser.shownTab?.url
-        let splitTitles: [String] =
-            model.browser.shownCards.count >= 2
-            ? model.browser.shownCards.map { $0.shownTitle(in: model.browser.core.state) }
-            : []
-
-        let openTabs: [OrbitRouteInput.TabSummary] = (space?.tabs.models ?? [])
-            .filter { !$0.isStartPage }
-            .map { tab in
-                let urlStr = tab.url ?? ""
-                let host = URL(string: urlStr)?.host()?.lowercased() ?? ""
-                return OrbitRouteInput.TabSummary(
-                    id: tab.id,
-                    title: tab.shownTitle(in: model.browser.core.state),
-                    urlString: urlStr,
-                    host: Self.stripWWW(host),
-                    isActive: tab.id == activeTabID
-                )
-            }
-
-        let pastThreads: [OrbitRouteInput.ThreadSummary] = (ohm?.intelligence?.ask.threads ?? [])
-            .filter { !$0.isArchived }
-            .map { thread in
-                OrbitRouteInput.ThreadSummary(
-                    id: thread.id,
-                    title: thread.title,
-                    lastPrompt: thread.turns.last?.prompt ?? "",
-                    spaceID: thread.spaceID,
-                    workspacePath: thread.workspacePath,
-                    updatedAt: thread.updatedAt
-                )
-            }
-
-        let input = OrbitRouteInput(
-            query: prompt,
-            spaceID: space?.id,
-            spaceName: space?.settings.name ?? "",
-            activePageTitle: activeTitle,
-            activePageURL: activeURL,
-            splitPaneTitles: splitTitles,
-            openTabs: openTabs,
-            pastThreads: pastThreads
-        )
-
-        let base = OrbitAskRouter.shared.routeDeterministic(input)
-        routeResult = base
-
-        // Optional zero-key Apple on-device tie-breaker ONLY when Layer 0 is ambiguous.
-        guard !base.isConfident, base.candidates.count >= 2 else { return }
-        let capturedQuery = rawText
-        tieBreakTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(90))
-            guard !Task.isCancelled, !userPicked, controller.query == capturedQuery else { return }
-            let refined = OrbitAskRouter.shared.tieBreakOnDevice(query: prompt, base: base)
-            guard !Task.isCancelled, !userPicked, controller.query == capturedQuery else { return }
-            if refined.candidates.map(\.id) != routeResult.candidates.map(\.id) {
-                lastReorderedAt = Date()
-            }
-            routeResult = refined
-        }
-    }
-
-    private func dispatchRoutedAsk(prompt: String, candidate: OrbitRouteCandidate, openInline: Bool) {
-        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanPrompt.isEmpty else { return }
-
-        OrbitAskRouter.shared.recordUserPick(
-            query: cleanPrompt,
-            candidateID: candidate.id,
-            spaceID: model.browser.shownSpace?.id
-        )
-
-        guard canUseAsk, let ohm else {
-            withAnimation(springAnimation) {
-                controller.isShowingAskSheet = true
-                controller.query = ""
-            }
-            return
-        }
-
-        let ask = ohm.activate().ask
-        let capturedSpaceID = model.browser.shownSpace?.id
-        let hostID = controller.selectedAskHostID
-        switch candidate.target {
-        case .currentPage:
-            dispatchAsk(prompt: cleanPrompt, background: !openInline)
-        case .splitComparison:
-            let picks = model.browser.shownCards.prefix(2).compactMap { model.askSource($0.id) }
-            let revision = controller.focusRevision
-            let query = controller.query
-            Task { @MainActor in
-                guard picks.count == 2, let sources = await model.readSources(picks) else {
-                    model.chrome.showNotice(.failure(String(localized: "Open both pages before comparing.")))
-                    return
-                }
-                guard canUseAsk, controller.isPresented, !controller.isShowingAskSheet,
-                    revision == controller.focusRevision, query == controller.query,
-                    hostID == controller.selectedAskHostID, capturedSpaceID == model.browser.shownSpace?.id
-                else { return }
-                let context = BrowserAskPageContext(link: nil, title: "", sources: sources)
-                let thread = ask.startTask(
-                    prompt: cleanPrompt, page: context, spaceID: capturedSpaceID,
-                    hostDeviceID: hostID, select: false)
-                finishAskDispatch(threadID: thread.id, openInline: openInline)
-            }
-        case .localFolder(let path, _):
-            let thread = ask.startThread(on: hostID, workspacePath: path, select: false)
-            ask.bindThread(thread.id, toTab: nil, spaceID: capturedSpaceID)
-            ask.send(cleanPrompt, in: thread.id, page: currentPageContext)
-            finishAskDispatch(threadID: thread.id, openInline: openInline)
-        case .pastThread(let id, _):
-            guard ask.thread(id) != nil else { return }
-            ask.send(cleanPrompt, in: id, page: currentPageContext)
-            finishAskDispatch(threadID: id, openInline: openInline)
-        case .openTab(let id, _, _):
-            guard let page = BrowserAskPageContext(page: model.askPage(id)) else {
-                model.chrome.showNotice(.failure(String(localized: "That tab is no longer available.")))
-                return
-            }
-            let thread = ask.startTask(
-                prompt: cleanPrompt, page: page, tabID: hostID == nil ? id : nil,
-                spaceID: capturedSpaceID, hostDeviceID: hostID, select: false)
-            finishAskDispatch(threadID: thread.id, openInline: openInline)
-        }
-    }
-
-    private func finishAskDispatch(threadID: UUID, openInline: Bool) {
-        if openInline {
-            withAnimation(springAnimation) {
-                controller.activeAskThreadID = threadID
-                controller.isShowingAskSheet = true
-                controller.query = ""
-            }
-        } else {
-            // Background dispatch: close the palette immediately so the user stays on their tab
-            // while the borderless-safe Topbar/Sidebar agent bead spins blue.
+        if OrbitPaletteNavigationAction.openAddress(input).execute(in: model, openInNewTab: openInNewTab) {
             controller.dismiss()
         }
     }
 
-    private func dispatchAsk(prompt: String, background: Bool = false) {
-        let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanPrompt.isEmpty else { return }
-        guard canUseAsk, let ohm else {
-            withAnimation(springAnimation) {
-                controller.isShowingAskSheet = true
-                controller.query = ""
-            }
-            return
-        }
-
-        let ask = ohm.activate().ask
-
-        if controller.isShowingAskSheet, let thread = activeAskThread {
-            let context = thread.turns.last?.attachedPage
-            ask.send(cleanPrompt, in: thread.id, page: context)
-            controller.query = ""
-            return
-        }
-        let page = currentPageContext
-        let host = controller.selectedAskHostID
-        let thread = ask.startTask(
-            prompt: cleanPrompt, page: page, tabID: page != nil && host == nil ? model.browser.shownTab?.id : nil,
-            spaceID: model.browser.shownSpace?.id, hostDeviceID: host, select: false)
-        finishAskDispatch(threadID: thread.id, openInline: !background)
-    }
-
-    private func stopActiveAskTurn() {
-        guard controller.isShowingAskSheet,
-            let threadID = controller.activeAskThreadID,
-            let ask = ohm?.intelligence?.ask,
-            let runningTurn = ask.thread(threadID)?.runningTurn
-        else { return }
-        ask.stop(threadID, turn: runningTurn.id)
-    }
-
-    // MARK: - Suggestions & Zero-Chrome Command Assembly
+    // MARK: - Search Ranking & Browser Commands
 
     private func scheduleSearchRefresh(for text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix(">") || trimmed.hasPrefix("?") || controller.initialAskMode {
+        if activeMode == .ask || trimmed.hasPrefix(">") {
             searchEngine.clear()
             return
         }
@@ -936,61 +517,96 @@ struct OrbitCommandPaletteOverlay: View {
             pageID: activeWebPage?.corePage.id,
             surface: .location
         )
-        searchEngine.query(text: text, origin: origin, core: model.browser.core)
+        searchEngine.query(
+            text: text,
+            origin: origin,
+            core: model.browser.core,
+            allowsCompletion: allowsInlineCompletion
+        )
     }
 
-    private func buildVisibleItems() -> [OrbitPaletteItem] {
+    private func buildSearchItems() -> [OrbitPaletteItem] {
         let raw = trimmedQuery
 
-        // 1. Explicit `>` command mode
         if isCommandQuery {
             let filter = String(raw.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
             return Array(matchedBrowserCommands(matching: filter, allowAllWhenEmpty: true).prefix(Self.maxRows))
         }
 
-        // 2. Explicit Ask mode (`⌥⌥` or `? <question>`) — Zero-System-1 Hybrid Router
-        if controller.initialAskMode || isAskPrefixQuery {
-            let prompt = askPromptText
-            guard !prompt.isEmpty else { return [] }
-            if !routeResult.candidates.isEmpty {
-                return routeResult.candidates.map { candidate in
-                    OrbitPaletteItem(
-                        id: "route-\(candidate.id)",
-                        title: candidate.title,
-                        subtitle: candidate.subtitle,
-                        symbol: candidate.symbol,
-                        faviconData: nil,
-                        action: .routedAsk(prompt: prompt, candidate: candidate)
-                    )
-                }
-            }
-            return [
-                OrbitPaletteItem(
-                    id: "ask-direct",
-                    title: "Ask “\(prompt)”",
-                    symbol: "text.bubble",
-                    faviconData: nil,
-                    action: .ask(prompt)
-                )
-            ]
-        }
-
-        // 3. Standard Search / URL / Tabs / History + quiet action & Ask matching
         var items: [OrbitPaletteItem] = []
         let favicons = model.browser.core.state.favicons
 
-        // Ranked OhmKernel results (URL, Search, Suggestions, Open Tabs, History)
         for ranked in searchEngine.rankedRows {
-            let row = ranked.row
-            guard Self.isNavigationRow(row.kind) else { continue }
-            guard let mapped = mapCoreRow(ranked, favicons: favicons) else { continue }
+            guard let mapped = OrbitPaletteNavigationItem.map(ranked, favicons: favicons, includeFolders: true)
+            else { continue }
             if !items.contains(where: { $0.id == mapped.id }) {
-                items.append(mapped)
+                items.append(OrbitPaletteItem(navigation: mapped))
             }
             if items.count >= Self.maxRows { break }
         }
 
-        // Fallback direct URL/Search row if OhmKernel hasn't returned yet for a non-empty query
+        // When inline URL completion is active from recent history, make sure row 0 opens that site.
+        if let completion = activeInlineCompletion {
+            let completedDisplay = completion.typed + completion.suffix
+            let topOpensCompleted: Bool = {
+                guard let first = items.first else { return false }
+                guard case .navigation(let action) = first.action else { return false }
+                switch action {
+                case .openAddress(let addr):
+                    return addr.lowercased().contains(completedDisplay.lowercased())
+                case .commitPick(_, let fallback):
+                    return fallback.lowercased().contains(completedDisplay.lowercased())
+                case .switchToTab:
+                    return first.subtitle?.lowercased().hasPrefix(completedDisplay.lowercased()) == true
+                default:
+                    return false
+                }
+            }()
+            if !topOpensCompleted {
+                items.insert(
+                    OrbitPaletteItem(
+                        id: "inline-complete-\(completion.accepted)",
+                        title: completedDisplay,
+                        subtitle: String(localized: "Go to site"),
+                        symbol: "globe",
+                        faviconData: nil,
+                        action: .navigation(.openAddress(completion.accepted))
+                    ),
+                    at: 0
+                )
+            }
+        }
+
+        // When opening the palette empty, fill remaining rows with recently visited sites from history.
+        if raw.isEmpty, items.count < Self.maxRows, let space = model.browser.shownSpace {
+            var seenKeys: Set<String> = Set(
+                space.tabs.models.compactMap { $0.url.map(OrbitPaletteCompletionHelper.dedupKey(for:)) }
+            )
+            for item in items {
+                if let sub = item.subtitle {
+                    seenKeys.insert(sub.lowercased())
+                }
+            }
+            for entry in space.history.entries {
+                guard let parsedURL = URL(string: entry.url), parsedURL.webScheme != nil else { continue }
+                let key = OrbitPaletteCompletionHelper.dedupKey(for: entry.url)
+                guard seenKeys.insert(key).inserted else { continue }
+                let host = parsedURL.host().map(OrbitPaletteNavigationItem.stripWWW)
+                let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                items.append(
+                    OrbitPaletteItem(
+                        id: "recent-history-\(entry.id.uuidString)",
+                        title: title.isEmpty ? (host ?? entry.url) : title,
+                        subtitle: host,
+                        symbol: "clock",
+                        faviconData: nil,
+                        action: .navigation(.openAddress(entry.url))
+                    )
+                )
+                if items.count >= Self.maxRows { break }
+            }
+        }
+
         if items.isEmpty, !raw.isEmpty {
             let looksURL = Self.looksLikeURL(raw)
             items.append(
@@ -999,150 +615,19 @@ struct OrbitCommandPaletteOverlay: View {
                     title: looksURL ? raw : "Search for “\(raw)”",
                     symbol: looksURL ? "globe" : "magnifyingglass",
                     faviconData: nil,
-                    action: .openAddress(raw)
+                    action: .navigation(.openAddress(raw))
                 )
             )
         }
 
-        // Compiled Site Skill for this page: on top when the query is empty, after the first row on a match.
-        if let skillItem = siteSkillItem(matching: raw) {
-            items.insert(skillItem, at: raw.isEmpty ? 0 : min(items.count, 1))
-        }
-
-        // Strong command matches when typing an action phrase without `>` (never on raw URLs)
-        if raw.count >= 2 && !Self.looksLikeURL(raw) {
-            let commandMatches = matchedBrowserCommands(matching: raw, allowAllWhenEmpty: false)
-            if let topCommand = commandMatches.first {
-                let insertAt = min(items.count, 1)
-                items.insert(topCommand, at: insertAt)
-            }
-        }
-
-        // Single quiet routed Ask row when a `⌘L` query looks like a question or task
-        let isClearQuestion = Self.looksLikeQuestion(raw) && !Self.looksLikeURL(raw)
-        if canUseAsk, isClearQuestion || OrbitAskRouter.looksLikeRoutableRequest(raw) {
-            let askItem: OrbitPaletteItem
-            if let top = routeResult.candidates.first {
-                askItem = OrbitPaletteItem(
-                    id: "ask-routed-\(top.id)",
-                    title: "Ask \(top.title)",
-                    subtitle: top.subtitle,
-                    symbol: top.symbol,
-                    faviconData: nil,
-                    badge: "Ask",
-                    action: .routedAsk(prompt: raw, candidate: top)
-                )
-            } else {
-                askItem = OrbitPaletteItem(
-                    id: "ask-suggestion",
-                    title: "Ask “\(raw)”",
-                    symbol: "text.bubble",
-                    faviconData: nil,
-                    action: .ask(raw)
-                )
-            }
-            if isClearQuestion {
-                items.insert(askItem, at: 0)
-            } else if items.count >= Self.maxRows {
-                items[Self.maxRows - 1] = askItem
-            } else {
-                items.append(askItem)
+        if raw.count >= 2 && !Self.looksLikeURL(raw) && activeInlineCompletion == nil {
+            if let topCommand = matchedBrowserCommands(matching: raw, allowAllWhenEmpty: false).first {
+                items.insert(topCommand, at: min(items.count, 1))
             }
         }
 
         return Array(items.prefix(Self.maxRows))
     }
-
-    private func mapCoreRow(_ ranked: PaletteRankedRow, favicons: FaviconAssets) -> OrbitPaletteItem? {
-        let row = ranked.row
-        let faviconData =
-            row.tabID.flatMap { favicons.icon(of: $0)?.data }
-            ?? row.iconTabIDs.lazy.compactMap { favicons.icon(of: $0)?.data }.first
-
-        switch row.kind {
-        case .tab, .pinnedTab, .savedTab:
-            guard let tabID = row.tabID else { return nil }
-            let host = row.address.flatMap { URL(string: $0)?.host() }.map(Self.stripWWW)
-            return OrbitPaletteItem(
-                id: ranked.id,
-                title: row.title.isEmpty ? (host ?? "Tab") : row.title,
-                symbol: "globe",
-                faviconData: faviconData,
-                action: .switchToTab(tabID)
-            )
-
-        case .openAddress, .search, .searchSuggestion, .history:
-            let fallbackInput = row.address ?? row.title
-            let symbol: String =
-                switch row.kind {
-                case .openAddress: "globe"
-                case .history: "clock"
-                default: "magnifyingglass"
-                }
-            if case .paletteCommitMove(let commitMove) = ranked.primary.move {
-                return OrbitPaletteItem(
-                    id: ranked.id,
-                    title: row.title,
-                    symbol: symbol,
-                    faviconData: faviconData,
-                    action: .commitPick(commitMove.commit, fallbackInput: fallbackInput)
-                )
-            }
-            return OrbitPaletteItem(
-                id: ranked.id,
-                title: row.title,
-                symbol: symbol,
-                faviconData: faviconData,
-                action: .openAddress(fallbackInput)
-            )
-
-        default:
-            return nil
-        }
-    }
-
-    // MARK: - Compiled Site Skills
-
-    /// The palette row for the compiled skill on this page's host, shown on an empty query or when the
-    /// query names the skill. Running it hands its intent to Ask on this page.
-    private func siteSkillItem(matching raw: String) -> OrbitPaletteItem? {
-        guard canUseAsk, let skill = siteSkill,
-            skill.host == OrbitCompiledSkillIndex.host(of: activeWebPage?.live.documentURL)
-        else { return nil }
-        if !raw.isEmpty {
-            let needle = raw.lowercased()
-            guard needle.count >= 2, !Self.looksLikeURL(raw),
-                skill.name.lowercased().contains(needle) || skill.intent.contains(needle)
-            else { return nil }
-        }
-        return OrbitPaletteItem(
-            id: "skill-\(skill.id.uuidString)",
-            title: skill.name,
-            subtitle: "Replay · no AI calls",
-            symbol: "arrow.turn.down.right",
-            faviconData: nil,
-            badge: skill.latencyLabel ?? "Skill",
-            action: .ask(skill.intent.isEmpty ? skill.name : skill.intent)
-        )
-    }
-
-    /// Looks up the active page's compiled skill off the main actor; never blocks on disk.
-    private func refreshSiteSkill() {
-        siteSkillTask?.cancel()
-        guard canUseAsk, let host = OrbitCompiledSkillIndex.host(of: activeWebPage?.live.documentURL) else {
-            siteSkillTask = nil
-            siteSkill = nil
-            return
-        }
-        if siteSkill?.host != host { siteSkill = nil }
-        siteSkillTask = Task { @MainActor in
-            let match = await OrbitCompiledSkillIndex.bestMatch(forHost: host)
-            guard !Task.isCancelled else { return }
-            siteSkill = match
-        }
-    }
-
-    // MARK: - Zero-Chrome Browser Commands
 
     private func matchedBrowserCommands(matching filter: String, allowAllWhenEmpty: Bool) -> [OrbitPaletteItem] {
         let commands = allBrowserCommands()
@@ -1154,12 +639,8 @@ struct OrbitCommandPaletteOverlay: View {
             commands
             .compactMap { entry -> (score: Int, item: OrbitPaletteItem)? in
                 let titleLower = entry.item.title.lowercased()
-                if titleLower.hasPrefix(needle) {
-                    return (0, entry.item)
-                }
-                if titleLower.contains(needle) {
-                    return (1, entry.item)
-                }
+                if titleLower.hasPrefix(needle) { return (0, entry.item) }
+                if titleLower.contains(needle) { return (1, entry.item) }
                 if entry.keywords.contains(where: { $0.contains(needle) || needle.contains($0) }) {
                     return (2, entry.item)
                 }
@@ -1174,8 +655,6 @@ struct OrbitCommandPaletteOverlay: View {
         let space = model.browser.shownSpace
         let actions = model.commandActions(windows: nil, layoutDirection: .leftToRight)
 
-        // Page and tab verbs first, so `>` alone lists what a browser does.
-        // Availability reads only the live address; the core cleans the link when the command runs.
         if let page = activeWebPage, page.live.documentURL != nil {
             list.append(
                 (
@@ -1185,14 +664,12 @@ struct OrbitCommandPaletteOverlay: View {
                         title: "Copy Clean Link",
                         symbol: "link",
                         faviconData: nil,
-                        action: .command { [model] in
-                            Self.copyCleanLink(of: page, chrome: model.chrome)
-                        }
+                        action: .command { [model] in Self.copyCleanLink(of: page, chrome: model.chrome) }
                     )
                 ))
             list.append(
                 (
-                    keywords: ["reader", "reader focus", "focus", "reading", "distraction"],
+                    keywords: ["reader", "reader focus", "focus", "reading"],
                     item: OrbitPaletteItem(
                         id: "cmd-reader-focus",
                         title: "Toggle Reader Focus",
@@ -1200,9 +677,8 @@ struct OrbitCommandPaletteOverlay: View {
                         faviconData: nil,
                         action: .command { [model] in
                             NotificationCenter.default.post(
-                                name: Notification.Name("orbitToggleReaderFocus"),
-                                object: nil,
-                                userInfo: ["windowID": model.windowID]
+                                name: .orbitToggleReaderFocus,
+                                object: model.windowID
                             )
                         }
                     )
@@ -1221,9 +697,7 @@ struct OrbitCommandPaletteOverlay: View {
                         title: isMuted ? "Unmute Tab" : "Mute Tab",
                         symbol: isMuted ? "speaker.wave.2" : "speaker.slash",
                         faviconData: nil,
-                        action: .command { [model] in
-                            model.pages.setMuted(!isMuted, matching: assignment)
-                        }
+                        action: .command { [model] in model.pages.setMuted(!isMuted, matching: assignment) }
                     )
                 ))
         }
@@ -1246,7 +720,7 @@ struct OrbitCommandPaletteOverlay: View {
         if space != nil {
             list.append(
                 (
-                    keywords: ["reopen", "reopen tab", "undo close", "closed tab", "restore tab"],
+                    keywords: ["reopen", "reopen tab", "undo close", "closed tab"],
                     item: OrbitPaletteItem(
                         id: "cmd-reopen-closed-tab",
                         title: "Reopen Closed Tab",
@@ -1257,13 +731,12 @@ struct OrbitCommandPaletteOverlay: View {
                 ))
         }
 
-        // 1. Per-site or Space Ad Blocker toggle (shared `OrbitAdBlockAction` / `ContentBlockingPolicy`)
         if let space, let pageURL = activeWebPage?.live.documentURL,
             let adBlockAction = OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: pageURL)
         {
             list.append(
                 (
-                    keywords: ["adblock", "ad blocker", "pause", "resume", "shield", "blocker", "ads", "trackers"],
+                    keywords: ["adblock", "ad blocker", "pause", "resume", "shield", "ads"],
                     item: OrbitPaletteItem(
                         id: "cmd-adblock-site",
                         title: adBlockAction.title,
@@ -1274,34 +747,11 @@ struct OrbitCommandPaletteOverlay: View {
                         }
                     )
                 ))
-        } else if let space {
-            let currentlyBlocking = space.settings.browsingPreferences.contentBlocking.blocksContent
-            let title =
-                currentlyBlocking
-                ? "Pause Ad Blocker in \(space.settings.name)"
-                : "Resume Ad Blocker in \(space.settings.name)"
-            list.append(
-                (
-                    keywords: ["adblock", "ad blocker", "pause", "resume", "shield", "blocker", "ads"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-adblock-space",
-                        title: title,
-                        symbol: currentlyBlocking ? "shield.slash" : "shield.checkmark",
-                        faviconData: nil,
-                        action: .command { [model] in
-                            var updated = space.settings.browsingPreferences
-                            updated.contentBlocking = updated.contentBlocking.switched
-                            model.browser.updateBrowsingPreferences(updated, in: space.id)
-                            Task { await model.pages.reconcileContentBlocking() }
-                        }
-                    )
-                ))
         }
 
-        // 2. Toggle Sidebar / Topbar
         list.append(
             (
-                keywords: ["sidebar", "topbar", "layout", "toggle sidebar", "chrome"],
+                keywords: ["sidebar", "topbar", "layout", "toggle sidebar"],
                 item: OrbitPaletteItem(
                     id: "cmd-toggle-sidebar",
                     title: "Toggle Sidebar / Topbar",
@@ -1311,7 +761,6 @@ struct OrbitCommandPaletteOverlay: View {
                 )
             ))
 
-        // 3. New Split Pane
         list.append(
             (
                 keywords: ["split", "split pane", "new split", "side by side"],
@@ -1320,66 +769,28 @@ struct OrbitCommandPaletteOverlay: View {
                     title: "New Split Pane",
                     symbol: "rectangle.split.2x1",
                     faviconData: nil,
-                    action: .command { [model] in
-                        performNewSplitPane(model: model)
-                    }
+                    action: .command { [model] in performNewSplitPane(model: model) }
                 )
             ))
 
-        // 4. Switch Engine (WebKit / Chromium)
         if let page = activeWebPage, let otherEngine = page.corePage.otherEngines.first {
             let engineName = String(localized: otherEngine.title)
             list.append(
                 (
-                    keywords: ["engine", "switch engine", "webkit", "chromium", "chrome", "blink"],
+                    keywords: ["engine", "switch engine", "webkit", "chromium"],
                     item: OrbitPaletteItem(
                         id: "cmd-switch-engine-page",
                         title: "Switch Engine to \(engineName)",
                         symbol: "arrow.triangle.2.circlepath",
                         faviconData: nil,
-                        action: .command {
-                            page.corePage.move(to: otherEngine)
-                        }
-                    )
-                ))
-        } else if let engines = model.browser.core.state.engines?.engines, engines.count > 1,
-            let other = engines.first(where: { !$0.isDefault })
-        {
-            let engineName = String(localized: other.kind.title)
-            list.append(
-                (
-                    keywords: ["engine", "switch engine", "webkit", "chromium", "chrome", "blink"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-switch-engine-default",
-                        title: "Switch Engine to \(engineName)",
-                        symbol: "arrow.triangle.2.circlepath",
-                        faviconData: nil,
-                        action: .command { [model] in
-                            _ = try? model.browser.core.send(SelectDefaultEngine(engine: other.kind))
-                        }
-                    )
-                ))
-        } else {
-            list.append(
-                (
-                    keywords: ["engine", "switch engine", "webkit", "chromium"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-switch-engine-settings",
-                        title: "Switch Engine (WebKit / Chromium)",
-                        symbol: "arrow.triangle.2.circlepath",
-                        faviconData: nil,
-                        action: .command { onOpenSettings(.engines) }
+                        action: .command { page.corePage.move(to: otherEngine) }
                     )
                 ))
         }
 
-        // 5. Settings (extensions, ad blocking, memory and devices live there)
         list.append(
             (
-                keywords: [
-                    "settings", "preferences", "options", "extensions", "memory settings", "device link",
-                    "ad blocker settings",
-                ],
+                keywords: ["settings", "preferences", "options", "extensions", "devices"],
                 item: OrbitPaletteItem(
                     id: "cmd-settings",
                     title: "Settings",
@@ -1392,7 +803,6 @@ struct OrbitCommandPaletteOverlay: View {
         return list
     }
 
-    /// Copies the page's Super Copy link and says how many tracking parameters it dropped.
     private static func copyCleanLink(of page: BrowserPage, chrome: BrowserChromeState) {
         let original = page.live.documentURL
         let cleaned = page.linkToCopy?.url
@@ -1410,7 +820,6 @@ struct OrbitCommandPaletteOverlay: View {
         chrome.showNotice(BrowserNotice(message: message, systemImage: "link"))
     }
 
-    /// Query parameters the cleaned address left out, counted only when it kept the same host.
     private static func removedParameterCount(from original: URL?, to cleaned: URL?) -> Int {
         guard let original, let cleaned, original.host() == cleaned.host() else { return 0 }
         let before = URLComponents(url: original, resolvingAgainstBaseURL: false)?.queryItems?.count ?? 0
@@ -1438,9 +847,7 @@ struct OrbitCommandPaletteOverlay: View {
                     return
                 }
             }
-            if let newTabID = model.browser.openNewTab(),
-                newTabID != selectedID
-            {
+            if let newTabID = model.browser.openNewTab(), newTabID != selectedID {
                 _ = model.browser.addTabToSplit(
                     BrowserTabDragItem(tabID: newTabID, spaceID: space.id, profileID: space.profileID),
                     joining: selectedID,
@@ -1454,13 +861,6 @@ struct OrbitCommandPaletteOverlay: View {
         model.pages.select()
     }
 
-    // MARK: - Heuristics
-
-    private static func isNavigationRow(_ kind: PaletteRowKind) -> Bool {
-        kind == .openAddress || kind == .search || kind == .searchSuggestion
-            || kind == .tab || kind == .pinnedTab || kind == .savedTab || kind == .history
-    }
-
     private static func looksLikeURL(_ text: String) -> Bool {
         guard !text.contains(" ") else { return false }
         let lower = text.lowercased()
@@ -1469,25 +869,253 @@ struct OrbitCommandPaletteOverlay: View {
         }
         return text.contains(".") && !text.hasPrefix(".") && !text.hasSuffix(".")
     }
+}
 
-    private static func looksLikeQuestion(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 4, !looksLikeURL(trimmed), !trimmed.hasPrefix(">") else { return false }
-        if trimmed.hasSuffix("?") { return true }
-        let lower = trimmed.lowercased()
-        let words = lower.split(whereSeparator: \.isWhitespace)
-        guard words.count >= 2 else { return false }
-        let starters: Set<Substring> = [
-            "what", "why", "how", "when", "where", "who", "which",
-            "explain", "summarize", "compare", "write", "solve", "prove",
-            "derive", "calculate", "translate", "help", "can", "does", "is", "are",
-        ]
-        if let first = words.first, starters.contains(first) { return true }
-        return words.count >= 4
+// MARK: - Shared Navigation Row Mapping & Dispatch
+
+/// Shared action type executed by both the Command Palette and the universal New Tab omnibox.
+enum OrbitPaletteNavigationAction {
+    case copyText(String)
+    case switchToTab(UUID)
+    case switchToSpace(UUID, CommitPalettePick)
+    case commitDirect(CommitPalettePick)
+    case commitPick(CommitPalettePick, fallbackInput: String)
+    case openAddress(String)
+
+    @MainActor
+    @discardableResult
+    func execute(in model: BrowserRootModel, openInNewTab: Bool) -> Bool {
+        switch self {
+        case .copyText(let text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            model.chrome.showNotice(
+                BrowserNotice(message: String(localized: "Copied \(text)"), systemImage: "doc.on.doc")
+            )
+            return true
+
+        case .switchToTab(let tabID):
+            model.browser.selectTab(tabID)
+            model.pages.select()
+            model.paletteDidCommit()
+            return true
+
+        case .switchToSpace(let spaceID, let commit):
+            do {
+                _ = try model.browser.core.send(commit)
+            } catch {
+                guard model.browser.spaceModel(spaceID) != nil else {
+                    model.chrome.showNotice(.failure(String(localized: "Couldn’t switch to that Space.")))
+                    return false
+                }
+                model.browser.selectSpace(spaceID)
+            }
+            model.pages.selectSpace(accessController: model.spaceAccess)
+            model.paletteDidCommit()
+            return true
+
+        case .commitDirect(let commit):
+            do {
+                _ = try model.browser.core.send(commit)
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
+            } catch {
+                model.chrome.showNotice(.failure(String(localized: "Couldn’t open that item.")))
+                return false
+            }
+
+        case .commitPick(let commit, let fallbackInput):
+            let effectiveCommit =
+                openInNewTab
+                ? CommitPalettePick(
+                    origin: commit.origin,
+                    text: commit.text,
+                    target: commit.target,
+                    opening: .newTab,
+                    remember: commit.remember
+                )
+                : commit
+            if openInNewTab || model.browser.shownTab != nil {
+                do {
+                    _ = try model.browser.core.send(effectiveCommit)
+                    model.pages.select()
+                    model.paletteDidCommit()
+                    return true
+                } catch {
+                    return Self.navigateDirect(fallbackInput, in: model, openInNewTab: openInNewTab)
+                }
+            }
+            return Self.navigateDirect(fallbackInput, in: model, openInNewTab: openInNewTab)
+
+        case .openAddress(let input):
+            return Self.navigateDirect(input, in: model, openInNewTab: openInNewTab)
+        }
     }
 
-    private static func stripWWW(_ host: String) -> String {
+    @MainActor
+    private static func navigateDirect(_ input: String, in model: BrowserRootModel, openInNewTab: Bool) -> Bool {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let resolved = try? model.browser.core.query(
+            ResolveAddress(
+                workspaceID: model.browser.family.workspaceID,
+                spaceID: model.browser.shownSpace?.id,
+                input: trimmed
+            )
+        )
+        let resolvedURL = resolved?.url.flatMap(URL.init(string:))
+
+        if openInNewTab || model.browser.shownTab == nil {
+            if let url = resolvedURL {
+                _ = model.browser.openNewTab(url: url)
+            } else if model.browser.openNewTab() != nil {
+                _ = model.browser.navigateSelectedTab(to: trimmed)
+            } else {
+                return false
+            }
+            model.pages.select()
+            model.paletteDidCommit()
+            return true
+        }
+
+        if model.browser.shownTab?.surface.showsPage == false {
+            if model.browser.navigateSelectedTab(to: trimmed) {
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
+            }
+            if let url = resolvedURL {
+                _ = model.browser.openNewTab(url: url)
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
+            }
+            return false
+        }
+
+        model.pages.select()
+        _ = model.pages.navigate(to: trimmed)
+        model.paletteDidCommit()
+        return true
+    }
+}
+
+/// Shared ranked-row presentation model and bounded favicon decoder cache.
+struct OrbitPaletteNavigationItem: Identifiable {
+    // MARK: - Static Variables
+
+    @MainActor private static var faviconCache: [Data: NSImage] = [:]
+    @MainActor private static var faviconOrder: [Data] = []
+    private static let maxCachedFavicons = 96
+
+    // MARK: - Variables
+
+    let id: String
+    let title: String
+    let subtitle: String?
+    let symbol: String
+    let faviconData: Data?
+    let kind: PaletteRowKind
+    let action: OrbitPaletteNavigationAction
+
+    // MARK: - Actions
+
+    @MainActor
+    static func faviconImage(for data: Data) -> NSImage? {
+        if let cached = faviconCache[data] { return cached }
+        guard let image = NSImage(data: data) else { return nil }
+        faviconCache[data] = image
+        faviconOrder.append(data)
+        if faviconOrder.count > maxCachedFavicons {
+            let evicted = faviconOrder.removeFirst()
+            faviconCache.removeValue(forKey: evicted)
+        }
+        return image
+    }
+
+    static func stripWWW(_ host: String) -> String {
         host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    @MainActor
+    static func map(
+        _ ranked: PaletteRankedRow,
+        favicons: FaviconAssets,
+        includeFolders: Bool
+    ) -> OrbitPaletteNavigationItem? {
+        let row = ranked.row
+        let faviconData =
+            row.tabID.flatMap { favicons.icon(of: $0)?.data }
+            ?? row.iconTabIDs.lazy.compactMap { favicons.icon(of: $0)?.data }.first
+        let host = row.address.flatMap { URL(string: $0)?.host() }.map(stripWWW)
+
+        switch row.kind {
+        case .calculation:
+            guard case .paletteCopyMove(let copy) = ranked.primary.move else { return nil }
+            return Self(
+                id: ranked.id, title: row.title, subtitle: String(localized: "Copy"),
+                symbol: "equal", faviconData: nil, kind: row.kind, action: .copyText(copy.text)
+            )
+
+        case .space:
+            guard case .paletteSpaceMove(let spaceMove) = ranked.primary.move else { return nil }
+            return Self(
+                id: ranked.id, title: row.title, subtitle: String(localized: "Space"),
+                symbol: "square.stack", faviconData: nil, kind: row.kind,
+                action: .switchToSpace(spaceMove.spaceID, spaceMove.commit)
+            )
+
+        case .tab, .pinnedTab, .savedTab:
+            guard let tabID = row.tabID else { return nil }
+            return Self(
+                id: ranked.id, title: row.title.isEmpty ? (host ?? "Tab") : row.title,
+                subtitle: host, symbol: "globe", faviconData: faviconData,
+                kind: row.kind, action: .switchToTab(tabID)
+            )
+
+        case .folder:
+            guard includeFolders, let tabID = row.tabID else { return nil }
+            return Self(
+                id: ranked.id, title: row.title,
+                subtitle: row.subtitle.isEmpty ? String(localized: "Folder") : row.subtitle,
+                symbol: row.symbol ?? "folder", faviconData: nil,
+                kind: row.kind, action: .switchToTab(tabID)
+            )
+
+        case .archivedTab:
+            guard case .paletteCommitMove(let commitMove) = ranked.primary.move else { return nil }
+            return Self(
+                id: ranked.id, title: row.title,
+                subtitle: host ?? (row.subtitle.isEmpty ? nil : row.subtitle),
+                symbol: "archivebox", faviconData: faviconData,
+                kind: row.kind, action: .commitDirect(commitMove.commit)
+            )
+
+        case .openAddress, .search, .searchSuggestion, .history:
+            let fallbackInput = row.address ?? row.title
+            let symbol: String =
+                switch row.kind {
+                case .openAddress: "globe"
+                case .history: "clock"
+                default: "magnifyingglass"
+                }
+            let subtitle: String? = (row.kind == .history) ? host : nil
+            let action: OrbitPaletteNavigationAction =
+                if case .paletteCommitMove(let commitMove) = ranked.primary.move {
+                    .commitPick(commitMove.commit, fallbackInput: fallbackInput)
+                } else {
+                    .openAddress(fallbackInput)
+                }
+            return Self(
+                id: ranked.id, title: row.title, subtitle: subtitle,
+                symbol: symbol, faviconData: faviconData, kind: row.kind, action: action
+            )
+
+        default:
+            return nil
+        }
     }
 }
 
@@ -1496,11 +1124,7 @@ struct OrbitCommandPaletteOverlay: View {
 private struct OrbitPaletteItem: Identifiable {
     enum Action {
         case command(() -> Void)
-        case ask(String)
-        case routedAsk(prompt: String, candidate: OrbitRouteCandidate)
-        case switchToTab(UUID)
-        case commitPick(CommitPalettePick, fallbackInput: String)
-        case openAddress(String)
+        case navigation(OrbitPaletteNavigationAction)
     }
 
     let id: String
@@ -1508,50 +1132,72 @@ private struct OrbitPaletteItem: Identifiable {
     var subtitle: String? = nil
     let symbol: String
     let faviconData: Data?
-    var badge: String? = nil
     let action: Action
-}
 
-// MARK: - Compiled Site Skills Index
-
-/// The compiled skill the palette offers for one host.
-private struct OrbitPaletteSiteSkill: Equatable, Sendable {
-    let id: UUID
-    let host: String
-    let name: String
-    /// Normalized intent words, which also serve as the Ask prompt that runs the skill.
-    let intent: String
-    /// A measured replay time, such as "20 ms", once one is recorded; nil shows "Skill".
-    let latencyLabel: String?
-}
-
-/// Reads compiled skills from Ohm's device-local `Skills/compiled.json` through `OhmCompiledSkills.store`,
-/// whose actor keeps file I/O off the main actor.
-private enum OrbitCompiledSkillIndex {
-    /// `url`'s host, lowercased and without `www.`; nil for pages without a web host.
-    static func host(of url: URL?) -> String? {
-        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-            var host = url.host()?.lowercased(), !host.isEmpty
-        else { return nil }
-        if host.hasPrefix("www.") { host.removeFirst(4) }
-        return host
+    init(id: String, title: String, subtitle: String? = nil, symbol: String, faviconData: Data?, action: Action) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.faviconData = faviconData
+        self.action = action
     }
 
-    /// The most-run, newest-version skill whose domain is `host` or one of its parent domains, among those
-    /// Ask replays with nobody asked, so the row's "no AI calls" holds.
-    static func bestMatch(forHost host: String) async -> OrbitPaletteSiteSkill? {
-        guard let skills = try? await OhmCompiledSkills.store.loadAll() else { return nil }
-        let best =
-            skills
-            .filter {
-                (host == $0.domain || host.hasSuffix("." + $0.domain))
-                    && OhmSkillExecutor.replaysSilently($0, origin: "https://\(host)")
+    init(navigation item: OrbitPaletteNavigationItem) {
+        self.id = item.id
+        self.title = item.title
+        self.subtitle = item.subtitle
+        self.symbol = item.symbol
+        self.faviconData = item.faviconData
+        self.action = .navigation(item.action)
+    }
+}
+
+// MARK: - Inline URL Autocompletion Helper
+
+enum OrbitPaletteCompletionHelper {
+    /// Matches a typed prefix (e.g. `red` or `github.com/0x`) against open tabs and recent history
+    /// so freshly visited sites auto-populate inline right away.
+    static func inlineCompletion(
+        for query: String,
+        historyURLs: [String],
+        tabURLs: [String]
+    ) -> AddressCompletion? {
+        guard query.count >= 2, !query.contains(where: \.isWhitespace) else { return nil }
+        let lower = query.lowercased()
+        let wantsPath = lower.contains("/")
+
+        for raw in tabURLs + historyURLs {
+            guard let url = URL(string: raw),
+                let scheme = url.scheme?.lowercased(),
+                scheme == "http" || scheme == "https",
+                let rawHost = url.host(), !rawHost.isEmpty
+            else { continue }
+
+            let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+            if wantsPath {
+                let path = url.path
+                guard !path.isEmpty, path != "/" else { continue }
+                let display = host + path
+                if display.lowercased().hasPrefix(lower), display.count > query.count {
+                    let suffix = String(display.dropFirst(query.count))
+                    return AddressCompletion(typed: query, suffix: suffix, accepted: url.absoluteString)
+                }
+            } else if host.lowercased().hasPrefix(lower), host.count > query.count {
+                let suffix = String(host.dropFirst(query.count))
+                return AddressCompletion(typed: query, suffix: suffix, accepted: "\(scheme)://\(rawHost)")
             }
-            .max { ($0.runCount, $0.version) < ($1.runCount, $1.version) }
-        guard let best else { return nil }
-        let latency = await OhmCompiledSkills.replayMilliseconds[best.id].map { "\($0) ms" }
-        return OrbitPaletteSiteSkill(
-            id: best.id, host: host, name: best.name, intent: best.intentSignature, latencyLabel: latency)
+        }
+        return nil
+    }
+
+    static func dedupKey(for urlString: String) -> String {
+        guard let url = URL(string: urlString), let rawHost = url.host()?.lowercased() else {
+            return urlString.lowercased()
+        }
+        let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+        let path = url.path == "/" ? "" : url.path.lowercased()
+        return host + path
     }
 }
 
@@ -1559,8 +1205,10 @@ private enum OrbitCompiledSkillIndex {
 
 @MainActor
 @Observable
-private final class OrbitPaletteSearchEngine {
+final class OrbitPaletteSearchEngine {
     private(set) var rankedRows: [PaletteRankedRow] = []
+    private(set) var inlineCompletion: AddressCompletion? = nil
+    private(set) var lastQueryText: String = ""
 
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -1570,6 +1218,8 @@ private final class OrbitPaletteSearchEngine {
         task?.cancel()
         task = nil
         if !rankedRows.isEmpty { rankedRows = [] }
+        if inlineCompletion != nil { inlineCompletion = nil }
+        if !lastQueryText.isEmpty { lastQueryText = "" }
     }
 
     func cancel() {
@@ -1578,7 +1228,13 @@ private final class OrbitPaletteSearchEngine {
         task = nil
     }
 
-    func query(text: String, origin: PaletteOrigin, core: OhmKernel) {
+    func query(
+        text: String,
+        origin: PaletteOrigin,
+        core: OhmKernel,
+        allowsCompletion: Bool,
+        allowsRemoteSuggestions: Bool = true
+    ) {
         sequence &+= 1
         let revision = sequence
         task?.cancel()
@@ -1587,7 +1243,7 @@ private final class OrbitPaletteSearchEngine {
             origin: origin,
             text: text,
             narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-            allowsCompletion: false,
+            allowsCompletion: allowsCompletion,
             pasteboard: nil,
             remote: nil,
             pageFacts: nil
@@ -1600,15 +1256,20 @@ private final class OrbitPaletteSearchEngine {
             guard !Task.isCancelled, let self, revision == self.sequence else { return }
             guard let frame = initial else {
                 self.rankedRows = []
+                self.inlineCompletion = nil
+                self.lastQueryText = text
                 return
             }
             self.rankedRows = frame.groups.flatMap(\.rows)
+            self.inlineCompletion = frame.continuation?.completion
+            self.lastQueryText = text
 
-            guard let suggestionAddress = frame.suggestionAddress,
+            guard allowsRemoteSuggestions,
+                let suggestionAddress = frame.suggestionAddress,
                 let url = URL(string: suggestionAddress)
             else { return }
 
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, revision == self.sequence else { return }
 
             guard let data = try? await BrowserSearchSuggestionClient.shared.response(from: url),
@@ -1627,7 +1288,7 @@ private final class OrbitPaletteSearchEngine {
                 origin: origin,
                 text: text,
                 narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-                allowsCompletion: false,
+                allowsCompletion: allowsCompletion,
                 pasteboard: nil,
                 remote: PaletteRemoteReply(address: suggestionAddress, suggestions: suggestions),
                 pageFacts: nil
@@ -1637,6 +1298,8 @@ private final class OrbitPaletteSearchEngine {
             }.value
             guard !Task.isCancelled, revision == self.sequence, let merged else { return }
             self.rankedRows = merged.groups.flatMap(\.rows)
+            self.inlineCompletion = merged.continuation?.completion
+            self.lastQueryText = text
         }
     }
 }
@@ -1646,6 +1309,7 @@ private final class OrbitPaletteSearchEngine {
 struct OrbitPaletteTextField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    var inlineSuffix: String = ""
     let focusRevision: Int
     let selectAllOnFocus: Bool
     var onMoveUp: (() -> Void)?
@@ -1655,6 +1319,8 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     var onStopShortcut: (() -> Void)?
     /// Tab's own action; returning false lets Tab move the selection down as before.
     var onTab: (() -> Bool)? = nil
+    var onAcceptInlineCompletion: (() -> Void)? = nil
+    var onDeleteInlineCompletion: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> FocusablePaletteTextField {
         let field = FocusablePaletteTextField(string: text)
@@ -1678,13 +1344,39 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         if field.placeholderString != placeholder {
             field.placeholderString = placeholder
         }
-        if field.stringValue != text {
-            field.stringValue = text
-            if let editor = field.currentEditor() as? NSTextView, editor.string != text {
-                editor.string = text
-                editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+
+        let desiredDisplay = text + inlineSuffix
+        if let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() {
+            let currentSelection = editor.selectedRange()
+            let typedLen = text.utf16.count
+            let suffixLen = inlineSuffix.utf16.count
+            let desiredSelection = NSRange(location: typedLen, length: suffixLen)
+
+            if suffixLen > 0 {
+                let caretAtEndOfTyped =
+                    currentSelection.location == typedLen
+                    && (currentSelection.length == 0
+                        || currentSelection.location + currentSelection.length == editor.string.utf16.count)
+                if editor.string != desiredDisplay || currentSelection != desiredSelection {
+                    if caretAtEndOfTyped || editor.string == text {
+                        context.coordinator.applyProgrammatic(
+                            field: field, editor: editor, value: desiredDisplay, selection: desiredSelection)
+                    }
+                }
+            } else if editor.string != text {
+                context.coordinator.applyProgrammatic(
+                    field: field,
+                    editor: editor,
+                    value: text,
+                    selection: NSRange(location: typedLen, length: 0)
+                )
             }
+        } else if field.stringValue != desiredDisplay {
+            context.coordinator.isApplyingProgrammatic = true
+            field.stringValue = desiredDisplay
+            context.coordinator.isApplyingProgrammatic = false
         }
+
         if context.coordinator.lastFocusRevision != focusRevision {
             context.coordinator.lastFocusRevision = focusRevision
             field.requestFocus(selectAll: selectAllOnFocus)
@@ -1721,7 +1413,6 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             pendingFocus = false
             window.makeFirstResponder(self)
             applySelection(selectAll: selectAll)
-            // Re-assert once on next runloop turn ONLY if the user has not already started typing.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let win = self.window, self.stringValue == expectedText else { return }
                 if win.firstResponder !== self.currentEditor() {
@@ -1750,12 +1441,33 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         var parent: OrbitPaletteTextField
         weak var field: NSTextField?
         var lastFocusRevision: Int = -1
+        var isApplyingProgrammatic = false
         private var keyMonitor: Any?
 
         private static let returnKeyCodes: Set<UInt16> = [36, 76]
 
         init(parent: OrbitPaletteTextField) {
             self.parent = parent
+        }
+
+        func applyProgrammatic(
+            field: NSTextField,
+            editor: NSTextView,
+            value: String,
+            selection: NSRange
+        ) {
+            isApplyingProgrammatic = true
+            field.stringValue = value
+            editor.string = value
+            editor.setSelectedRange(selection)
+            isApplyingProgrammatic = false
+        }
+
+        private func hasHighlightedInlineSuffix(in textView: NSTextView) -> Bool {
+            guard !parent.inlineSuffix.isEmpty else { return false }
+            let range = textView.selectedRange()
+            return range.location == parent.text.utf16.count && range.length == parent.inlineSuffix.utf16.count
+                && textView.string == parent.text + parent.inlineSuffix
         }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
@@ -1769,9 +1481,10 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field else { return }
-            if parent.text != field.stringValue {
-                parent.text = field.stringValue
+            guard !isApplyingProgrammatic, let field else { return }
+            let value = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+            if parent.text != value {
+                parent.text = value
             }
         }
 
@@ -1781,6 +1494,9 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
         private func syncLiveText() {
             guard let field else { return }
+            if let editor = field.currentEditor() as? NSTextView, hasHighlightedInlineSuffix(in: editor) {
+                return
+            }
             let latest = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
             if parent.text != latest {
                 parent.text = latest
@@ -1791,6 +1507,29 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             guard !textView.hasMarkedText() else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             switch selector {
+            case #selector(NSResponder.deleteBackward(_:)) where hasHighlightedInlineSuffix(in: textView):
+                if let field {
+                    applyProgrammatic(
+                        field: field,
+                        editor: textView,
+                        value: parent.text,
+                        selection: NSRange(location: parent.text.utf16.count, length: 0)
+                    )
+                }
+                parent.onDeleteInlineCompletion?()
+                return true
+            case #selector(NSResponder.moveRight(_:)) where hasHighlightedInlineSuffix(in: textView):
+                let accepted = parent.text + parent.inlineSuffix
+                if let field {
+                    applyProgrammatic(
+                        field: field,
+                        editor: textView,
+                        value: accepted,
+                        selection: NSRange(location: accepted.utf16.count, length: 0)
+                    )
+                }
+                parent.onAcceptInlineCompletion?()
+                return true
             case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
                 guard let up = parent.onMoveUp else { return false }
                 up()
@@ -1831,7 +1570,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                     }
 
                     if Self.returnKeyCodes.contains(keyCode),
-                        !mods.intersection([.command, .shift]).isEmpty,
+                        !mods.intersection([.command, .shift, .option]).isEmpty,
                         (editor as? NSTextView)?.hasMarkedText() != true
                     {
                         self.syncLiveText()
@@ -1882,7 +1621,10 @@ private struct OrbitPaletteEscapeFallback: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let win = self.window, event.window === win else { return event }

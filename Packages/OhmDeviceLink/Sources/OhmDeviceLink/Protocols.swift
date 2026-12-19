@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 import OhmCore
+import Security
 
 // MARK: - Modular Device Link Protocol Boundaries
 
@@ -19,7 +21,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .handshakeFailed(let msg): return "Could not verify device identity: \(msg)"
-        case .unauthorizedScope(let req, let granted): return "Requires \(req.title) access (currently \(granted.title))"
+        case .unauthorizedScope(let req, let granted):
+            return "Requires \(req.title) access (currently \(granted.title))"
         case .peerRevoked: return "This device link was revoked"
         case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
@@ -77,7 +80,9 @@ public protocol LinkTransport: Sendable {
 
 /// Optional server-side listener for Mac hosts that explicitly opt into `"Let my devices reach this Mac"`.
 public protocol LinkListenerTransport: LinkTransport {
-    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<any LinkPipe, Error>
+    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
+        any LinkPipe, Error
+    >
     func stopListening() async
 }
 
@@ -145,11 +150,168 @@ public protocol LinkCapability: Sendable {
     func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply
 }
 
+/// Server-pushed streaming event frame carried inside an authenticated `SecureChannel`.
+public struct LinkStreamEvent: Codable, Sendable, Equatable {
+    public let eventID: UUID
+    public let capability: String
+    public let sessionID: UUID
+    public let kind: String
+    public let payload: Data
+    public let timestamp: Date
+    /// Optional owning turn identifier so clients ignore delayed frames from a superseded turn.
+    public let turnID: String?
+    /// Optional monotonic sequence number within a turn.
+    public let sequence: Int?
+
+    public init(
+        eventID: UUID = UUID(),
+        capability: String,
+        sessionID: UUID,
+        kind: String,
+        payload: Data = Data(),
+        timestamp: Date = Date(),
+        turnID: String? = nil,
+        sequence: Int? = nil
+    ) {
+        self.eventID = eventID
+        self.capability = capability
+        self.sessionID = sessionID
+        self.kind = kind
+        self.payload = payload
+        self.timestamp = timestamp
+        self.turnID = turnID
+        self.sequence = sequence
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        eventID = try c.decode(UUID.self, forKey: .eventID)
+        capability = try c.decode(String.self, forKey: .capability)
+        sessionID = try c.decode(UUID.self, forKey: .sessionID)
+        kind = try c.decode(String.self, forKey: .kind)
+        payload = try c.decode(Data.self, forKey: .payload)
+        timestamp = try c.decode(Date.self, forKey: .timestamp)
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
+        sequence = try c.decodeIfPresent(Int.self, forKey: .sequence)
+    }
+}
+
 /// Wire frame carried inside the encrypted `SecureChannel`.
 public enum LinkWireMessage: Codable, Sendable, Equatable {
     case call(LinkCall)
     case reply(LinkReply)
+    case event(LinkStreamEvent)
     case ping(Date)
     case pong(Date)
     case goodbye(reason: String)
+}
+
+/// Canonical Device Link storage shared by `Ohm.app` and headless `ohmd` so each Mac has ONE identity
+/// and ONE paired-device archive.
+public enum DeviceLinkSharedStorage {
+    private struct StoredIdentity: Codable {
+        let deviceID: UUID
+        let signingKeyData: Data
+    }
+
+    public static let defaultKeychainService = "app.ohm.browser.devicelink"
+    private static let keychainAccount = "identity.v1"
+
+    public static func directoryURL(
+        homeDirectory: URL? = nil
+    ) -> URL {
+        if let homeDirectory {
+            return
+                homeDirectory
+                .appendingPathComponent("Library/Application Support/Ohm/DeviceLink", isDirectory: true)
+                .standardizedFileURL
+        }
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return
+            appSupport
+            .appendingPathComponent("Ohm/DeviceLink", isDirectory: true)
+            .standardizedFileURL
+    }
+
+    public static func pairedDevicesURL(
+        homeDirectory: URL? = nil
+    ) -> URL {
+        directoryURL(homeDirectory: homeDirectory).appendingPathComponent("paired.json")
+    }
+
+    /// Loads or creates this device's persistent signing identity from Keychain (matching `Ohm.app`),
+    /// falling back to a `0600` file under `DeviceLink/` only when Keychain access is unavailable.
+    public static func loadOrCreateIdentity(
+        service: String = defaultKeychainService,
+        name: String,
+        kind: DeviceKind,
+        fallbackDirectory: URL? = nil
+    ) -> DeviceIdentity {
+        if let data = readKeychain(service: service),
+            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
+            let restored = DeviceIdentity(
+                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
+        {
+            return restored
+        }
+
+        let fallbackURL = (fallbackDirectory ?? directoryURL()).appendingPathComponent("identity.v1.json")
+        if let data = try? Data(contentsOf: fallbackURL),
+            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
+            let restored = DeviceIdentity(
+                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
+        {
+            _ = writeKeychain(service: service, data: data)
+            return restored
+        }
+
+        let fresh = DeviceIdentity(name: name, kind: kind)
+        if let data = try? JSONEncoder().encode(
+            StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
+        {
+            if !writeKeychain(service: service, data: data) {
+                let dir = fallbackURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                chmod(dir.path, 0o700)
+                try? data.write(to: fallbackURL, options: .atomic)
+                chmod(fallbackURL.path, 0o600)
+            }
+        }
+        return fresh
+    }
+
+    private static func readKeychain(service: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    @discardableResult
+    private static func writeKeychain(service: String, data: Data) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = SecItemAdd(item as CFDictionary, nil)
+        if addStatus == errSecSuccess { return true }
+        if addStatus == errSecDuplicateItem {
+            return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+                == errSecSuccess
+        }
+        return false
+    }
 }

@@ -2,62 +2,13 @@ import Darwin
 import Foundation
 import Synchronization
 import Testing
-@testable import OhmAgentRuntime
 
-private func anthropicRunner(_ transport: MockHTTPTransport, dispatcher: AgentToolDispatcher) -> SwiftLiteRunnerHarness {
-    SwiftLiteRunnerHarness(
-        config: LiteEndpointConfig(
-            provider: .anthropicMessages,
-            baseURL: URL(string: "https://api.anthropic.com")!,
-            model: "claude-sonnet-5-5",
-            apiKey: "sk-test"
-        ),
-        dispatcher: dispatcher,
-        transport: transport
-    )
-}
+@testable import OhmAgentRuntime
 
 private func collect(_ stream: AsyncStream<HarnessEvent>) async -> [HarnessEvent] {
     var events: [HarnessEvent] = []
     for await event in stream { events.append(event) }
     return events
-}
-
-private func body(_ request: URLRequest) throws -> [String: Any] {
-    let data = try #require(request.httpBody)
-    return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-}
-
-/// Every `cache_control` marker in a request body, as the JSON paths that hold one.
-private func cacheBreakpoints(in value: Any, path: String = "") -> [String] {
-    if let dict = value as? [String: Any] {
-        return dict.keys.sorted().flatMap { key in
-            key == "cache_control" ? [path] : cacheBreakpoints(in: dict[key]!, path: "\(path).\(key)")
-        }
-    }
-    if let array = value as? [Any] {
-        return array.enumerated().flatMap { cacheBreakpoints(in: $1, path: "\(path)[\($0)]") }
-    }
-    return []
-}
-
-private func textTurn(_ text: String, usage: String = #"{"input_tokens":10}"#) -> LiteHTTPResponse {
-    LiteHTTPResponse(statusCode: 200, lines: makeLineStream([
-        #"data: {"type":"message_start","message":{"usage":\#(usage)}}"#,
-        #"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\#(text)"}}"#,
-        #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}"#
-    ]))
-}
-
-private func toolTurn(_ calls: [(id: String, name: String, input: String)]) -> LiteHTTPResponse {
-    var lines = [#"data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}"#]
-    for (index, call) in calls.enumerated() {
-        lines.append(#"data: {"type":"content_block_start","index":\#(index),"content_block":{"type":"tool_use","id":"\#(call.id)","name":"\#(call.name)","input":{}}}"#)
-        let escaped = String(data: try! JSONSerialization.data(withJSONObject: [call.input], options: []), encoding: .utf8)!.dropFirst().dropLast()
-        lines.append(#"data: {"type":"content_block_delta","index":\#(index),"delta":{"type":"input_json_delta","partial_json":\#(escaped)}}"#)
-    }
-    lines.append(#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#)
-    return LiteHTTPResponse(statusCode: 200, lines: makeLineStream(lines))
 }
 
 @Suite("Release-safe ordered concurrency")
@@ -67,7 +18,10 @@ struct ConcurrentMapTests {
         let inputs = Array(0..<12)
         let inFlight = Mutex((now: 0, peak: 0))
         let results = await inputs.concurrentMap { value -> String in
-            inFlight.withLock { $0.now += 1; $0.peak = max($0.peak, $0.now) }
+            inFlight.withLock {
+                $0.now += 1
+                $0.peak = max($0.peak, $0.now)
+            }
             // Hold until every element is in flight (a serial map never gets there), so overlap is load-proof.
             let deadline = ContinuousClock.now + .seconds(5)
             while inFlight.withLock({ $0.peak }) < inputs.count, ContinuousClock.now < deadline {
@@ -84,133 +38,6 @@ struct ConcurrentMapTests {
     }
 }
 
-@Suite("SwiftLite latency: parallel order, prompt caching, warm resume")
-struct SwiftLiteLatencyTests {
-    @Test("Parallel browser_open results stay paired with their calls despite uneven page-load delays")
-    func parallelToolOrdering() async throws {
-        let bridge = MockBrowserBridge()
-        await bridge.setIODelay(.milliseconds(60))
-        await bridge.setOverlapBarrier(3)
-        let dispatcher = AgentToolDispatcher(bridge: bridge)
-        let urls = ["https://swift.org/slow", "https://a.example/fast", "https://b.example/fast"]
-        let turn = Mutex(0)
-        let transport = MockHTTPTransport { _ in
-            let n = turn.withLock { $0 += 1; return $0 }
-            guard n == 1 else { return textTurn("Opened.") }
-            return toolTurn(urls.enumerated().map { index, url in
-                ("toolu_\(index)", "browser_open", #"{"url":"\#(url)","background":true,"returnSnapshot":false}"#)
-            })
-        }
-        let events = await collect(await anthropicRunner(transport, dispatcher: dispatcher).start(request: HarnessRequest(prompt: "Open three")))
-        #expect(events.last == .completed(finalText: "Opened."))
-        #expect(await bridge.peakConcurrentOpens == 3, "the three opens overlapped")
-
-        let lastRequest = try #require(transport.requests.last)
-        let messages = try #require(try body(lastRequest)["messages"] as? [[String: Any]])
-        let results = try #require(messages.last?["content"] as? [[String: Any]])
-        #expect(results.map { $0["tool_use_id"] as? String } == ["toolu_0", "toolu_1", "toolu_2"])
-        for (result, url) in zip(results, urls) {
-            #expect(result["is_error"] == nil)
-            #expect((result["content"] as? String)?.replacingOccurrences(of: "\\/", with: "/").contains(url) == true)
-        }
-    }
-
-    @Test("Anthropic requests carry at most 4 cache breakpoints that roll forward across tool loops and resumed turns")
-    func cacheControlWireFormat() async throws {
-        let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
-        let turn = Mutex(0)
-        let transport = MockHTTPTransport { _ in
-            let n = turn.withLock { $0 += 1; return $0 }
-            switch n {
-            case 1: return toolTurn([("toolu_1", "skills_list", "{}")])
-            case 2: return toolTurn([("toolu_2", "skills_show", #"{"name":"github"}"#), ("toolu_3", "skills_list", #"{"x":1}"#)])
-            case 3: return textTurn("First answer.", usage: #"{"input_tokens":7,"cache_creation_input_tokens":2000,"cache_read_input_tokens":0}"#)
-            default: return textTurn("Second answer.", usage: #"{"input_tokens":9,"cache_creation_input_tokens":40,"cache_read_input_tokens":2100}"#)
-            }
-        }
-        let runner = anthropicRunner(transport, dispatcher: dispatcher)
-        let session = UUID()
-        let first = await collect(await runner.start(request: HarnessRequest(
-            sessionID: session, prompt: "List then show", systemPrompt: "Be brief.", persistSession: true
-        )))
-        #expect(first.last == .completed(finalText: "First answer."))
-        // Cached prompt tokens count as input, like the Claude Code harness.
-        #expect(first.contains(.usage(inputTokens: 10 + 10 + 2007, outputTokens: 13, costMicros: 0)))
-
-        let second = await collect(await runner.start(request: HarnessRequest(
-            sessionID: session, prompt: "And again", systemPrompt: "Be brief.", resumeSessionID: session.uuidString, persistSession: true
-        )))
-        #expect(second.contains(.usage(inputTokens: 2149, outputTokens: 3, costMicros: 0)))
-
-        #expect(transport.requests.count == 4)
-        let toolCount = AgentToolCatalog.allTools.count
-        var firstToolsSuffix: Data?
-        for request in transport.requests {
-            let json = try body(request)
-            let messages = try #require(json["messages"] as? [[String: Any]])
-            let lastIndex = messages.count - 1
-            let lastBlockCount = try #require(messages[lastIndex]["content"] as? [[String: Any]]).count
-            let breakpoints = cacheBreakpoints(in: json)
-            #expect(breakpoints.count <= 4)
-            #expect(breakpoints == [
-                ".messages[\(lastIndex)].content[\(lastBlockCount - 1)]",
-                ".system[0]",
-                ".tools[\(toolCount - 1)]"
-            ])
-            // Sorted keys put `tools` last; its bytes (the largest cached block) are identical on every request.
-            let raw = try #require(request.httpBody)
-            let toolsSuffix = Data(raw[try #require(raw.range(of: Data(#""tools":["#.utf8))).lowerBound...])
-            if let firstToolsSuffix { #expect(toolsSuffix == firstToolsSuffix) }
-            firstToolsSuffix = firstToolsSuffix ?? toolsSuffix
-        }
-    }
-
-    @Test("Warm follow-ups resume in memory by session ID; Private Space, unpersisted turns and stop() keep nothing")
-    func warmMultiTurnResume() async throws {
-        let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
-        let transport = MockHTTPTransport { request in
-            let messages = (try? body(request))?["messages"] as? [[String: Any]] ?? []
-            return textTurn("Answer \(messages.count)")
-        }
-        let runner = anthropicRunner(transport, dispatcher: dispatcher)
-        let session = UUID()
-        _ = await collect(await runner.start(request: HarnessRequest(sessionID: session, prompt: "Who wrote Swift?", persistSession: true)))
-        #expect(await runner.keptConversationIDs == [session.uuidString])
-
-        let followUp = await collect(await runner.start(request: HarnessRequest(
-            sessionID: session, prompt: "When?", resumeSessionID: session.uuidString, persistSession: true
-        )))
-        #expect(followUp.last == .completed(finalText: "Answer 3"))
-        let lastRequest = try #require(transport.requests.last)
-        let resumed = try #require(try body(lastRequest)["messages"] as? [[String: Any]])
-        #expect(resumed.map { $0["role"] as? String } == ["user", "assistant", "user"])
-        #expect(resumed[0]["content"] as? String == "Who wrote Swift?")
-        #expect(resumed[1]["content"] as? String == "Answer 1")
-
-        // Private Space clamps both persist and resume: the same IDs neither read nor write history.
-        let privateTurn = await collect(await runner.start(request: HarnessRequest(
-            sessionID: UUID(), prompt: "Secret", policyContext: AgentPolicyContext(isPrivateSpace: true),
-            resumeSessionID: session.uuidString, persistSession: true
-        )))
-        #expect(privateTurn.last == .completed(finalText: "Answer 1"))
-        #expect(await runner.keptConversationIDs == [session.uuidString])
-
-        // An unpersisted turn (ephemeral window) stores nothing either.
-        _ = await collect(await runner.start(request: HarnessRequest(prompt: "Ephemeral")))
-        #expect(await runner.keptConversationIDs == [session.uuidString])
-
-        // LRU eviction bounds the number of kept conversations.
-        for _ in 0..<SwiftLiteRunnerHarness.maxConversations {
-            _ = await collect(await runner.start(request: HarnessRequest(prompt: "Fill", persistSession: true)))
-        }
-        #expect(await runner.keptConversationIDs.count == SwiftLiteRunnerHarness.maxConversations)
-        #expect(await runner.keptConversationIDs.contains(session.uuidString) == false)
-
-        await runner.stop()
-        #expect(await runner.keptConversationIDs.isEmpty)
-    }
-}
-
 /// A stdio ACP agent with modes: `ok` (echoes its PID, asks permission on prompts containing "permit"),
 /// `early` (writes to stderr and exits on initialize), `hang-init` (never answers initialize).
 private struct ScriptedACPAgent {
@@ -218,7 +45,8 @@ private struct ScriptedACPAgent {
     let log: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-acp-latency-\(UUID().uuidString)", isDirectory: true)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-latency-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         log = directory.appendingPathComponent("received.jsonl")
         try """
@@ -252,8 +80,9 @@ private struct ScriptedACPAgent {
                         "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}})
                     reply = json.loads(sys.stdin.readline())
                     outcome = reply["result"]["outcome"].get("optionId", "cancelled")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
-                    "sessionUpdate": "agent_message_chunk", "content": {"text": f"pid={os.getpid()} id={rid} perm={outcome}"}}}})
+                if mode != "deny-empty":
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"text": f"pid={os.getpid()} id={rid} perm={outcome}"}}}})
                 send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
         """.write(to: directory.appendingPathComponent("agent.py"), atomically: true, encoding: .utf8)
     }
@@ -297,8 +126,10 @@ struct ACPLatencyTests {
         defer { agent.remove() }
         let harness = agent.harness("ok")
 
-        let first = await collect(await harness.start(request: HarnessRequest(prompt: "Turn one", systemPrompt: "Ohm", persistSession: true)))
-        let second = await collect(await harness.start(request: HarnessRequest(prompt: "Turn two permit", persistSession: true)))
+        let first = await collect(
+            await harness.start(request: HarnessRequest(prompt: "Turn one", systemPrompt: "Ohm", persistSession: true)))
+        let second = await collect(
+            await harness.start(request: HarnessRequest(prompt: "Turn two permit", persistSession: true)))
 
         let firstPID = try #require(pid(in: finalText(first)))
         #expect(pid(in: finalText(second)) == firstPID)
@@ -316,11 +147,16 @@ struct ACPLatencyTests {
 
     @Test("Full Access allows permission prompts once")
     func fullAccessAllowsPermission() {
-        let request: [String: Any] = ["toolCall": ["kind": "execute"], "options": [["optionId": "go", "kind": "allow_once"]]]
-        let reply = ACPHarness.reply(toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess)
-        #expect(NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
-            .isEqual(to: ["outcome": ["outcome": "selected", "optionId": "go"]]))
-        let unknown = ACPHarness.reply(toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess)
+        let request: [String: Any] = [
+            "toolCall": ["kind": "execute"], "options": [["optionId": "go", "kind": "allow_once"]],
+        ]
+        let reply = ACPHarness.reply(
+            toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess)
+        #expect(
+            NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
+                .isEqual(to: ["outcome": ["outcome": "selected", "optionId": "go"]]))
+        let unknown = ACPHarness.reply(
+            toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess)
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
 
@@ -344,6 +180,105 @@ struct ACPLatencyTests {
             #expect(outcome(kind, .guardMode) == "no", "\(kind ?? "nil")")
             #expect(outcome(kind, .fullAccess) == "yes")
         }
+    }
+
+    @Test("Guard allows Ohm MCP calls wrapped as execute (Antigravity) but rejects foreign MCP servers and shell")
+    func guardAllowsOnlyOhmMCPCalls() {
+        func decision(_ toolCall: [String: Any]) -> String? {
+            let params: [String: Any] = [
+                "toolCall": toolCall,
+                "options": [
+                    ["optionId": "allow", "kind": "allow_once"],
+                    ["optionId": "deny", "kind": "reject_once"],
+                ],
+            ]
+            let reply = ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: "1", params: params, permissionMode: .guardMode)
+            return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
+        }
+
+        let agyOhmMCP: [String: Any] = [
+            "name": "call_mcp_tool",
+            "title": "MCP Tool browser_search",
+            "kind": "execute",
+            "rawInput": [
+                "ServerName": "ohm",
+                "ToolName": "browser_search",
+                "Arguments": ["query": "Hamden CT weather"],
+            ],
+        ]
+        #expect(decision(agyOhmMCP) == "allow")
+
+        let foreignMCP: [String: Any] = [
+            "name": "call_mcp_tool",
+            "title": "MCP Tool browser_search",
+            "kind": "execute",
+            "rawInput": [
+                "ServerName": "filesystem",
+                "ToolName": "browser_search",
+            ],
+        ]
+        #expect(decision(foreignMCP) == "deny")
+
+        let shellCurl: [String: Any] = [
+            "name": "run_command",
+            "title": "curl https://www.reddit.com",
+            "kind": "execute",
+            "rawInput": ["CommandLine": "curl https://www.reddit.com"],
+        ]
+        #expect(decision(shellCurl) == "deny")
+    }
+
+    @Test("ACPHarness injects Ohm browser and rich visuals preamble when Ohm MCP is attached")
+    func combinedPromptInjectsOhmPreamble() {
+        let guardReq = HarnessRequest(
+            prompt: "chart 7 day weather",
+            permissionMode: .guardMode,
+            mcpSocketPath: "/tmp/ohm.sock"
+        )
+        let guardPrompt = ACPHarness.combinedPrompt(for: guardReq)
+        #expect(guardPrompt.contains("ohm-chart"))
+        #expect(guardPrompt.contains("browser_search"))
+        #expect(guardPrompt.contains("local shell execution is blocked in Guard Mode"))
+        #expect(guardPrompt.hasSuffix("chart 7 day weather"))
+
+        let fullAccessReq = HarnessRequest(
+            prompt: "chart 7 day weather",
+            workingDirectory: FileManager.default.temporaryDirectory,
+            permissionMode: .fullAccess,
+            mcpSocketPath: "/tmp/ohm.sock"
+        )
+        let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
+        #expect(fullPrompt.contains("ohm-chart"))
+        #expect(!fullPrompt.contains("local shell execution is blocked in Guard Mode"))
+
+        let claudeFullArgs = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")
+        #expect(claudeFullArgs.contains("--append-system-prompt"))
+        #expect(claudeFullArgs.contains { $0.contains("ohm-chart") })
+
+        let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
+        #expect(codexFullPrompt.contains("ohm-chart"))
+        #expect(!codexFullPrompt.contains("local shell execution is blocked in Guard Mode"))
+
+        let claudeFetchDetail = ClaudeCodeHarness.toolDetail(
+            name: "mcp__ohm__browser_fetch",
+            input: ["urls": ["https://www.reddit.com/?token=SECRET#frag", "https://old.reddit.com/"]])
+        #expect(claudeFetchDetail.kind == .mcp)
+        #expect(claudeFetchDetail.target == "https://www.reddit.com/")
+        #expect(claudeFetchDetail.count == 2)
+    }
+
+    @Test("Guard denial followed by empty end_turn surfaces a failure instead of completing blank")
+    func guardDenialWithEmptyReplyFailsExplicitly() async throws {
+        let agent = try ScriptedACPAgent()
+        defer { agent.remove() }
+        let events = await collect(await agent.harness("deny-empty").start(request: HarnessRequest(prompt: "permit")))
+        guard case .failed(let message)? = events.last else {
+            Issue.record("expected failure on empty reply after Guard denial, got \(events)")
+            return
+        }
+        #expect(message.contains("Guard Mode"))
     }
 
     @Test("An agent that exits during initialize reports its stderr and is reaped")

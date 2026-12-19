@@ -42,16 +42,21 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         let settingsWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         settingsWindow.title = String(localized: "Settings")
         settingsWindow.identifier = NSUserInterfaceItemIdentifier("orbit.settings")
-        settingsWindow.minSize = NSSize(width: 640, height: 440)
+        settingsWindow.minSize = NSSize(width: 740, height: 520)
         settingsWindow.toolbarStyle = .unified
-        settingsWindow.titlebarAppearsTransparent = false
+        settingsWindow.titleVisibility = .hidden
+        settingsWindow.titlebarAppearsTransparent = true
+        settingsWindow.titlebarSeparatorStyle = .none
+        settingsWindow.isOpaque = false
+        settingsWindow.backgroundColor = .clear
+        settingsWindow.isMovableByWindowBackground = false
         settingsWindow.isReleasedWhenClosed = false
         settingsWindow.tabbingMode = .disallowed
         settingsWindow.delegate = self
@@ -70,7 +75,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
 
         let hosting = NSHostingController(rootView: rootView)
         settingsWindow.contentViewController = hosting
-        settingsWindow.setContentSize(NSSize(width: 680, height: 480))
+        settingsWindow.setContentSize(NSSize(width: 860, height: 620))
         settingsWindow.center()
 
         window = settingsWindow
@@ -93,6 +98,9 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         let spaceAccess: BrowserSpaceAccessController
         let dataDeleter: any BrowserSpaceDataDeleting
 
+        @Environment(\.colorScheme) private var colorScheme
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
         var body: some View {
             OrbitSettingsView(
                 browser: browser,
@@ -100,6 +108,22 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
                 dataDeleter: dataDeleter,
                 initialSection: sectionStore.section
             )
+            .background {
+                if reduceTransparency {
+                    Color(nsColor: .windowBackgroundColor)
+                        .ignoresSafeArea()
+                } else {
+                    ZStack {
+                        OrbitVisualEffectRepresentable(
+                            material: .sidebar,
+                            blendingMode: .behindWindow,
+                            state: .followsWindowActiveState
+                        )
+                        OrbitTokens.windowTint(for: colorScheme)
+                    }
+                    .ignoresSafeArea()
+                }
+            }
         }
     }
 }

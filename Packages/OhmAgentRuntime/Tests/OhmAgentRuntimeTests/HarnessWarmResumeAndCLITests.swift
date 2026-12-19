@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Testing
+
 @testable import OhmAgentRuntime
 
 /// A stdio ACP agent (python) that answers initialize, session/new and session/prompt, so warm-session reuse
@@ -10,7 +11,8 @@ struct MockACPAgent {
     let script: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-acp-warm-\(UUID().uuidString)", isDirectory: true)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-warm-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         script = directory.appendingPathComponent("mock-acp.py")
         try """
@@ -39,7 +41,9 @@ struct MockACPAgent {
     }
 
     func makeHarness() -> ACPHarness {
-        ACPHarness(executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP", idleTimeoutSeconds: 10.0)
+        ACPHarness(
+            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
+            idleTimeoutSeconds: 10.0)
     }
 
     func remove() {
@@ -47,66 +51,8 @@ struct MockACPAgent {
     }
 }
 
-private actor CompletingStoppableTransport: HarnessTransport {
-    nonisolated let kind: HarnessKind = .claudeCode
-    private(set) var stopCount = 0
-
-    func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        AsyncStream { continuation in
-            continuation.yield(.completed(finalText: "done"))
-            continuation.finish()
-        }
-    }
-
-    func stop() async {
-        stopCount += 1
-    }
-}
-
-@Suite("HarnessSupervisor finishChild and warm-session preservation")
-struct HarnessSupervisorFinishChildTests {
-    @Test("finishChild frees exactly one lifecycle slot and never stops the transport")
-    func finishChildFreesSlotWithoutStopping() async {
-        let supervisor = HarnessSupervisor(maxChildren: 1)
-        let transport = MockStoppableHarnessTransport()
-        let childID = UUID()
-
-        #expect(await supervisor.spawnChild(id: childID, transport: transport))
-        #expect(await supervisor.spawnChild() == false)
-        #expect(await supervisor.lifecycleGate.activeChildren == 1)
-
-        await supervisor.finishChild(id: childID)
-        #expect(await supervisor.lifecycleGate.activeChildren == 0)
-        #expect(await transport.stopCount == 0)
-
-        // The freed slot is reusable, and a finished child is no longer owned: a later kill switch must not
-        // reach a transport whose caller may have parked a warm session on it.
-        let nextID = UUID()
-        #expect(await supervisor.spawnChild(id: nextID))
-        await supervisor.finishChild(id: nextID)
-        await supervisor.forceKillAll()
-        #expect(await transport.stopCount == 0)
-
-        // Finishing with nothing active never drives the count negative.
-        await supervisor.finishChild(id: UUID())
-        #expect(await supervisor.lifecycleGate.activeChildren == 0)
-    }
-
-    @Test("runSupervised ends the child without stopping its transport, then idle-reaps")
-    func runSupervisedDoesNotStopTransport() async throws {
-        let router = IntelligenceRouter(maxChildren: 1)
-        let transport = CompletingStoppableTransport()
-        _ = try await router.runSupervised(transport: transport, request: HarnessRequest(prompt: "hi"))
-        #expect(await transport.stopCount == 0)
-        let gate = await router.lifecycleGateState()
-        #expect(gate.activeChildren == 0)
-        #expect(gate.pendingTasks == 0)
-        #expect(gate.reaped)
-        // The single slot was released, so a second supervised turn still runs.
-        _ = try await router.runSupervised(transport: transport, request: HarnessRequest(prompt: "again"))
-        #expect(await transport.stopCount == 0)
-    }
-
+@Suite("ACP warm model selection")
+struct ACPWarmModelSelectionTests {
     @Test("A warm ACP switch can return to its initial model and rejects invalid choices before prompting")
     func warmModelSelection() async throws {
         let agent = try MockACPAgent()
@@ -129,197 +75,419 @@ struct HarnessSupervisorFinishChildTests {
         #expect(failed == 1)
     }
 
-    @Test("A warm ACP agent survives supervised turns and is reused without respawning")
-    func warmACPSurvivesSupervisedTurns() async throws {
+    @Test("A warm ACP agent reuses its parked process across consecutive turns")
+    func warmACPReusesProcess() async throws {
         let mockACP = try MockACPAgent()
         defer { mockACP.remove() }
         let harness = mockACP.makeHarness()
-        let router = IntelligenceRouter(maxChildren: 1)
-
-        let texts = TextCollector()
+        var finals: [String] = []
         for prompt in ["Turn one", "Turn two", "Turn three"] {
-            _ = try await router.runSupervised(
-                transport: harness,
-                request: HarnessRequest(prompt: prompt, persistSession: true)
-            ) { event in
-                if case .completed(let text) = event { await texts.append(text) }
+            for await event in await harness.start(request: HarnessRequest(prompt: prompt, persistSession: true)) {
+                if case .completed(let text) = event { finals.append(text) }
             }
         }
-        let finals = await texts.values
         #expect(finals.count == 3)
         #expect(finals.last?.contains("Turn three") == true)
-        // Turns two and three reused the parked process; a stop() in finishChild would make this 0.
         #expect(await harness.warmSessionReuseCount == 2)
         await harness.stop()
     }
 }
 
-private actor TextCollector {
-    private(set) var values: [String] = []
-    func append(_ value: String) { values.append(value) }
-}
-
-@Suite("WrappedSessionBook warm resume, reset, Private Space clamp and per-key failure")
-struct WrappedSessionBookTests {
-    private let spaceA = UUID()
-    private let spaceB = UUID()
-    private let cwd = URL(fileURLWithPath: "/tmp/work")
-
-    private func key(_ space: UUID, _ harness: HarnessKind) -> String {
-        WrappedSessionBook.scopeKey(spaceID: space, harness: harness, permissionMode: .guardMode, workingDirectory: cwd)
-    }
-
-    private func idleACP() -> ACPHarness {
-        ACPHarness(executablePath: "/usr/bin/true", arguments: [], displayName: "Idle")
-    }
-
-    @Test("Claude resumes only after a successful turn, Codex keeps its thread, ACP stays warm per key")
-    func multiTurnPreservation() {
-        var book = WrappedSessionBook()
-        let claudeKey = key(spaceA, .claudeCode)
-
-        let first = book.claudeTurn(key: claudeKey, allowReuse: true)
-        #expect(first.resumeID == nil)
-        book.recordSuccess(key: claudeKey, harness: .claudeCode, codexThread: nil, allowReuse: true, generation: book.generation)
-        let second = book.claudeTurn(key: claudeKey, allowReuse: true)
-        #expect(second.sessionID == first.sessionID)
-        #expect(second.resumeID == first.sessionID.uuidString)
-        #expect(book.claudeTurn(key: claudeKey, allowReuse: true).resumeID == first.sessionID.uuidString)
-
-        let codexKey = key(spaceA, .codex)
-        #expect(book.codexThread(key: codexKey, allowReuse: true) == nil)
-        let thread = WrappedSessionBook.CodexThread(id: "thread-1", usage: CodexThreadUsage(inputTokens: 900, outputTokens: 40))
-        book.recordSuccess(key: codexKey, harness: .codex, codexThread: thread, allowReuse: true, generation: book.generation)
-        #expect(book.codexThread(key: codexKey, allowReuse: true) == thread)
-
-        let acpKey = WrappedSessionBook.acpKey(executablePath: "/bin/agy", arguments: ["acp"], scopeKey: key(spaceA, .acp))
-        let agent = idleACP()
-        let cold = book.takeWarmACP(acpKey: acpKey, allowReuse: true)
-        #expect(cold.reuse == nil && cold.evicted == nil)
-        book.keepWarmACP(agent, acpKey: acpKey, allowReuse: true)
-        let again = book.takeWarmACP(acpKey: acpKey, allowReuse: true)
-        #expect(again.reuse === agent)
-        #expect(again.evicted == nil)
-
-        // A different agent or scope evicts the kept one so the caller can stop it.
-        let otherKey = WrappedSessionBook.acpKey(executablePath: "/bin/opencode", arguments: ["acp"], scopeKey: key(spaceA, .acp))
-        let switched = book.takeWarmACP(acpKey: otherKey, allowReuse: true)
-        #expect(switched.reuse == nil)
-        #expect(switched.evicted === agent)
-        #expect(book.warmACP == nil)
-    }
-
-    @Test("Private Space and ephemeral turns store nothing and reuse nothing")
-    func privateSpaceZeroReuse() {
-        var book = WrappedSessionBook()
-        let claudeKey = key(spaceA, .claudeCode)
-
-        let privateTurn = book.claudeTurn(key: claudeKey, allowReuse: false)
-        #expect(privateTurn.resumeID == nil)
-        book.recordSuccess(key: claudeKey, harness: .claudeCode, codexThread: nil, allowReuse: false, generation: book.generation)
-        #expect(book.claudeTurn(key: claudeKey, allowReuse: true).resumeID == nil)
-        #expect(book.claudeTurn(key: claudeKey, allowReuse: false).resumeID == nil)
-
-        // A thread saved in a normal turn is never handed to a Private turn under the same key.
-        let codexKey = key(spaceA, .codex)
-        book.recordSuccess(key: codexKey, harness: .codex, codexThread: .init(id: "t", usage: nil), allowReuse: false, generation: book.generation)
-        #expect(book.codexThread(key: codexKey, allowReuse: true) == nil)
-        book.recordSuccess(key: codexKey, harness: .codex, codexThread: .init(id: "t", usage: nil), allowReuse: true, generation: book.generation)
-        #expect(book.codexThread(key: codexKey, allowReuse: false) == nil)
-
-        // A Private turn never reuses a warm ACP agent; it evicts it, and never parks its own.
-        let acpKey = WrappedSessionBook.acpKey(executablePath: "/bin/agy", arguments: [], scopeKey: key(spaceA, .acp))
-        let agent = idleACP()
-        book.keepWarmACP(agent, acpKey: acpKey, allowReuse: true)
-        let privateTake = book.takeWarmACP(acpKey: acpKey, allowReuse: false)
-        #expect(privateTake.reuse == nil)
-        #expect(privateTake.evicted === agent)
-        book.keepWarmACP(idleACP(), acpKey: acpKey, allowReuse: false)
-        #expect(book.warmACP == nil)
-
-        // The request layer clamps too: Private Space strips resume and persistence whatever the caller asks.
-        let request = HarnessRequest(
-            prompt: "secret",
-            policyContext: AgentPolicyContext(isPrivateSpace: true),
-            resumeSessionID: "sess-1",
-            persistSession: true
+@Suite("ACP authentication and environment")
+struct ACPAuthAndEnvironmentTests {
+    @Test("childEnvironment strips excluded keys and merges extra environment entries")
+    func childEnvironmentFiltering() {
+        let base = ["PATH": "/usr/bin", "GEMINI_API_KEY": "leaked", "KEEP": "1"]
+        let env = ACPHarness.childEnvironment(
+            nonce: "n1",
+            extraEnvironment: ["FOO": "bar", "KEEP": "override"],
+            strippedEnvironmentKeys: ["GEMINI_API_KEY"],
+            base: base
         )
-        #expect(request.resumeSessionID == nil)
-        #expect(request.persistSession == false)
+        #expect(env["GEMINI_API_KEY"] == nil)
+        #expect(env["FOO"] == "bar")
+        #expect(env["KEEP"] == "override")
+        #expect(env["OHM_MCP_NONCE"] == "n1")
     }
 
-    @Test("A failed turn forgets only its own key; reset forgets everything and hands back the warm agent")
-    func errorClearsOnlyFailingKey() {
-        var book = WrappedSessionBook()
-        let claudeA = key(spaceA, .claudeCode)
-        let claudeB = key(spaceB, .claudeCode)
-        let codexA = key(spaceA, .codex)
-        let acpKeyA = WrappedSessionBook.acpKey(executablePath: "/bin/agy", arguments: [], scopeKey: key(spaceA, .acp))
-        let agent = idleACP()
-
-        let sessionA = book.claudeTurn(key: claudeA, allowReuse: true).sessionID
-        let sessionB = book.claudeTurn(key: claudeB, allowReuse: true).sessionID
-        book.recordSuccess(key: claudeA, harness: .claudeCode, codexThread: nil, allowReuse: true, generation: book.generation)
-        book.recordSuccess(key: claudeB, harness: .claudeCode, codexThread: nil, allowReuse: true, generation: book.generation)
-        book.recordSuccess(key: codexA, harness: .codex, codexThread: .init(id: "thread-A", usage: nil), allowReuse: true, generation: book.generation)
-        book.keepWarmACP(agent, acpKey: acpKeyA, allowReuse: true)
-
-        // Claude in Space A fails: only that conversation restarts.
-        #expect(book.forget(key: claudeA, acpKey: WrappedSessionBook.acpKey(executablePath: "", arguments: [], scopeKey: claudeA), generation: book.generation) == nil)
-        let retryA = book.claudeTurn(key: claudeA, allowReuse: true)
-        #expect(retryA.resumeID == nil)
-        #expect(retryA.sessionID != sessionA)
-        #expect(book.claudeTurn(key: claudeB, allowReuse: true).resumeID == sessionB.uuidString)
-        #expect(book.codexThread(key: codexA, allowReuse: true)?.id == "thread-A")
-        #expect(book.warmACP?.transport === agent)
-
-        // The ACP turn fails: its warm agent comes back to be stopped; Claude B still resumes.
-        #expect(book.forget(key: key(spaceA, .acp), acpKey: acpKeyA, generation: book.generation) === agent)
-        #expect(book.warmACP == nil)
-        #expect(book.claudeTurn(key: claudeB, allowReuse: true).resumeID == sessionB.uuidString)
-
-        // New Chat / Stop / Private Space entry forgets every conversation.
-        book.keepWarmACP(agent, acpKey: acpKeyA, allowReuse: true)
-        #expect(book.reset() === agent)
-        #expect(book.claudeTurn(key: claudeB, allowReuse: true).resumeID == nil)
-        #expect(book.codexThread(key: codexA, allowReuse: true) == nil)
-        #expect(book.warmACP == nil)
-        #expect(book.reset() == nil)
+    @Test("resolveAuthMethodID falls back from oauth-business to oauth-personal when unavailable")
+    func authMethodFallback() {
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: "oauth-business",
+                authMethods: ["oauth-personal"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "oauth-personal")
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: "oauth-business",
+                authMethods: ["oauth-business", "oauth-personal"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "oauth-business")
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: nil,
+                authMethods: ["oauth-personal"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "oauth-personal")
+        #expect(
+            ACPHarness.resolveAuthMethodID(
+                configured: nil,
+                authMethods: ["custom-auth"],
+                displayName: "Antigravity",
+                executablePath: "/usr/local/bin/agy"
+            ) == "custom-auth")
     }
 
-    @Test("A turn still running when Stop or New Chat resets the book records nothing afterwards")
-    func lateTurnAfterResetIsIgnored() {
-        var book = WrappedSessionBook()
-        let codexKey = key(spaceA, .codex)
-        let claudeKey = key(spaceA, .claudeCode)
-        let acpKey = WrappedSessionBook.acpKey(executablePath: "/bin/agy", arguments: [], scopeKey: key(spaceA, .acp))
-        _ = book.claudeTurn(key: claudeKey, allowReuse: true)
-        let turnGeneration = book.generation
-
-        _ = book.reset() // New Chat while the turn is in flight
-        book.recordSuccess(key: codexKey, harness: .codex, codexThread: .init(id: "old", usage: nil), allowReuse: true, generation: turnGeneration)
-        book.recordSuccess(key: claudeKey, harness: .claudeCode, codexThread: nil, allowReuse: true, generation: turnGeneration)
-        #expect(book.codexThread(key: codexKey, allowReuse: true) == nil)
-        #expect(book.claudeTurn(key: claudeKey, allowReuse: true).resumeID == nil)
-
-        // Nor can its late failure evict the agent the next conversation started.
-        let next = idleACP()
-        book.keepWarmACP(next, acpKey: acpKey, allowReuse: true)
-        #expect(book.forget(key: key(spaceA, .acp), acpKey: acpKey, generation: turnGeneration) == nil)
-        #expect(book.warmACP?.transport === next)
+    private func makeAuthMockAgent(mode: String) throws -> (dir: URL, script: URL, log: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-auth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let log = dir.appendingPathComponent("calls.jsonl")
+        let script = dir.appendingPathComponent("auth-acp.py")
+        try """
+        #!/usr/bin/env python3
+        import json, os, sys
+        mode, log_path = sys.argv[1], sys.argv[2]
+        authed = False
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            req = json.loads(raw)
+            with open(log_path, "a") as f:
+                f.write(json.dumps({"req": req, "env_extra": os.environ.get("OHM_TEST_EXTRA"), "env_strip": os.environ.get("OHM_TEST_STRIP")}) + "\\n")
+            rid, method = req.get("id"), req.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "authMethods": [{"id": "oauth-personal"}]}})
+            elif method == "authenticate":
+                if mode == "no-browser":
+                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "No browser is available here."}})
+                else:
+                    authed = True
+                    send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "session/new":
+                if mode == "retry" and not authed:
+                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
+                else:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "auth-sess-1"}})
+            elif method == "session/prompt":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"ok:{authed}"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+        return (dir, script, log)
     }
 
-    @Test("Scope keys separate Space, harness, permission mode and working directory")
-    func scopeKeysAreDistinct() {
-        let base = WrappedSessionBook.scopeKey(spaceID: spaceA, harness: .claudeCode, permissionMode: .guardMode, workingDirectory: cwd)
-        let variants = [
-            WrappedSessionBook.scopeKey(spaceID: spaceB, harness: .claudeCode, permissionMode: .guardMode, workingDirectory: cwd),
-            WrappedSessionBook.scopeKey(spaceID: spaceA, harness: .codex, permissionMode: .guardMode, workingDirectory: cwd),
-            WrappedSessionBook.scopeKey(spaceID: spaceA, harness: .claudeCode, permissionMode: .fullAccess, workingDirectory: cwd),
-            WrappedSessionBook.scopeKey(spaceID: spaceA, harness: .claudeCode, permissionMode: .guardMode, workingDirectory: nil),
-            WrappedSessionBook.scopeKey(spaceID: nil, harness: .claudeCode, permissionMode: .guardMode, workingDirectory: cwd)
-        ]
-        #expect(Set(variants + [base]).count == 6)
+    private func loggedCalls(at log: URL) -> [[String: Any]] {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+    }
+
+    @Test("Eager authenticate runs before session/new with fallback methodId and filtered env")
+    func eagerAuthenticateAndEnv() async throws {
+        let mock = try makeAuthMockAgent(mode: "eager")
+        defer { try? FileManager.default.removeItem(at: mock.dir) }
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [mock.script.path, "eager", mock.log.path],
+            displayName: "Antigravity",
+            idleTimeoutSeconds: 10.0,
+            authMethodID: "oauth-business",
+            extraEnvironment: ["OHM_TEST_EXTRA": "yes"],
+            strippedEnvironmentKeys: ["OHM_TEST_STRIP"]
+        )
+        var events: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
+            events.append(event)
+        }
+        await harness.stop()
+        #expect(events.contains(.completed(finalText: "ok:True")))
+        let calls = loggedCalls(at: mock.log)
+        let methods = calls.compactMap { ($0["req"] as? [String: Any])?["method"] as? String }
+        #expect(methods == ["initialize", "authenticate", "session/new", "session/prompt"])
+        let authReq = calls[1]["req"] as? [String: Any]
+        #expect((authReq?["params"] as? [String: Any])?["methodId"] as? String == "oauth-personal")
+        #expect(calls[0]["env_extra"] as? String == "yes")
+        #expect(calls[0]["env_strip"] == nil || calls[0]["env_strip"] is NSNull)
+    }
+
+    @Test("session/new returning -32000 triggers authenticate and retries once")
+    func retryOnUnauthenticatedSessionNew() async throws {
+        let mock = try makeAuthMockAgent(mode: "retry")
+        defer { try? FileManager.default.removeItem(at: mock.dir) }
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [mock.script.path, "retry", mock.log.path],
+            displayName: "CustomACP",
+            idleTimeoutSeconds: 10.0
+        )
+        var events: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
+            events.append(event)
+        }
+        await harness.stop()
+        #expect(events.contains(.completed(finalText: "ok:True")))
+        let methods = loggedCalls(at: mock.log).compactMap { ($0["req"] as? [String: Any])?["method"] as? String }
+        #expect(methods == ["initialize", "session/new", "authenticate", "session/new", "session/prompt"])
+    }
+
+    @Test("No-browser authentication failure surfaces Settings sign-in guidance")
+    func noBrowserErrorMessage() async throws {
+        let mock = try makeAuthMockAgent(mode: "no-browser")
+        defer { try? FileManager.default.removeItem(at: mock.dir) }
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [mock.script.path, "no-browser", mock.log.path],
+            displayName: "Antigravity",
+            idleTimeoutSeconds: 10.0,
+            authMethodID: "oauth-personal"
+        )
+        var failure: String?
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
+            if case .failed(let message) = event { failure = message }
+        }
+        await harness.stop()
+        #expect(
+            failure?.contains("Authentication required. Sign in to Antigravity in Settings → Ask → Providers.") == true)
+    }
+
+    @Test("extractClaudeAuthURL requires oauth, authorize, or login path on allowed host")
+    func claudeAuthURLValidation() {
+        #expect(ProviderAuthController.extractClaudeAuthURL(from: "Docs: https://docs.anthropic.com/en/docs") == nil)
+        #expect(ProviderAuthController.extractClaudeAuthURL(from: "https://evil.example/oauth/authorize?x=1") == nil)
+        #expect(
+            ProviderAuthController.extractClaudeAuthURL(from: "https://user:pass@claude.ai/oauth/authorize?x=1") == nil)
+        let oauthLine = "Read https://docs.anthropic.com then visit https://claude.ai/oauth/authorize?code=true)."
+        #expect(
+            ProviderAuthController.extractClaudeAuthURL(from: oauthLine)?.absoluteString
+                == "https://claude.ai/oauth/authorize?code=true")
+        #expect(
+            ProviderAuthController.extractClaudeAuthURL(from: "https://console.anthropic.com/login?next=/")?
+                .absoluteString == "https://console.anthropic.com/login?next=/")
+    }
+
+    @Test("extractCodexAuthURL enforces HTTPS, no userinfo, and allowlisted OpenAI hosts")
+    func codexAuthURLValidation() {
+        #expect(
+            ProviderAuthController.extractCodexAuthURL(from: "https://auth.openai.com/oauth/authorize?state=abc")?
+                .host == "auth.openai.com")
+        #expect(
+            ProviderAuthController.extractCodexAuthURL(from: "https://chatgpt.com/auth/login?next=/")?
+                .host == "chatgpt.com")
+        #expect(ProviderAuthController.extractCodexAuthURL(from: "http://auth.openai.com/oauth/authorize") == nil)
+        #expect(ProviderAuthController.extractCodexAuthURL(from: "https://evil.example/oauth/authorize") == nil)
+        #expect(
+            ProviderAuthController.extractCodexAuthURL(from: "https://user:pass@auth.openai.com/oauth/authorize") == nil
+        )
+        #expect(ProviderAuthController.extractCodexAuthURL(from: "https://openai.com/blog/news") == nil)
+    }
+
+    @Test("ProviderAuthController does not re-open auth URL after entering verifying phase")
+    @MainActor
+    func authURLNotReopenedAfterSubmit() throws {
+        let controller = ProviderAuthController()
+        let url = try #require(URL(string: "https://claude.ai/oauth/authorize?code=true"))
+        #expect(controller.shouldAutoOpenAuthorizationURL())
+        controller.recordAuthorizationURLOpenedForTesting(url)
+        #expect(!controller.shouldAutoOpenAuthorizationURL())
+        controller.beginVerifyingForTesting()
+        #expect(controller.authorizationURL == nil)
+        #expect(!controller.shouldAutoOpenAuthorizationURL())
+        controller.cancel()
+        #expect(controller.shouldAutoOpenAuthorizationURL())
+    }
+
+    @Test("LocalProviderSettingsService keeps API keys out of JSON, migrates legacy keys, and throws on write failure")
+    func providerSecretStoreAndErrorPropagation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-secret-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storageURL = root.appendingPathComponent("providers.json")
+        let secretStore = InMemoryProviderSecretStore()
+        let service = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        let secret = "sk-test-key-never-on-disk-98765"
+
+        _ = try service.applyOrThrow(
+            RemoteProviderSettingsPatch(
+                providerID: "antigravity",
+                authMethod: "gemini-api-key",
+                apiKey: secret
+            )
+        )
+        let rawJSON = try String(contentsOf: storageURL, encoding: .utf8)
+        #expect(!rawJSON.contains(secret))
+        #expect(secretStore.read(for: "antigravity") == secret)
+
+        // Reload with shared secret store still resolves the API key.
+        let reloaded = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
+
+        // Legacy plaintext key on disk is migrated into secretStore and scrubbed from JSON on load.
+        let legacySecret = "sk-legacy-plaintext-11111"
+        let legacyJSON = """
+            {"addedOrder":[],"providers":{"antigravity":{"apiKey":"\(legacySecret)","authMethod":"gemini-api-key","isEnabled":true}}}
+            """
+        try Data(legacyJSON.utf8).write(to: storageURL)
+        let freshStore = InMemoryProviderSecretStore()
+        let migrated = LocalProviderSettingsService(storageURL: storageURL, secretStore: freshStore)
+        #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
+        #expect(freshStore.read(for: "antigravity") == legacySecret)
+        let scrubbedJSON = try String(contentsOf: storageURL, encoding: .utf8)
+        #expect(!scrubbedJSON.contains(legacySecret))
+
+        // Deleting/resetting removes the secret from secretStore.
+        _ = try migrated.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true))
+        #expect(freshStore.read(for: "antigravity") == nil)
+
+        // Unwritable path (directory exists as a regular file) throws instead of swallowing errors.
+        let fileAsDir = root.appendingPathComponent("not-a-dir")
+        try Data("block".utf8).write(to: fileAsDir)
+        let failing = LocalProviderSettingsService(
+            storageURL: fileAsDir.appendingPathComponent("providers.json"),
+            secretStore: InMemoryProviderSecretStore()
+        )
+        #expect(throws: (any Error).self) {
+            try failing.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        }
+        #expect(failing.lastPersistenceError != nil)
+    }
+
+    @Test("Failed Keychain migration preserves unmigrated plaintext API key across unrelated saves")
+    func failedKeychainMigrationPreservesPlaintextKey() throws {
+        final class ToggleFailingSecretStore: ProviderSecretStore, @unchecked Sendable {
+            private let lock = NSLock()
+            var shouldFail = true
+            private var storage: [String: String] = [:]
+
+            func read(for providerID: String) -> String? {
+                lock.withLock { storage[providerID] }
+            }
+
+            func write(_ secret: String?, for providerID: String) throws {
+                try lock.withLock {
+                    if shouldFail {
+                        throw ProviderSecretStoreError.keychainFailure(operation: "write", status: -25308)
+                    }
+                    storage[providerID] = secret
+                }
+            }
+
+            func delete(for providerID: String) throws {
+                try lock.withLock {
+                    if shouldFail {
+                        throw ProviderSecretStoreError.keychainFailure(operation: "delete", status: -25308)
+                    }
+                    storage.removeValue(forKey: providerID)
+                }
+            }
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-migrate-preserve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storageURL = root.appendingPathComponent("providers.json")
+        let legacyKey = "sk-legacy-plaintext-key-keep-me"
+        let seed = MacProviderSettingsData(
+            providers: [
+                "antigravity": ProviderUserConfig(
+                    isEnabled: true,
+                    baseKindID: "antigravity",
+                    authMethod: "gemini-api-key",
+                    apiKey: legacyKey
+                )
+            ]
+        )
+        try JSONEncoder().encode(seed).write(to: storageURL)
+
+        let secretStore = ToggleFailingSecretStore()
+        let service = LocalProviderSettingsService(
+            storageURL: storageURL,
+            secretStore: secretStore,
+            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
+        )
+
+        // Unrelated patch while Keychain is failing must preserve the unmigrated plaintext key on disk.
+        _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        let persistedAfterFail = try JSONDecoder().decode(
+            MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+        #expect(persistedAfterFail.providers["antigravity"]?.apiKey == legacyKey)
+        #expect(persistedAfterFail.providers["codex"]?.isEnabled == false)
+
+        // Once Keychain recovers, a subsequent save retries migration and scrubs plaintext from disk.
+        secretStore.shouldFail = false
+        _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: true))
+        let persistedAfterRecovery = try JSONDecoder().decode(
+            MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+        #expect(persistedAfterRecovery.providers["antigravity"]?.apiKey == nil)
+        #expect(secretStore.read(for: "antigravity") == legacyKey)
+    }
+
+    @Test("DiscoveredHarness runtimeFingerprint reflects credential epoch and environment changes")
+    func runtimeFingerprintChangesOnEpochAndEnv() {
+        let base = DiscoveredHarness(
+            name: "agy",
+            executablePath: "/usr/local/bin/agy",
+            authStatus: .authenticated,
+            providerID: "antigravity",
+            hasAPIKey: true,
+            extraEnvironment: ["GEMINI_API_KEY": "key-1"]
+        )
+        let rotated = DiscoveredHarness(
+            name: "agy",
+            executablePath: "/usr/local/bin/agy",
+            authStatus: .authenticated,
+            providerID: "antigravity",
+            hasAPIKey: true,
+            extraEnvironment: ["GEMINI_API_KEY": "key-2"]
+        )
+        #expect(base.runtimeFingerprint(credentialEpoch: 0) != base.runtimeFingerprint(credentialEpoch: 1))
+        #expect(base.runtimeFingerprint(credentialEpoch: 0) != rotated.runtimeFingerprint(credentialEpoch: 0))
+    }
+
+    @Test("Antigravity probeAuth is read-only and respects global token and signed-out marker")
+    func antigravityProbeAuthReadOnly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-agy-probe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let globalToken = AntigravityProfileSupport.globalTokenFileURL(userHomeDirectory: fakeHome)
+        try FileManager.default.createDirectory(
+            at: globalToken.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("token".utf8).write(to: globalToken)
+
+        let profileDir = root.appendingPathComponent("profile", isDirectory: true)
+        let result = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
+        #expect(result.status == .authenticated)
+        #expect(!FileManager.default.fileExists(atPath: profileDir.path))
+
+        AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+        let afterSignOut = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
+        #expect(afterSignOut.status == .unauthenticated)
+    }
+
+    @Test("Claude and Codex honor config directory overrides in extraEnvironment")
+    func configDirectoryOverrides() {
+        let req = HarnessRequest(prompt: "hi")
+        let claudeEnv = ClaudeCodeHarness.environment(
+            for: req,
+            extraEnvironment: ["CLAUDE_CONFIG_DIR": "/tmp/custom-claude"],
+            base: ["PATH": "/usr/bin"]
+        )
+        #expect(claudeEnv["CLAUDE_CONFIG_DIR"] == "/tmp/custom-claude")
+
+        let codexHome = CodexHarness.codexHomeURL(extraEnvironment: ["CODEX_HOME": "/tmp/custom-codex"])
+        #expect(codexHome.path == "/tmp/custom-codex")
     }
 }
 
@@ -336,11 +504,15 @@ struct OhmContextLayerMultiTabTests {
     @Test("Comparing 3 tabs lists each title, URL and id once, caps the snapshot, and refuses Private tabs")
     func compareThreeTabsCompactly() async {
         let pr = tab("Pull Request #42 · acme/ohm", "https://github.com/acme/ohm/pull/42", active: true)
-        let mdn = tab("Array.prototype.sort() - MDN", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort")
-        let apple = tab("sort(by:) | Apple Developer", "https://developer.apple.com/documentation/swift/array/sort(by:)")
+        let mdn = tab(
+            "Array.prototype.sort() - MDN",
+            "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort")
+        let apple = tab(
+            "sort(by:) | Apple Developer", "https://developer.apple.com/documentation/swift/array/sort(by:)")
         let secret = tab("Bank statement", "https://bank.example.com/statements/2026-11", isPrivate: true)
         let hugeTree = (0..<4000).map { "[e\($0)] button \"Row \($0)\"" }.joined(separator: "\n")
-        let snapshot = AgentSnapshotResult(tree: hugeTree, diff: "", generation: 7, url: pr.urlString, title: pr.title, refsCount: 4000)
+        let snapshot = AgentSnapshotResult(
+            tree: hugeTree, diff: "", generation: 7, url: pr.urlString, title: pr.title, refsCount: 4000)
 
         let baseline = await OhmContextLayer.buildSystemPrompt(prompt: "Compare these")
         let prompt = await OhmContextLayer.buildSystemPrompt(
@@ -377,7 +549,8 @@ struct OhmContextLayerMultiTabTests {
         let active = tab("Inbox", "https://mail.example.com", active: true)
         let first = tab("Spec A", "https://example.com/a")
         let second = tab("Spec B", "https://example.com/b")
-        let prompt = await OhmContextLayer.buildSystemPrompt(prompt: "Diff A and B", activeTab: active, attachedTabs: [first, second])
+        let prompt = await OhmContextLayer.buildSystemPrompt(
+            prompt: "Diff A and B", activeTab: active, attachedTabs: [first, second])
         #expect(prompt.contains("- Attached tabs (2 total):"))
         #expect(prompt.contains("Spec A (https://example.com/a)"))
         #expect(prompt.contains("Spec B (https://example.com/b)"))
@@ -387,7 +560,8 @@ struct OhmContextLayerMultiTabTests {
     func privateSpaceRefusesAllTabs() async {
         let pr = tab("Pull Request #42", "https://github.com/acme/ohm/pull/42", active: true)
         let docs = tab("Docs", "https://developer.apple.com")
-        let snapshot = AgentSnapshotResult(tree: "[e1] button \"Merge\"", diff: "", generation: 1, url: pr.urlString, title: pr.title, refsCount: 1)
+        let snapshot = AgentSnapshotResult(
+            tree: "[e1] button \"Merge\"", diff: "", generation: 1, url: pr.urlString, title: pr.title, refsCount: 1)
 
         let privateSpace = await OhmContextLayer.buildSystemPrompt(
             prompt: "Compare", activeTab: pr, attachedTabs: [pr, docs], isPrivateSpace: true, initialSnapshot: snapshot
@@ -429,7 +603,8 @@ struct OhmCLIErgonomicsTests {
     func unknownOptionsAreRejected() {
         #expect(OhmCLIArgParser.routeTopLevel(["--version"]) == .unknownOption("--version"))
         #expect(OhmCLIArgParser.routeTopLevel(["-v"]) == .unknownOption("-v"))
-        #expect(OhmCLIArgParser.routeTopLevel(["--harness", "claude", "hi"]) == .execPrompt(["--harness", "claude", "hi"]))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(["--harness", "claude", "hi"]) == .execPrompt(["--harness", "claude", "hi"]))
         #expect(OhmCLIArgParser.routeTopLevel(["--json", "hi"]) == .execPrompt(["--json", "hi"]))
         for command in ["status", "tabs", "open", "repl", "mcp"] {
             #expect(OhmCLIArgParser.routeTopLevel([command]) == .subcommand(command, []))
@@ -451,8 +626,12 @@ struct OhmCLIErgonomicsTests {
         // The bare command Connect Terminal Tools copies checks status in a terminal and serves MCP for a client.
         let (bareTarget, bareRest) = OhmCLIArgParser.extractLiveTarget(["--socket", "/tmp/ohm.sock", "--nonce", "k"])
         #expect(bareRest.isEmpty)
-        #expect(OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: true) == .subcommand("status", []))
-        #expect(OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: false) == .subcommand("mcp", []))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: true)
+                == .subcommand("status", []))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: false)
+                == .subcommand("mcp", []))
         #expect(OhmCLIArgParser.routeTopLevel([]) == .usage)
     }
 
@@ -462,26 +641,31 @@ struct OhmCLIErgonomicsTests {
         #expect(target == OhmLiveTarget(nonce: "s3cr3t-key"))
         #expect(rest == ["--socket", "tabs"])
         #expect(OhmCLIArgParser.routeTopLevel(rest) == .missingValue("--socket"))
-        #expect(OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["--nonce"]).rest) == .missingValue("--nonce"))
-        #expect(OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["tabs", "--socket"]).rest) == .missingValue("--socket"))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["--nonce"]).rest)
+                == .missingValue("--nonce"))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["tabs", "--socket"]).rest)
+                == .missingValue("--socket"))
     }
 
-    @Test("OHM_MCP_SOCKET/OHM_MCP_NONCE target the live app; flags win; nothing set means the default socket")
+    @Test("OHM_MCP_SOCKET/OHM_MCP_NONCE target the live app; flags win; nothing set uses default socket")
     func liveClientEnvironment() {
         let env = ["OHM_MCP_SOCKET": "/tmp/env.sock", "OHM_MCP_NONCE": "env-key"]
-        let fromEnv = OhmLiveClient(environment: env)
+        let fromEnv = OhmSocketClient(environment: env)
         #expect(fromEnv.socketPath == "/tmp/env.sock")
         #expect(fromEnv.nonce == "env-key")
         #expect(fromEnv.socketIsExplicit && fromEnv.isTargeted)
 
-        let fromFlags = OhmLiveClient(target: OhmLiveTarget(socketPath: "/tmp/flag.sock", nonce: "flag-key"), environment: env)
+        let fromFlags = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: "/tmp/flag.sock", nonce: "flag-key"), environment: env)
         #expect(fromFlags.socketPath == "/tmp/flag.sock")
         #expect(fromFlags.nonce == "flag-key")
 
-        let nothing = OhmLiveClient(environment: ["OHM_MCP_SOCKET": ""])
+        let nothing = OhmSocketClient(environment: ["OHM_MCP_SOCKET": ""])
         #expect(nothing.socketPath == OhmUnixMCPServer.defaultSocketURL.path)
-        #expect(!nothing.socketIsExplicit && !nothing.isTargeted)
-        #expect(OhmLiveClient(environment: ["OHM_MCP_NONCE": "k"]).isTargeted)
+        #expect(!nothing.socketIsExplicit)
+        #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).isTargeted)
     }
 
     @Test("ohm open accepts bare hosts and rejects non-web input")
@@ -492,46 +676,42 @@ struct OhmCLIErgonomicsTests {
         #expect(OhmCLIArgParser.normalizedOpenURL("localhost:3000/a")?.absoluteString == "http://localhost:3000/a")
         #expect(OhmCLIArgParser.normalizedOpenURL("127.0.0.1:8000")?.absoluteString == "http://127.0.0.1:8000")
         #expect(OhmCLIArgParser.normalizedOpenURL("app.localhost")?.absoluteString == "http://app.localhost")
-        #expect(OhmCLIArgParser.normalizedOpenURL("localhost.example.com")?.absoluteString == "https://localhost.example.com")
+        #expect(
+            OhmCLIArgParser.normalizedOpenURL("localhost.example.com")?.absoluteString
+                == "https://localhost.example.com")
         #expect(OhmCLIArgParser.normalizedOpenURL("ftp://example.com") == nil)
         #expect(OhmCLIArgParser.normalizedOpenURL("file:///etc/passwd") == nil)
         #expect(OhmCLIArgParser.normalizedOpenURL("not a url") == nil)
-        #expect(OhmCLIArgParser.routeTopLevel(["https://example.com/a"]) == .openURL(URL(string: "https://example.com/a")!))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(["https://example.com/a"]) == .openURL(URL(string: "https://example.com/a")!))
     }
 
     @Test("CLI-facing errors read as sentences, not Swift enum dumps")
     func errorDescriptionsArePlain() {
         let messages = [
-            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|local|claude|codex|acp|lite)"))",
-            "\(IntelligenceRoutingError.localOnlyBlocked(.claudeCode))",
-            "\(IntelligenceRoutingError.noHarnessAvailable(keepOnThisMac: false))",
-            "\(IntelligenceRoutingError.noHarnessAvailable(keepOnThisMac: true))",
-            "\(IntelligenceRoutingError.preferredUnavailable(.codex))",
-            "\(OhmLiveClientError.notRunning)",
-            "\(OhmLiveClientError.needsSessionKey)"
+            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp)"))",
+            "\(OhmSocketClientError.notRunning)",
+            "\(OhmSocketClientError.needsSessionKey)",
         ]
         for message in messages {
             #expect(!message.contains("invalidInput("))
-            #expect(!message.contains("Blocked("))
-            #expect(!message.contains("keepOnThisMac:"))
             #expect(!message.contains("errno"))
         }
-        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|local|claude|codex|acp|lite)")
-        #expect(messages[1].hasPrefix("Claude Code runs in the cloud"))
+        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|claude|codex|acp)")
 
         let bare = #"{"error":"invalidArguments(\"Browser bridge unavailable\")"}"#
         #expect("\(OhmJSREPLError.bridgeFailed(bare))" == "Browser bridge unavailable")
-        #expect(OhmLiveClient.toolErrorMessage(#"{"error":"privateSpaceReadBlocked"}"#) == "privateSpaceReadBlocked")
-        // Structured payloads (human takeover) keep every field for the agent.
+        #expect(OhmSocketClient.toolErrorMessage(#"{"error":"privateSpaceReadBlocked"}"#) == "privateSpaceReadBlocked")
         let structured = #"{"error":"humanDriving","nextStep":"Hand Back","paused":true}"#
         #expect("\(OhmJSREPLError.bridgeFailed(structured))" == structured)
-        #expect(OhmLiveClient.plainMessage("Plain sentence (with detail)") == "Plain sentence (with detail)")
+        #expect(OhmSocketClient.plainMessage("Plain sentence (with detail)") == "Plain sentence (with detail)")
     }
 
     @Test("Live client: not running, missing or wrong session key, ping, tabs and tool errors against a real socket")
     func liveClientAgainstRealServer() async throws {
-        let missing = OhmLiveClient(target: OhmLiveTarget(socketPath: "/tmp/ohm-missing-\(UUID().uuidString.prefix(8)).sock", nonce: "x"))
-        #expect(throws: OhmLiveClientError.notRunning) { try missing.ping() }
+        let missing = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: "/tmp/ohm-missing-\(UUID().uuidString.prefix(8)).sock", nonce: "x"))
+        #expect(throws: OhmSocketClientError.notRunning) { try missing.ping() }
 
         let dir = URL(fileURLWithPath: "/tmp/ohm-live-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -544,23 +724,28 @@ struct OhmCLIErgonomicsTests {
         try await server.start()
         let nonce = await server.sessionNonce
 
-        let noKey = OhmLiveClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: ""))
-        #expect(throws: OhmLiveClientError.needsSessionKey) { try noKey.callTool("browser_tabs") }
-        let wrongKey = OhmLiveClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: String(repeating: "0", count: 64)))
-        #expect(throws: OhmLiveClientError.rejectedSessionKey) { try wrongKey.ping() }
+        let noKey = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: ""))
+        #expect(throws: OhmSocketClientError.needsSessionKey) { try noKey.callTool("browser_tabs") }
+        let wrongKey = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: socketURL.path, nonce: String(repeating: "0", count: 64)))
+        #expect(throws: OhmSocketClientError.rejectedSessionKey) { try wrongKey.ping() }
 
-        let client = OhmLiveClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: nonce))
+        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: nonce))
         try client.ping()
-        let tabs = try JSONDecoder().decode([AgentTabSummary].self, from: Data(try client.callTool("browser_tabs").utf8))
+        let tabs = try JSONDecoder().decode(
+            [AgentTabSummary].self, from: Data(try client.callTool("browser_tabs").utf8))
         #expect(tabs.map(\.title) == ["Acme Shop"])
         await server.stop()
 
-        // A bridge-less dispatcher surfaces the tool's plain message, not a JSON-wrapped enum.
         let bareSocket = dir.appendingPathComponent("bare.sock")
-        let bareServer = OhmUnixMCPServer(socketURL: bareSocket, dispatcher: AgentToolDispatcher(), requireNonceHandshake: true)
+        let bareServer = OhmUnixMCPServer(
+            socketURL: bareSocket, dispatcher: AgentToolDispatcher(), requireNonceHandshake: true)
         try await bareServer.start()
-        let bareClient = OhmLiveClient(target: OhmLiveTarget(socketPath: bareSocket.path, nonce: await bareServer.sessionNonce))
-        #expect(throws: OhmLiveClientError.toolFailed("Browser bridge unavailable")) { try bareClient.callTool("browser_tabs") }
+        let bareClient = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: bareSocket.path, nonce: await bareServer.sessionNonce))
+        #expect(throws: OhmSocketClientError.toolFailed("Browser bridge unavailable")) {
+            try bareClient.callTool("browser_tabs")
+        }
         await bareServer.stop()
     }
 }

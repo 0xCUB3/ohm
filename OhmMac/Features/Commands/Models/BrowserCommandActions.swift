@@ -185,6 +185,14 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     // MARK: - Windows
 
     func openNewTab() {
+        if !browser.isPrivateBrowsing, let space = browser.shownSpace, !spaceAccess.isLocked(space) {
+            if browser.shownTab?.isStartPage != true {
+                _ = browser.openNewTab()
+                pages.select()
+            }
+            chrome.openNewTab(isStartPageSelected: true)
+            return
+        }
         chrome.openNewTab(isStartPageSelected: browser.shownTab?.surface == .startPage)
     }
 

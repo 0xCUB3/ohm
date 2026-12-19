@@ -184,7 +184,7 @@ public enum SubprocessLifecycle {
         let err = separateStderr ? makePipe() : nil
         guard let out, input != nil || !pipeStdin, err != nil || !separateStderr else {
             let status = errno
-            opened.forEach { close($0) }
+            for fd in opened { close(fd) }
             return .failure(SpawnError(status: status))
         }
         let devNull = open("/dev/null", O_RDWR | O_CLOEXEC)
@@ -199,7 +199,7 @@ public enum SubprocessLifecycle {
         if let cwd {
             let status = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
             guard status == 0 else {
-                opened.forEach { close($0) }
+                for fd in opened { close(fd) }
                 return .failure(SpawnError(status: status))
             }
         }
@@ -212,8 +212,8 @@ public enum SubprocessLifecycle {
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var pid: pid_t = 0
-        let status = DevSetupScanner.withCStringArray(arguments) { argv in
-            DevSetupScanner.withCStringArray(envStrings) { envp in
+        let status = Self.withCStringArray(arguments) { argv in
+            Self.withCStringArray(envStrings) { envp in
                 posix_spawn(&pid, executable, &fileActions, &attr, argv, envp)
             }
         }
@@ -228,6 +228,22 @@ public enum SubprocessLifecycle {
 
     struct SpawnError: Error {
         let status: Int32
+    }
+
+    static func withCStringArray<R>(
+        _ strings: [String],
+        body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R
+    ) -> R {
+        var cStrings: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        cStrings.append(nil)
+        defer {
+            for ptr in cStrings where ptr != nil {
+                free(ptr)
+            }
+        }
+        return cStrings.withUnsafeBufferPointer { buf in
+            body(buf.baseAddress!)
+        }
     }
 
     /// Creates a `0700` per-run temp directory for harness config files (MCP config, instructions) and tracks it
@@ -330,6 +346,24 @@ public enum SubprocessLifecycle {
         reap(pid: child.pid, blocking: true)
     }
 
+    /// Merges the user's login `PATH` (when `base` isn't explicitly overridden) and attaches `OHM_MCP_NONCE`.
+    static func loginEnvironment(
+        base: [String: String]? = nil,
+        nonce: String? = nil
+    ) -> [String: String] {
+        var env = base ?? ProcessInfo.processInfo.environment
+        if base == nil {
+            let discoveryPath = HarnessDiscovery.captureLoginPATH(shell: HarnessDiscovery.resolveLoginShell())
+            if !discoveryPath.isEmpty {
+                env["PATH"] = discoveryPath.joined(separator: ":")
+            }
+        }
+        if let nonce, !nonce.isEmpty {
+            env["OHM_MCP_NONCE"] = nonce
+        }
+        return env
+    }
+
     /// `kill(pid, 0)` succeeds for zombies; `waitpid(..., WNOHANG) == 0` checks actual liveness.
     /// Records `exited` (`reapedPIDs`) as soon as a child is reaped so `terminateProcessGroup` never signals a recycled PGID.
     static func isRunning(_ pid: pid_t) -> Bool {
@@ -365,7 +399,10 @@ struct LineBuffer: Sendable {
             scanned = bytes.count
             return nil
         }
-        defer { lineStart = newline + 1; scanned = lineStart }
+        defer {
+            lineStart = newline + 1
+            scanned = lineStart
+        }
         return Data(bytes[lineStart..<newline])
     }
 
@@ -424,7 +461,11 @@ final class LivePIDBox: Sendable {
     }
 
     func takeAndTerminate() {
-        if let pid = state.withLock({ let p = $0; $0 = nil; return p }) {
+        if let pid = state.withLock({
+            let p = $0
+            $0 = nil
+            return p
+        }) {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
         }
     }
@@ -495,14 +536,14 @@ final class StderrTail: Sendable {
     }
 }
 
-public extension HarnessReasoningEffort {
+extension HarnessReasoningEffort {
     /// `claude --effort` accepts low|medium|high|xhigh|max. Claude has no "off".
-    var claudeFlag: String {
+    public var claudeFlag: String {
         self < .low ? Self.low.rawValue : rawValue
     }
 
     /// Codex accepts none|minimal|low|medium|high|xhigh|max.
-    var codexValue: String {
+    public var codexValue: String {
         switch self {
         case .off: return "none"
         default: return rawValue
@@ -589,6 +630,27 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
             return progName
         }
         return nil
+    }
+
+    /// Extracts the first non-empty string (or first element of a `urls` array) from tool arguments and scrubs URLs.
+    static func extractTarget(
+        from input: [String: Any]?,
+        keys: [String]
+    ) -> (target: String?, count: Int?) {
+        guard let input else { return (nil, nil) }
+        for key in keys {
+            if key == "urls", let urls = input["urls"] as? [String] {
+                let clean = urls.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if let first = clean.first {
+                    return (scrubURLTarget(first), clean.count > 1 ? clean.count : nil)
+                }
+            } else if let raw = (input[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !raw.isEmpty
+            {
+                return (scrubURLTarget(raw), nil)
+            }
+        }
+        return (nil, nil)
     }
 
     /// Strips `?query`, `#fragment`, and userinfo from HTTP(S) URLs so secrets in URL targets never leak to UI labels.
@@ -755,23 +817,41 @@ public struct HarnessRequest: Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
+    private static let guardShellPolicy = """
+        NEVER use shell/terminal commands (`curl`, `wget`, `bash`, `python`, `run_command`) to browse or fetch websites — \
+        local shell execution is blocked in Guard Mode and will cancel your turn; ALWAYS use Ohm's MCP browser tools \
+        (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`) for all web lookups and live pages.
+        """
+
+    private static let browserVisualsAndToolsGuidance = """
+        Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
+        RICH VISUALS (NATIVE IN OHM): NEVER draw ASCII or text-art charts/graphs. Whenever the user asks for a chart, plot, graph, forecast chart, trend, or numeric comparison, ALWAYS emit a fenced `ohm-chart` JSON block (Ohm renders it as an interactive native Swift Chart): ```ohm-chart\\n{"type":"line","title":"7-Day Temps","unit":"°F","series":[{"name":"High","data":[{"x":"Sat","y":40},{"x":"Sun","y":41}]},{"name":"Low","data":[{"x":"Sat","y":27},{"x":"Sun","y":21}]}]}\\n``` (types: line, bar, area, point). \
+        Whenever the user asks to display weather, cards, dashboards, architecture diagrams, or visual summaries nicely, emit a self-contained fenced `ohm-visual` HTML/SVG block (using CSS variables `--fg`, `--muted`, `--surface`, `--border`, `--accent`, zero external URLs, never starting a local server). \
+        For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
+        only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
+        ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
+        the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
+        When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
+        FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
+        For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
+        For form interactions, use `browser_batch` in one turn. If a CAPTCHA or bot check appears, stop immediately and tell the user rather than retrying.
+        """
+
     private static let browserAgentPreamble = """
-    You are Ohm's browser agent. Complete the user's task end-to-end with the provided tools, then reply concisely with the result. \
-    Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
-    For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
-    only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
-    ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
-    the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
-    When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
-    FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
-    For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
-    For form interactions, use `browser_batch` in one turn. If `browser_challenge` or a bot check appears, stop immediately and tell the user rather than retrying.
-    """
+        You are Ohm's browser agent. Complete the user's task end-to-end with the provided Ohm MCP tools, then reply concisely with the result. \
+        \(guardShellPolicy) \
+        \(browserVisualsAndToolsGuidance)
+        """
+
+    private static let fullAccessAgentPreamble = """
+        You are running inside Ohm Browser with Ohm's MCP browser tools attached (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`). \
+        \(browserVisualsAndToolsGuidance)
+        """
 
     private static let workspacePreamble = """
-    For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
-    `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
-    """
+        For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
+        `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
+        """
 
     /// The role preamble; Private Space never mentions local project folders.
     private var preamble: String {
@@ -785,12 +865,45 @@ public struct HarnessRequest: Sendable {
         return "\(preamble)\n\n\(combined)"
     }
 
+    /// System prompt for a Full Access turn with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
+    var fullAccessBrowserInstructions: String {
+        guard let combined = combinedSystemPrompt else { return Self.fullAccessAgentPreamble }
+        return "\(Self.fullAccessAgentPreamble)\n\n\(combined)"
+    }
+
     /// Static system instructions for a pre-warmed persistent Guard turn (without `dynamicContextPrompt`).
     var staticLeanBrowserInstructions: String {
         guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
             return preamble
         }
         return "\(preamble)\n\n\(sys)"
+    }
+
+    /// Static system instructions for a persistent Full Access turn with Ohm MCP attached (without `dynamicContextPrompt`).
+    var staticFullAccessBrowserInstructions: String {
+        guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
+            return Self.fullAccessAgentPreamble
+        }
+        return "\(Self.fullAccessAgentPreamble)\n\n\(sys)"
+    }
+
+    /// Unified system instructions for cold or single-shot turns across Claude, Codex, and ACP.
+    var resolvedSystemInstructions: String? {
+        if isGuardBrowserTurn { return leanBrowserInstructions }
+        if effectivePermissionMode == .fullAccess, !(mcpSocketPath ?? "").isEmpty {
+            return fullAccessBrowserInstructions
+        }
+        return combinedSystemPrompt
+    }
+
+    /// Unified static system instructions for persistent warm sessions across Claude, Codex, and ACP.
+    var staticResolvedSystemInstructions: String? {
+        if isGuardBrowserTurn { return staticLeanBrowserInstructions }
+        if effectivePermissionMode == .fullAccess, !(mcpSocketPath ?? "").isEmpty {
+            return staticFullAccessBrowserInstructions
+        }
+        return systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 
     /// User-turn message for a pre-warmed persistent session: prepends `dynamicContextPrompt` when present.
@@ -836,7 +949,7 @@ public struct HarnessRequest: Sendable {
     }
 }
 
-public protocol HarnessTransport: Sendable {
+public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
     func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
     func stop() async

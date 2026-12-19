@@ -351,6 +351,14 @@ public actor OhmWorkspaceService {
         return boundWorkspaceURL
     }
 
+    /// Validates and records a folder explicitly selected by the user (e.g. via `NSOpenPanel`) so subsequent turns
+    /// bind immediately without silently rejecting it. Returns the canonical path, or nil if invalid or sensitive.
+    public func approveUserSelectedFolder(_ rawPath: String) -> String? {
+        guard let canonical = try? candidateDirectory(rawPath) else { return nil }
+        approvalStore.approve(canonical)
+        return canonical
+    }
+
     // MARK: - Create
 
     public func create(name rawName: String, context: AgentPolicyContext) async throws -> WorkspaceCreateResult {

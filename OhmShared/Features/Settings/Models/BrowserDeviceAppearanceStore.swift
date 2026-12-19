@@ -2,8 +2,27 @@ import Foundation
 import Observation
 import SwiftUI
 
+/// Default mode the center Command Bar opens in when invoked via `⌘K` / `⌘T`.
+enum OrbitCommandBarMode: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case search
+    case ask
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .search: String(localized: "Search")
+        case .ask: String(localized: "Ask")
+        }
+    }
+
+    var toggled: Self {
+        self == .search ? .ask : .search
+    }
+}
+
 /// Minimal device appearance store for Orbit: system/light/dark color scheme,
-/// sidebar side preference, and Picture-in-Picture frame metrics.
+/// sidebar side preference, default command bar mode, and Picture-in-Picture frame metrics.
 @MainActor
 @Observable
 final class BrowserDeviceAppearanceStore {
@@ -17,6 +36,7 @@ final class BrowserDeviceAppearanceStore {
     static let shared = BrowserDeviceAppearanceStore()
     static let modeKey = "ohm.appearance.mode"
     static let sidebarOnRightKey = "ohm.appearance.sidebarOnRight"
+    static let defaultCommandBarModeKey = "ohm.commandBar.defaultMode"
 
     @ObservationIgnored private let defaults: UserDefaults
 
@@ -26,6 +46,10 @@ final class BrowserDeviceAppearanceStore {
 
     var sidebarOnRight: Bool {
         didSet { defaults.set(sidebarOnRight, forKey: Self.sidebarOnRightKey) }
+    }
+
+    var defaultCommandBarMode: OrbitCommandBarMode {
+        didSet { defaults.set(defaultCommandBarMode.rawValue, forKey: Self.defaultCommandBarModeKey) }
     }
 
     var shownColorScheme: ColorScheme = .light
@@ -42,6 +66,9 @@ final class BrowserDeviceAppearanceStore {
         self.defaults = defaults
         self.mode = BrowserAppearanceMode.named(defaults.string(forKey: Self.modeKey)) ?? .standard
         self.sidebarOnRight = defaults.bool(forKey: Self.sidebarOnRightKey)
+        self.defaultCommandBarMode =
+            defaults.string(forKey: Self.defaultCommandBarModeKey).flatMap(OrbitCommandBarMode.init(rawValue:))
+            ?? .search
     }
 
     func adopt(into core: OhmKernel, environment: BrowserLaunchEnvironment) {
