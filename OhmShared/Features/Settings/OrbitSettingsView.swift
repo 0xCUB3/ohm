@@ -353,7 +353,9 @@ private struct OrbitGeneralSettingsPane: View {
                     Picker(
                         "Search Engine",
                         selection: Binding(
-                            get: { searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name ?? "" },
+                            get: {
+                                searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name ?? ""
+                            },
                             set: { name in
                                 if let provider = searchCatalog.defaultChoices.first(where: { $0.name == name }) {
                                     try? searchCatalog.setDefault(provider)
@@ -425,7 +427,9 @@ private struct OrbitGeneralSettingsPane: View {
                 } header: {
                     Text("Browser Engine")
                 } footer: {
-                    Text("Choose WebKit or Chromium as your default engine for new pages. Open pages keep their current engine.")
+                    Text(
+                        "Choose WebKit or Chromium as your default engine for new pages. Open pages keep their current engine."
+                    )
                 }
             #endif
         }
@@ -462,13 +466,16 @@ private struct OrbitAdBlockerSettingsPane: View {
 
     private func filterListSummary(for lists: FilterLists) -> String {
         let activeCount = lists.lists.filter(\.isOn).count + lists.customLists.count
-        let failingCount = lists.lists.filter { $0.isOn && $0.isFailing }.count
+        let failingCount =
+            lists.lists.filter { $0.isOn && $0.isFailing }.count
             + lists.customLists.filter(\.isFailing).count
-        let countLabel = activeCount == 1
+        let countLabel =
+            activeCount == 1
             ? String(localized: "1 list active")
             : String(localized: "\(activeCount) lists active")
         if failingCount > 0 {
-            let failureLabel = failingCount == 1
+            let failureLabel =
+                failingCount == 1
                 ? String(localized: "1 failed")
                 : String(localized: "\(failingCount) failed")
             return "\(countLabel) · \(failureLabel)"
@@ -611,11 +618,13 @@ private struct OrbitAdBlockerSettingsPane: View {
         }
         await filterListUpdater.check()
         let updatedLists = core.state.filterLists
-        let failingCount = updatedLists.lists.filter { $0.isOn && $0.isFailing }.count
+        let failingCount =
+            updatedLists.lists.filter { $0.isOn && $0.isFailing }.count
             + updatedLists.customLists.filter(\.isFailing).count
         if failingCount > 0 {
             updateFailed = true
-            updateStatus = failingCount == 1
+            updateStatus =
+                failingCount == 1
                 ? String(localized: "1 list failed to update")
                 : String(localized: "\(failingCount) lists failed to update")
         } else {
@@ -1329,7 +1338,9 @@ private struct OrbitDevicesSettingsPane: View {
                 } header: {
                     Text("Pair a Mac")
                 } footer: {
-                    Text("On your Mac, open Ohm Settings → Devices, turn on Allow Linked Devices, and tap Show Pairing Invite.")
+                    Text(
+                        "On your Mac, open Ohm Settings → Devices, turn on Allow Linked Devices, and tap Show Pairing Invite."
+                    )
                 }
 
                 Section("Linked Devices") {

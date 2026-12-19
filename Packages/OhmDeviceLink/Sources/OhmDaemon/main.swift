@@ -14,16 +14,17 @@ struct OhmDaemonMain {
     static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--help") || args.contains("-h") {
-            print("""
-            ohmd — Ohm Browser Headless Multi-Mac Daemon
+            print(
+                """
+                ohmd — Ohm Browser Headless Multi-Mac Daemon
 
-            USAGE:
-              ohmd [--pair] [--name <host-name>]
+                USAGE:
+                  ohmd [--pair] [--name <host-name>]
 
-            OPTIONS:
-              --pair                Start a pairing ceremony and print the universal invite link & code
-              --name <host-name>    Override the advertised Mac name (defaults to local hostname)
-            """)
+                OPTIONS:
+                  --pair                Start a pairing ceremony and print the universal invite link & code
+                  --name <host-name>    Override the advertised Mac name (defaults to local hostname)
+                """)
             return
         }
 
@@ -98,8 +99,14 @@ struct OhmDaemonMain {
             signal(SIGINT, SIG_IGN)
             let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
             let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-            sigterm.setEventHandler { continuation.yield(); continuation.finish() }
-            sigint.setEventHandler { continuation.yield(); continuation.finish() }
+            sigterm.setEventHandler {
+                continuation.yield()
+                continuation.finish()
+            }
+            sigint.setEventHandler {
+                continuation.yield()
+                continuation.finish()
+            }
             sigterm.resume()
             sigint.resume()
         }
@@ -116,9 +123,10 @@ struct OhmDaemonMain {
     private static func fetchLiveAppTabs() -> [ShareableTab] {
         let client = OhmSocketClient(timeoutSeconds: 3)
         guard let json = try? client.callTool("browser_tabs"),
-              let tabs = try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))
+            let tabs = try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))
         else { return [] }
-        return tabs
+        return
+            tabs
             .filter { !$0.isPrivate }
             .map { tab in
                 ShareableTab(
@@ -133,11 +141,14 @@ struct OhmDaemonMain {
 
     private static func openLiveAppTab(urlString: String) -> Bool {
         guard let url = URL(string: urlString),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https"
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
         else { return false }
         let client = OhmSocketClient(timeoutSeconds: 5)
-        if (try? client.callTool("browser_open", arguments: ["url": url.absoluteString, "background": false, "returnSnapshot": false])) != nil {
+        if (try? client.callTool(
+            "browser_open", arguments: ["url": url.absoluteString, "background": false, "returnSnapshot": false]))
+            != nil
+        {
             return true
         }
         return false
@@ -162,8 +173,10 @@ private actor OhmDaemonState {
 
     init(hostNameOverride: String?) {
         self.hostNameOverride = hostNameOverride
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                "Library/Application Support", isDirectory: true)
         self.deviceLinkDir = appSupport.appendingPathComponent("Ohm/DeviceLink", isDirectory: true)
         self.pairedURL = deviceLinkDir.appendingPathComponent("paired.json")
         self.identityURL = deviceLinkDir.appendingPathComponent("daemon-identity.json")
@@ -174,14 +187,14 @@ private actor OhmDaemonState {
         try? FileManager.default.createDirectory(at: deviceLinkDir, withIntermediateDirectories: true)
         chmod(deviceLinkDir.path, 0o700)
         if let data = try? Data(contentsOf: identityURL),
-           let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
-           let keyData = Data(base64Encoded: stored.privateKeyBase64),
-           let restored = DeviceIdentity(
-               deviceID: stored.deviceID,
-               name: hostNameOverride ?? stored.name,
-               kind: stored.kind,
-               signingKeyData: keyData
-           )
+            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
+            let keyData = Data(base64Encoded: stored.privateKeyBase64),
+            let restored = DeviceIdentity(
+                deviceID: stored.deviceID,
+                name: hostNameOverride ?? stored.name,
+                kind: stored.kind,
+                signingKeyData: keyData
+            )
         {
             return restored
         }
@@ -250,7 +263,9 @@ private actor HeadlessAgentRunner {
     }
 
     func listSessions() -> [RemoteChatSessionSummary] {
-        sessions.values.map(\.summary).sorted { ($0.isRunning ? 1 : 0, $0.updatedAt) > ($1.isRunning ? 1 : 0, $1.updatedAt) }
+        sessions.values.map(\.summary).sorted {
+            ($0.isRunning ? 1 : 0, $0.updatedAt) > ($1.isRunning ? 1 : 0, $1.updatedAt)
+        }
     }
 
     func fetchSession(_ id: UUID) -> RemoteChatSessionDetail? {
@@ -259,12 +274,13 @@ private actor HeadlessAgentRunner {
     }
 
     func runOneShot(_ req: RemoteAskRequest) -> RemoteAskResponse {
-        let detail = send(RemoteChatSendRequest(
-            prompt: req.prompt,
-            activeTabURL: req.activeTabURL,
-            activeTabTitle: req.activeTabTitle,
-            workspacePath: req.workspacePath
-        ))
+        let detail = send(
+            RemoteChatSendRequest(
+                prompt: req.prompt,
+                activeTabURL: req.activeTabURL,
+                activeTabTitle: req.activeTabTitle,
+                workspacePath: req.workspacePath
+            ))
         guard let detail else {
             return RemoteAskResponse(accepted: false, threadLabel: "", summary: "No CLI harness installed on this Mac")
         }
@@ -279,21 +295,23 @@ private actor HeadlessAgentRunner {
         let assistantMessageID = UUID()
         let now = Date()
 
-        var state = sessions[sessionID] ?? SessionState(
-            summary: RemoteChatSessionSummary(
-                id: sessionID,
-                title: String(request.prompt.prefix(64)),
-                spaceName: "Headless",
-                preview: "",
-                modelLabel: selected.displayName,
-                workspaceName: request.workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent },
-                workspacePath: request.workspacePath,
-                updatedAt: now,
-                isRunning: true,
-                messageCount: 0
-            ),
-            messages: []
-        )
+        var state =
+            sessions[sessionID]
+            ?? SessionState(
+                summary: RemoteChatSessionSummary(
+                    id: sessionID,
+                    title: String(request.prompt.prefix(64)),
+                    spaceName: "Headless",
+                    preview: "",
+                    modelLabel: selected.displayName,
+                    workspaceName: request.workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent },
+                    workspacePath: request.workspacePath,
+                    updatedAt: now,
+                    isRunning: true,
+                    messageCount: 0
+                ),
+                messages: []
+            )
 
         if request.steer, let existing = state.task {
             existing.cancel()
@@ -304,7 +322,10 @@ private actor HeadlessAgentRunner {
 
         let workspacePath = request.clearWorkspace ? nil : (request.workspacePath ?? state.summary.workspacePath)
         state.messages.append(RemoteChatMessage(id: UUID(), role: "user", text: request.prompt, timestamp: now))
-        state.messages.append(RemoteChatMessage(id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true, routeLabel: selected.displayName))
+        state.messages.append(
+            RemoteChatMessage(
+                id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true,
+                routeLabel: selected.displayName))
         state.summary = RemoteChatSessionSummary(
             id: sessionID,
             title: state.summary.title,
@@ -386,7 +407,9 @@ private actor HeadlessAgentRunner {
         transport: any HarnessTransport
     ) async {
         let liveClient = OhmSocketClient()
-        let liveSocket = OhmSocketClient.isOwnedLiveSocket(at: URL(fileURLWithPath: liveClient.socketPath)) ? liveClient.socketPath : nil
+        let liveSocket =
+            OhmSocketClient.isOwnedLiveSocket(at: URL(fileURLWithPath: liveClient.socketPath))
+            ? liveClient.socketPath : nil
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let req = HarnessRequest(
             sessionID: sessionID,
@@ -405,7 +428,8 @@ private actor HeadlessAgentRunner {
             switch event {
             case .textDelta(let chunk):
                 accumulated += chunk
-                updateAssistant(sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: true)
+                updateAssistant(
+                    sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: true)
                 await server.broadcastAgentEvent(.textDelta(chunk), sessionID: sessionID)
             case .reasoningDelta(let chunk):
                 await server.broadcastAgentEvent(.reasoningDelta(chunk), sessionID: sessionID)
@@ -421,7 +445,8 @@ private actor HeadlessAgentRunner {
                 await server.broadcastAgentEvent(.toolCallFinished(id: callID, isError: isError), sessionID: sessionID)
             case .approvalRequired(let approval):
                 let wire = RemoteChatApproval(
-                    id: approval.requestID, summary: approval.actionSummary, site: approval.domain, toolName: approval.toolName)
+                    id: approval.requestID, summary: approval.actionSummary, site: approval.domain,
+                    toolName: approval.toolName)
                 await server.broadcastAgentEvent(.approvalRequired(wire), sessionID: sessionID)
             case .usage:
                 break
@@ -430,7 +455,9 @@ private actor HeadlessAgentRunner {
                 updateAssistant(sessionID: sessionID, messageID: assistantMessageID, text: text, isStreaming: false)
                 await server.broadcastAgentEvent(.completed(finalText: text), sessionID: sessionID)
             case .failed(let message):
-                updateAssistant(sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: false, errorMessage: message)
+                updateAssistant(
+                    sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: false,
+                    errorMessage: message)
                 await server.broadcastAgentEvent(.failed(message: message), sessionID: sessionID)
             }
         }
@@ -500,8 +527,10 @@ private actor DaemonLocalControlServer {
     init(state: OhmDaemonState, identity: DeviceIdentity) {
         self.state = state
         self.identity = identity
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+                "Library/Application Support", isDirectory: true)
         self.socketURL = appSupport.appendingPathComponent("Ohm/run/ohmd.sock")
     }
 
@@ -564,8 +593,8 @@ private actor DaemonLocalControlServer {
     private func handleClient(fd: Int32) async {
         defer { close(fd) }
         guard let line = OhmMCPStdioBridge.readLineFromFD(fd),
-              let req = OhmJSON.parseObject(line),
-              let action = req["action"] as? String
+            let req = OhmJSON.parseObject(line),
+            let action = req["action"] as? String
         else { return }
         let reply = await dispatch(action: action, params: req)
         let data = Data((OhmJSON.string(reply) + "\n").utf8)
@@ -581,10 +610,12 @@ private actor DaemonLocalControlServer {
                 return ["ok": false, "error": "Missing device name or ID"]
             }
             let devices = await state.pairedDevices()
-            guard let peer = devices.first(where: {
-                $0.id.uuidString.caseInsensitiveCompare(targetName) == .orderedSame
-                    || $0.name.localizedCaseInsensitiveCompare(targetName) == .orderedSame
-            }) else {
+            guard
+                let peer = devices.first(where: {
+                    $0.id.uuidString.caseInsensitiveCompare(targetName) == .orderedSame
+                        || $0.name.localizedCaseInsensitiveCompare(targetName) == .orderedSame
+                })
+            else {
                 return ["ok": false, "error": "No paired device matching '\(targetName)'"]
             }
             do {
@@ -598,11 +629,14 @@ private actor DaemonLocalControlServer {
                     try await client.sendTab(urlString: url, title: nil)
                     return ["ok": true]
                 case "send", "steer":
-                    guard let prompt = params["prompt"] as? String else { return ["ok": false, "error": "Missing prompt"] }
+                    guard let prompt = params["prompt"] as? String else {
+                        return ["ok": false, "error": "Missing prompt"]
+                    }
                     let sessionID = (params["sessionID"] as? String).flatMap(UUID.init(uuidString:))
                     let cwd = params["cwd"] as? String
-                    let detail = try await client.sendChatMessage(RemoteChatSendRequest(
-                        sessionID: sessionID, prompt: prompt, steer: action == "steer", workspacePath: cwd))
+                    let detail = try await client.sendChatMessage(
+                        RemoteChatSendRequest(
+                            sessionID: sessionID, prompt: prompt, steer: action == "steer", workspacePath: cwd))
                     return ["ok": true, "session": OhmJSON.object(detail)]
                 default:
                     return ["ok": false, "error": "Unknown action"]
@@ -618,13 +652,15 @@ private actor DaemonLocalControlServer {
     private func dialPeer(_ device: LinkedDevice) async throws -> DeviceLinkClient {
         let lan = LANLinkTransport(localDeviceID: identity.deviceID)
         let direct = DirectURLLinkTransport()
-        let routes = device.routes.isEmpty
+        let routes =
+            device.routes.isEmpty
             ? [LinkRoute(kind: .bonjourLAN, endpoint: device.name, serviceName: device.name)]
             : device.routes
         var lastError: Error = DeviceLinkError.transportClosed
         for route in routes {
             do {
-                let pipe: any LinkPipe = route.kind == .bonjourLAN
+                let pipe: any LinkPipe =
+                    route.kind == .bonjourLAN
                     ? try await lan.dial(route)
                     : try await direct.dial(route)
                 let channel = try await SecureChannel.establish(

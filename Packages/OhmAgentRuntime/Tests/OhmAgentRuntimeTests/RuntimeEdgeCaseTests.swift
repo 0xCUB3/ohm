@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import OhmPageProbe
 import Testing
+
 @testable import OhmAgentRuntime
 
 private func terminalEvents(_ events: [HarnessEvent]) -> [HarnessEvent] {
@@ -20,9 +21,12 @@ struct RuntimeEdgeCaseTests {
         // `claude -p --output-format stream-json --verbose --resume <unknown>` (2.1.x), trimmed; it exits 1.
         let events = try await runFakeCLI([
             "No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000",
-            #"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"errors":["No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000"]}"#
+            #"{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"errors":["No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000"]}"#,
         ]) { ClaudeCodeHarness(executablePath: $0) }
-        #expect(terminalEvents(events) == [.failed(message: "No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000")])
+        #expect(
+            terminalEvents(events) == [
+                .failed(message: "No conversation found with session ID: 0b0b0b0b-0000-4000-8000-000000000000")
+            ])
         #expect(events.contains(.usage(inputTokens: 0, outputTokens: 0, costMicros: 0)))
     }
 
@@ -52,7 +56,7 @@ struct RuntimeEdgeCaseTests {
         let events = try await runFakeCLI([
             #"{"type":"thread.started","thread_id":"t1"}"#,
             #"{"type":"item.completed","item":{"id":"i0","type":"agent_message","text":"Partial"}}"#,
-            #"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#
+            #"{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}"#,
         ]) { CodexHarness(executablePath: $0) }
         #expect(terminalEvents(events) == [.failed(message: "stream disconnected before completion")])
     }
@@ -92,7 +96,8 @@ struct RuntimeEdgeCaseTests {
         let nonce = await server.sessionNonce
         let bridge = StdioHarness(options: .init(socketPath: socket.path, nonce: nonce))
         func call(_ id: Int) async throws -> [String: Any] {
-            let reply = try await bridge.request(id, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+            let reply = try await bridge.request(
+                id, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
             #expect(reply["id"] as? Int == id)
             return try #require(reply["result"] as? [String: Any])
         }
@@ -124,7 +129,9 @@ struct RuntimeEdgeCaseTests {
             for (i, byte) in path.utf8.enumerated() { buf[i] = byte }
         }
         let bound = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
         }
         #expect(bound == 0 && listen(listener, 1) == 0)
         Thread.detachNewThread {  // Reads the auth request, then hangs up without answering.
@@ -138,7 +145,9 @@ struct RuntimeEdgeCaseTests {
         let reply = try await bridge.request(4, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         let result = try #require(reply["result"] as? [String: Any])
         #expect(result["isError"] as? Bool == true)
-        #expect(((result["content"] as? [[String: Any]])?.first?["text"] as? String) == OhmSocketClientError.noResponse.description)
+        #expect(
+            ((result["content"] as? [[String: Any]])?.first?["text"] as? String)
+                == OhmSocketClientError.noResponse.description)
 
         // Still alive: setup requests keep working locally.
         #expect(try await bridge.request(5, "ping")["result"] != nil)
@@ -156,8 +165,11 @@ struct OhmJSREPLTextAndTimeoutTests {
         func text(_ tree: String?, _ ref: String = "e3", method: String = "textContent") async throws -> String {
             await bridge.setSnapshotTree(tree)
             let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 5)
-            let value = try await repl.evaluate("await attachActiveBrowserTab(); await page.locator('\(ref)').\(method)()").valueJSON
-            return try #require(try JSONSerialization.jsonObject(with: Data(value.utf8), options: .fragmentsAllowed) as? String)
+            let value = try await repl.evaluate(
+                "await attachActiveBrowserTab(); await page.locator('\(ref)').\(method)()"
+            ).valueJSON
+            return try #require(
+                try JSONSerialization.jsonObject(with: Data(value.utf8), options: .fragmentsAllowed) as? String)
         }
 
         // A live `ref` scope returns only the element's subtree.
@@ -169,8 +181,9 @@ struct OhmJSREPLTextAndTimeoutTests {
         #expect(try await text("[e1] link Learn more expanded") == "Learn more")
         #expect(try await text("[e1] checkbox unchecked required") == "")
         // A container reads as all of its text; hints and the truncation footer drop out.
-        let container = "# summary\nstatus \"Saved\"\n[e1] heading \"Order\"\n[e2] button \"Pay now\" disabled\n" +
-            "paragraph#total \"Total: $5\"\n# busy div: still loading\n... [truncated; narrow with rootRef or use browser_read]"
+        let container =
+            "# summary\nstatus \"Saved\"\n[e1] heading \"Order\"\n[e2] button \"Pay now\" disabled\n"
+            + "paragraph#total \"Total: $5\"\n# busy div: still loading\n... [truncated; narrow with rootRef or use browser_read]"
         #expect(try await text(container) == "Saved\nOrder\nPay now\nTotal: $5")
         #expect(try await text("") == "")
         // The mock scopes a full tree to the `[ref]` line, like the probe (the default tree has e1 and e2).
@@ -183,12 +196,15 @@ struct OhmJSREPLTextAndTimeoutTests {
     func timeoutKeepsLogsAndPendingContext() async throws {
         let bridge = MockBrowserBridge()
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.5)
-        let stalledApproval = AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in
-            try? await Task.sleep(for: .seconds(5))
-            return false
-        })
+        let stalledApproval = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { _ in
+                try? await Task.sleep(for: .seconds(5))
+                return false
+            })
         let error = await #expect(throws: OhmJSREPLError.self) {
-            _ = try await repl.evaluate("""
+            _ = try await repl.evaluate(
+                """
                 await attachActiveBrowserTab();
                 console.log('step 1: attached');
                 console.log('step 2: clicking checkout');
@@ -206,7 +222,8 @@ struct OhmJSREPLTextAndTimeoutTests {
         // A slow tool call (no approval) is named too; a flood of logs keeps only the latest ones.
         await bridge.setIODelay(.seconds(3))
         let slow = await #expect(throws: OhmJSREPLError.self) {
-            _ = try await repl.evaluate("""
+            _ = try await repl.evaluate(
+                """
                 for (let i = 0; i < 5000; i++) console.log('line ' + i + ' ' + 'x'.repeat(40));
                 await openBackgroundTab('https://slow.example.com/');
                 """)
@@ -228,20 +245,24 @@ struct OhmJSREPLTextAndTimeoutTests {
 
 @Suite("OhmJSREPL error text and context-layer snapshot cut")
 struct ReplErrorTextAndContextCutTests {
-    @Test("Script errors keep console output, a thrown 'terminated' is not a timeout, and labeled cases keep their name")
+    @Test(
+        "Script errors keep console output, a thrown 'terminated' is not a timeout, and labeled cases keep their name")
     func errorsKeepLogsAndNames() async throws {
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), timeoutSeconds: 5)
         let thrown = await #expect(throws: OhmJSREPLError.self) {
             _ = try await repl.evaluate("console.log('parsed 3 rows'); throw new Error('Upload terminated by server')")
         }
-        #expect("\(try #require(thrown))" == "Error: Upload terminated by server\nconsole output before the error:\nparsed 3 rows")
+        #expect(
+            "\(try #require(thrown))"
+                == "Error: Upload terminated by server\nconsole output before the error:\nparsed 3 rows")
         let rejected = await #expect(throws: OhmJSREPLError.self) {
             _ = try await repl.evaluate("console.log('before'); await Promise.reject(new Error('nope'))")
         }
         #expect("\(try #require(rejected))".hasSuffix("console output before the error:\nbefore"))
 
-        #expect(OhmSocketClient.plainMessage(#"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
-            == #"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
+        #expect(
+            OhmSocketClient.plainMessage(#"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
+                == #"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
         #expect(OhmSocketClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
         #expect(OhmSocketClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
     }
@@ -249,8 +270,9 @@ struct ReplErrorTextAndContextCutTests {
     @Test("The prompt's live snapshot is cut on a line boundary, never mid-ref")
     func liveSnapshotCutsOnLineBoundary() async {
         let lines = (1...400).map { #"[e\#($0)] button "Delete item number \#($0) from the cart""# }
-        let snap = AgentSnapshotResult(tree: lines.joined(separator: "\n"), diff: "", generation: 2,
-                                       url: "https://shop.example.com/", title: "Cart", refsCount: lines.count)
+        let snap = AgentSnapshotResult(
+            tree: lines.joined(separator: "\n"), diff: "", generation: 2,
+            url: "https://shop.example.com/", title: "Cart", refsCount: lines.count)
         let prompt = await OhmContextLayer.buildSystemPrompt(prompt: "Hi", initialSnapshot: snap)
         let body = prompt.components(separatedBy: "```\n")[1]
         let shown = body.components(separatedBy: "\n").filter { $0.hasPrefix("[e") }
@@ -266,35 +288,53 @@ private actor ScopedReadBridge: OhmBrowserBridge {
     let base = MockBrowserBridge()
     private let refs: [PageRef] = [
         ("e1", "textbox", "Name", false), ("e2", "textbox", "Email", false),
-        ("e3", "button", "Apply Coupon", false), ("e5", "button", "Place order", true)
+        ("e3", "button", "Apply Coupon", false), ("e5", "button", "Place order", true),
     ].map { ref, role, name, submit in
         let index = Int(ref.dropFirst())!
-        return PageRef(raw: "g1-f0-\(ref)", generation: 1, frameID: 0, elementIndex: index, role: role, name: name, tag: role == "button" ? "button" : "input",
-                       rect: CGRect(x: 10, y: 40 * Double(index), width: 120, height: 30), fingerprint: "\(role)|\(name)",
-                       origin: "https://shop.example.com", isSensitive: false, isEditable: role == "textbox", isSubmitLike: submit)
+        return PageRef(
+            raw: "g1-f0-\(ref)", generation: 1, frameID: 0, elementIndex: index, role: role, name: name,
+            tag: role == "button" ? "button" : "input",
+            rect: CGRect(x: 10, y: 40 * Double(index), width: 120, height: 30), fingerprint: "\(role)|\(name)",
+            origin: "https://shop.example.com", isSensitive: false, isEditable: role == "textbox", isSubmitLike: submit)
     }
 
-    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { await base.listTabs(includePrivate: includePrivate) }
+    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
+        await base.listTabs(includePrivate: includePrivate)
+    }
     func activeTabID() async -> UUID? { await base.activeTabID() }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { try await base.openTab(url: url, background: background) }
+    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+        try await base.openTab(url: url, background: background)
+    }
     func closeTab(id: UUID) async -> Bool { await base.closeTab(id: id) }
     func focusTab(id: UUID) async -> Bool { await base.focusTab(id: id) }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { await base.switchEngine(tabID: tabID, compatibility: compatibility) }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws -> AgentSnapshotResult {
-        try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
+    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
+        await base.switchEngine(tabID: tabID, compatibility: compatibility)
     }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult {
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    {
+        try await snapshot(
+            tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
+    }
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
+    {
         let shown = rootRef.map { root in refs.filter { "e\($0.elementIndex)" == root } } ?? refs
         let tree = shown.map { "[e\($0.elementIndex)] \($0.role) \"\($0.name)\"" }.joined(separator: "\n")
-        return AgentSnapshotResult(tree: tree, diff: "", generation: 1, url: "https://shop.example.com/cart", title: "Cart",
-                                   refsCount: shown.count, refs: shown)
+        return AgentSnapshotResult(
+            tree: tree, diff: "", generation: 1, url: "https://shop.example.com/cart", title: "Cart",
+            refsCount: shown.count, refs: shown)
     }
     func readPage(tabID: UUID) async throws -> AgentPageReadResult { try await base.readPage(tabID: tabID) }
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
         try await base.act(tabID: tabID, ref: ref, action: action, text: text)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { try await base.screenshot(tabID: tabID, annotated: annotated) }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { try await base.evaluateReadOnly(tabID: tabID, expression: expression) }
+    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+        try await base.screenshot(tabID: tabID, annotated: annotated)
+    }
+    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
+        try await base.evaluateReadOnly(tabID: tabID, expression: expression)
+    }
 }
 
 @Suite("Ref-scoped reads keep page refs; checkout approval matches whole words")
@@ -304,7 +344,8 @@ struct ScopedReadAndApprovalWordTests {
         let bridge = ScopedReadBridge()
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 5)
         let handsFree = AgentPolicyContext(trustDialMode: .handsFree, approvalHandler: nil)
-        let text = try await repl.evaluate("""
+        let text = try await repl.evaluate(
+            """
             await attachActiveBrowserTab();
             await snapshot();
             await page.locator('e3').textContent()
@@ -329,11 +370,12 @@ struct ScopedReadAndApprovalWordTests {
             AgentToolDispatcher.requiresCheckoutOrSubmitApproval(action: "click", ref: ref, text: text, domain: domain)
         }
         for ref in [
-            "Place order", "place_order", "place-order", "placeOrder", "Pay now", "pay", "pay_now", "pay-now", "Payment",
+            "Place order", "place_order", "place-order", "placeOrder", "Pay now", "pay", "pay_now", "pay-now",
+            "Payment",
             "checkout", "r_checkout", "Proceed to Checkout", "submit_payment", "Submit payment", "buy now", "Buy_Now",
             "confirm_order", "Confirm order", "wire", "Wire funds", "transfer", "Transfer money", "delete account",
             "delete_account", "deleteAccount", "oauth", "Sign in with OAuth2", "Authorize app", "purchase", "Purchased",
-            "Allow consent", "r_pay", "r_oauth", "r_delete_account"
+            "Allow consent", "r_pay", "r_oauth", "r_delete_account",
         ] {
             #expect(asks("e3 \(ref)"), "\(ref)")
         }
@@ -343,7 +385,7 @@ struct ScopedReadAndApprovalWordTests {
         #expect(asks("e3", text: #"{"name":"processPayment"}"#))
         for ref in [
             "Display settings", "Wireless headphones", "Repay later", "Hardwired", "Order history", "Place an ad",
-            "Buy again later", "Displays", "Spayed pets", "Overpay notice"
+            "Buy again later", "Displays", "Spayed pets", "Overpay notice",
         ] {
             #expect(!asks("e3 \(ref)"), "\(ref)")
         }

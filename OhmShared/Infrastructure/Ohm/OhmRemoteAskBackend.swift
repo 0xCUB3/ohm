@@ -91,9 +91,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     case .approvalRequired(let approval):
                         continuation.yield(.approval(Self.approval(approval)))
                     case .secretPrompt(let id, let label, let hint):
-                        continuation.yield(.approval(BrowserAskApproval(
-                            id: id, summary: label, site: "", toolName: "secret_input",
-                            kind: .action, detail: hint)))
+                        continuation.yield(
+                            .approval(
+                                BrowserAskApproval(
+                                    id: id, summary: label, site: "", toolName: "secret_input",
+                                    kind: .action, detail: hint)))
                     case .workspaceBound(let path, let created):
                         knownWorkspacePath = path
                         continuation.yield(.workspaceBound(path: path, created: created))

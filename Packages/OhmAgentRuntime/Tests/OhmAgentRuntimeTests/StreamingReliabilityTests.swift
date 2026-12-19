@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Synchronization
 import Testing
+
 @testable import OhmAgentRuntime
 
 // MARK: - Subprocess NDJSON
@@ -32,7 +33,8 @@ private struct NDJSONFixture {
     let script: URL
 
     init() throws {
-        dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-ndjson-\(UUID().uuidString)", isDirectory: true)
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-ndjson-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         script = dir.appendingPathComponent("emit.py")
         try #"""
@@ -72,7 +74,8 @@ private struct NDJSONFixture {
     /// A fake CLI binary that runs the emitter in `mode`, ignoring the harness's arguments.
     func wrapper(_ mode: String) throws -> String {
         let url = dir.appendingPathComponent(mode)
-        try "#!/bin/sh\nexec /usr/bin/python3 '\(script.path)' \(mode)\n".write(to: url, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexec /usr/bin/python3 '\(script.path)' \(mode)\n".write(
+            to: url, atomically: true, encoding: .utf8)
         chmod(url.path, 0o755)
         return url.path
     }
@@ -112,7 +115,9 @@ struct SubprocessNDJSONTests {
     func acp() async throws {
         let fixture = try NDJSONFixture()
         defer { fixture.remove() }
-        let events = await run(ACPHarness(executablePath: "/usr/bin/python3", arguments: [fixture.script.path, "acp"], idleTimeoutSeconds: 10))
+        let events = await run(
+            ACPHarness(
+                executablePath: "/usr/bin/python3", arguments: [fixture.script.path, "acp"], idleTimeoutSeconds: 10))
         #expect(events == [.textDelta(NDJSONFixture.big), .completed(finalText: NDJSONFixture.big)])
     }
 }

@@ -13,8 +13,10 @@ struct RemoteChatRelayTests {
         _ capability: AgentRelayCapability
     ) async throws -> (host: LinkSession, clientSession: LinkSession, serverPipe: InMemoryLinkPipe) {
         let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
-        async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), isInitiator: false)
-        async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone), isInitiator: true)
+        async let sChTask = SecureChannel.establish(
+            over: sPipe, localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), isInitiator: false)
+        async let cChTask = SecureChannel.establish(
+            over: cPipe, localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone), isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
         let host = LinkSession(channel: sCh, grantedScope: scope, hostTrustDial: trustDial)
         let clientSession = LinkSession(channel: cCh, grantedScope: scope, hostTrustDial: trustDial)
@@ -27,20 +29,26 @@ struct RemoteChatRelayTests {
     @Test("list, read, send, steer and stop round-trip through DeviceLinkClient")
     func chatRoundTrip() async throws {
         let sessionID = UUID()
-        let summary = RemoteChatSessionSummary(id: sessionID, title: "Stripe payouts", spaceName: "Work", preview: "Looking…", isRunning: true, messageCount: 2)
+        let summary = RemoteChatSessionSummary(
+            id: sessionID, title: "Stripe payouts", spaceName: "Work", preview: "Looking…", isRunning: true,
+            messageCount: 2)
         let sent = LockedBox<[RemoteChatSendRequest]>([])
         let stopped = LockedBox<[UUID]>([])
         let relay = AgentRelayCapability(
             onListChatSessions: { [summary] },
             onFetchChatSession: { id in
-                id == sessionID ? RemoteChatSessionDetail(session: summary, messages: [RemoteChatMessage(role: "user", text: "hi")]) : nil
+                id == sessionID
+                    ? RemoteChatSessionDetail(session: summary, messages: [RemoteChatMessage(role: "user", text: "hi")])
+                    : nil
             },
             onSendChatMessage: { req, peer in
                 sent.mutate { $0.append(req) }
-                return RemoteChatSessionDetail(session: summary, messages: [
-                    RemoteChatMessage(role: "user", text: "\(peer.peerName): \(req.prompt)"),
-                    RemoteChatMessage(role: "assistant", text: "", isStreaming: true)
-                ])
+                return RemoteChatSessionDetail(
+                    session: summary,
+                    messages: [
+                        RemoteChatMessage(role: "user", text: "\(peer.peerName): \(req.prompt)"),
+                        RemoteChatMessage(role: "assistant", text: "", isStreaming: true),
+                    ])
             },
             onStopChatSession: { id, _ in
                 stopped.mutate { $0.append(id) }
@@ -56,7 +64,9 @@ struct RemoteChatRelayTests {
         #expect(detail.session == summary && detail.messages.map(\.text) == ["hi"])
         await #expect(throws: (any Error).self) { try await client.fetchChatSession(UUID()) }
 
-        let req = RemoteChatSendRequest(sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com", activeTabTitle: "Stripe", clearWorkspace: true)
+        let req = RemoteChatSendRequest(
+            sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com",
+            activeTabTitle: "Stripe", clearWorkspace: true)
         let reply = try await client.sendChatMessage(req)
         #expect(reply.messages.first?.text == "iPhone: Summarize")
         #expect(reply.messages.last?.isStreaming == true)
@@ -107,12 +117,20 @@ struct RemoteChatRelayTests {
         let calls = LockedBox(0)
         let relay = AgentRelayCapability(
             onListChatSessions: { [] },
-            onFetchChatSession: { id in RemoteChatSessionDetail(session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""), messages: []) },
+            onFetchChatSession: { id in
+                RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""), messages: [])
+            },
             onSendChatMessage: { _, _ in
                 calls.mutate { $0 += 1 }
-                return RemoteChatSessionDetail(session: RemoteChatSessionSummary(id: UUID(), title: "t", spaceName: "Work", preview: ""), messages: [])
+                return RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(id: UUID(), title: "t", spaceName: "Work", preview: ""),
+                    messages: [])
             },
-            onStopChatSession: { _, _ in calls.mutate { $0 += 1 }; return true },
+            onStopChatSession: { _, _ in
+                calls.mutate { $0 += 1 }
+                return true
+            },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
         )
         let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
@@ -120,7 +138,9 @@ struct RemoteChatRelayTests {
 
         #expect(try await client.listChatSessions().isEmpty)
         _ = try await client.fetchChatSession(UUID())
-        await #expect(throws: (any Error).self) { try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi")) }
+        await #expect(throws: (any Error).self) {
+            try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi"))
+        }
         await #expect(throws: (any Error).self) { try await client.stopChatSession(UUID()) }
         #expect(calls.value == 0)
 
@@ -159,10 +179,16 @@ struct RemoteChatRelayTests {
             workspacePath: "/tmp/\(canary)"
         )
         let streamingID = UUID()
-        store.askMessages.append(AskMessage(role: .user, text: "Draft  the\nnotes", spaceID: work.id, threadID: workThread.id))
-        store.askMessages.append(AskMessage(id: streamingID, role: .assistant, text: "", isStreaming: true, spaceID: work.id, threadID: workThread.id,
-                                            route: AskRouteStamp(source: .model, engine: .claudeCode, agentName: "Claude Code", modelName: "Sonnet")))
-        store.askMessages.append(AskMessage(role: .user, text: canary, spaceID: privateSpace.id, threadID: privateThread.id))
+        store.askMessages.append(
+            AskMessage(role: .user, text: "Draft  the\nnotes", spaceID: work.id, threadID: workThread.id))
+        store.askMessages.append(
+            AskMessage(
+                id: streamingID, role: .assistant, text: "", isStreaming: true, spaceID: work.id,
+                threadID: workThread.id,
+                route: AskRouteStamp(source: .model, engine: .claudeCode, agentName: "Claude Code", modelName: "Sonnet")
+            ))
+        store.askMessages.append(
+            AskMessage(role: .user, text: canary, spaceID: privateSpace.id, threadID: privateThread.id))
 
         // New remote chats never default into Private, even while Private is active.
         store.selectSpace(privateSpace.id)
@@ -173,9 +199,15 @@ struct RemoteChatRelayTests {
         let threads = [privateThread, workThread]
         let live = [streamingID: "Here are the notes"]
         let relay = AgentRelayCapability(
-            onListChatSessions: { await MainActor.run { LinkChatView(store: store).summaries(threads: threads, liveText: live) } },
+            onListChatSessions: {
+                await MainActor.run { LinkChatView(store: store).summaries(threads: threads, liveText: live) }
+            },
             onFetchChatSession: { id in
-                await MainActor.run { threads.first { $0.id == id }.flatMap { LinkChatView(store: store).detail(thread: $0, liveText: live) } }
+                await MainActor.run {
+                    threads.first { $0.id == id }.flatMap {
+                        LinkChatView(store: store).detail(thread: $0, liveText: live)
+                    }
+                }
             },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "Mac", summary: "") }
         )
@@ -204,7 +236,8 @@ struct RemoteChatRelayTests {
         await host.close()
     }
 
-    @Test("Live streaming frames deliver token deltas, tool updates, and approvals over SecureChannel and stop on revoke")
+    @Test(
+        "Live streaming frames deliver token deltas, tool updates, and approvals over SecureChannel and stop on revoke")
     func liveStreamingEventsOverSecureChannel() async throws {
         let relay = AgentRelayCapability(
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }

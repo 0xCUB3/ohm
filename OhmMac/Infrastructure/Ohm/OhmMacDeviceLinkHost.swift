@@ -139,10 +139,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
-        guard let thread = ask()?.hostTurn(
-            sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
-            workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
-            page: page(request.activeTabURL, title: request.activeTabTitle))
+        guard
+            let thread = ask()?.hostTurn(
+                sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
+                workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
+                page: page(request.activeTabURL, title: request.activeTabTitle))
         else { return nil }
         startRelayStream(for: thread.id)
         return detail(thread)
@@ -162,12 +163,15 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 }
                 if turn.steps.count > sentStepCount {
                     for step in turn.steps.dropFirst(sentStepCount) {
-                        await server.broadcastAgentEvent(.toolCallStarted(id: step.id, toolName: step.toolName), sessionID: threadID)
+                        await server.broadcastAgentEvent(
+                            .toolCallStarted(id: step.id, toolName: step.toolName), sessionID: threadID)
                         if let detail = step.detail {
-                            await server.broadcastAgentEvent(.toolCallDetail(id: step.id, detail: detail), sessionID: threadID)
+                            await server.broadcastAgentEvent(
+                                .toolCallDetail(id: step.id, detail: detail), sessionID: threadID)
                         }
                         if step.isFinished {
-                            await server.broadcastAgentEvent(.toolCallFinished(id: step.id, isError: step.isError), sessionID: threadID)
+                            await server.broadcastAgentEvent(
+                                .toolCallFinished(id: step.id, isError: step.isError), sessionID: threadID)
                         }
                     }
                     sentStepCount = turn.steps.count

@@ -54,7 +54,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public init(
         onListChatSessions: @escaping @Sendable () async -> [RemoteChatSessionSummary] = { [] },
         onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
-        onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? = { _, _ in nil },
+        onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
+            { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
         onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     ) {
@@ -91,7 +92,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "stop":
             let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
             let ok = await onStopChatSession(req.sessionID, peer)
-            return LinkReply(callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok), errorMessage: ok ? nil : Self.unavailable)
+            return LinkReply(
+                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                errorMessage: ok ? nil : Self.unavailable)
         default:
             return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
         }
@@ -152,7 +155,8 @@ public struct LinkChatView {
     }
 
     /// Running chats first, then most recently updated. `liveText` overrides a streaming message's buffered text.
-    public func summaries(threads: [RemoteChatThreadRef], liveText: [UUID: String] = [:]) -> [RemoteChatSessionSummary] {
+    public func summaries(threads: [RemoteChatThreadRef], liveText: [UUID: String] = [:]) -> [RemoteChatSessionSummary]
+    {
         threads.compactMap { detail(thread: $0, liveText: liveText)?.session }
             .sorted { ($0.isRunning ? 1 : 0, $0.updatedAt) > ($1.isRunning ? 1 : 0, $1.updatedAt) }
     }
@@ -179,7 +183,8 @@ public struct LinkChatView {
             title: thread.title,
             spaceName: space.name,
             preview: preview.count > 160 ? String(preview.prefix(160)) + "…" : preview,
-            modelLabel: mapped.last { $0.role == AskMessage.Role.assistant.rawValue && $0.routeLabel != nil }?.routeLabel,
+            modelLabel: mapped.last { $0.role == AskMessage.Role.assistant.rawValue && $0.routeLabel != nil }?
+                .routeLabel,
             workspaceName: thread.workspaceName,
             workspacePath: thread.workspacePath,
             updatedAt: max(thread.updatedAt, messages.last?.timestamp ?? .distantPast),
@@ -255,49 +260,50 @@ public enum TailscaleRouteProbe {
     /// Runs ONLY when the user opens the Pairing sheet or explicitly clicks "Detect Tailnet" — never at State 0.
     public static func detectTailscaleRoute() async -> LinkRoute? {
         #if os(macOS)
-        let candidates = [
-            "/usr/local/bin/tailscale",
-            "/opt/homebrew/bin/tailscale",
-            "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-        ]
-        guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            return nil
-        }
-        return await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .utility).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: bin)
-                proc.arguments = ["status", "--json"]
-                let pipe = Pipe()
-                proc.standardOutput = pipe
-                proc.standardError = FileHandle.nullDevice
-                do {
-                    try proc.run()
-                    proc.waitUntilExit()
-                    guard proc.terminationStatus == 0 else {
+            let candidates = [
+                "/usr/local/bin/tailscale",
+                "/opt/homebrew/bin/tailscale",
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            ]
+            guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+                return nil
+            }
+            return await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .utility).async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: bin)
+                    proc.arguments = ["status", "--json"]
+                    let pipe = Pipe()
+                    proc.standardOutput = pipe
+                    proc.standardError = FileHandle.nullDevice
+                    do {
+                        try proc.run()
+                        proc.waitUntilExit()
+                        guard proc.terminationStatus == 0 else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                            let selfNode = json["Self"] as? [String: Any],
+                            let rawDNS = selfNode["DNSName"] as? String
+                        else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        let dns = rawDNS.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                        guard !dns.isEmpty else {
+                            cont.resume(returning: nil)
+                            return
+                        }
+                        cont.resume(returning: LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://\(dns)"))
+                    } catch {
                         cont.resume(returning: nil)
-                        return
                     }
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                          let selfNode = json["Self"] as? [String: Any],
-                          let rawDNS = selfNode["DNSName"] as? String else {
-                        cont.resume(returning: nil)
-                        return
-                    }
-                    let dns = rawDNS.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                    guard !dns.isEmpty else {
-                        cont.resume(returning: nil)
-                        return
-                    }
-                    cont.resume(returning: LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://\(dns)"))
-                } catch {
-                    cont.resume(returning: nil)
                 }
             }
-        }
         #else
-        return nil
+            return nil
         #endif
     }
 }

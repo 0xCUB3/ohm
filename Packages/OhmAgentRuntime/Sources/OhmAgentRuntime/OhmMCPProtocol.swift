@@ -8,10 +8,11 @@ public enum OhmJSON {
     /// Compact, key-sorted JSON for any `JSONSerialization` object (or fragment); `fallback` when it can't encode.
     public static func string(_ object: Any, fallback: String = "{}") -> String {
         guard JSONSerialization.isValidJSONObject(object) || object is String || object is NSNumber || object is NSNull,
-              let data = try? JSONSerialization.data(
+            let data = try? JSONSerialization.data(
                 withJSONObject: object,
                 options: [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]
-              ) else {
+            )
+        else {
             return fallback
         }
         return String(decoding: data, as: UTF8.self)
@@ -20,7 +21,8 @@ public enum OhmJSON {
     /// `Encodable` value as a `JSONSerialization` object, so typed results can nest inside dictionary replies.
     public static func object<T: Encodable>(_ value: T) -> Any {
         guard let data = try? JSONEncoder().encode(value),
-              let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        else {
             return NSNull()
         }
         return object
@@ -69,10 +71,11 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         let known: [(String, String)] = [
             ("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("opencode", "OpenCode"),
             ("antigravity", "Antigravity"), ("agy", "Antigravity"), ("gemini", "Gemini CLI"), ("windsurf", "Windsurf"),
-            ("zed", "Zed"), ("vscode", "VS Code"), ("visual studio code", "VS Code"), ("ohm", "Ohm CLI")
+            ("zed", "Zed"), ("vscode", "VS Code"), ("visual studio code", "VS Code"), ("ohm", "Ohm CLI"),
         ]
         let match = known.first { key, _ in
-            lower == key || lower.hasPrefix(key + "-") || lower.hasPrefix(key + " ") || (key.count >= 5 && lower.contains(key))
+            lower == key || lower.hasPrefix(key + "-") || lower.hasPrefix(key + " ")
+                || (key.count >= 5 && lower.contains(key))
         }
         if let match {
             return match.1
@@ -83,7 +86,9 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     /// Name of the nearest ancestor process that looks like an AI client, else the parent's name.
     /// Walks past shells and Node so `zsh -> node -> claude` still reads as Claude Code.
     public static func detectAncestorClientName(startingAt pid: pid_t = getppid()) -> String? {
-        let passThrough: Set<String> = ["zsh", "bash", "sh", "fish", "dash", "node", "bun", "env", "login", "sudo", "npx", "uv", "python3"]
+        let passThrough: Set<String> = [
+            "zsh", "bash", "sh", "fish", "dash", "node", "bun", "env", "login", "sudo", "npx", "uv", "python3",
+        ]
         var current = pid
         var firstName: String?
         for _ in 0..<5 where current > 1 {
@@ -167,9 +172,9 @@ public enum OhmMCPProtocol {
             "serverInfo": ["name": serverName, "version": serverVersion],
             "capabilities": [
                 "tools": ["listChanged": false],
-                "resources": ["listChanged": false, "subscribe": false]
+                "resources": ["listChanged": false, "subscribe": false],
             ],
-            "instructions": instructions
+            "instructions": instructions,
         ]
     }
 
@@ -186,8 +191,8 @@ public enum OhmMCPProtocol {
                     "readOnlyHint": def.isReadOnly,
                     "destructiveHint": def.isDestructive,
                     "idempotentHint": def.isIdempotent,
-                    "openWorldHint": false
-                ]
+                    "openWorldHint": false,
+                ],
             ]
         }
         return ["tools": tools]
@@ -195,15 +200,19 @@ public enum OhmMCPProtocol {
 
     public static func resourcesListResult() -> [String: Any] {
         var resources: [[String: Any]] = [
-            ["uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
-             "description": "Open non-private tabs with Space and split info."],
-            ["uri": "ohm://spaces", "name": "Spaces", "mimeType": "application/json",
-             "description": "Non-private Spaces and their tab counts."]
+            [
+                "uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
+                "description": "Open non-private tabs with Space and split info.",
+            ],
+            [
+                "uri": "ohm://spaces", "name": "Spaces", "mimeType": "application/json",
+                "description": "Non-private Spaces and their tab counts.",
+            ],
         ]
         for skill in SkillsCatalog.list() {
             resources.append([
                 "uri": "ohm://skills/\(skill.name)", "name": "Skill: \(skill.name)", "mimeType": "text/markdown",
-                "description": skill.summary
+                "description": skill.summary,
             ])
         }
         return ["resources": resources]
@@ -212,10 +221,14 @@ public enum OhmMCPProtocol {
     public static func resourceTemplatesListResult() -> [String: Any] {
         [
             "resourceTemplates": [
-                ["uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
-                 "description": "Clean readable text of a non-private tab (ids from ohm://tabs)."],
-                ["uriTemplate": "ohm://skills/{name}", "name": "Site skill", "mimeType": "text/markdown",
-                 "description": "Markdown site skill by name."]
+                [
+                    "uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
+                    "description": "Clean readable text of a non-private tab (ids from ohm://tabs).",
+                ],
+                [
+                    "uriTemplate": "ohm://skills/{name}", "name": "Site skill", "mimeType": "text/markdown",
+                    "description": "Markdown site skill by name.",
+                ],
             ]
         ]
     }
@@ -223,7 +236,8 @@ public enum OhmMCPProtocol {
     public static func stoppedPayload(kind: String = stoppedByUserKind) -> [String: Any] {
         [
             "kind": kind,
-            "message": "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
+            "message":
+                "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions.",
         ]
     }
 
@@ -231,17 +245,18 @@ public enum OhmMCPProtocol {
     /// block, never base64 stuffed in a string.
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
         if !result.isError, result.toolName == "browser_screenshot",
-           var meta = OhmJSON.parseObject(result.contentJSON),
-           let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
-           let base64 = meta.removeValue(forKey: key) as? String {
+            var meta = OhmJSON.parseObject(result.contentJSON),
+            let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
+            let base64 = meta.removeValue(forKey: key) as? String
+        {
             let mimeType = (meta["mimeType"] as? String) ?? (key == "base64JPEG" ? "image/jpeg" : "image/png")
             meta["mimeType"] = mimeType
             return [
                 "content": [
                     ["type": "image", "data": base64, "mimeType": mimeType],
-                    ["type": "text", "text": OhmJSON.string(meta)]
+                    ["type": "text", "text": OhmJSON.string(meta)],
                 ],
-                "isError": false
+                "isError": false,
             ]
         }
         return toolTextResult(result.contentJSON, isError: result.isError)
@@ -269,9 +284,13 @@ enum MCPRequestID: Sendable, Hashable {
     case null
 
     init(raw: Any?) {
-        if let i = raw as? Int { self = .int(i) }
-        else if let s = raw as? String { self = .string(s) }
-        else { self = .null }
+        if let i = raw as? Int {
+            self = .int(i)
+        } else if let s = raw as? String {
+            self = .string(s)
+        } else {
+            self = .null
+        }
     }
 
     var foundationValue: Any {
@@ -292,7 +311,9 @@ final class MCPFrameWriter: Sendable {
 
     @discardableResult
     func send(_ obj: [String: Any], useContentLength: Bool) -> Bool {
-        guard let body = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else { return false }
+        guard let body = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else {
+            return false
+        }
         return sendPayload(body, useContentLength: useContentLength)
     }
 

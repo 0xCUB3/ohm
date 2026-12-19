@@ -98,7 +98,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let report = await Task.detached(priority: .userInitiated) {
                 HarnessDiscovery.scan(checkAuth: true)
             }.value
-            harnesses = Dictionary(report.harnesses.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
+            harnesses = Dictionary(
+                report.harnesses.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
             return report.harnesses.compactMap { harness in
                 guard let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == harness.providerID }),
                     [.claudeCode, .codex, .acp].contains(descriptor.harnessKind)

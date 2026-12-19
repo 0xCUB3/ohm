@@ -219,7 +219,8 @@ public enum HarnessDiscovery {
         for item in found {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                let status = probeAuth(providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries)
+                let status = probeAuth(
+                    providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries)
                 let harness = DiscoveredHarness(
                     name: item.binary,
                     executablePath: item.path,
@@ -248,7 +249,9 @@ public enum HarnessDiscovery {
         return nil
     }
 
-    private static func probeAuth(providerID: String, executablePath: String, pathEntries: [String]) -> HarnessAuthStatus {
+    private static func probeAuth(providerID: String, executablePath: String, pathEntries: [String])
+        -> HarnessAuthStatus
+    {
         let args: [String]
         switch providerID {
         case "claude": args = ["auth", "status"]

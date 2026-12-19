@@ -14,7 +14,9 @@ public struct OhmServiceManager: Sendable {
         public let isRunning: Bool
         public let pid: Int32?
 
-        public init(label: String, plistPath: String, binaryPath: String?, isInstalled: Bool, isRunning: Bool, pid: Int32?) {
+        public init(
+            label: String, plistPath: String, binaryPath: String?, isInstalled: Bool, isRunning: Bool, pid: Int32?
+        ) {
             self.label = label
             self.plistPath = plistPath
             self.binaryPath = binaryPath
@@ -53,12 +55,15 @@ public struct OhmServiceManager: Sendable {
     // MARK: - Actions
 
     /// Resolves `ohmd` next to the running `ohm` binary, in `/Applications/Ohm.app/Contents/Helpers/ohmd`, or `~/.local/bin/ohmd`.
-    public static func resolveDaemonBinary(explicit: String? = nil, alongside currentCLIPath: String = OhmCLIArgParser.currentExecutablePath()) -> String? {
+    public static func resolveDaemonBinary(
+        explicit: String? = nil, alongside currentCLIPath: String = OhmCLIArgParser.currentExecutablePath()
+    ) -> String? {
         let fm = FileManager.default
         if let explicit, !explicit.isEmpty, fm.isExecutableFile(atPath: explicit) {
             return URL(fileURLWithPath: explicit).standardizedFileURL.path
         }
-        let sibling = URL(fileURLWithPath: currentCLIPath).deletingLastPathComponent().appendingPathComponent("ohmd").path
+        let sibling = URL(fileURLWithPath: currentCLIPath).deletingLastPathComponent().appendingPathComponent("ohmd")
+            .path
         let candidates = [
             sibling,
             "/Applications/Ohm.app/Contents/Helpers/ohmd",
@@ -87,7 +92,8 @@ public struct OhmServiceManager: Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try PropertyListSerialization.data(fromPropertyList: plistDictionary(binaryPath: binaryPath), format: .xml, options: 0)
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: plistDictionary(binaryPath: binaryPath), format: .xml, options: 0)
         try data.write(to: plistURL, options: .atomic)
         chmod(plistURL.path, 0o644)
 
@@ -116,9 +122,9 @@ public struct OhmServiceManager: Sendable {
         let installed = FileManager.default.fileExists(atPath: plistURL.path)
         var configuredBinary: String?
         if installed,
-           let data = try? Data(contentsOf: plistURL),
-           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-           let args = plist["ProgramArguments"] as? [String]
+            let data = try? Data(contentsOf: plistURL),
+            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+            let args = plist["ProgramArguments"] as? [String]
         {
             configuredBinary = args.first
         }
@@ -154,8 +160,8 @@ public struct OhmServiceManager: Sendable {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let data = Data((OhmJSON.string(payload) + "\n").utf8)
         guard OhmMCPStdioBridge.writeAll(fd: fd, data: data),
-              let line = OhmMCPStdioBridge.readLineFromFD(fd),
-              let response = OhmJSON.parseObject(line)
+            let line = OhmMCPStdioBridge.readLineFromFD(fd),
+            let response = OhmJSON.parseObject(line)
         else {
             throw OhmSocketClientError.noResponse
         }

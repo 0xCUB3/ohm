@@ -13,7 +13,9 @@ public struct ArtifactJail: Sendable {
     public let rootDirectory: URL
 
     public init(rootDirectory: URL? = nil) {
-        let base = rootDirectory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let base =
+            rootDirectory
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
             .appendingPathComponent("artifacts", isDirectory: true)
         self.rootDirectory = base.standardizedFileURL
     }
@@ -24,8 +26,9 @@ public struct ArtifactJail: Sendable {
 
     public func resolveURL(for rawPath: String, createRootIfNeeded: Bool) throws -> URL {
         guard !rawPath.isEmpty,
-              !rawPath.contains("\0"),
-              !rawPath.hasPrefix("~") else {
+            !rawPath.contains("\0"),
+            !rawPath.hasPrefix("~")
+        else {
             throw ArtifactJailError.invalidPath(rawPath)
         }
         let segments = rawPath.split(separator: "/", omittingEmptySubsequences: false)
@@ -50,7 +53,8 @@ public struct ArtifactJail: Sendable {
                 candidate = canonicalRoot
             } else if rel.hasPrefix("artifacts/") {
                 let tail = String(rel.dropFirst("artifacts/".count))
-                candidate = tail.isEmpty ? canonicalRoot : canonicalRoot.appendingPathComponent(tail).standardizedFileURL
+                candidate =
+                    tail.isEmpty ? canonicalRoot : canonicalRoot.appendingPathComponent(tail).standardizedFileURL
             } else {
                 candidate = canonicalRoot.appendingPathComponent(rel).standardizedFileURL
             }
@@ -177,9 +181,12 @@ public actor AgentSessionRegistry {
     private var loadedFromDisk = false
 
     public static var defaultDirectoryURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
+                "Library/Application Support", isDirectory: true)
+        return
+            base
             .appendingPathComponent("Ohm", isDirectory: true)
             .appendingPathComponent("run", isDirectory: true)
             .appendingPathComponent("sessions", isDirectory: true)
@@ -394,7 +401,8 @@ public actor AgentSessionRegistry {
         guard !isPrivateSpace else { return }
         let fileURL = storeFileURL
         guard FileManager.default.fileExists(atPath: fileURL.path),
-              let data = try? Data(contentsOf: fileURL) else {
+            let data = try? Data(contentsOf: fileURL)
+        else {
             return
         }
         let decoder = JSONDecoder()
@@ -525,18 +533,19 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
 public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
-        "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "service", "computer"
+        "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "service", "computer",
     ]
     private static let execValueFlags: Set<String> = [
-        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space"
+        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
     private static let liveTargetFlags: Set<String> = ["--socket", "--nonce"]
     private static let computerStringFlags: [String: String] = [
-        "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key"
+        "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
     ]
     private static let computerNumberFlags: [String: String] = [
-        "--pid": "pid", "--window-id": "windowId", "--x": "x", "--y": "y", "--depth": "depth", "--max-nodes": "maxNodes"
+        "--pid": "pid", "--window-id": "windowId", "--x": "x", "--y": "y", "--depth": "depth",
+        "--max-nodes": "maxNodes",
     ]
 
     /// Removes every `--socket <path>` / `--nonce <key>` pair so a pasted Connect Terminal Tools command works
@@ -572,7 +581,9 @@ public enum OhmCLIArgParser {
             return .missingValue(dangling)
         }
         if first == "help" || args.contains("--help") || args.contains("-h") {
-            let named = (first == "help" ? args.dropFirst().first : first).flatMap { knownSubcommands.contains($0) ? $0 : nil }
+            let named = (first == "help" ? args.dropFirst().first : first).flatMap {
+                knownSubcommands.contains($0) ? $0 : nil
+            }
             return .help(named)
         }
         if knownSubcommands.contains(first) {
@@ -593,12 +604,14 @@ public enum OhmCLIArgParser {
         var candidate = raw
         if !raw.contains("://") {
             let host = URL(string: "http://" + raw)?.host?.lowercased() ?? ""
-            let isLoopback = host == "localhost" || host.hasSuffix(".localhost") || host.hasPrefix("127.") || host == "::1"
+            let isLoopback =
+                host == "localhost" || host.hasSuffix(".localhost") || host.hasPrefix("127.") || host == "::1"
             candidate = (isLoopback ? "http://" : "https://") + raw
         }
         guard let url = URL(string: candidate),
-              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty else { return nil }
+            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+            let host = url.host, !host.isEmpty
+        else { return nil }
         return url
     }
 
@@ -677,15 +690,21 @@ public enum OhmCLIArgParser {
             let arg = args[i]
             switch arg {
             case "--model":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --model") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --model")
+                }
                 opts.model = args[i + 1]
                 i += 2
             case "--harness":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --harness") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --harness")
+                }
                 opts.harness = try harnessKind(forFlag: args[i + 1])
                 i += 2
             case "--effort":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --effort") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --effort")
+                }
                 let raw = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 opts.effortLabel = raw
                 switch raw {
@@ -711,28 +730,37 @@ public enum OhmCLIArgParser {
                     opts.effort = .max
                     opts.modelTier = .best
                 default:
-                    throw AgentSessionRegistryError.invalidInput("Invalid --effort '\(args[i + 1])' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)")
+                    throw AgentSessionRegistryError.invalidInput(
+                        "Invalid --effort '\(args[i + 1])' (expected off|minimal|low|medium|high|xhigh|max|ultrabrowse)"
+                    )
                 }
                 i += 2
             case "--speed":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --speed") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --speed")
+                }
                 let raw = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 switch raw {
                 case "default", "standard": opts.fastMode = false
                 case "fast": opts.fastMode = true
                 default:
-                    throw AgentSessionRegistryError.invalidInput("Invalid --speed '\(args[i + 1])' (expected default|fast)")
+                    throw AgentSessionRegistryError.invalidInput(
+                        "Invalid --speed '\(args[i + 1])' (expected default|fast)")
                 }
                 i += 2
             case "--timeout":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --timeout") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --timeout")
+                }
                 guard let seconds = parseDurationSeconds(args[i + 1]) else {
                     throw AgentSessionRegistryError.invalidInput("Invalid --timeout '\(args[i + 1])'")
                 }
                 opts.timeoutSeconds = seconds
                 i += 2
             case "--permission":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --permission") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --permission")
+                }
                 let raw = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 switch raw {
                 case "ask":
@@ -748,15 +776,20 @@ public enum OhmCLIArgParser {
                     opts.trustDialMode = .handsFree
                     opts.permissionMode = .guardMode
                 default:
-                    throw AgentSessionRegistryError.invalidInput("Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
+                    throw AgentSessionRegistryError.invalidInput(
+                        "Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
                 }
                 i += 2
             case "--cwd":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --cwd") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --cwd")
+                }
                 opts.workingDirectoryPath = args[i + 1]
                 i += 2
             case "--space":
-                guard i + 1 < args.count else { throw AgentSessionRegistryError.invalidInput("Missing value for --space") }
+                guard i + 1 < args.count else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for --space")
+                }
                 opts.space = args[i + 1]
                 i += 2
             case "--json":
@@ -811,11 +844,10 @@ public enum OhmCLIArgParser {
     }
 }
 
-
-public extension OhmCLIArgParser {
+extension OhmCLIArgParser {
     /// Absolute, symlink-resolved path of the running executable, so a spawned harness can launch `ohm mcp`
     /// even when `ohm` was started by path and is not on `PATH`. Falls back to `"ohm"` (a `PATH` lookup).
-    static func currentExecutablePath() -> String {
+    public static func currentExecutablePath() -> String {
         var size: UInt32 = 0
         _ = _NSGetExecutablePath(nil, &size)
         var buffer = [CChar](repeating: 0, count: Int(size) + 1)

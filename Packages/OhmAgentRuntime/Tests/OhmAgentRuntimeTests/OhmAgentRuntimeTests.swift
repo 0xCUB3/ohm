@@ -5,6 +5,7 @@ import OhmMemory
 import OhmPageProbe
 import Synchronization
 import Testing
+
 @testable import OhmAgentRuntime
 
 // MARK: - Shared Test Bridge
@@ -96,11 +97,16 @@ actor MockBrowserBridge: OhmBrowserBridge {
 
     func listSpaces() async -> [AgentSpaceSummary] { spaces }
 
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws -> AgentSnapshotResult {
-        try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    {
+        try await snapshot(
+            tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector, rootRef: nil)
     }
 
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult {
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
+    {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { throw BrowserBridgeError.tabNotFound(tabID) }
         lastSnapshotRootRef = rootRef
         snapshotCallCount += 1
@@ -119,7 +125,7 @@ actor MockBrowserBridge: OhmBrowserBridge {
                     raw: "g\(generation)-f0-e1", generation: generation, frameID: 0, elementIndex: 1,
                     role: "button", name: "Add to bag", tag: "button",
                     rect: CGRect(x: 10, y: 10, width: 100, height: 30), fingerprint: "button|button||0",
-                    origin: "https://shop.example.com", isSensitive: false, isEditable: false, isSubmitLike: false),
+                    origin: "https://shop.example.com", isSensitive: false, isEditable: false, isSubmitLike: false)
             ]
         )
     }
@@ -165,8 +171,12 @@ struct OhmAgentRuntimeCoreTests {
     func privateSpaceIsolation() async {
         let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
         let privateCtx = AgentPolicyContext(isPrivateSpace: true)
-        for tool in ["browser_snapshot", "browser_read", "browser_evaluate", "browser_screenshot", "memory_remember", "workspace_list"] {
-            let res = await dispatcher.dispatch(AgentToolCall(name: tool, argumentsJSON: #"{"text":"secret","query":"title"}"#), context: privateCtx)
+        for tool in [
+            "browser_snapshot", "browser_read", "browser_evaluate", "browser_screenshot", "memory_remember",
+            "workspace_list",
+        ] {
+            let res = await dispatcher.dispatch(
+                AgentToolCall(name: tool, argumentsJSON: #"{"text":"secret","query":"title"}"#), context: privateCtx)
             #expect(res.isError, "\(tool) must fail in Private Space")
         }
     }
@@ -177,7 +187,8 @@ struct OhmAgentRuntimeCoreTests {
         let lookCtx = AgentPolicyContext(trustDialMode: .look)
         let readRes = await dispatcher.dispatch(AgentToolCall(name: "browser_tabs"), context: lookCtx)
         #expect(!readRes.isError)
-        let actRes = await dispatcher.dispatch(AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e1","action":"click"}"#), context: lookCtx)
+        let actRes = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e1","action":"click"}"#), context: lookCtx)
         #expect(actRes.isError && actRes.contentJSON.contains("deniedByTrustDial"))
     }
 
@@ -210,34 +221,43 @@ struct OhmAgentRuntimeCoreTests {
     @Test("Lean AgentToolCatalog keeps workspace tools off external MCP and removes speculative tools")
     func leanCatalogBoundaries() {
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
-        #expect(AgentToolCatalog.askMCPToolNames == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames))
-        for removed in ["routine_list", "routine_create", "thread_list", "browser_webmcp_list", "browser_ocr", "browser_split", "browser_pick"] {
+        #expect(
+            AgentToolCatalog.askMCPToolNames == AgentToolCatalog.mcpToolNames.union(AgentToolCatalog.workspaceToolNames)
+        )
+        for removed in [
+            "routine_list", "routine_create", "thread_list", "browser_webmcp_list", "browser_ocr", "browser_split",
+            "browser_pick",
+        ] {
             #expect(!AgentToolCatalog.mcpToolNames.contains(removed))
         }
     }
 
     @Test("HarnessDiscovery locates executables from explicit PATH entries without spawning login shells")
     func harnessDiscoveryFromExplicitPATH() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-disc-\(UUID().uuidString)", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-disc-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let claude = dir.appendingPathComponent("claude")
         try "#!/bin/sh\nexit 0\n".write(to: claude, atomically: true, encoding: .utf8)
         chmod(claude.path, 0o755)
 
-        let report = HarnessDiscovery.scan(homeDirectory: dir, pathEntriesOverride: [dir.path], checkAuth: false, useCache: false)
+        let report = HarnessDiscovery.scan(
+            homeDirectory: dir, pathEntriesOverride: [dir.path], checkAuth: false, useCache: false)
         #expect(report.executablePath(for: "claude") == claude.path)
         #expect(report.harnesses.allSatisfy { [.claudeCode, .codex, .acp].contains($0.harnessKind) })
     }
 
     @Test("OhmJSREPL runs multi-step browser automation and jails artifacts")
     func replCoreAutomation() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-repl-\(UUID().uuidString)", isDirectory: true)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-repl-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let bridge = MockBrowserBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge, artifactsDirectory: dir)
         let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5, artifactsDirectory: dir)
-        let res = try await repl.evaluate("""
+        let res = try await repl.evaluate(
+            """
             const list = await listBrowserTabs();
             await attachActiveBrowserTab();
             await page.click('e1');
@@ -250,7 +270,8 @@ struct OhmAgentRuntimeCoreTests {
 
     @Test("OhmServiceManager installs and uninstalls the ohmd LaunchAgent plist cleanly in a temp home")
     func serviceManagerInstallUninstall() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-svc-\(UUID().uuidString)", isDirectory: true)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-svc-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
 

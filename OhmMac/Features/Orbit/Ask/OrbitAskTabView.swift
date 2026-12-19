@@ -1903,7 +1903,7 @@ private struct OrbitAskThreadSidebar: View {
                 .padding(.vertical, 10)
             }
         }
-        .background(Color.primary.opacity(0.02))
+        .background { Color.primary.opacity(0.02) }
     }
 
     // MARK: - Actions - Sections

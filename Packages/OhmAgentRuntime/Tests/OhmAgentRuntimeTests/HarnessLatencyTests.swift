@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import Synchronization
 import Testing
+
 @testable import OhmAgentRuntime
 
 private func collect(_ stream: AsyncStream<HarnessEvent>) async -> [HarnessEvent] {
@@ -17,7 +18,10 @@ struct ConcurrentMapTests {
         let inputs = Array(0..<12)
         let inFlight = Mutex((now: 0, peak: 0))
         let results = await inputs.concurrentMap { value -> String in
-            inFlight.withLock { $0.now += 1; $0.peak = max($0.peak, $0.now) }
+            inFlight.withLock {
+                $0.now += 1
+                $0.peak = max($0.peak, $0.now)
+            }
             // Hold until every element is in flight (a serial map never gets there), so overlap is load-proof.
             let deadline = ContinuousClock.now + .seconds(5)
             while inFlight.withLock({ $0.peak }) < inputs.count, ContinuousClock.now < deadline {
@@ -41,7 +45,8 @@ private struct ScriptedACPAgent {
     let log: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-acp-latency-\(UUID().uuidString)", isDirectory: true)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-latency-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         log = directory.appendingPathComponent("received.jsonl")
         try """
@@ -120,8 +125,10 @@ struct ACPLatencyTests {
         defer { agent.remove() }
         let harness = agent.harness("ok")
 
-        let first = await collect(await harness.start(request: HarnessRequest(prompt: "Turn one", systemPrompt: "Ohm", persistSession: true)))
-        let second = await collect(await harness.start(request: HarnessRequest(prompt: "Turn two permit", persistSession: true)))
+        let first = await collect(
+            await harness.start(request: HarnessRequest(prompt: "Turn one", systemPrompt: "Ohm", persistSession: true)))
+        let second = await collect(
+            await harness.start(request: HarnessRequest(prompt: "Turn two permit", persistSession: true)))
 
         let firstPID = try #require(pid(in: finalText(first)))
         #expect(pid(in: finalText(second)) == firstPID)
@@ -139,11 +146,16 @@ struct ACPLatencyTests {
 
     @Test("Full Access allows permission prompts once")
     func fullAccessAllowsPermission() {
-        let request: [String: Any] = ["toolCall": ["kind": "execute"], "options": [["optionId": "go", "kind": "allow_once"]]]
-        let reply = ACPHarness.reply(toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess)
-        #expect(NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
-            .isEqual(to: ["outcome": ["outcome": "selected", "optionId": "go"]]))
-        let unknown = ACPHarness.reply(toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess)
+        let request: [String: Any] = [
+            "toolCall": ["kind": "execute"], "options": [["optionId": "go", "kind": "allow_once"]],
+        ]
+        let reply = ACPHarness.reply(
+            toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess)
+        #expect(
+            NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
+                .isEqual(to: ["outcome": ["outcome": "selected", "optionId": "go"]]))
+        let unknown = ACPHarness.reply(
+            toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess)
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
 

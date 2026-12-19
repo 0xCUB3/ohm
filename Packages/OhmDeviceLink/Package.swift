@@ -5,16 +5,16 @@ let package = Package(
     name: "OhmDeviceLink",
     platforms: [
         .macOS(.v15),
-        .iOS(.v18)
+        .iOS(.v18),
     ],
     products: [
         .library(name: "OhmDeviceLink", targets: ["OhmDeviceLink"]),
         .library(name: "OhmDeviceLinkHost", targets: ["OhmDeviceLinkHost"]),
-        .executable(name: "ohmd", targets: ["OhmDaemon"])
+        .executable(name: "ohmd", targets: ["OhmDaemon"]),
     ],
     dependencies: [
         .package(path: "../OhmCore"),
-        .package(path: "../OhmAgentRuntime")
+        .package(path: "../OhmAgentRuntime"),
     ],
     targets: [
         .target(
@@ -28,7 +28,7 @@ let package = Package(
             dependencies: [
                 "OhmDeviceLink",
                 .product(name: "OhmCore", package: "OhmCore"),
-                .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime")
+                .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime"),
             ]
         ),
         .executableTarget(
@@ -37,7 +37,7 @@ let package = Package(
                 "OhmDeviceLink",
                 "OhmDeviceLinkHost",
                 .product(name: "OhmCore", package: "OhmCore"),
-                .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime")
+                .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime"),
             ]
         ),
         .testTarget(
@@ -45,8 +45,8 @@ let package = Package(
             dependencies: [
                 "OhmDeviceLink",
                 "OhmDeviceLinkHost",
-                .product(name: "OhmCore", package: "OhmCore")
+                .product(name: "OhmCore", package: "OhmCore"),
             ]
-        )
+        ),
     ]
 )

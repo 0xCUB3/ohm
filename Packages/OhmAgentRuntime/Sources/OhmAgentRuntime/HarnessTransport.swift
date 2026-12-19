@@ -184,7 +184,7 @@ public enum SubprocessLifecycle {
         let err = separateStderr ? makePipe() : nil
         guard let out, input != nil || !pipeStdin, err != nil || !separateStderr else {
             let status = errno
-            opened.forEach { close($0) }
+            for fd in opened { close(fd) }
             return .failure(SpawnError(status: status))
         }
         let devNull = open("/dev/null", O_RDWR | O_CLOEXEC)
@@ -199,7 +199,7 @@ public enum SubprocessLifecycle {
         if let cwd {
             let status = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
             guard status == 0 else {
-                opened.forEach { close($0) }
+                for fd in opened { close(fd) }
                 return .failure(SpawnError(status: status))
             }
         }
@@ -381,7 +381,10 @@ struct LineBuffer: Sendable {
             scanned = bytes.count
             return nil
         }
-        defer { lineStart = newline + 1; scanned = lineStart }
+        defer {
+            lineStart = newline + 1
+            scanned = lineStart
+        }
         return Data(bytes[lineStart..<newline])
     }
 
@@ -440,7 +443,11 @@ final class LivePIDBox: Sendable {
     }
 
     func takeAndTerminate() {
-        if let pid = state.withLock({ let p = $0; $0 = nil; return p }) {
+        if let pid = state.withLock({
+            let p = $0
+            $0 = nil
+            return p
+        }) {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
         }
     }
@@ -511,14 +518,14 @@ final class StderrTail: Sendable {
     }
 }
 
-public extension HarnessReasoningEffort {
+extension HarnessReasoningEffort {
     /// `claude --effort` accepts low|medium|high|xhigh|max. Claude has no "off".
-    var claudeFlag: String {
+    public var claudeFlag: String {
         self < .low ? Self.low.rawValue : rawValue
     }
 
     /// Codex accepts none|minimal|low|medium|high|xhigh|max.
-    var codexValue: String {
+    public var codexValue: String {
         switch self {
         case .off: return "none"
         default: return rawValue
@@ -772,22 +779,22 @@ public struct HarnessRequest: Sendable {
     }
 
     private static let browserAgentPreamble = """
-    You are Ohm's browser agent. Complete the user's task end-to-end with the provided tools, then reply concisely with the result. \
-    Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
-    For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
-    only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
-    ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
-    the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
-    When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
-    FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
-    For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
-    For form interactions, use `browser_batch` in one turn. If `browser_challenge` or a bot check appears, stop immediately and tell the user rather than retrying.
-    """
+        You are Ohm's browser agent. Complete the user's task end-to-end with the provided tools, then reply concisely with the result. \
+        Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
+        For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
+        only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
+        ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
+        the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
+        When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
+        FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
+        For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
+        For form interactions, use `browser_batch` in one turn. If `browser_challenge` or a bot check appears, stop immediately and tell the user rather than retrying.
+        """
 
     private static let workspacePreamble = """
-    For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
-    `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
-    """
+        For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
+        `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
+        """
 
     /// The role preamble; Private Space never mentions local project folders.
     private var preamble: String {

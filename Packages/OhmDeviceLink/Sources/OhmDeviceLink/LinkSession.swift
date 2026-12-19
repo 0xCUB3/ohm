@@ -11,7 +11,8 @@ public actor LinkSession {
     public private(set) var gate: DeviceLinkGate
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
-    private var eventSubscribers: [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
+    private var eventSubscribers:
+        [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
     private var receiveTask: Task<Void, Never>?
     private var isClosed = false
 
@@ -155,7 +156,9 @@ public actor LinkSession {
                     }
                 case .event(let event):
                     for (_, sub) in eventSubscribers
-                    where sub.capability == event.capability && (sub.sessionID == nil || sub.sessionID == event.sessionID) {
+                    where sub.capability == event.capability
+                        && (sub.sessionID == nil || sub.sessionID == event.sessionID)
+                    {
                         sub.continuation.yield(event)
                     }
                 case .ping(let date):
@@ -176,7 +179,8 @@ public actor LinkSession {
     /// Single authorization choke point for EVERY remote RPC.
     private func handleIncomingCall(_ call: LinkCall) async -> LinkReply {
         guard let handler = capabilities[call.capability] else {
-            return .failure(callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
+            return .failure(
+                callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
         }
         let required = handler.minimumScope(for: call.method)
         let allowed = gate.authorizeCapability(requiredScope: required.rank, targetIsPrivate: false)
@@ -193,7 +197,8 @@ public actor LinkSession {
             }()
             return .failure(
                 callID: call.callID,
-                message: DeviceLinkError.unauthorizedScope(required: required, granted: currentScope).localizedDescription
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: currentScope)
+                    .localizedDescription
             )
         }
 
@@ -238,7 +243,9 @@ public struct RemoteAskRequest: Codable, Sendable, Equatable {
     public let activeTabTitle: String?
     public let workspacePath: String?
 
-    public init(prompt: String, activeTabURL: String? = nil, activeTabTitle: String? = nil, workspacePath: String? = nil) {
+    public init(
+        prompt: String, activeTabURL: String? = nil, activeTabTitle: String? = nil, workspacePath: String? = nil
+    ) {
         self.prompt = prompt
         self.activeTabURL = activeTabURL
         self.activeTabTitle = activeTabTitle
@@ -552,8 +559,11 @@ public struct DeviceLinkClient: Sendable {
     }
 
     /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).
-    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<(sessionID: UUID, event: RemoteAgentStreamEvent)> {
-        let rawStream = await session.subscribeEvents(capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID)
+    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<
+        (sessionID: UUID, event: RemoteAgentStreamEvent)
+    > {
+        let rawStream = await session.subscribeEvents(
+            capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID)
         return AsyncStream { continuation in
             let task = Task {
                 for await frame in rawStream {

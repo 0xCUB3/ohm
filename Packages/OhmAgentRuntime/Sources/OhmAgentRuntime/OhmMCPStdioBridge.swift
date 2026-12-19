@@ -69,15 +69,17 @@ public struct OhmSocketClient: Sendable {
         var dirStat = stat()
         let dirPath = url.deletingLastPathComponent().path
         guard lstat(dirPath, &dirStat) == 0,
-              (dirStat.st_mode & S_IFMT) == S_IFDIR,
-              dirStat.st_uid == geteuid(),
-              (dirStat.st_mode & 0o077) == 0 else {
+            (dirStat.st_mode & S_IFMT) == S_IFDIR,
+            dirStat.st_uid == geteuid(),
+            (dirStat.st_mode & 0o077) == 0
+        else {
             return false
         }
         var sockStat = stat()
         guard lstat(url.path, &sockStat) == 0,
-              (sockStat.st_mode & S_IFMT) == S_IFSOCK,
-              sockStat.st_uid == geteuid() else {
+            (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+            sockStat.st_uid == geteuid()
+        else {
             return false
         }
         return true
@@ -104,9 +106,10 @@ public struct OhmSocketClient: Sendable {
             throw OhmSocketClientError.toolFailed(Self.toolErrorMessage(text))
         }
         if name == "browser_screenshot",
-           let imageBlock = content.first(where: { $0["type"] as? String == "image" }),
-           let data = imageBlock["data"] as? String,
-           var meta = OhmJSON.parseObject(text) {
+            let imageBlock = content.first(where: { $0["type"] as? String == "image" }),
+            let data = imageBlock["data"] as? String,
+            var meta = OhmJSON.parseObject(text)
+        {
             let mime = (imageBlock["mimeType"] as? String) ?? "image/jpeg"
             meta[mime == "image/png" ? "base64PNG" : "base64JPEG"] = data
             return OhmJSON.string(meta)
@@ -116,14 +119,16 @@ public struct OhmSocketClient: Sendable {
 
     public static func toolErrorMessage(_ contentJSON: String) -> String {
         guard let object = try? JSONSerialization.jsonObject(with: Data(contentJSON.utf8)) as? [String: Any],
-              object.count == 1, let message = object["error"] as? String else { return contentJSON }
+            object.count == 1, let message = object["error"] as? String
+        else { return contentJSON }
         return plainMessage(message)
     }
 
     public static func plainMessage(_ raw: String) -> String {
         func payload(_ text: String) -> String? {
             guard let open = text.firstIndex(of: "("), text.hasSuffix(")"),
-                  text[..<open].allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+                text[..<open].allSatisfy({ $0.isLetter || $0.isNumber })
+            else { return nil }
             return String(text[text.index(after: open)..<text.index(before: text.endIndex)])
         }
         var text = raw
@@ -145,9 +150,14 @@ public struct OhmSocketClient: Sendable {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         if let nonce = resolvedNonce() {
-            let auth = try send(fd: fd, ["jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": [
-                "nonce": nonce, "clientName": "ohm-cli", "clientPID": Int(getpid())
-            ]])
+            let auth = try send(
+                fd: fd,
+                [
+                    "jsonrpc": "2.0", "id": 0, "method": "ohm_auth",
+                    "params": [
+                        "nonce": nonce, "clientName": "ohm-cli", "clientPID": Int(getpid()),
+                    ],
+                ])
             if let error = auth["error"] as? [String: Any] {
                 if error["code"] as? Int == -32001 { throw OhmSocketClientError.rejectedSessionKey }
                 throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm refused the connection.")
@@ -165,8 +175,9 @@ public struct OhmSocketClient: Sendable {
         var data = try JSONSerialization.data(withJSONObject: payload)
         data.append(0x0A)
         guard OhmMCPStdioBridge.writeAll(fd: fd, data: data),
-              let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty,
-              let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+            let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty,
+            let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        else {
             throw OhmSocketClientError.noResponse
         }
         return object
@@ -452,7 +463,8 @@ private final class StdioSession {
             if liveConnection != nil {
                 forward(frame, id: id, method: method)
             } else {
-                reply(OhmMCPProtocol.error(id: id.foundationValue, code: -32601, message: "Method not found: \(method)"))
+                reply(
+                    OhmMCPProtocol.error(id: id.foundationValue, code: -32601, message: "Method not found: \(method)"))
             }
         }
     }
@@ -501,7 +513,9 @@ private final class StdioSession {
             _ = Darwin.shutdown(live.fd, SHUT_RDWR)
             live.readerDone.wait()
         }
-        reply(OhmMCPStdioBridge.unavailableReply(id: id, method: method, message: OhmSocketClientError.noResponse.description))
+        reply(
+            OhmMCPStdioBridge.unavailableReply(
+                id: id, method: method, message: OhmSocketClientError.noResponse.description))
     }
 
     private struct ConnectFailure: Error {
@@ -531,7 +545,8 @@ private final class StdioSession {
             }
         }
         guard let fd else {
-            let message = options.socketIsExplicit ? OhmSocketClientError.notRunning.description : OhmMCPProtocol.accessOffMessage
+            let message =
+                options.socketIsExplicit ? OhmSocketClientError.notRunning.description : OhmMCPProtocol.accessOffMessage
             return .failure(ConnectFailure(message: message))
         }
         SubprocessLifecycle.disableSigpipe(fd: fd)
@@ -556,9 +571,11 @@ private final class StdioSession {
         var params: [String: Any] = ["nonce": nonce, "clientPID": Int(getppid())]
         if let name = clientName ?? MCPClientIdentity.detectAncestorClientName() { params["clientName"] = name }
         if let clientVersion { params["clientVersion"] = clientVersion }
-        guard let body = try? JSONSerialization.data(withJSONObject: [
-            "jsonrpc": "2.0", "id": "__ohm_auth__", "method": "ohm_auth", "params": params
-        ]) else { return ConnectFailure(message: OhmSocketClientError.noResponse.description) }
+        guard
+            let body = try? JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": "__ohm_auth__", "method": "ohm_auth", "params": params,
+            ])
+        else { return ConnectFailure(message: OhmSocketClientError.noResponse.description) }
 
         var timeout = timeval(tv_sec: options.authTimeoutSeconds, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -566,16 +583,20 @@ private final class StdioSession {
             var none = timeval(tv_sec: 0, tv_usec: 0)
             _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
         }
-        guard OhmMCPStdioBridge.writeAll(fd: fd, data: MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)),
-              let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty,
-              let response = OhmJSON.parseObject(line) else {
+        guard
+            OhmMCPStdioBridge.writeAll(
+                fd: fd, data: MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)),
+            let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty,
+            let response = OhmJSON.parseObject(line)
+        else {
             return ConnectFailure(message: OhmSocketClientError.noResponse.description)
         }
         guard let error = response["error"] as? [String: Any] else { return nil }
         if error["code"] as? Int == -32001 {
-            return ConnectFailure(message: options.nonce == nil
-                ? "Ohm rejected this Mac's agent key. In Ohm Settings -> AI & Memory -> Command Line, toggle 'Use Ohm from the Command Line' off and on, then try again."
-                : OhmSocketClientError.rejectedSessionKey.description)
+            return ConnectFailure(
+                message: options.nonce == nil
+                    ? "Ohm rejected this Mac's agent key. In Ohm Settings -> AI & Memory -> Command Line, toggle 'Use Ohm from the Command Line' off and on, then try again."
+                    : OhmSocketClientError.rejectedSessionKey.description)
         }
         return ConnectFailure(message: (error["message"] as? String) ?? "Ohm refused the connection.")
     }
@@ -601,7 +622,8 @@ private final class StdioSession {
                     }
                     guard let frame = next else { break }
                     if let object = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
-                       let rawID = object["id"] {
+                        let rawID = object["id"]
+                    {
                         connection.removePending(MCPRequestID(raw: rawID))
                     }
                     output.sendPayload(frame.payload, useContentLength: frame.isContentLength)
@@ -609,7 +631,9 @@ private final class StdioSession {
             }
             let message = "Ohm closed the connection before answering (it quit or stopped agent access). Try again."
             for (id, method) in connection.die() {
-                output.send(OhmMCPStdioBridge.unavailableReply(id: id, method: method, message: message), useContentLength: fallbackFraming)
+                output.send(
+                    OhmMCPStdioBridge.unavailableReply(id: id, method: method, message: message),
+                    useContentLength: fallbackFraming)
             }
             connection.readerDone.leave()
         }

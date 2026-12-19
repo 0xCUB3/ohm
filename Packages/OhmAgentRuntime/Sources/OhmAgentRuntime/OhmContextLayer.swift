@@ -108,17 +108,19 @@ public struct OhmContextLayer: Sendable {
     ) -> String {
         var parts = ["You are running inside Ohm Browser as a wrapped metaharness."]
         if isPrivateSpace {
-            parts.append("""
-            ## Privacy
-            Private Space is active. Browser tab context, page reads, and Sovereign Memory are strictly disabled.
-            """)
+            parts.append(
+                """
+                ## Privacy
+                Private Space is active. Browser tab context, page reads, and Sovereign Memory are strictly disabled.
+                """)
         }
-        parts.append(contentsOf: staticTailSections(
-            isPrivateSpace: isPrivateSpace,
-            includeMCPToolGuidance: includeMCPToolGuidance,
-            permissionMode: permissionMode,
-            workingDirectory: workingDirectory
-        ))
+        parts.append(
+            contentsOf: staticTailSections(
+                isPrivateSpace: isPrivateSpace,
+                includeMCPToolGuidance: includeMCPToolGuidance,
+                permissionMode: permissionMode,
+                workingDirectory: workingDirectory
+            ))
         return parts.joined(separator: "\n\n")
     }
 
@@ -131,32 +133,35 @@ public struct OhmContextLayer: Sendable {
         var tail: [String] = []
         if includeMCPToolGuidance {
             if isPrivateSpace {
-                tail.append("""
-                ## Ohm Tools
-                Private Space is active; do not read tabs or query/propose Sovereign Memory.
-                """)
+                tail.append(
+                    """
+                    ## Ohm Tools
+                    Private Space is active; do not read tabs or query/propose Sovereign Memory.
+                    """)
             } else {
-                tail.append("""
-                ## Ohm Browser Tools
-                Use the attached `ohm` tools directly and in minimal turns:
-                - You are running inside Ohm (the user's browser). Never launch external browsers (`playwright`, `puppeteer`, `chromium`, `open`); reply directly using Ohm's tools.
-                - Format math with Markdown `$...$` (inline) and `$$...$$` (display).
-                - Check the active tab URL and snapshot in this prompt first. If the answer is already present or refs are visible, act directly with `browser_act` / `browser_batch` without redundant `browser_snapshot` calls.
-                - For public web facts, docs, sitemaps, or APIs, call `browser_search` or `browser_fetch(urls: [...])` first (0 tabs). For signed-in or JS pages, use `browser_open(urls: [...], returnRead: true)`, `browser_snapshot` -> `browser_act` / `browser_batch`, or `browser_repl` for multi-step JS.
-                - For localhost debugging, use `browser_console` and `browser_network`.
-                - Private Space tabs and Sovereign Memory in Private Spaces are strictly off-limits.
-                - Use `memory_recall` / `memory_remember` for Sovereign Memory, and `skills_show` for Markdown site playbooks.
-                - Skip `workspace_*` tools for browser questions. For coding tasks, locate/read/write/run within the bound workspace folder.
-                - Never invent element refs; always use refs from the latest snapshot or diff.
-                """)
+                tail.append(
+                    """
+                    ## Ohm Browser Tools
+                    Use the attached `ohm` tools directly and in minimal turns:
+                    - You are running inside Ohm (the user's browser). Never launch external browsers (`playwright`, `puppeteer`, `chromium`, `open`); reply directly using Ohm's tools.
+                    - Format math with Markdown `$...$` (inline) and `$$...$$` (display).
+                    - Check the active tab URL and snapshot in this prompt first. If the answer is already present or refs are visible, act directly with `browser_act` / `browser_batch` without redundant `browser_snapshot` calls.
+                    - For public web facts, docs, sitemaps, or APIs, call `browser_search` or `browser_fetch(urls: [...])` first (0 tabs). For signed-in or JS pages, use `browser_open(urls: [...], returnRead: true)`, `browser_snapshot` -> `browser_act` / `browser_batch`, or `browser_repl` for multi-step JS.
+                    - For localhost debugging, use `browser_console` and `browser_network`.
+                    - Private Space tabs and Sovereign Memory in Private Spaces are strictly off-limits.
+                    - Use `memory_recall` / `memory_remember` for Sovereign Memory, and `skills_show` for Markdown site playbooks.
+                    - Skip `workspace_*` tools for browser questions. For coding tasks, locate/read/write/run within the bound workspace folder.
+                    - Never invent element refs; always use refs from the latest snapshot or diff.
+                    """)
             }
         }
 
         if permissionMode == .fullAccess, !isPrivateSpace, let workingDirectory {
-            tail.append("""
-            ## Workspace Access (Full Access)
-            Full workspace mode is enabled for `\(workingDirectory.path)`. You have full workspace file read, edit, build, and test access in `\(workingDirectory.path)` alongside Ohm's browser tools.
-            """)
+            tail.append(
+                """
+                ## Workspace Access (Full Access)
+                Full workspace mode is enabled for `\(workingDirectory.path)`. You have full workspace file read, edit, build, and test access in `\(workingDirectory.path)` alongside Ohm's browser tools.
+                """)
         }
         return tail
     }
@@ -178,7 +183,8 @@ public struct OhmContextLayer: Sendable {
     ) async -> BuildResult {
         let effectivePrivate = isPrivateSpace || (activeTab?.isPrivate ?? false)
         let visibleTabs = effectivePrivate ? [] : attachedTabs.filter { !$0.isPrivate }
-        let resolvedActiveTab: AgentTabSummary? = effectivePrivate
+        let resolvedActiveTab: AgentTabSummary? =
+            effectivePrivate
             ? nil
             : (activeTab ?? visibleTabs.first(where: \.isActive) ?? visibleTabs.first)
 
@@ -192,16 +198,18 @@ public struct OhmContextLayer: Sendable {
                 siteBlocks = (try? await memoryVault.readSiteBlocks(host: host, isPrivateSpace: false)) ?? []
             }
             let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            let recallQuery = trimmedPrompt.isEmpty
+            let recallQuery =
+                trimmedPrompt.isEmpty
                 ? (resolvedActiveTab?.title ?? activeHost ?? "")
                 : trimmedPrompt
             if !recallQuery.isEmpty {
                 let clampedLimit = max(1, min(ftsLimit, 20))
-                ftsHits = (try? await memoryVault.search(
-                    query: recallQuery,
-                    limit: clampedLimit,
-                    isPrivateSpace: false
-                )) ?? []
+                ftsHits =
+                    (try? await memoryVault.search(
+                        query: recallQuery,
+                        limit: clampedLimit,
+                        isPrivateSpace: false
+                    )) ?? []
             }
         }
 
@@ -211,10 +219,11 @@ public struct OhmContextLayer: Sendable {
         var dynamicSections: [String] = []
 
         if effectivePrivate {
-            dynamicSections.append("""
-            ## Privacy
-            Private Space is active. Browser tab context, page reads, and Sovereign Memory are strictly disabled.
-            """)
+            dynamicSections.append(
+                """
+                ## Privacy
+                Private Space is active. Browser tab context, page reads, and Sovereign Memory are strictly disabled.
+                """)
         } else if resolvedActiveTab != nil || !visibleTabs.isEmpty {
             var tabLines: [String] = ["## Browser Context"]
             if let tab = resolvedActiveTab {
@@ -268,14 +277,16 @@ public struct OhmContextLayer: Sendable {
 
         if !effectivePrivate, !compactContext, let snap = initialSnapshot, !snap.tree.isEmpty {
             // Cut on a line boundary: a half line would offer a ref under a clipped label as live.
-            let compactTree = AgentToolDispatcher.compactSnapshotTree(snap.tree, maxChars: 7000, footer: "… (truncated)")
-            dynamicSections.append("""
-            ## Active Tab Live Snapshot (gen \(snap.generation), \(snap.refsCount) refs)
-            These `[eN]` / `[f1eN]` refs are LIVE right now for `\(snap.url)`. Act on them directly on Turn 1 without calling `browser_snapshot` first:
-            ```
-            \(compactTree)
-            ```
-            """)
+            let compactTree = AgentToolDispatcher.compactSnapshotTree(
+                snap.tree, maxChars: 7000, footer: "… (truncated)")
+            dynamicSections.append(
+                """
+                ## Active Tab Live Snapshot (gen \(snap.generation), \(snap.refsCount) refs)
+                These `[eN]` / `[f1eN]` refs are LIVE right now for `\(snap.url)`. Act on them directly on Turn 1 without calling `browser_snapshot` first:
+                ```
+                \(compactTree)
+                ```
+                """)
         }
 
         let tail = staticTailSections(
@@ -324,7 +335,9 @@ public struct OhmContextLayer: Sendable {
     public static func matchingSkill(for url: URL?) -> SiteSkill? {
         let host = url?.host?.lowercased()
         let path = url?.path.lowercased() ?? ""
-        if let override = pathSkillOverrides.first(where: { $0.host == host && (path == $0.pathPrefix || path.hasPrefix($0.pathPrefix + "/")) }) {
+        if let override = pathSkillOverrides.first(where: {
+            $0.host == host && (path == $0.pathPrefix || path.hasPrefix($0.pathPrefix + "/"))
+        }) {
             return SkillsCatalog.show(name: override.skill)
         }
         return SkillsCatalog.matching(host: host)
@@ -358,7 +371,8 @@ public struct OhmContextLayer: Sendable {
             not carried over, so rely on the live browser context and re-read pages before acting.
             """
         ]
-        let cleanURLs = activeURLs
+        let cleanURLs =
+            activeURLs
             .map { MemoryRiskScanner.scrubSecrets($0.trimmingCharacters(in: .whitespacesAndNewlines)).scrubbed }
             .filter { !$0.isEmpty }
         if !cleanURLs.isEmpty {
@@ -372,7 +386,7 @@ public struct OhmContextLayer: Sendable {
         var picked = IndexSet()
         func take(_ index: Int?) {
             guard let index, !picked.contains(index) else { return }
-            let cost = rendered[index].utf8.count + 48 // message bytes plus potential omitted marker/separator
+            let cost = rendered[index].utf8.count + 48  // message bytes plus potential omitted marker/separator
             guard cost <= remaining else { return }
             picked.insert(index)
             remaining -= cost

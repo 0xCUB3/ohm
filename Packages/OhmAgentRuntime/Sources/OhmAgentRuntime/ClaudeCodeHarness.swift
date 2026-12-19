@@ -23,7 +23,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
         init(request: HarnessRequest) {
             // Ephemeral (--no-session-persistence) prewarmed sessions have zero prior state,
             // so any fresh non-persisted turn with matching config can claim them with 0 ms spawn latency.
-            self.sessionID = request.persistSession ? request.sessionID : UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
+            self.sessionID =
+                request.persistSession
+                ? request.sessionID : UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
             self.permissionMode = request.effectivePermissionMode
             self.workingDirPath = request.spawnDirectory.path
             self.mcpSocketPath = request.mcpSocketPath
@@ -31,7 +33,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
             self.model = request.model
             self.reasoningEffort = request.reasoningEffort
             self.fastMode = request.fastMode
-            self.systemPrompt = request.isGuardBrowserTurn
+            self.systemPrompt =
+                request.isGuardBrowserTurn
                 ? request.staticLeanBrowserInstructions
                 : (request.systemPrompt ?? "")
             self.persistSession = request.persistSession
@@ -233,14 +236,16 @@ public actor ClaudeCodeHarness: HarnessTransport {
             cancelPrewarm()
         }
 
-        let resumeMatchesWarm = (request.resumeSessionID ?? "").isEmpty
+        let resumeMatchesWarm =
+            (request.resumeSessionID ?? "").isEmpty
             || request.resumeSessionID == warmSession?.sessionID.uuidString
         var reusableWarm: WarmSession?
         if let candidate = warmSession,
-           candidate.key == requestedKey,
-           candidate.sessionID == request.sessionID,
-           resumeMatchesWarm,
-           SubprocessLifecycle.isRunning(candidate.child.pid) {
+            candidate.key == requestedKey,
+            candidate.sessionID == request.sessionID,
+            resumeMatchesWarm,
+            SubprocessLifecycle.isRunning(candidate.child.pid)
+        {
             warmSession = nil
             reusableWarm = candidate
             warmSessionReuseCount += 1
@@ -286,8 +291,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         "type": "user",
                         "message": [
                             "role": "user",
-                            "content": request.userMessageForPersistentTurn
-                        ]
+                            "content": request.userMessageForPersistentTurn,
+                        ],
                     ]
                     if SubprocessLifecycle.writeJSONLine(userPayload, to: warm.child.inWriteFD) {
                         let warmPID = warm.child.pid
@@ -305,17 +310,23 @@ public actor ClaudeCodeHarness: HarnessTransport {
                             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
                         }
                         while !Task.isCancelled,
-                              let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity) {
+                            let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity)
+                        {
                             guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-                                let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                                let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(
+                                    in: .whitespacesAndNewlines)
                                 if !raw.isEmpty { rawTail = raw }
                                 continue
                             }
-                            for event in Self.events(from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta) {
+                            for event in Self.events(
+                                from: obj, finalText: &finalText, toolNames: &toolNames,
+                                sawThinkingDelta: &sawThinkingDelta)
+                            {
                                 switch event {
                                 case .usage(let input, let output, let sessionTotal):
                                     let turnCost = Self.turnCostMicros(sessionTotal: sessionTotal, request: request)
-                                    continuation.yield(.usage(inputTokens: input, outputTokens: output, costMicros: turnCost))
+                                    continuation.yield(
+                                        .usage(inputTokens: input, outputTokens: output, costMicros: turnCost))
                                 case .modelResolved(let id):
                                     if lastResolvedModel != id {
                                         lastResolvedModel = id
@@ -342,7 +353,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                             await self.markSessionStarted(request.sessionID)
                         }
                         if sawResult && !sawFailure && !Task.isCancelled && request.persistSession
-                            && SubprocessLifecycle.isRunning(warm.child.pid) {
+                            && SubprocessLifecycle.isRunning(warm.child.pid)
+                        {
                             let parked = await self.parkWarmSession(warm)
                             if !parked {
                                 Self.cleanupWarm(warm)
@@ -359,10 +371,13 @@ public actor ClaudeCodeHarness: HarnessTransport {
                             } else if sawResult {
                                 continuation.yield(.completed(finalText: finalText))
                             } else {
-                                let terminalMsg = rawTail.isEmpty
+                                let terminalMsg =
+                                    rawTail.isEmpty
                                     ? warm.child.stderr.annotate("claude exited without a result")
                                     : rawTail
-                                if request.persistSession && terminalMsg.localizedCaseInsensitiveContains("already in use") {
+                                if request.persistSession
+                                    && terminalMsg.localizedCaseInsensitiveContains("already in use")
+                                {
                                     await self.markSessionStarted(request.sessionID)
                                 }
                                 continuation.yield(.failed(message: terminalMsg))
@@ -438,7 +453,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         if !raw.isEmpty { rawTail = raw }
                         return false
                     }
-                    for event in Self.events(from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta) {
+                    for event in Self.events(
+                        from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta)
+                    {
                         switch event {
                         case .usage(let input, let output, let sessionTotal):
                             let turnCost = Self.turnCostMicros(sessionTotal: sessionTotal, request: request)
@@ -462,9 +479,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 // One terminal event: a turn that failed, or ended without Claude's `result`, must not also complete
                 // (callers resume only completed turns, and a dead `--resume` ID would otherwise stick).
                 if !Task.isCancelled, !sawFailure {
-                    continuation.yield(sawResult
-                        ? .completed(finalText: finalText)
-                        : .failed(message: rawTail.isEmpty ? "claude exited without a result" : rawTail))
+                    continuation.yield(
+                        sawResult
+                            ? .completed(finalText: finalText)
+                            : .failed(message: rawTail.isEmpty ? "claude exited without a result" : rawTail))
                 }
                 continuation.finish()
                 if sawResult && !Task.isCancelled {
@@ -587,7 +605,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         var args: [String] = [
             executablePath,
             "-p",
-            "--output-format", "stream-json"
+            "--output-format", "stream-json",
         ]
         if inputFormatStreamJSON {
             args.append(contentsOf: ["--input-format", "stream-json"])
@@ -596,7 +614,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
             "--verbose",
             "--include-partial-messages",
             "--effort", request.reasoningEffort.claudeFlag,
-            "--settings", request.fastMode ? #"{"fastMode":true}"# : #"{"fastMode":false}"#
+            "--settings", request.fastMode ? #"{"fastMode":true}"# : #"{"fastMode":false}"#,
         ])
         if let resume = overrideResumeID ?? request.resumeSessionID, !resume.isEmpty {
             args.append(contentsOf: ["--resume", resume])
@@ -609,10 +627,12 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let isLeanBrowserTurn = request.isGuardBrowserTurn && !(mcpConfigPath ?? "").isEmpty
         if isLeanBrowserTurn {
             // Replaces Claude Code's ~2.2k-token coding-agent prompt, which only serves its (disabled) built-in tools.
-            let instructions = inputFormatStreamJSON ? request.staticLeanBrowserInstructions : request.leanBrowserInstructions
+            let instructions =
+                inputFormatStreamJSON ? request.staticLeanBrowserInstructions : request.leanBrowserInstructions
             args.append(contentsOf: ["--system-prompt", instructions])
         } else if let systemPrompt = (inputFormatStreamJSON ? request.systemPrompt : request.combinedSystemPrompt),
-                  !systemPrompt.isEmpty {
+            !systemPrompt.isEmpty
+        {
             args.append(contentsOf: ["--append-system-prompt", systemPrompt])
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
@@ -627,7 +647,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
             args.append(contentsOf: [
                 "--allowedTools", "mcp__ohm__*",
                 "--tools", "",
-                "--disable-slash-commands"
+                "--disable-slash-commands",
             ])
         }
         if !request.persistSession && request.resumeSessionID == nil {
@@ -670,7 +690,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
     public static func parseNDJSONEvents(_ data: Data, finalText: inout String) -> [HarnessEvent] {
         guard !data.isEmpty,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
             return []
         }
         var toolNames: [String: String] = [:]
@@ -697,14 +718,16 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let type = (obj["type"] as? String) ?? ""
 
         if type == "system",
-           (obj["subtype"] as? String) == "init",
-           let modelID = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !modelID.isEmpty {
+            (obj["subtype"] as? String) == "init",
+            let modelID = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !modelID.isEmpty
+        {
             return [.modelResolved(modelID)]
         }
 
         if type == "content_block_delta",
-           let delta = obj["delta"] as? [String: Any] {
+            let delta = obj["delta"] as? [String: Any]
+        {
             if let thinking = delta["thinking"] as? String, !thinking.isEmpty {
                 sawThinkingDelta = true
                 return [.reasoningDelta(thinking)]
@@ -716,9 +739,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
 
         if type == "stream_event",
-           let event = obj["event"] as? [String: Any],
-           (event["type"] as? String) == "content_block_delta",
-           let delta = event["delta"] as? [String: Any] {
+            let event = obj["event"] as? [String: Any],
+            (event["type"] as? String) == "content_block_delta",
+            let delta = event["delta"] as? [String: Any]
+        {
             if let thinking = delta["thinking"] as? String, !thinking.isEmpty {
                 sawThinkingDelta = true
                 return [.reasoningDelta(thinking)]
@@ -730,10 +754,12 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
 
         if type == "assistant",
-           let message = obj["message"] as? [String: Any],
-           let content = message["content"] as? [[String: Any]] {
+            let message = obj["message"] as? [String: Any],
+            let content = message["content"] as? [[String: Any]]
+        {
             let isSubagentMessage = (obj["parent_tool_use_id"] as? String).map { !$0.isEmpty } ?? false
-            let resolvedModel = isSubagentMessage
+            let resolvedModel =
+                isSubagentMessage
                 ? nil
                 : (message["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -760,7 +786,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     toolNames[call.id] = call.name
                     out.append(.toolCallStarted(name: call.name, callID: call.id))
                     let detail = Self.toolDetail(name: call.name, input: call.input)
-                    out.append(.toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))
+                    out.append(
+                        .toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))
                 }
                 if let resolvedModel, !resolvedModel.isEmpty {
                     out.append(.modelResolved(resolvedModel))
@@ -781,12 +808,14 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
         // Tool results come back as `tool_result` blocks inside the next `user` message.
         if type == "user",
-           let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] {
+            let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]]
+        {
             return content.compactMap { item in
                 guard (item["type"] as? String) == "tool_result" else { return nil }
                 let callID = (item["tool_use_id"] as? String) ?? ""
                 let isError = (item["is_error"] as? Bool) ?? false
-                return .toolCallFinished(name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError)
+                return .toolCallFinished(
+                    name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError)
             }
         }
 
@@ -825,10 +854,12 @@ public actor ClaudeCodeHarness: HarnessTransport {
         return []
     }
 
-    static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?) {
+    static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
+    {
         func str(_ key: String) -> String? {
             guard let raw = (input?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty else { return nil }
+                !raw.isEmpty
+            else { return nil }
             return raw
         }
         let lower = name.lowercased()
@@ -850,9 +881,11 @@ public actor ClaudeCodeHarness: HarnessTransport {
             }
             if let edits {
                 for edit in edits {
-                    if let editPath = (edit["file_path"] as? String ?? edit["path"] as? String ?? edit["target_file"] as? String)?
+                    if let editPath =
+                        (edit["file_path"] as? String ?? edit["path"] as? String ?? edit["target_file"] as? String)?
                         .trimmingCharacters(in: .whitespacesAndNewlines),
-                       !editPath.isEmpty {
+                        !editPath.isEmpty
+                    {
                         if firstEditPath == nil { firstEditPath = editPath }
                         distinctFiles.insert(editPath)
                     }
@@ -899,7 +932,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 "ohm": [
                     "command": ohmBinaryPath,
                     "args": mcpArgs,
-                    "env": env
+                    "env": env,
                 ]
             ]
         ]

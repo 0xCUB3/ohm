@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Testing
+
 @testable import OhmAgentRuntime
 
 /// A stdio ACP agent (python) that answers initialize, session/new and session/prompt, so warm-session reuse
@@ -10,7 +11,8 @@ struct MockACPAgent {
     let script: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-acp-warm-\(UUID().uuidString)", isDirectory: true)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-warm-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         script = directory.appendingPathComponent("mock-acp.py")
         try """
@@ -39,7 +41,9 @@ struct MockACPAgent {
     }
 
     func makeHarness() -> ACPHarness {
-        ACPHarness(executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP", idleTimeoutSeconds: 10.0)
+        ACPHarness(
+            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
+            idleTimeoutSeconds: 10.0)
     }
 
     func remove() {
@@ -102,11 +106,15 @@ struct OhmContextLayerMultiTabTests {
     @Test("Comparing 3 tabs lists each title, URL and id once, caps the snapshot, and refuses Private tabs")
     func compareThreeTabsCompactly() async {
         let pr = tab("Pull Request #42 · acme/ohm", "https://github.com/acme/ohm/pull/42", active: true)
-        let mdn = tab("Array.prototype.sort() - MDN", "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort")
-        let apple = tab("sort(by:) | Apple Developer", "https://developer.apple.com/documentation/swift/array/sort(by:)")
+        let mdn = tab(
+            "Array.prototype.sort() - MDN",
+            "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/sort")
+        let apple = tab(
+            "sort(by:) | Apple Developer", "https://developer.apple.com/documentation/swift/array/sort(by:)")
         let secret = tab("Bank statement", "https://bank.example.com/statements/2026-11", isPrivate: true)
         let hugeTree = (0..<4000).map { "[e\($0)] button \"Row \($0)\"" }.joined(separator: "\n")
-        let snapshot = AgentSnapshotResult(tree: hugeTree, diff: "", generation: 7, url: pr.urlString, title: pr.title, refsCount: 4000)
+        let snapshot = AgentSnapshotResult(
+            tree: hugeTree, diff: "", generation: 7, url: pr.urlString, title: pr.title, refsCount: 4000)
 
         let baseline = await OhmContextLayer.buildSystemPrompt(prompt: "Compare these")
         let prompt = await OhmContextLayer.buildSystemPrompt(
@@ -143,7 +151,8 @@ struct OhmContextLayerMultiTabTests {
         let active = tab("Inbox", "https://mail.example.com", active: true)
         let first = tab("Spec A", "https://example.com/a")
         let second = tab("Spec B", "https://example.com/b")
-        let prompt = await OhmContextLayer.buildSystemPrompt(prompt: "Diff A and B", activeTab: active, attachedTabs: [first, second])
+        let prompt = await OhmContextLayer.buildSystemPrompt(
+            prompt: "Diff A and B", activeTab: active, attachedTabs: [first, second])
         #expect(prompt.contains("- Attached tabs (2 total):"))
         #expect(prompt.contains("Spec A (https://example.com/a)"))
         #expect(prompt.contains("Spec B (https://example.com/b)"))
@@ -153,7 +162,8 @@ struct OhmContextLayerMultiTabTests {
     func privateSpaceRefusesAllTabs() async {
         let pr = tab("Pull Request #42", "https://github.com/acme/ohm/pull/42", active: true)
         let docs = tab("Docs", "https://developer.apple.com")
-        let snapshot = AgentSnapshotResult(tree: "[e1] button \"Merge\"", diff: "", generation: 1, url: pr.urlString, title: pr.title, refsCount: 1)
+        let snapshot = AgentSnapshotResult(
+            tree: "[e1] button \"Merge\"", diff: "", generation: 1, url: pr.urlString, title: pr.title, refsCount: 1)
 
         let privateSpace = await OhmContextLayer.buildSystemPrompt(
             prompt: "Compare", activeTab: pr, attachedTabs: [pr, docs], isPrivateSpace: true, initialSnapshot: snapshot
@@ -195,7 +205,8 @@ struct OhmCLIErgonomicsTests {
     func unknownOptionsAreRejected() {
         #expect(OhmCLIArgParser.routeTopLevel(["--version"]) == .unknownOption("--version"))
         #expect(OhmCLIArgParser.routeTopLevel(["-v"]) == .unknownOption("-v"))
-        #expect(OhmCLIArgParser.routeTopLevel(["--harness", "claude", "hi"]) == .execPrompt(["--harness", "claude", "hi"]))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(["--harness", "claude", "hi"]) == .execPrompt(["--harness", "claude", "hi"]))
         #expect(OhmCLIArgParser.routeTopLevel(["--json", "hi"]) == .execPrompt(["--json", "hi"]))
         for command in ["status", "tabs", "open", "repl", "mcp"] {
             #expect(OhmCLIArgParser.routeTopLevel([command]) == .subcommand(command, []))
@@ -217,8 +228,12 @@ struct OhmCLIErgonomicsTests {
         // The bare command Connect Terminal Tools copies checks status in a terminal and serves MCP for a client.
         let (bareTarget, bareRest) = OhmCLIArgParser.extractLiveTarget(["--socket", "/tmp/ohm.sock", "--nonce", "k"])
         #expect(bareRest.isEmpty)
-        #expect(OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: true) == .subcommand("status", []))
-        #expect(OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: false) == .subcommand("mcp", []))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: true)
+                == .subcommand("status", []))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(bareRest, liveTargetGiven: bareTarget.isSpecified, stdinIsTTY: false)
+                == .subcommand("mcp", []))
         #expect(OhmCLIArgParser.routeTopLevel([]) == .usage)
     }
 
@@ -228,8 +243,12 @@ struct OhmCLIErgonomicsTests {
         #expect(target == OhmLiveTarget(nonce: "s3cr3t-key"))
         #expect(rest == ["--socket", "tabs"])
         #expect(OhmCLIArgParser.routeTopLevel(rest) == .missingValue("--socket"))
-        #expect(OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["--nonce"]).rest) == .missingValue("--nonce"))
-        #expect(OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["tabs", "--socket"]).rest) == .missingValue("--socket"))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["--nonce"]).rest)
+                == .missingValue("--nonce"))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(OhmCLIArgParser.extractLiveTarget(["tabs", "--socket"]).rest)
+                == .missingValue("--socket"))
     }
 
     @Test("OHM_MCP_SOCKET/OHM_MCP_NONCE target the live app; flags win; nothing set uses default socket")
@@ -240,7 +259,8 @@ struct OhmCLIErgonomicsTests {
         #expect(fromEnv.nonce == "env-key")
         #expect(fromEnv.socketIsExplicit && fromEnv.isTargeted)
 
-        let fromFlags = OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/flag.sock", nonce: "flag-key"), environment: env)
+        let fromFlags = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: "/tmp/flag.sock", nonce: "flag-key"), environment: env)
         #expect(fromFlags.socketPath == "/tmp/flag.sock")
         #expect(fromFlags.nonce == "flag-key")
 
@@ -258,11 +278,14 @@ struct OhmCLIErgonomicsTests {
         #expect(OhmCLIArgParser.normalizedOpenURL("localhost:3000/a")?.absoluteString == "http://localhost:3000/a")
         #expect(OhmCLIArgParser.normalizedOpenURL("127.0.0.1:8000")?.absoluteString == "http://127.0.0.1:8000")
         #expect(OhmCLIArgParser.normalizedOpenURL("app.localhost")?.absoluteString == "http://app.localhost")
-        #expect(OhmCLIArgParser.normalizedOpenURL("localhost.example.com")?.absoluteString == "https://localhost.example.com")
+        #expect(
+            OhmCLIArgParser.normalizedOpenURL("localhost.example.com")?.absoluteString
+                == "https://localhost.example.com")
         #expect(OhmCLIArgParser.normalizedOpenURL("ftp://example.com") == nil)
         #expect(OhmCLIArgParser.normalizedOpenURL("file:///etc/passwd") == nil)
         #expect(OhmCLIArgParser.normalizedOpenURL("not a url") == nil)
-        #expect(OhmCLIArgParser.routeTopLevel(["https://example.com/a"]) == .openURL(URL(string: "https://example.com/a")!))
+        #expect(
+            OhmCLIArgParser.routeTopLevel(["https://example.com/a"]) == .openURL(URL(string: "https://example.com/a")!))
     }
 
     @Test("CLI-facing errors read as sentences, not Swift enum dumps")
@@ -270,7 +293,7 @@ struct OhmCLIErgonomicsTests {
         let messages = [
             "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp)"))",
             "\(OhmSocketClientError.notRunning)",
-            "\(OhmSocketClientError.needsSessionKey)"
+            "\(OhmSocketClientError.needsSessionKey)",
         ]
         for message in messages {
             #expect(!message.contains("invalidInput("))
@@ -288,7 +311,8 @@ struct OhmCLIErgonomicsTests {
 
     @Test("Live client: not running, missing or wrong session key, ping, tabs and tool errors against a real socket")
     func liveClientAgainstRealServer() async throws {
-        let missing = OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/ohm-missing-\(UUID().uuidString.prefix(8)).sock", nonce: "x"))
+        let missing = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: "/tmp/ohm-missing-\(UUID().uuidString.prefix(8)).sock", nonce: "x"))
         #expect(throws: OhmSocketClientError.notRunning) { try missing.ping() }
 
         let dir = URL(fileURLWithPath: "/tmp/ohm-live-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -304,20 +328,26 @@ struct OhmCLIErgonomicsTests {
 
         let noKey = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: ""))
         #expect(throws: OhmSocketClientError.needsSessionKey) { try noKey.callTool("browser_tabs") }
-        let wrongKey = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: String(repeating: "0", count: 64)))
+        let wrongKey = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: socketURL.path, nonce: String(repeating: "0", count: 64)))
         #expect(throws: OhmSocketClientError.rejectedSessionKey) { try wrongKey.ping() }
 
         let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socketURL.path, nonce: nonce))
         try client.ping()
-        let tabs = try JSONDecoder().decode([AgentTabSummary].self, from: Data(try client.callTool("browser_tabs").utf8))
+        let tabs = try JSONDecoder().decode(
+            [AgentTabSummary].self, from: Data(try client.callTool("browser_tabs").utf8))
         #expect(tabs.map(\.title) == ["Acme Shop"])
         await server.stop()
 
         let bareSocket = dir.appendingPathComponent("bare.sock")
-        let bareServer = OhmUnixMCPServer(socketURL: bareSocket, dispatcher: AgentToolDispatcher(), requireNonceHandshake: true)
+        let bareServer = OhmUnixMCPServer(
+            socketURL: bareSocket, dispatcher: AgentToolDispatcher(), requireNonceHandshake: true)
         try await bareServer.start()
-        let bareClient = OhmSocketClient(target: OhmLiveTarget(socketPath: bareSocket.path, nonce: await bareServer.sessionNonce))
-        #expect(throws: OhmSocketClientError.toolFailed("Browser bridge unavailable")) { try bareClient.callTool("browser_tabs") }
+        let bareClient = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: bareSocket.path, nonce: await bareServer.sessionNonce))
+        #expect(throws: OhmSocketClientError.toolFailed("Browser bridge unavailable")) {
+            try bareClient.callTool("browser_tabs")
+        }
         await bareServer.stop()
     }
 }

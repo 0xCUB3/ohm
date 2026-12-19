@@ -19,7 +19,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .handshakeFailed(let msg): return "Could not verify device identity: \(msg)"
-        case .unauthorizedScope(let req, let granted): return "Requires \(req.title) access (currently \(granted.title))"
+        case .unauthorizedScope(let req, let granted):
+            return "Requires \(req.title) access (currently \(granted.title))"
         case .peerRevoked: return "This device link was revoked"
         case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
@@ -77,7 +78,9 @@ public protocol LinkTransport: Sendable {
 
 /// Optional server-side listener for Mac hosts that explicitly opt into `"Let my devices reach this Mac"`.
 public protocol LinkListenerTransport: LinkTransport {
-    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<any LinkPipe, Error>
+    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
+        any LinkPipe, Error
+    >
     func stopListening() async
 }
 

@@ -198,7 +198,7 @@ final class OhmDeviceLinkBridge {
     /// Subscribes to live `RemoteAgentStreamEvent` frames pushed by `id` for `sessionID`.
     func subscribeAgentEvents(_ id: UUID, sessionID: UUID) async -> AsyncStream<RemoteAgentStreamEvent>? {
         guard let device = devices.first(where: { $0.id == id }),
-              let link = try? await connect(device)
+            let link = try? await connect(device)
         else { return nil }
         let raw = await DeviceLinkClient(session: link.session).subscribeAgentEvents(sessionID: sessionID)
         return AsyncStream { continuation in
