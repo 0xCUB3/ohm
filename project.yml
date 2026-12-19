@@ -272,6 +272,12 @@ targets:
         codeSign: true
         copy:
           destination: plugins
+      - target: OhmCredentialProviderExtension
+        embed: true
+        link: false
+        codeSign: true
+        copy:
+          destination: plugins
       - target: OhmBrowserHelper
         embed: true
         link: false
@@ -342,6 +348,12 @@ targets:
         codeSign: true
         copy:
           destination: plugins
+      - target: OhmCredentialProviderExtension
+        embed: true
+        link: false
+        codeSign: true
+        copy:
+          destination: plugins
       - target: OhmBrowserHelper
         embed: true
         link: false
@@ -391,6 +403,23 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.browser-helper
         GENERATE_INFOPLIST_FILE: YES
         CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        SKIP_INSTALL: YES
+        SWIFT_EMIT_LOC_STRINGS: NO
+  OhmCredentialProviderExtension:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: OhmCredentialProviderExtension
+    dependencies:
+      - sdk: AuthenticationServices.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmCredentialProviderExtension/Info.plist
+        OHM_MAC_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider
+        PRODUCT_MODULE_NAME: OhmCredentialProviderExtension
+        PRODUCT_NAME: OhmCredentialProviderExtension
         SKIP_INSTALL: YES
         SWIFT_EMIT_LOC_STRINGS: NO
   OhmDockTilePlugin:
@@ -491,6 +520,7 @@ targets:
       - path: OhmMobile
     dependencies:
       - target: OhmShareExtension
+      - target: OhmCredentialProviderExtensionMobile
       - sdk: AuthenticationServices.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
@@ -531,6 +561,24 @@ targets:
         PRODUCT_MODULE_NAME: OhmShareExtension
         PRODUCT_NAME: OhmShareExtension
         TARGETED_DEVICE_FAMILY: "1,2"
+  OhmCredentialProviderExtensionMobile:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OhmCredentialProviderExtension
+    dependencies:
+      - sdk: AuthenticationServices.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmCredentialProviderExtension/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).credential-provider
+        PRODUCT_MODULE_NAME: OhmCredentialProviderExtensionMobile
+        PRODUCT_NAME: OhmCredentialProviderExtensionMobile
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_EMIT_LOC_STRINGS: NO
   OhmMobileTests:
     type: bundle.unit-test
     platform: iOS

@@ -23,6 +23,7 @@ struct OrbitSettingsView: View {
         #endif
         case aiAndMemory
         case devices
+        case passwords
         case privacy
 
         var id: String { rawValue }
@@ -37,6 +38,7 @@ struct OrbitSettingsView: View {
             #endif
             case .aiAndMemory: String(localized: "Providers")
             case .devices: String(localized: "Devices")
+            case .passwords: String(localized: "Passwords & Vault")
             case .privacy: String(localized: "Privacy")
             }
         }
@@ -51,6 +53,7 @@ struct OrbitSettingsView: View {
             #endif
             case .aiAndMemory: "cpu.fill"
             case .devices: "laptopcomputer.and.iphone"
+            case .passwords: "key.fill"
             case .privacy: "hand.raised.fill"
             }
         }
@@ -64,6 +67,7 @@ struct OrbitSettingsView: View {
                 case .extensions: Color(red: 0.88, green: 0.52, blue: 0.18)
                 case .aiAndMemory: Color(red: 0.44, green: 0.36, blue: 0.88)
                 case .devices: Color(red: 0.14, green: 0.62, blue: 0.68)
+                case .passwords: Color(red: 0.84, green: 0.60, blue: 0.16)
                 case .privacy: Color(red: 0.20, green: 0.66, blue: 0.40)
                 }
             }
@@ -103,6 +107,11 @@ struct OrbitSettingsView: View {
                         "device", "devices", "sync", "link", "device link", "pair", "pairing", "mac",
                         "iphone", "ipad", "handoff", "network", "nearby", "invite",
                     ]
+                case .passwords:
+                    [
+                        "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa",
+                        "otp", "autofill", "credentials", "login", "keychain", "import", "cxf",
+                    ]
                 case .privacy:
                     [
                         "privacy", "security", "clear", "browsing data", "history", "cache", "cookies",
@@ -132,7 +141,7 @@ struct OrbitSettingsView: View {
                     SidebarGroup(
                         id: "privacy", title: String(localized: "Privacy"),
                         items: [
-                            .privacy
+                            .passwords, .privacy,
                         ]),
                 ]
             }
@@ -168,7 +177,8 @@ struct OrbitSettingsView: View {
                 #endif
             case "ask", "memory", "agents": return .aiAndMemory
             case "devices", "deviceLink": return .devices
-            case "privacy", "passwords": return .privacy
+            case "passwords": return .passwords
+            case "privacy": return .privacy
             default: return .general
             }
         }
@@ -459,6 +469,8 @@ struct OrbitSettingsView: View {
             OrbitAIMemorySettingsPane(browser: browser, ohm: ohm)
         case .devices:
             OrbitDevicesSettingsPane(ohm: ohm)
+        case .passwords:
+            OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
         case .privacy:
             OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
         }

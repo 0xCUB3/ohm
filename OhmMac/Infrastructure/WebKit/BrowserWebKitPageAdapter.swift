@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import OhmPageProbe
 import WebKit
 
 /// The desktop WebKit adapter for one page: the `BrowserDesktopWebView`, its
@@ -37,6 +38,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     private weak var page: BrowserPage?
     private var observations: Set<AnyCancellable> = []
     private var credentialMessageProxy: BrowserScriptMessageProxy?
+    private var webAuthnMessageProxy: BrowserScriptMessageProxy?
     private var linkContextMessageProxy: BrowserScriptMessageProxy?
     private var userActivityMessageProxy: BrowserScriptMessageProxy?
     private var geolocationMessageProxy: BrowserScriptMessageProxy?
@@ -157,6 +159,19 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             credentialMessageProxy = BrowserCredentialContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveCredentialMessage(message)
             }
+            let webAuthnProxy = BrowserScriptMessageProxy { [weak page] message in
+                page?.receiveWebAuthnMessage(message.body)
+            }
+            controller.add(webAuthnProxy, contentWorld: .page, name: "ohmWebAuthn")
+            controller.addUserScript(
+                WKUserScript(
+                    source: ProbeScript.webAuthnPageBridgeScript(handlerName: "ohmWebAuthn"),
+                    injectionTime: .atDocumentStart,
+                    forMainFrameOnly: false,
+                    in: .page
+                )
+            )
+            webAuthnMessageProxy = webAuthnProxy
         }
         // Private and isolated launches split exactly like a standard one, and
         // the bridge reports a destination rather than storing anything, so the
@@ -226,6 +241,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             // A popup shares its opener's content controller. Removing handlers
             // here would silence them for the opener too.
             credentialMessageProxy = nil
+            webAuthnMessageProxy = nil
             linkContextMessageProxy = nil
             userActivityMessageProxy = nil
             geolocationMessageProxy = nil
@@ -244,6 +260,8 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             credentialMessageProxy, name: BrowserCredentialContentBridge.messageHandlerName,
             world: BrowserCredentialContentBridge.contentWorld)
         credentialMessageProxy = nil
+        remove(webAuthnMessageProxy, name: "ohmWebAuthn", world: .page)
+        webAuthnMessageProxy = nil
         remove(
             linkContextMessageProxy, name: BrowserLinkContextContentBridge.messageHandlerName,
             world: BrowserLinkContextContentBridge.contentWorld)

@@ -202,6 +202,240 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await OhmMacComputer.shared.execute(action: action, arguments: arguments)
     }
 
+    // MARK: - Actions - Ohm Vault (Blind Agentic Credentials)
+
+    func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
+        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space) else {
+            throw OhmVaultError.lockedSpaceBlocked
+        }
+        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        let items = try await application.vault.listSummaries(
+            in: space.id,
+            browser: browser,
+            originFilter: origin
+        )
+        await application.vault.auditLog.record(
+            VaultAuditEntry(
+                spaceID: space.id,
+                origin: origin ?? "*",
+                actor: agentClient ?? agentName,
+                action: .list,
+                outcome: .allowed,
+                detail: "count=\(items.count)"
+            )
+        )
+        return items
+    }
+
+    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
+            throw BrowserBridgeError.tabNotFound(tabID)
+        }
+        let page = try page(tabID)
+        guard !page.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard let tabURL = (page.pageEngine.currentURL ?? page.live.documentURL)?.absoluteString else {
+            throw OhmVaultError.insecureOrigin("")
+        }
+        guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
+            throw OhmVaultError.credentialNotFound(credentialID)
+        }
+        let matchingOrigins = credential.descriptor.origins.map(\.description)
+        let originMatched = matchingOrigins.contains { VaultOriginMatcher.originsMatch(tabURL, $0) }
+        guard originMatched else {
+            await application.vault.auditLog.record(
+                VaultAuditEntry(
+                    spaceID: space.id,
+                    origin: tabURL,
+                    credentialID: credentialID,
+                    actor: agentClient ?? agentName,
+                    action: .fillPassword,
+                    outcome: .denied,
+                    detail: "Origin mismatch"
+                )
+            )
+            throw OhmVaultError.originMismatch(
+                tabOrigin: tabURL,
+                expectedOrigin: credential.descriptor.origin.description
+            )
+        }
+
+        try await application.vault.enforceAgentPolicy(
+            credentialID: credentialID,
+            in: space.id,
+            origin: tabURL,
+            actionDescription: String(
+                localized: "Allow \(agentName) to sign in to \(credential.descriptor.origin.description)"),
+            actor: agentClient ?? agentName,
+            action: .fillPassword
+        )
+
+        application.vault.trackFilledSecret(credential.password, forTab: tabID)
+        let script = ProbeScript.vaultFillLoginScript(
+            username: credential.descriptor.username,
+            password: credential.password
+        )
+        let raw = try await probe(page).evaluateJSON(script) as? [String: Any]
+        let ok = (raw?["ok"] as? Bool) ?? false
+        let filled = (raw?["filled"] as? [String]) ?? []
+
+        await application.vault.auditLog.record(
+            VaultAuditEntry(
+                spaceID: space.id,
+                origin: tabURL,
+                credentialID: credentialID,
+                actor: agentClient ?? agentName,
+                action: .fillPassword,
+                outcome: ok ? .allowed : .failed,
+                detail: "filled=\(filled.joined(separator: ","))"
+            )
+        )
+
+        guard ok else {
+            throw OhmVaultError.fillFailed("No visible login form fields found on the active page.")
+        }
+        return VaultFillResult(ok: true, filled: filled)
+    }
+
+    func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
+            throw BrowserBridgeError.tabNotFound(tabID)
+        }
+        let page = try page(tabID)
+        guard !page.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard let tabURL = (page.pageEngine.currentURL ?? page.live.documentURL)?.absoluteString else {
+            throw OhmVaultError.insecureOrigin("")
+        }
+        guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
+            throw OhmVaultError.credentialNotFound(credentialID)
+        }
+        let originMatched = credential.descriptor.origins.map(\.description).contains {
+            VaultOriginMatcher.originsMatch(tabURL, $0)
+        }
+        guard originMatched else {
+            await application.vault.auditLog.record(
+                VaultAuditEntry(
+                    spaceID: space.id,
+                    origin: tabURL,
+                    credentialID: credentialID,
+                    actor: agentClient ?? agentName,
+                    action: .fillTOTP,
+                    outcome: .denied,
+                    detail: "Origin mismatch"
+                )
+            )
+            throw OhmVaultError.originMismatch(
+                tabOrigin: tabURL,
+                expectedOrigin: credential.descriptor.origin.description
+            )
+        }
+        guard let extras = try await browser.credentialExtras(id: credentialID, in: space.id),
+            let codeLink = extras.codeLink,
+            let totpConfig = VaultTOTPConfiguration(otpauthURI: codeLink)
+        else {
+            throw OhmVaultError.missingSecret("TOTP verification code")
+        }
+
+        try await application.vault.enforceAgentPolicy(
+            credentialID: credentialID,
+            in: space.id,
+            origin: tabURL,
+            actionDescription: String(
+                localized:
+                    "Allow \(agentName) to fill a verification code on \(credential.descriptor.origin.description)"),
+            actor: agentClient ?? agentName,
+            action: .fillTOTP
+        )
+
+        let code = totpConfig.generateCode(at: Date())
+        application.vault.trackFilledSecret(code, forTab: tabID)
+        let raw = try await probe(page).evaluateJSON(ProbeScript.vaultFillTOTPScript(code: code)) as? [String: Any]
+        let ok = (raw?["ok"] as? Bool) ?? false
+        let filled = (raw?["filled"] as? [String]) ?? []
+
+        await application.vault.auditLog.record(
+            VaultAuditEntry(
+                spaceID: space.id,
+                origin: tabURL,
+                credentialID: credentialID,
+                actor: agentClient ?? agentName,
+                action: .fillTOTP,
+                outcome: ok ? .allowed : .failed,
+                detail: "filled=\(filled.joined(separator: ","))"
+            )
+        )
+
+        guard ok else {
+            throw OhmVaultError.fillFailed("No visible one-time code field found on the active page.")
+        }
+        return VaultFillResult(ok: true, filled: filled)
+    }
+
+    func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
+        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
+            throw BrowserBridgeError.tabNotFound(tabID)
+        }
+        let page = try page(tabID)
+        guard !page.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard let tabURL = (page.pageEngine.currentURL ?? page.live.documentURL)?.absoluteString else {
+            throw OhmVaultError.insecureOrigin("")
+        }
+        guard let record = try await application.vault.passkeyStore.passkeyRecord(id: credentialID, in: space.id) else {
+            throw OhmVaultError.credentialNotFound(credentialID)
+        }
+        try VaultOriginMatcher.validateRPID(record.metadata.rpId, forTabOrigin: tabURL)
+
+        let policyOverride = application.vault.credentialPolicyOverride(for: credentialID)
+        let context = VirtualAuthenticatorContext(
+            spaceID: space.id,
+            isPrivateSpace: false,
+            isSpaceLocked: false,
+            spaceDefaultPolicy: application.vault.spaceDefaultPolicy(for: space.id),
+            policyOverride: { $0 == credentialID ? policyOverride : nil },
+            actor: agentClient ?? agentName,
+            isDeviceUnlocked: { OhmAgentVaultController.isSessionUnlocked() },
+            requestConfirmation: { [agentName] rpId, userName in
+                await MainActor.run {
+                    _ = agentName
+                }
+                let reason = String(localized: "Allow \(agentName) to sign in to \(rpId) as \(userName) with passkey")
+                return await Self.authenticateDeviceOwner(reason: reason)
+            }
+        )
+
+        // Validate origin/rpId, key integrity, and policy once (prompting Touch ID at most once for `.ask`)
+        // without burning a signCount on a dummy challenge; the real page `navigator.credentials.get`
+        // consumes this short-lived pre-authorization and signs the real challenge once.
+        let authorized = try await application.vault.authenticator.authorizePasskey(
+            rpId: record.metadata.rpId,
+            tabOrigin: tabURL,
+            recordID: credentialID,
+            context: context
+        )
+        await page.installWebAuthnPageBridgeIfNeeded()
+        application.vault.armPasskeyAssertion(
+            tabID: page.corePage.id,
+            credentialID: credentialID,
+            rpId: authorized.rpId,
+            preAuthorized: true
+        )
+
+        return VaultPasskeyResult(
+            ok: true,
+            rpId: authorized.rpId,
+            credentialID: authorized.credentialIDBase64URL,
+            signCount: authorized.signCount,
+            detail: "Ohm Vault passkey pre-authorized and armed for \(authorized.rpId)."
+        )
+    }
+
+    private static func authenticateDeviceOwner(reason: String) async -> Bool {
+        let auth = SystemBrowserDeviceAuthenticator()
+        return (try? await auth.authenticate(reason: reason)) ?? false
+    }
+
     // MARK: - Actions - Memory
 
     /// The memory a turn asked now may reach: the Space its thread was bound
@@ -703,7 +937,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        try await probe(page(tabID), world: inPageWorld ? .page : .agent).evaluate(expression)
+        poisonSkillTraces(tabID)
+        let wrapped = ProbeScript.redactedEvaluateScript(expression)
+        let raw = try await probe(page(tabID), world: inPageWorld ? .page : .agent).evaluate(wrapped)
+        let knownSecrets = application.vault.recentSecrets(forTab: tabID)
+        return SecretRedactor.redact(raw, knownSecrets: knownSecrets)
     }
 
     func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {

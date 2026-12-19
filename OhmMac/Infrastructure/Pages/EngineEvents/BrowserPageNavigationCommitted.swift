@@ -29,5 +29,6 @@ struct BrowserPageNavigationCommitted: BrowserPageEngineEvent {
         Task { await authentication.authenticationSucceeded() }
         page.synchronizePopupPermission(for: url)
         page.sitePermissionSession.synchronize(for: url)
+        Task { [weak page] in await page?.installWebAuthnPageBridgeIfNeeded() }
     }
 }

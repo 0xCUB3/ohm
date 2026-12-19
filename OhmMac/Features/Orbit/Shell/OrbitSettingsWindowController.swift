@@ -68,6 +68,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
             dataDeleter: application.pagePoolRegistry
         )
         .environment(application.ohm)
+        .environment(application.vault)
         .environment(resolvedBrowser.core)
         .environment(resolvedBrowser.core.engines)
         .environment(\.filterListUpdater, application.filterLists)

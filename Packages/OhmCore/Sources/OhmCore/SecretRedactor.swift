@@ -25,6 +25,8 @@ public enum SecretRedactor {
         (#"\b((?i:Bearer|Basic))[ \t]+(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}"#, "$1 \(placeholder)"),
         // A password echoed into `sudo -S`.
         (#"(?i)\becho[ \t]+(?:'[^'\n]*'|"[^"\n]*"|[^\s'"|]+)([ \t]*\|[ \t]*sudo[ \t]+-S)"#, "echo \(placeholder)$1"),
+        // TOTP / authenticator setup URIs.
+        (#"(?i)\b(?:apple-)?otpauth(?:-migration)?://[^\s"'<>)}\]]+"#, placeholder),
     ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
 
     /// A password keyword, an optional `for <user>` (as in sudo's prompt), a separator (`:`, `=`, `is`, `was`) and
@@ -63,19 +65,43 @@ public enum SecretRedactor {
         return redactPasswords(tokensRedacted)
     }
 
-    /// The JSON document `data` with every string value redacted, its structure and other values unchanged; nil when
-    /// `data` is not JSON. Redacting decoded strings, not JSON text, keeps a secret with a quote or a backslash whole.
-    public static func redactStrings(inJSON data: Data) -> Data? {
-        guard let tree = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else { return nil }
-        return try? JSONSerialization.data(
-            withJSONObject: redactStrings(in: tree), options: [.fragmentsAllowed, .withoutEscapingSlashes, .sortedKeys])
+    /// `text` with both pattern-matched credentials and any explicit `knownSecrets`
+    /// (such as freshly vault-filled passwords or live TOTP codes) replaced with `[REDACTED]`.
+    public static func redact(_ text: String, knownSecrets: [String]) -> String {
+        guard !text.isEmpty else { return text }
+        var output = text
+        let candidates =
+            knownSecrets
+            .map { $0.trimmingCharacters(in: .newlines) }
+            .filter { $0.count >= 4 }
+            .sorted { $0.count > $1.count }
+        for secret in candidates {
+            if output.contains(secret) {
+                output = output.replacingOccurrences(of: secret, with: placeholder)
+            }
+            if let encoded = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                encoded != secret, output.contains(encoded)
+            {
+                output = output.replacingOccurrences(of: encoded, with: placeholder)
+            }
+        }
+        return redact(output)
     }
 
-    private static func redactStrings(in value: Any) -> Any {
+    /// The JSON document `data` with every string value redacted, its structure and other values unchanged; nil when
+    /// `data` is not JSON. Redacting decoded strings, not JSON text, keeps a secret with a quote or a backslash whole.
+    public static func redactStrings(inJSON data: Data, knownSecrets: [String] = []) -> Data? {
+        guard let tree = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) else { return nil }
+        return try? JSONSerialization.data(
+            withJSONObject: redactStrings(in: tree, knownSecrets: knownSecrets),
+            options: [.fragmentsAllowed, .withoutEscapingSlashes, .sortedKeys])
+    }
+
+    private static func redactStrings(in value: Any, knownSecrets: [String]) -> Any {
         switch value {
-        case let text as String: redact(text)
-        case let list as [Any]: list.map(redactStrings(in:))
-        case let object as [String: Any]: object.mapValues(redactStrings(in:))
+        case let text as String: knownSecrets.isEmpty ? redact(text) : redact(text, knownSecrets: knownSecrets)
+        case let list as [Any]: list.map { redactStrings(in: $0, knownSecrets: knownSecrets) }
+        case let object as [String: Any]: object.mapValues { redactStrings(in: $0, knownSecrets: knownSecrets) }
         default: value
         }
     }

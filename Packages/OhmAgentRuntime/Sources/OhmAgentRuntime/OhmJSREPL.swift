@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 @preconcurrency import JavaScriptCore
+import OhmCore
 import Synchronization
 
 public struct JSREPLResult: Sendable, Equatable, Codable {
@@ -301,7 +302,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if self.activeEvaluationToken === token {
                         self.activeEvaluationToken = nil
                     }
-                    let message = exception.toString() ?? "Unknown JS exception"
+                    let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
                     // JSC's own termination, not a script error that merely mentions "terminated".
                     if message == Self.terminationMessage {
                         complete(.failure(token.timedOut(after: timeout)))
@@ -323,15 +324,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                         }
-                        let json = Self.serializeJSValue(resolvedValue, in: jsCtx)
-                        complete(.success(JSREPLResult(valueJSON: json, logs: token.logs)))
+                        let rawJSON = Self.serializeJSValue(resolvedValue, in: jsCtx)
+                        complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                     }
                     let onReject: @convention(block) (JSValue) -> Void = { errValue in
                         hostTimer.cancel()
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                         }
-                        complete(.failure(token.failed(errValue.toString() ?? "Promise rejected")))
+                        let errMsg = SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
+                        complete(.failure(token.failed(errMsg)))
                     }
                     rawResult.invokeMethod(
                         "then",
@@ -344,8 +346,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if self.activeEvaluationToken === token {
                         self.activeEvaluationToken = nil
                     }
-                    let json = Self.serializeJSValue(rawResult, in: jsCtx)
-                    complete(.success(JSREPLResult(valueJSON: json, logs: token.logs)))
+                    let rawJSON = Self.serializeJSValue(rawResult, in: jsCtx)
+                    complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                 }
             }
         }
@@ -703,6 +705,10 @@ public final class OhmJSREPL: @unchecked Sendable {
               const fileArgs = (file) => typeof file === 'string'
                 ? uploadArgs('', { path: file })
                 : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
+              const download = (tabID, url, opts) => __ohmDispatch('browser_download', {
+                ...(tabID ? { tabID } : {}), url: String(url ?? ''),
+                ...(opts?.path || opts?.filename ? { filename: String(opts.path ?? opts.filename) } : {})
+              });
               const requireKey = (key) => {
                 if (key === undefined || key === null || key === '') {
                   throw new Error("press(ref, key) needs the element ref that receives the key, e.g. press('e3', 'Enter')");
@@ -746,7 +752,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               const makeLocator = (tabID, ref) => ({
                 ref,
                 click: () => act(tabID, ref, 'click'),
-                fill: (value) => act(tabID, ref, 'fill', text(value)),
+                fill: (value) => act(tabID, ref, 'type', text(value)),
                 type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),
                 selectOption: (value) => act(tabID, ref, 'select', text(value)),
@@ -786,8 +792,18 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if (typeof out !== 'string') return out;
                     try { return JSON.parse(out); } catch { return out; }
                   },
+                  download: (url, opts) => download(tabID, url, opts),
                   console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
                   network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
+                  // The page's own API responses (redacted), newest last; `json` is the parsed body or null.
+                  networkTap: async (opts) => {
+                    const res = await __ohmDispatch('browser_network_tap', { ...(tabID ? { tabID } : {}), ...(opts || {}) });
+                    return (Array.isArray(res?.entries) ? res.entries : []).map((e) => {
+                      let json = null;
+                      try { json = JSON.parse(e.bodyPreview); } catch {}
+                      return { ...e, json };
+                    });
+                  },
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
                   read: () => __ohmDispatch('browser_read', tabID ? { tabID } : {}),
                   screenshot: (opts) => __ohmDispatch('browser_screenshot', {
@@ -798,21 +814,23 @@ public final class OhmJSREPL: @unchecked Sendable {
                     ...(tabID ? { tabID } : {}),
                     annotated: true
                   }),
-                  waitForSelector: async (selector, opts) => {
-                    const sel = String(selector ?? '');
-                    const timeoutMs = Math.max(100, Number(opts?.timeout ?? opts?.timeoutMs ?? 5000));
-                    const deadline = Date.now() + timeoutMs;
-                    while (Date.now() < deadline) {
-                      const res = await __ohmDispatch('browser_evaluate', {
-                        ...(tabID ? { tabID } : {}),
-                        query: 'exists',
-                        selector: sel
-                      });
-                      if (res?.result === 'true' || res?.result === true) return true;
-                      await sleep(150);
+                  pdf: async (opts) => {
+                    const res = await __ohmDispatch('browser_pdf', tabID ? { tabID } : {});
+                    if (opts && typeof opts.path === 'string' && opts.path.length > 0 && res?.base64PDF) {
+                      return await __ohmWritePDFArtifact(res.base64PDF, opts.path);
                     }
-                    throw new Error(`waitForSelector timed out after ${timeoutMs}ms: ${sel}`);
+                    return res;
                   },
+                  setViewportSize: (size) => __ohmDispatch('browser_viewport', {
+                    ...(tabID ? { tabID } : {}),
+                    width: Number(size?.width ?? 0),
+                    height: Number(size?.height ?? 0)
+                  }),
+                  waitForSelector: (selector, opts) => __ohmDispatch('browser_wait', {
+                    ...(tabID ? { tabID } : {}),
+                    selector: String(selector ?? ''),
+                    timeoutMs: Number(opts?.timeout ?? opts?.timeoutMs ?? 5000)
+                  }),
                   goto: (url) => __ohmDispatch('browser_navigate', {
                     ...(tabID ? { tabID } : {}),
                     action: 'goto',
@@ -821,11 +839,17 @@ public final class OhmJSREPL: @unchecked Sendable {
                   goBack: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'back' }),
                   goForward: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'forward' }),
                   reload: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'reload' }),
-                  bringToFront: () => __ohmDispatch('browser_focus', tabID ? { tabID } : {}),
+                  bringToFront: () => __ohmDispatch('browser_bring_to_front', tabID ? { tabID } : {}),
                   close: () => __ohmDispatch('browser_close', tabID ? { tabID } : {}),
+                  listWebMCPTools: () => __ohmDispatch('browser_webmcp_list', tabID ? { tabID } : {}),
+                  callWebMCPTool: (name, args) => __ohmDispatch('browser_webmcp_call', {
+                    ...(tabID ? { tabID } : {}),
+                    name: String(name ?? ''),
+                    arguments: (args && typeof args === 'object') ? args : {}
+                  }),
                   locator: (ref) => makeLocator(tabID, String(ref ?? '')),
                   click: (ref) => act(tabID, ref, 'click'),
-                  fill: (ref, value) => act(tabID, ref, 'fill', text(value)),
+                  fill: (ref, value) => act(tabID, ref, 'type', text(value)),
                   press: (ref, key) => act(tabID, ref, 'press', requireKey(key)),
                   hover: (ref) => act(tabID, ref, 'hover')
                 };
@@ -872,6 +896,22 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
 
               globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
+
+              globalThis.vault = {
+                list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
+                fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
+                  credentialID: String(credentialID ?? ''),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                }),
+                totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
+                  credentialID: String(credentialID ?? ''),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                }),
+                passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
+                  credentialID: String(credentialID ?? ''),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                })
+              };
 
               // Runs `fn(p)` on its own background tab once it has loaded, and closes the tab however `fn` ends. `p` always
               // means that tab, so calls never land on the tab a person is looking at.
@@ -1006,7 +1046,72 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return asBox(bounds);
               };
 
+              globalThis.captcha = {
+                // Checkbox widget: click the left-center of the widget bounds (where the box sits).
+                click: async (pageOrID, bounds) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const box = await resolveBox(tabID, bounds);
+                  if (box && Number.isFinite(box.x) && Number.isFinite(box.y)) {
+                    const inset = Number.isFinite(box.width) && box.width > 0
+                      ? Math.min(box.width * 0.12, 24)
+                      : 12;
+                    return __ohmDispatch('browser_click_point', {
+                      ...(tabID ? { tabID } : {}),
+                      x: box.x + inset,
+                      y: box.y + (Number.isFinite(box.height) ? box.height / 2 : 0)
+                    });
+                  }
+                  const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), interactiveOnly: true });
+                  const first = (Array.isArray(snap?.refs) ? snap.refs : [])[0];
+                  return __ohmDispatch('browser_act', {
+                    ...(tabID ? { tabID } : {}),
+                    ref: String(first?.raw ?? ''),
+                    action: 'click'
+                  });
+                },
+
+                drag: async (pageOrID, from, to, opts) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const a = asBox(from) ?? { x: 0, y: 0, width: 0, height: 0 };
+                  const b = asBox(to) ?? { x: 0, y: 0, width: 0, height: 0 };
+                  return __ohmDispatch('browser_drag_point', {
+                    ...(tabID ? { tabID } : {}),
+                    fromX: a.x,
+                    fromY: a.y,
+                    toX: b.x,
+                    toY: b.y,
+                    steps: Number(opts?.steps ?? 20),
+                    settleMs: Number(opts?.settleMs ?? 1500)
+                  });
+                },
+
+                readText: async (pageOrID, bounds) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const box = await resolveBox(tabID, bounds);
+                  const args = { ...(tabID ? { tabID } : {}) };
+                  if (box && Number.isFinite(box.width) && Number.isFinite(box.height)
+                      && box.width > 0 && box.height > 0) {
+                    args.x = box.x;
+                    args.y = box.y;
+                    args.width = box.width;
+                    args.height = box.height;
+                  }
+                  const result = await __ohmDispatch('browser_ocr', args);
+                  return result?.text ?? null;
+                },
+
+                // Read-only: { kind, ref, rect } of the interstitial challenge, or null.
+                detect: async (pageOrID) => {
+                  const tabID = tabIDFrom(pageOrID);
+                  const result = await __ohmDispatch('browser_challenge', { ...(tabID ? { tabID } : {}) });
+                  return result?.challenge ?? null;
+                }
+              };
               globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
+              globalThis.historySearch = (query, opts) => __ohmDispatch('history_search', {
+                query: String(query ?? ''), ...(opts?.domain ? { domain: String(opts.domain) } : {}),
+                ...(opts?.limit ? { limit: Number(opts.limit) } : {})
+              });
               globalThis.skillsList = () => __ohmDispatch('skills_list', {});
               globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
 
@@ -1259,6 +1364,20 @@ public final class OhmJSREPL: @unchecked Sendable {
             return serializeJSValue(value, in: ctx)
         }
         return value.toString() ?? ""
+    }
+
+    private static func redactedResult(valueJSON: String, logs: [String]) -> JSREPLResult {
+        let safeJSON: String
+        if let data = valueJSON.data(using: .utf8),
+            let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
+            let scrubbedString = String(data: scrubbedData, encoding: .utf8)
+        {
+            safeJSON = scrubbedString
+        } else {
+            safeJSON = SecretRedactor.redact(valueJSON)
+        }
+        let safeLogs = logs.map { SecretRedactor.redact($0) }
+        return JSREPLResult(valueJSON: safeJSON, logs: safeLogs)
     }
 
     private static func encodeArgs(_ dict: [String: Any]) -> String {
