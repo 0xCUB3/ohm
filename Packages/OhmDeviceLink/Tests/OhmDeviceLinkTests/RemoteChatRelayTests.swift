@@ -203,6 +203,51 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await host.close()
     }
+
+    @Test("Live streaming frames deliver token deltas, tool updates, and approvals over SecureChannel and stop on revoke")
+    func liveStreamingEventsOverSecureChannel() async throws {
+        let relay = AgentRelayCapability(
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        let client = DeviceLinkClient(session: clientSession)
+        let sessionID = UUID()
+        let stream = await client.subscribeAgentEvents(sessionID: sessionID)
+
+        let collector = Task<[RemoteAgentStreamEvent], Never> {
+            var received: [RemoteAgentStreamEvent] = []
+            for await item in stream {
+                received.append(item.event)
+                if case .completed = item.event { break }
+            }
+            return received
+        }
+
+        let approval = RemoteChatApproval(id: UUID(), summary: "Run tests", site: "", toolName: "workspace_run")
+        let outgoing: [RemoteAgentStreamEvent] = [
+            .modelResolved("Sonnet 5.5"),
+            .toolCallStarted(id: "c1", toolName: "browser_snapshot"),
+            .toolCallDetail(id: "c1", detail: "example.com"),
+            .toolCallFinished(id: "c1", isError: false),
+            .approvalRequired(approval),
+            .textDelta("Hello "),
+            .textDelta("world"),
+            .completed(finalText: "Hello world"),
+        ]
+        for event in outgoing {
+            try await host.emit(event: try event.toLinkEvent(sessionID: sessionID), requiredScope: .tabsOnly)
+        }
+
+        let received = await collector.value
+        #expect(received == outgoing)
+
+        // Revoking the host session prevents any further emitted events.
+        await host.revokeAndClose()
+        await #expect(throws: DeviceLinkError.peerRevoked) {
+            try await host.emit(event: try RemoteAgentStreamEvent.textDelta("after").toLinkEvent(sessionID: sessionID))
+        }
+        await clientSession.close()
+    }
 }
 
 /// Minimal lock-guarded box so `@Sendable` handlers can record calls for assertions.

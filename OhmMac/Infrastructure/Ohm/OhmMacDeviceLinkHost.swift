@@ -52,9 +52,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     func beginPairing() async -> BrowserDeviceInvite? {
         guard let server else { return nil }
         let identity = await bridge.identity()
-        let invite = await server.startPairingCeremony(routes: [
-            OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)
-        ])
+        var routes = [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
+        if let tailscale = await TailscaleRouteProbe.detectTailscaleRoute() {
+            routes.append(tailscale)
+        }
+        let invite = await server.startPairingCeremony(routes: routes)
         guard let url = invite.toUniversalURL() else { return nil }
         return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt)
     }
@@ -137,11 +139,58 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
-        ask()?.hostTurn(
+        guard let thread = ask()?.hostTurn(
             sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
-            page: page(request.activeTabURL, title: request.activeTabTitle)
-        ).map(detail)
+            page: page(request.activeTabURL, title: request.activeTabTitle))
+        else { return nil }
+        startRelayStream(for: thread.id)
+        return detail(thread)
+    }
+
+    private func startRelayStream(for threadID: UUID) {
+        guard let server else { return }
+        Task { @MainActor [weak self] in
+            var sentReplyCount = 0
+            var sentStepCount = 0
+            var sentApprovalIDs: Set<UUID> = []
+            while let self, let thread = self.ask()?.thread(threadID), let turn = thread.turns.last {
+                if turn.reply.count > sentReplyCount {
+                    let delta = String(turn.reply.dropFirst(sentReplyCount))
+                    sentReplyCount = turn.reply.count
+                    await server.broadcastAgentEvent(.textDelta(delta), sessionID: threadID)
+                }
+                if turn.steps.count > sentStepCount {
+                    for step in turn.steps.dropFirst(sentStepCount) {
+                        await server.broadcastAgentEvent(.toolCallStarted(id: step.id, toolName: step.toolName), sessionID: threadID)
+                        if let detail = step.detail {
+                            await server.broadcastAgentEvent(.toolCallDetail(id: step.id, detail: detail), sessionID: threadID)
+                        }
+                        if step.isFinished {
+                            await server.broadcastAgentEvent(.toolCallFinished(id: step.id, isError: step.isError), sessionID: threadID)
+                        }
+                    }
+                    sentStepCount = turn.steps.count
+                }
+                for approval in turn.pendingApprovals where sentApprovalIDs.insert(approval.id).inserted {
+                    await server.broadcastAgentEvent(.approvalRequired(Self.approval(approval)), sessionID: threadID)
+                }
+                if !turn.state.isRunning {
+                    switch turn.state {
+                    case .done:
+                        await server.broadcastAgentEvent(.completed(finalText: turn.reply), sessionID: threadID)
+                    case .failed(let message):
+                        await server.broadcastAgentEvent(.failed(message: message), sessionID: threadID)
+                    case .stopped, .redirected:
+                        await server.broadcastAgentEvent(.stopped, sessionID: threadID)
+                    case .running:
+                        break
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+        }
     }
 
     private func stop(_ id: UUID) -> Bool {

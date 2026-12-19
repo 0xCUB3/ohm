@@ -75,38 +75,42 @@ targetTemplates:
         product: OhmAgentRuntime
       - package: OhmDeviceLink
         product: OhmDeviceLinkHost
-  # Builds the agent runtime's `ohm` tool, the MCP stdio bridge the coding
-  # agents Ask runs reach the browser through, into Contents/Helpers.
+  # Builds the `ohm` CLI and headless `ohmd` multi-Mac daemon into Contents/Helpers.
   OhmCommandLineTool:
     postBuildScripts:
       - name: Embed ohm command line tool
         basedOnDependencyAnalysis: false
         outputFiles:
           - $(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/ohm
+          - $(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/ohmd
         script: |
           set -euo pipefail
-          PACKAGE="$SRCROOT/Packages/OhmAgentRuntime"
           CONFIG=$([ "$CONFIGURATION" = "Debug" ] && echo debug || echo release)
           ARCH_FLAGS=()
           for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
-          swiftpm() {
-            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" \
-              xcrun swift build --package-path "$PACKAGE" --product ohm -c "$CONFIG" "${ARCH_FLAGS[@]}" "$@"
-          }
-          swiftpm
-          BUILT="$(swiftpm --show-bin-path)/ohm"
           DEST_DIR="$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers"
-          DEST="$DEST_DIR/ohm"
           mkdir -p "$DEST_DIR"
-          if [ ! -f "$DEST" ] || [ "$BUILT" -nt "$DEST" ]; then
-            ditto "$BUILT" "$DEST"
-            IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
-            if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
-              codesign --force --options runtime --sign "$IDENTITY" "$DEST"
-            else
-              codesign --force --sign - "$DEST"
+          embed_tool() {
+            local pkg="$1"
+            local product="$2"
+            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" \
+              xcrun swift build --package-path "$pkg" --product "$product" -c "$CONFIG" "${ARCH_FLAGS[@]}"
+            local built
+            built="$(env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" \
+              xcrun swift build --package-path "$pkg" --product "$product" -c "$CONFIG" "${ARCH_FLAGS[@]}" --show-bin-path)/$product"
+            local dest="$DEST_DIR/$product"
+            if [ ! -f "$dest" ] || [ "$built" -nt "$dest" ]; then
+              ditto "$built" "$dest"
+              IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
+              if [ "${CODE_SIGNING_ALLOWED:-NO}" = "YES" ] && [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ]; then
+                codesign --force --options runtime --sign "$IDENTITY" "$dest"
+              else
+                codesign --force --sign - "$dest"
+              fi
             fi
-          fi
+          }
+          embed_tool "$SRCROOT/Packages/OhmAgentRuntime" ohm
+          embed_tool "$SRCROOT/Packages/OhmDeviceLink" ohmd
   PortableCoreMac:
     settings:
       base:

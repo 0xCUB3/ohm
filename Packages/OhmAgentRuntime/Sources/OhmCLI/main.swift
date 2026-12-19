@@ -42,6 +42,7 @@ struct OhmCLI {
             case "screenshot": handleScreenshot(rest, target: target)
             case "browse": handleBrowse(rest, target: target)
             case "devices": handleDevices(rest)
+            case "service": handleService(rest)
             case "computer": handleComputer(rest, target: target)
             case "mcp": handleMCP(target: target)
             case "connect": handleConnect(rest)
@@ -68,7 +69,8 @@ struct OhmCLI {
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
           ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
-          ohm devices [list] [--json]
+          ohm devices [list | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt>] [--json]
+          ohm service install [--binary <path>] | uninstall | status [--json]
           ohm skills install | list | show <name> | status [--json]
           ohm status [--json]
           ohm exec [--model <m>] [--harness auto|claude|codex|acp]
@@ -390,24 +392,123 @@ struct OhmCLI {
 
     private static func handleDevices(_ args: [String]) {
         let asJSON = args.contains("--json")
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
-        let pairedURL = base.appendingPathComponent("Ohm/DeviceLink/paired.json")
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let devices = (try? Data(contentsOf: pairedURL)).flatMap { try? decoder.decode([LinkedDevice].self, from: $0) } ?? []
-        if asJSON {
-            printJSON(devices)
+        let filtered = args.filter { $0 != "--json" }
+        let action = filtered.first ?? "list"
+        let rest = Array(filtered.dropFirst())
+
+        if action == "list" {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+            let pairedURL = base.appendingPathComponent("Ohm/DeviceLink/paired.json")
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let devices = (try? Data(contentsOf: pairedURL)).flatMap { try? decoder.decode([LinkedDevice].self, from: $0) } ?? []
+            if asJSON {
+                printJSON(devices)
+                return
+            }
+            if devices.isEmpty {
+                print("No linked devices. Pair a Mac or iPhone in Ohm Settings -> Devices (or run `ohmd --pair`).")
+                return
+            }
+            for device in devices {
+                let scope = device.grantedScope >= .approve ? "ask+tabs" : "tabs-only"
+                let route = device.routes.first?.endpoint ?? "bonjour"
+                print("\(device.id.uuidString)\t\(device.name)\t\(device.kind.rawValue)\t\(scope)\t\(route)")
+            }
             return
         }
-        if devices.isEmpty {
-            print("No linked devices. Pair a Mac or iPhone in Ohm Settings -> Devices.")
-            return
+
+        let service = OhmServiceManager()
+        do {
+            switch action {
+            case "tabs":
+                guard let device = rest.first else { fail("Usage: ohm devices tabs <device> [--json]", code: 2) }
+                let reply = try service.callControl(["action": "tabs", "device": device])
+                guard reply["ok"] as? Bool == true else { fail("ohm devices tabs: \((reply["error"] as? String) ?? "failed")") }
+                print(OhmJSONPretty.string(reply))
+            case "open":
+                guard rest.count >= 2 else { fail("Usage: ohm devices open <device> <url>", code: 2) }
+                let reply = try service.callControl(["action": "open", "device": rest[0], "url": rest[1]])
+                guard reply["ok"] as? Bool == true else { fail("ohm devices open: \((reply["error"] as? String) ?? "failed")") }
+                print("Sent \(rest[1]) to \(rest[0]).")
+            case "send", "steer":
+                var positional: [String] = []
+                var cwd: String?
+                var sessionID: String?
+                var i = 0
+                while i < rest.count {
+                    switch rest[i] {
+                    case "--cwd" where i + 1 < rest.count:
+                        cwd = rest[i + 1]; i += 2
+                    case "--session" where i + 1 < rest.count:
+                        sessionID = rest[i + 1]; i += 2
+                    default:
+                        positional.append(rest[i]); i += 1
+                    }
+                }
+                let device: String
+                let prompt: String
+                if action == "steer" {
+                    guard positional.count >= 3 else { fail("Usage: ohm devices steer <device> <session-id> <prompt>", code: 2) }
+                    device = positional[0]
+                    sessionID = positional[1]
+                    prompt = positional.dropFirst(2).joined(separator: " ")
+                } else {
+                    guard positional.count >= 2 else { fail("Usage: ohm devices send <device> <prompt> [--cwd <path>] [--session <id>]", code: 2) }
+                    device = positional[0]
+                    prompt = positional.dropFirst().joined(separator: " ")
+                }
+                var payload: [String: Any] = ["action": action, "device": device, "prompt": prompt]
+                if let cwd { payload["cwd"] = cwd }
+                if let sessionID { payload["sessionID"] = sessionID }
+                let reply = try service.callControl(payload)
+                guard reply["ok"] as? Bool == true else { fail("ohm devices \(action): \((reply["error"] as? String) ?? "failed")") }
+                print(OhmJSONPretty.string(reply))
+            default:
+                fail("Usage: ohm devices list | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt>", code: 2)
+            }
+        } catch {
+            fail("ohm devices: \(error)")
         }
-        for device in devices {
-            let scope = device.grantedScope >= .approve ? "ask+tabs" : "tabs-only"
-            let route = device.routes.first?.endpoint ?? "bonjour"
-            print("\(device.id.uuidString)\t\(device.name)\t\(device.kind.rawValue)\t\(scope)\t\(route)")
+    }
+
+    private static func handleService(_ args: [String]) {
+        let usage = "Usage: ohm service install [--binary <path>] | uninstall | status [--json]"
+        guard let action = args.first else { fail(usage, code: 2) }
+        let rest = Array(args.dropFirst())
+        let manager = OhmServiceManager()
+        do {
+            switch action {
+            case "install":
+                var explicitBinary: String?
+                if let idx = rest.firstIndex(of: "--binary"), idx + 1 < rest.count {
+                    explicitBinary = rest[idx + 1]
+                }
+                guard let binary = OhmServiceManager.resolveDaemonBinary(explicit: explicitBinary) else {
+                    fail("ohm service install: couldn't find the `ohmd` binary. Build or install Ohm first, or pass --binary <path>.")
+                }
+                let status = try manager.install(binaryPath: binary, load: true)
+                print("Installed \(status.label) (\(tildePath(status.plistPath))) -> \(binary)")
+                print(status.isRunning ? "Status: running\(status.pid.map { " (pid \($0))" } ?? "")" : "Status: installed")
+            case "uninstall":
+                let removed = try manager.uninstall(unload: true)
+                print(removed ? "Uninstalled \(OhmServiceManager.label)." : "\(OhmServiceManager.label) was not installed.")
+            case "status":
+                let status = manager.status(checkLaunchctl: true)
+                if rest.contains("--json") {
+                    printJSON(status)
+                } else {
+                    let state = status.isRunning ? "running\(status.pid.map { " (pid \($0))" } ?? "")" : (status.isInstalled ? "installed (stopped)" : "not installed")
+                    print("ohmd (\(status.label)): \(state)")
+                    if let binary = status.binaryPath { print("Binary: \(binary)") }
+                    print("Plist:  \(tildePath(status.plistPath))")
+                }
+            default:
+                fail(usage, code: 2)
+            }
+        } catch {
+            fail("ohm service: \(error.localizedDescription)")
         }
     }
 

@@ -383,6 +383,26 @@ public actor DeviceLinkHostServer {
         }
     }
 
+    /// Number of currently connected, authenticated peers.
+    public var connectedPeerCount: Int { activeSessions.count }
+
+    /// Pushes a live streaming event frame to all connected peers whose `DeviceLinkGate` authorizes `requiredScope`.
+    public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .tabsOnly) async {
+        for (peerID, session) in activeSessions {
+            do {
+                try await session.emit(event: event, requiredScope: requiredScope)
+            } catch {
+                activeSessions.removeValue(forKey: peerID)
+            }
+        }
+    }
+
+    /// Convenience helper to broadcast a live `RemoteAgentStreamEvent` for `sessionID`.
+    public func broadcastAgentEvent(_ event: RemoteAgentStreamEvent, sessionID: UUID) async {
+        guard let wire = try? event.toLinkEvent(sessionID: sessionID) else { return }
+        await broadcastEvent(wire, requiredScope: .tabsOnly)
+    }
+
     private func acceptIncoming(pipe: any LinkPipe) async {
         let pairingSecret = activePairing?.invite.isExpired() == false ? activePairing?.invite.preSharedSecretData : nil
         do {

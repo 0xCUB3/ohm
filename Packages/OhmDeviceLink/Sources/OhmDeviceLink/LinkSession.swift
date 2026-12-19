@@ -11,6 +11,7 @@ public actor LinkSession {
     public private(set) var gate: DeviceLinkGate
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
+    private var eventSubscribers: [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
     private var receiveTask: Task<Void, Never>?
     private var isClosed = false
 
@@ -81,6 +82,36 @@ public actor LinkSession {
         }
     }
 
+    /// Sends a live server-pushed streaming event frame to the remote peer when authorized by `DeviceLinkGate`.
+    public func emit(event: LinkStreamEvent, requiredScope: DeviceLinkScope = .tabsOnly) async throws {
+        guard !isClosed, !gate.peerRevoked else {
+            throw DeviceLinkError.peerRevoked
+        }
+        guard gate.authorizeCapability(requiredScope: requiredScope.rank, targetIsPrivate: false) else {
+            return
+        }
+        try await channel.send(.event(event))
+    }
+
+    /// Subscribes to live server-pushed `LinkStreamEvent` frames for `capability` (optionally scoped to `sessionID`).
+    public func subscribeEvents(capability: String, sessionID: UUID? = nil) -> AsyncStream<LinkStreamEvent> {
+        let subscriberID = UUID()
+        return AsyncStream { continuation in
+            if isClosed || gate.peerRevoked {
+                continuation.finish()
+                return
+            }
+            eventSubscribers[subscriberID] = (capability, sessionID, continuation)
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeSubscriber(id: subscriberID) }
+            }
+        }
+    }
+
+    private func removeSubscriber(id: UUID) {
+        eventSubscribers.removeValue(forKey: id)
+    }
+
     /// Instant one-click revoke: marks the gate revoked, notifies peer best-effort, cancels all pending calls, and closes the pipe.
     public func revokeAndClose(reason: String = "Revoked by host") async {
         gate.revokePeer()
@@ -97,6 +128,10 @@ public actor LinkSession {
             cont.resume(throwing: DeviceLinkError.transportClosed)
         }
         pendingReplies.removeAll()
+        for (_, sub) in eventSubscribers {
+            sub.continuation.finish()
+        }
+        eventSubscribers.removeAll()
         await channel.close()
     }
 
@@ -117,6 +152,11 @@ public actor LinkSession {
                 case .reply(let reply):
                     if let cont = pendingReplies.removeValue(forKey: reply.callID) {
                         cont.resume(returning: reply)
+                    }
+                case .event(let event):
+                    for (_, sub) in eventSubscribers
+                    where sub.capability == event.capability && (sub.sessionID == nil || sub.sessionID == event.sessionID) {
+                        sub.continuation.yield(event)
                     }
                 case .ping(let date):
                     try? await channel.send(.pong(date))
@@ -470,12 +510,61 @@ public struct RemoteVitalsSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// Live streaming agent event pushed over an encrypted `SecureChannel` during a remote turn.
+public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
+    case textDelta(String)
+    case reasoningDelta(String)
+    case modelResolved(String)
+    case toolCallStarted(id: String, toolName: String)
+    case toolCallDetail(id: String, detail: String)
+    case toolCallFinished(id: String, isError: Bool)
+    case approvalRequired(RemoteChatApproval)
+    case secretPrompt(id: UUID, label: String, hint: String?)
+    case workspaceBound(path: String, created: Bool)
+    case completed(finalText: String?)
+    case failed(message: String)
+    case stopped
+
+    public static let capabilityID = "agents"
+    public static let wireKind = "agent.stream"
+
+    public func toLinkEvent(sessionID: UUID) throws -> LinkStreamEvent {
+        LinkStreamEvent(
+            capability: Self.capabilityID,
+            sessionID: sessionID,
+            kind: Self.wireKind,
+            payload: try JSONEncoder().encode(self)
+        )
+    }
+
+    public static func decode(from event: LinkStreamEvent) -> RemoteAgentStreamEvent? {
+        guard event.capability == Self.capabilityID, event.kind == Self.wireKind else { return nil }
+        return try? JSONDecoder().decode(RemoteAgentStreamEvent.self, from: event.payload)
+    }
+}
+
 /// Thin ergonomic client facade used by both OhmMac and OhmMobile over any `LinkSession`.
 public struct DeviceLinkClient: Sendable {
     private let session: LinkSession
 
     public init(session: LinkSession) {
         self.session = session
+    }
+
+    /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).
+    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<(sessionID: UUID, event: RemoteAgentStreamEvent)> {
+        let rawStream = await session.subscribeEvents(capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID)
+        return AsyncStream { continuation in
+            let task = Task {
+                for await frame in rawStream {
+                    if let decoded = RemoteAgentStreamEvent.decode(from: frame) {
+                        continuation.yield((frame.sessionID, decoded))
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     public func listShareableTabs() async throws -> [ShareableTab] {

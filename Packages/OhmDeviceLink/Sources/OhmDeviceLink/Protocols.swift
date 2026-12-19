@@ -145,10 +145,37 @@ public protocol LinkCapability: Sendable {
     func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply
 }
 
+/// Server-pushed streaming event frame carried inside an authenticated `SecureChannel`.
+public struct LinkStreamEvent: Codable, Sendable, Equatable {
+    public let eventID: UUID
+    public let capability: String
+    public let sessionID: UUID
+    public let kind: String
+    public let payload: Data
+    public let timestamp: Date
+
+    public init(
+        eventID: UUID = UUID(),
+        capability: String,
+        sessionID: UUID,
+        kind: String,
+        payload: Data = Data(),
+        timestamp: Date = Date()
+    ) {
+        self.eventID = eventID
+        self.capability = capability
+        self.sessionID = sessionID
+        self.kind = kind
+        self.payload = payload
+        self.timestamp = timestamp
+    }
+}
+
 /// Wire frame carried inside the encrypted `SecureChannel`.
 public enum LinkWireMessage: Codable, Sendable, Equatable {
     case call(LinkCall)
     case reply(LinkReply)
+    case event(LinkStreamEvent)
     case ping(Date)
     case pong(Date)
     case goodbye(reason: String)

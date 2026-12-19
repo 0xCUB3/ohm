@@ -9,7 +9,8 @@ let package = Package(
     ],
     products: [
         .library(name: "OhmDeviceLink", targets: ["OhmDeviceLink"]),
-        .library(name: "OhmDeviceLinkHost", targets: ["OhmDeviceLinkHost"])
+        .library(name: "OhmDeviceLinkHost", targets: ["OhmDeviceLinkHost"]),
+        .executable(name: "ohmd", targets: ["OhmDaemon"])
     ],
     dependencies: [
         .package(path: "../OhmCore"),
@@ -26,6 +27,15 @@ let package = Package(
             name: "OhmDeviceLinkHost",
             dependencies: [
                 "OhmDeviceLink",
+                .product(name: "OhmCore", package: "OhmCore"),
+                .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime")
+            ]
+        ),
+        .executableTarget(
+            name: "OhmDaemon",
+            dependencies: [
+                "OhmDeviceLink",
+                "OhmDeviceLinkHost",
                 .product(name: "OhmCore", package: "OhmCore"),
                 .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime")
             ]

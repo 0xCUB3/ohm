@@ -62,40 +62,101 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var actionReceipts: [RemoteChatActionReceipt] = []
         var knownWorkspacePath: String? = request.workspacePath
         var lastAnswer = ContinuousClock.now
-        while !Task.isCancelled {
-            let (text, last, isStreaming) = Self.reply(to: request.prompt, in: detail)
-            if text != reply {
-                reply = text
-                continuation.yield(.reply(text, messageID: last?.id))
+
+        // Subscribe to live server-pushed SecureChannel stream frames so token deltas,
+        // tool-call timelines, and approvals arrive immediately with zero polling lag.
+        var sawLiveFrame = false
+        var liveStreamFinished = false
+        let liveTask: Task<Void, Never>?
+        if let eventStream = await bridge.subscribeAgentEvents(host, sessionID: sessionID) {
+            liveTask = Task { @MainActor in
+                for await event in eventStream {
+                    guard !Task.isCancelled else { break }
+                    sawLiveFrame = true
+                    lastAnswer = .now
+                    switch event {
+                    case .textDelta(let chunk):
+                        reply += chunk
+                        continuation.yield(.textDelta(chunk))
+                    case .reasoningDelta(let chunk):
+                        continuation.yield(.reasoningDelta(chunk))
+                    case .modelResolved(let label):
+                        continuation.yield(.modelResolved(label))
+                    case .toolCallStarted(let id, let toolName):
+                        continuation.yield(.stepStarted(id: id, toolName: toolName))
+                    case .toolCallDetail(let id, let detail):
+                        continuation.yield(.stepDetail(id: id, detail: detail))
+                    case .toolCallFinished(let id, let isError):
+                        continuation.yield(.stepFinished(id: id, isError: isError))
+                    case .approvalRequired(let approval):
+                        continuation.yield(.approval(Self.approval(approval)))
+                    case .secretPrompt(let id, let label, let hint):
+                        continuation.yield(.approval(BrowserAskApproval(
+                            id: id, summary: label, site: "", toolName: "secret_input",
+                            kind: .action, detail: hint)))
+                    case .workspaceBound(let path, let created):
+                        knownWorkspacePath = path
+                        continuation.yield(.workspaceBound(path: path, created: created))
+                    case .completed(let finalText):
+                        continuation.yield(.completed(finalText))
+                        liveStreamFinished = true
+                        return
+                    case .failed(let message):
+                        continuation.yield(.failed(message))
+                        liveStreamFinished = true
+                        return
+                    case .stopped:
+                        continuation.yield(.stopped)
+                        liveStreamFinished = true
+                        return
+                    }
+                }
             }
-            if let used = last?.memoryReceipts, used != receipts {
-                receipts = used
-                continuation.yield(.memoryUsed(spaceID: nil, receipts: used.map(Self.receipt)))
+        } else {
+            liveTask = nil
+        }
+        defer { liveTask?.cancel() }
+
+        while !Task.isCancelled && !liveStreamFinished {
+            if !sawLiveFrame {
+                let (text, last, isStreaming) = Self.reply(to: request.prompt, in: detail)
+                if text != reply {
+                    reply = text
+                    continuation.yield(.reply(text, messageID: last?.id))
+                }
+                if let used = last?.memoryReceipts, used != receipts {
+                    receipts = used
+                    continuation.yield(.memoryUsed(spaceID: nil, receipts: used.map(Self.receipt)))
+                }
+                let currentApprovals = last?.pendingApprovals ?? []
+                if currentApprovals != pendingApprovals {
+                    pendingApprovals = currentApprovals
+                    continuation.yield(.approvalsSynced(currentApprovals.map(Self.approval)))
+                }
+                let currentActionReceipts = last?.actionReceipts ?? []
+                if currentActionReceipts != actionReceipts {
+                    actionReceipts = currentActionReceipts
+                    continuation.yield(.actionReceiptsSynced(currentActionReceipts.map(Self.actionReceipt)))
+                }
+                if let workspace = detail.session.workspacePath, workspace != knownWorkspacePath {
+                    knownWorkspacePath = workspace
+                    continuation.yield(.workspacePathSynced(workspace))
+                }
+                if !isStreaming, !detail.session.isRunning, let last {
+                    continuation.yield(Self.outcome(of: last))
+                    return
+                }
             }
-            let currentApprovals = last?.pendingApprovals ?? []
-            if currentApprovals != pendingApprovals {
-                pendingApprovals = currentApprovals
-                continuation.yield(.approvalsSynced(currentApprovals.map(Self.approval)))
-            }
-            let currentActionReceipts = last?.actionReceipts ?? []
-            if currentActionReceipts != actionReceipts {
-                actionReceipts = currentActionReceipts
-                continuation.yield(.actionReceiptsSynced(currentActionReceipts.map(Self.actionReceipt)))
-            }
-            if let workspace = detail.session.workspacePath, workspace != knownWorkspacePath {
-                knownWorkspacePath = workspace
-                continuation.yield(.workspacePathSynced(workspace))
-            }
-            if !isStreaming, !detail.session.isRunning, let last {
-                continuation.yield(Self.outcome(of: last))
-                return
-            }
-            try? await Task.sleep(for: Self.pollInterval)
+            try? await Task.sleep(for: sawLiveFrame ? .seconds(2) : Self.pollInterval)
+            guard !liveStreamFinished else { return }
             do {
                 detail = try await bridge.call(host) { try await $0.fetchChatSession(sessionID) }
                 lastAnswer = .now
+                if sawLiveFrame, !detail.session.isRunning, let last = Self.reply(to: request.prompt, in: detail).1 {
+                    continuation.yield(Self.outcome(of: last))
+                    return
+                }
             } catch {
-                // A Mac that stops answering for a moment gets another read.
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
                 continuation.yield(.failed(error.localizedDescription))
                 return

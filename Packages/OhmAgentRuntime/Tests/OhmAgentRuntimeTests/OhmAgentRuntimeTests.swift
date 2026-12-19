@@ -247,4 +247,22 @@ struct OhmAgentRuntimeCoreTests {
         #expect(res.valueJSON == #""Acme Shop""#)
         #expect(await bridge.recordedActions.count == 1)
     }
+
+    @Test("OhmServiceManager installs and uninstalls the ohmd LaunchAgent plist cleanly in a temp home")
+    func serviceManagerInstallUninstall() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-svc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let manager = OhmServiceManager(homeDirectory: home)
+        let before = manager.status(checkLaunchctl: false)
+        #expect(!before.isInstalled && !before.isRunning)
+
+        let installed = try manager.install(binaryPath: "/usr/local/bin/ohmd", load: false)
+        #expect(installed.isInstalled && installed.binaryPath == "/usr/local/bin/ohmd")
+        #expect(FileManager.default.fileExists(atPath: manager.plistURL.path))
+
+        #expect(try manager.uninstall(unload: false))
+        #expect(!manager.status(checkLaunchctl: false).isInstalled)
+    }
 }
