@@ -22,6 +22,8 @@ struct OrbitCommandPaletteOverlay: View {
     @State private var searchEngine = OrbitPaletteSearchEngine()
     @State private var selectedIndex: Int = 0
     @State private var hoveredIndex: Int? = nil
+    @State private var allowsInlineCompletion: Bool = true
+    @State private var lastObservedQuery: String = ""
 
     private static let cardWidth: CGFloat = 504
     private static let cornerRadius = OrbitTokens.peekCornerRadius
@@ -57,6 +59,25 @@ struct OrbitCommandPaletteOverlay: View {
 
     private var hasOnlineLinkedMac: Bool {
         ohm?.intelligence?.ask.hosts.contains { !$0.isLocal && $0.isReachable } == true
+    }
+
+    private var activeInlineCompletion: AddressCompletion? {
+        guard activeMode == .search, allowsInlineCompletion, selectedIndex == 0, !isCommandQuery else { return nil }
+        let query = controller.query
+        guard !query.isEmpty else { return nil }
+        if let coreCompletion = searchEngine.inlineCompletion,
+            coreCompletion.typed.lowercased() == query.lowercased(),
+            !coreCompletion.suffix.isEmpty
+        {
+            return coreCompletion
+        }
+        let historyEntries = model.browser.shownSpace?.history.entries ?? []
+        let tabURLs = (model.browser.shownSpace?.tabs.models ?? []).compactMap(\.url)
+        return OrbitPaletteCompletionHelper.inlineCompletion(
+            for: query,
+            historyURLs: historyEntries.map(\.url),
+            tabURLs: tabURLs
+        )
     }
 
     private var visibleItems: [OrbitPaletteItem] {
@@ -121,10 +142,15 @@ struct OrbitCommandPaletteOverlay: View {
                 .onAppear {
                     selectedIndex = 0
                     hoveredIndex = nil
+                    allowsInlineCompletion = false
+                    lastObservedQuery = controller.query
                     model.chrome.setPaletteAskMode(activeMode == .ask)
                     scheduleSearchRefresh(for: controller.query)
                 }
                 .onChange(of: controller.query) { _, newValue in
+                    let grew = newValue.count > lastObservedQuery.count
+                    allowsInlineCompletion = grew && !newValue.isEmpty
+                    lastObservedQuery = newValue
                     selectedIndex = 0
                     hoveredIndex = nil
                     scheduleSearchRefresh(for: newValue)
@@ -132,12 +158,15 @@ struct OrbitCommandPaletteOverlay: View {
                 .onChange(of: controller.mode) { _, newMode in
                     selectedIndex = 0
                     hoveredIndex = nil
+                    allowsInlineCompletion = false
                     model.chrome.setPaletteAskMode(newMode == .ask && canUseAsk)
                     scheduleSearchRefresh(for: controller.query)
                 }
                 .onChange(of: controller.focusRevision) { _, _ in
                     selectedIndex = 0
                     hoveredIndex = nil
+                    allowsInlineCompletion = false
+                    lastObservedQuery = controller.query
                     scheduleSearchRefresh(for: controller.query)
                 }
                 .onDisappear {
@@ -210,6 +239,7 @@ struct OrbitCommandPaletteOverlay: View {
                     set: { controller.query = $0 }
                 ),
                 placeholder: inputPlaceholder,
+                inlineSuffix: activeInlineCompletion?.suffix ?? "",
                 focusRevision: controller.focusRevision,
                 selectAllOnFocus: controller.selectAllOnFocus,
                 onMoveUp: activeMode == .search ? { moveSelectionUp() } : nil,
@@ -218,7 +248,18 @@ struct OrbitCommandPaletteOverlay: View {
                     handleReturn(modifiers: modifiers)
                 },
                 onEscape: { controller.dismiss() },
-                onTab: { handleTabToggle() }
+                onTab: { handleTabToggle() },
+                onAcceptInlineCompletion: {
+                    if let completion = activeInlineCompletion {
+                        allowsInlineCompletion = false
+                        let acceptedText = completion.typed + completion.suffix
+                        lastObservedQuery = acceptedText
+                        controller.query = acceptedText
+                    }
+                },
+                onDeleteInlineCompletion: {
+                    allowsInlineCompletion = false
+                }
             )
             .frame(maxWidth: .infinity)
 
@@ -496,9 +537,20 @@ struct OrbitCommandPaletteOverlay: View {
             controller.dismiss()
 
         case .commitPick(let commit, let fallbackInput):
-            if !openInNewTab, model.browser.shownTab != nil,
-                (try? model.browser.core.send(commit)) != nil
+            let effectiveCommit =
+                openInNewTab
+                ? CommitPalettePick(
+                    origin: commit.origin,
+                    text: commit.text,
+                    target: commit.target,
+                    opening: .newTab,
+                    remember: commit.remember
+                )
+                : commit
+            if openInNewTab || model.browser.shownTab != nil,
+                (try? model.browser.core.send(effectiveCommit)) != nil
             {
+                model.pages.select()
                 model.paletteDidCommit()
                 controller.dismiss()
             } else {
@@ -573,7 +625,12 @@ struct OrbitCommandPaletteOverlay: View {
             pageID: activeWebPage?.corePage.id,
             surface: .location
         )
-        searchEngine.query(text: text, origin: origin, core: model.browser.core)
+        searchEngine.query(
+            text: text,
+            origin: origin,
+            core: model.browser.core,
+            allowsCompletion: allowsInlineCompletion
+        )
     }
 
     private func buildSearchItems() -> [OrbitPaletteItem] {
@@ -596,6 +653,67 @@ struct OrbitCommandPaletteOverlay: View {
             if items.count >= Self.maxRows { break }
         }
 
+        // When inline URL completion is active from recent history, make sure row 0 opens that site.
+        if let completion = activeInlineCompletion {
+            let completedDisplay = completion.typed + completion.suffix
+            let topOpensCompleted: Bool = {
+                guard let first = items.first else { return false }
+                switch first.action {
+                case .openAddress(let addr):
+                    return addr.lowercased().contains(completedDisplay.lowercased())
+                case .commitPick(_, let fallback):
+                    return fallback.lowercased().contains(completedDisplay.lowercased())
+                case .switchToTab:
+                    return first.subtitle?.lowercased().hasPrefix(completedDisplay.lowercased()) == true
+                default:
+                    return false
+                }
+            }()
+            if !topOpensCompleted {
+                items.insert(
+                    OrbitPaletteItem(
+                        id: "inline-complete-\(completion.accepted)",
+                        title: completedDisplay,
+                        subtitle: String(localized: "Go to site"),
+                        symbol: "globe",
+                        faviconData: nil,
+                        action: .openAddress(completion.accepted)
+                    ),
+                    at: 0
+                )
+            }
+        }
+
+        // When opening the palette empty, fill remaining rows with recently visited sites from history.
+        if raw.isEmpty, items.count < Self.maxRows, let space = model.browser.shownSpace {
+            var seenKeys: Set<String> = Set(
+                space.tabs.models.compactMap { $0.url.map(OrbitPaletteCompletionHelper.dedupKey(for:)) }
+            )
+            for item in items {
+                if let sub = item.subtitle {
+                    seenKeys.insert(sub.lowercased())
+                }
+            }
+            for entry in space.history.entries {
+                guard let parsedURL = URL(string: entry.url), parsedURL.webScheme != nil else { continue }
+                let key = OrbitPaletteCompletionHelper.dedupKey(for: entry.url)
+                guard seenKeys.insert(key).inserted else { continue }
+                let host = parsedURL.host().map(Self.stripWWW)
+                let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                items.append(
+                    OrbitPaletteItem(
+                        id: "recent-history-\(entry.id.uuidString)",
+                        title: title.isEmpty ? (host ?? entry.url) : title,
+                        subtitle: host,
+                        symbol: "clock",
+                        faviconData: nil,
+                        action: .openAddress(entry.url)
+                    )
+                )
+                if items.count >= Self.maxRows { break }
+            }
+        }
+
         if items.isEmpty, !raw.isEmpty {
             let looksURL = Self.looksLikeURL(raw)
             items.append(
@@ -609,7 +727,7 @@ struct OrbitCommandPaletteOverlay: View {
             )
         }
 
-        if raw.count >= 2 && !Self.looksLikeURL(raw) {
+        if raw.count >= 2 && !Self.looksLikeURL(raw) && activeInlineCompletion == nil {
             if let topCommand = matchedBrowserCommands(matching: raw, allowAllWhenEmpty: false).first {
                 items.insert(topCommand, at: min(items.count, 1))
             }
@@ -994,12 +1112,61 @@ private struct OrbitPaletteItem: Identifiable {
     let action: Action
 }
 
+// MARK: - Inline URL Autocompletion Helper
+
+enum OrbitPaletteCompletionHelper {
+    /// Matches a typed prefix (e.g. `red` or `github.com/0x`) against open tabs and recent history
+    /// so freshly visited sites auto-populate inline right away.
+    static func inlineCompletion(
+        for query: String,
+        historyURLs: [String],
+        tabURLs: [String]
+    ) -> AddressCompletion? {
+        guard query.count >= 2, !query.contains(where: \.isWhitespace) else { return nil }
+        let lower = query.lowercased()
+        let wantsPath = lower.contains("/")
+
+        for raw in tabURLs + historyURLs {
+            guard let url = URL(string: raw),
+                let scheme = url.scheme?.lowercased(),
+                scheme == "http" || scheme == "https",
+                let rawHost = url.host(), !rawHost.isEmpty
+            else { continue }
+
+            let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+            if wantsPath {
+                let path = url.path
+                guard !path.isEmpty, path != "/" else { continue }
+                let display = host + path
+                if display.lowercased().hasPrefix(lower), display.count > query.count {
+                    let suffix = String(display.dropFirst(query.count))
+                    return AddressCompletion(typed: query, suffix: suffix, accepted: url.absoluteString)
+                }
+            } else if host.lowercased().hasPrefix(lower), host.count > query.count {
+                let suffix = String(host.dropFirst(query.count))
+                return AddressCompletion(typed: query, suffix: suffix, accepted: "\(scheme)://\(rawHost)")
+            }
+        }
+        return nil
+    }
+
+    static func dedupKey(for urlString: String) -> String {
+        guard let url = URL(string: urlString), let rawHost = url.host()?.lowercased() else {
+            return urlString.lowercased()
+        }
+        let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+        let path = url.path == "/" ? "" : url.path.lowercased()
+        return host + path
+    }
+}
+
 // MARK: - Off-Main OhmKernel Ranking & OpenSearch Suggestions Engine
 
 @MainActor
 @Observable
 private final class OrbitPaletteSearchEngine {
     private(set) var rankedRows: [PaletteRankedRow] = []
+    private(set) var inlineCompletion: AddressCompletion? = nil
 
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -1009,6 +1176,7 @@ private final class OrbitPaletteSearchEngine {
         task?.cancel()
         task = nil
         if !rankedRows.isEmpty { rankedRows = [] }
+        if inlineCompletion != nil { inlineCompletion = nil }
     }
 
     func cancel() {
@@ -1017,7 +1185,7 @@ private final class OrbitPaletteSearchEngine {
         task = nil
     }
 
-    func query(text: String, origin: PaletteOrigin, core: OhmKernel) {
+    func query(text: String, origin: PaletteOrigin, core: OhmKernel, allowsCompletion: Bool) {
         sequence &+= 1
         let revision = sequence
         task?.cancel()
@@ -1026,7 +1194,7 @@ private final class OrbitPaletteSearchEngine {
             origin: origin,
             text: text,
             narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-            allowsCompletion: false,
+            allowsCompletion: allowsCompletion,
             pasteboard: nil,
             remote: nil,
             pageFacts: nil
@@ -1039,9 +1207,11 @@ private final class OrbitPaletteSearchEngine {
             guard !Task.isCancelled, let self, revision == self.sequence else { return }
             guard let frame = initial else {
                 self.rankedRows = []
+                self.inlineCompletion = nil
                 return
             }
             self.rankedRows = frame.groups.flatMap(\.rows)
+            self.inlineCompletion = frame.continuation?.completion
 
             guard let suggestionAddress = frame.suggestionAddress,
                 let url = URL(string: suggestionAddress)
@@ -1066,7 +1236,7 @@ private final class OrbitPaletteSearchEngine {
                 origin: origin,
                 text: text,
                 narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-                allowsCompletion: false,
+                allowsCompletion: allowsCompletion,
                 pasteboard: nil,
                 remote: PaletteRemoteReply(address: suggestionAddress, suggestions: suggestions),
                 pageFacts: nil
@@ -1076,6 +1246,7 @@ private final class OrbitPaletteSearchEngine {
             }.value
             guard !Task.isCancelled, revision == self.sequence, let merged else { return }
             self.rankedRows = merged.groups.flatMap(\.rows)
+            self.inlineCompletion = merged.continuation?.completion
         }
     }
 }
@@ -1085,6 +1256,7 @@ private final class OrbitPaletteSearchEngine {
 struct OrbitPaletteTextField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    var inlineSuffix: String = ""
     let focusRevision: Int
     let selectAllOnFocus: Bool
     var onMoveUp: (() -> Void)?
@@ -1094,6 +1266,8 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     var onStopShortcut: (() -> Void)?
     /// Tab's own action; returning false lets Tab move the selection down as before.
     var onTab: (() -> Bool)? = nil
+    var onAcceptInlineCompletion: (() -> Void)? = nil
+    var onDeleteInlineCompletion: (() -> Void)? = nil
 
     func makeNSView(context: Context) -> FocusablePaletteTextField {
         let field = FocusablePaletteTextField(string: text)
@@ -1117,13 +1291,39 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         if field.placeholderString != placeholder {
             field.placeholderString = placeholder
         }
-        if field.stringValue != text {
-            field.stringValue = text
-            if let editor = field.currentEditor() as? NSTextView, editor.string != text {
-                editor.string = text
-                editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+
+        let desiredDisplay = text + inlineSuffix
+        if let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() {
+            let currentSelection = editor.selectedRange()
+            let typedLen = text.utf16.count
+            let suffixLen = inlineSuffix.utf16.count
+            let desiredSelection = NSRange(location: typedLen, length: suffixLen)
+
+            if suffixLen > 0 {
+                let caretAtEndOfTyped =
+                    currentSelection.location == typedLen
+                    && (currentSelection.length == 0
+                        || currentSelection.location + currentSelection.length == editor.string.utf16.count)
+                if editor.string != desiredDisplay || currentSelection != desiredSelection {
+                    if caretAtEndOfTyped || editor.string == text {
+                        context.coordinator.applyProgrammatic(
+                            field: field, editor: editor, value: desiredDisplay, selection: desiredSelection)
+                    }
+                }
+            } else if editor.string != text {
+                context.coordinator.applyProgrammatic(
+                    field: field,
+                    editor: editor,
+                    value: text,
+                    selection: NSRange(location: typedLen, length: 0)
+                )
             }
+        } else if field.stringValue != desiredDisplay {
+            context.coordinator.isApplyingProgrammatic = true
+            field.stringValue = desiredDisplay
+            context.coordinator.isApplyingProgrammatic = false
         }
+
         if context.coordinator.lastFocusRevision != focusRevision {
             context.coordinator.lastFocusRevision = focusRevision
             field.requestFocus(selectAll: selectAllOnFocus)
@@ -1188,12 +1388,33 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         var parent: OrbitPaletteTextField
         weak var field: NSTextField?
         var lastFocusRevision: Int = -1
+        var isApplyingProgrammatic = false
         private var keyMonitor: Any?
 
         private static let returnKeyCodes: Set<UInt16> = [36, 76]
 
         init(parent: OrbitPaletteTextField) {
             self.parent = parent
+        }
+
+        func applyProgrammatic(
+            field: NSTextField,
+            editor: NSTextView,
+            value: String,
+            selection: NSRange
+        ) {
+            isApplyingProgrammatic = true
+            field.stringValue = value
+            editor.string = value
+            editor.setSelectedRange(selection)
+            isApplyingProgrammatic = false
+        }
+
+        private func hasHighlightedInlineSuffix(in textView: NSTextView) -> Bool {
+            guard !parent.inlineSuffix.isEmpty else { return false }
+            let range = textView.selectedRange()
+            return range.location == parent.text.utf16.count && range.length == parent.inlineSuffix.utf16.count
+                && textView.string == parent.text + parent.inlineSuffix
         }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
@@ -1207,9 +1428,10 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field else { return }
-            if parent.text != field.stringValue {
-                parent.text = field.stringValue
+            guard !isApplyingProgrammatic, let field else { return }
+            let value = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+            if parent.text != value {
+                parent.text = value
             }
         }
 
@@ -1219,6 +1441,9 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
         private func syncLiveText() {
             guard let field else { return }
+            if let editor = field.currentEditor() as? NSTextView, hasHighlightedInlineSuffix(in: editor) {
+                return
+            }
             let latest = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
             if parent.text != latest {
                 parent.text = latest
@@ -1229,6 +1454,29 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             guard !textView.hasMarkedText() else { return false }
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             switch selector {
+            case #selector(NSResponder.deleteBackward(_:)) where hasHighlightedInlineSuffix(in: textView):
+                if let field {
+                    applyProgrammatic(
+                        field: field,
+                        editor: textView,
+                        value: parent.text,
+                        selection: NSRange(location: parent.text.utf16.count, length: 0)
+                    )
+                }
+                parent.onDeleteInlineCompletion?()
+                return true
+            case #selector(NSResponder.moveRight(_:)) where hasHighlightedInlineSuffix(in: textView):
+                let accepted = parent.text + parent.inlineSuffix
+                if let field {
+                    applyProgrammatic(
+                        field: field,
+                        editor: textView,
+                        value: accepted,
+                        selection: NSRange(location: accepted.utf16.count, length: 0)
+                    )
+                }
+                parent.onAcceptInlineCompletion?()
+                return true
             case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
                 guard let up = parent.onMoveUp else { return false }
                 up()

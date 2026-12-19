@@ -105,6 +105,43 @@ final class OrbitCommandPaletteTests: XCTestCase {
         store.stop(foreground.id)
         store.stop(background.id)
     }
+
+    func testInlineURLAutocompletionFromRecentHistoryAndTabs() {
+        let history = [
+            "https://www.reddit.com/r/swift",
+            "https://github.com/0xCUB3/ohm",
+            "https://news.ycombinator.com/",
+        ]
+
+        // Strips www. and auto-completes recently visited host on 2+ characters.
+        let reddit = OrbitPaletteCompletionHelper.inlineCompletion(for: "red", historyURLs: history, tabURLs: [])
+        XCTAssertEqual(reddit?.typed, "red")
+        XCTAssertEqual(reddit?.suffix, "dit.com")
+        XCTAssertEqual(reddit?.accepted, "https://www.reddit.com")
+
+        // Matches host + path when the user types a slash.
+        let repo = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "github.com/0x", historyURLs: history, tabURLs: [])
+        XCTAssertEqual(repo?.suffix, "CUB3/ohm")
+        XCTAssertEqual(repo?.accepted, "https://github.com/0xCUB3/ohm")
+
+        // Prefers open tabs over older history entries.
+        let tabPreferred = OrbitPaletteCompletionHelper.inlineCompletion(
+            for: "gi",
+            historyURLs: ["https://gist.github.com/test"],
+            tabURLs: ["https://github.com/0xCUB3/ohm"]
+        )
+        XCTAssertEqual(tabPreferred?.suffix, "thub.com")
+
+        // Single characters and multi-word queries do not inline-complete.
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: []))
+        XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "red swift", historyURLs: history, tabURLs: []))
+
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.dedupKey(for: "https://www.Reddit.com/"),
+            OrbitPaletteCompletionHelper.dedupKey(for: "https://reddit.com")
+        )
+    }
 }
 
 @MainActor
