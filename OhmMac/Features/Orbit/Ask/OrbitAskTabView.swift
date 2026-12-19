@@ -801,6 +801,11 @@ private struct OrbitAskTabContent: View {
         if let thread { return thread }
         let created = ask.startThread(select: boundThreadID == nil)
         if let boundThreadID {
+            let pendingDraft = ask.draft(for: nil)
+            if !pendingDraft.isEmpty {
+                ask.setDraft(pendingDraft, for: created.id)
+                ask.setDraft("", for: nil)
+            }
             ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
             boundThreadID.wrappedValue = created.id
         }
