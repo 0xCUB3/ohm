@@ -135,7 +135,7 @@ private struct OrbitAskTabContent: View {
     @State private var sourceError = false
     @State private var changedSources: [String] = []
     @State private var localShowsSourcePicker = false
-    @SceneStorage("orbitAskShowsThreadSidebar") private var showsThreadSidebar = true
+    @AppStorage("orbit.ask.showsThreadSidebar") private var showsThreadSidebar = true
     @State private var isDropTargeted = false
     @State private var recentlySettledID: UUID?
     @State private var undoClearTask: Task<Void, Never>?
@@ -1038,7 +1038,7 @@ private struct OrbitAskTabContent: View {
 
             let buckets = ask.triageBuckets(
                 workingShelfEnabled: AskSidebarRowLayoutStore.shared.layout.workingShelfEnabled)
-            let activeList = buckets.pinned + buckets.active + buckets.working
+            let activeList = buckets.pinned + buckets.active
             if !activeList.isEmpty {
                 Divider()
                 ForEach(activeList.prefix(15)) { item in
@@ -1053,9 +1053,24 @@ private struct OrbitAskTabContent: View {
                     }
                 }
             }
+            if !buckets.working.isEmpty {
+                Divider()
+                Section("Working (\(buckets.working.count))") {
+                    ForEach(buckets.working.prefix(10)) { item in
+                        Button {
+                            selectThread(item.id)
+                        } label: {
+                            Label(
+                                item.title,
+                                systemImage: item.id == thread?.id ? "checkmark" : "ellipsis.circle"
+                            )
+                        }
+                    }
+                }
+            }
             if !buckets.settled.isEmpty {
                 Menu("Settled (\(buckets.settled.count))") {
-                    ForEach(buckets.settled.prefix(15)) { item in
+                    ForEach(buckets.settled.prefix(25)) { item in
                         Button {
                             selectThread(item.id)
                         } label: {
@@ -2096,8 +2111,8 @@ private struct OrbitAskThreadSidebar: View {
     @State private var showsLayoutSheet = false
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
-    @SceneStorage("orbitAskWorkingShelfExpanded") private var workingExpanded = true
-    @SceneStorage("orbitAskSettledShelfExpanded") private var settledExpanded = false
+    @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
+    @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
     private var layout: AskSidebarRowLayout { layoutStore.layout }
     private var showHost: Bool { ask.hosts.count > 1 }
@@ -2120,25 +2135,32 @@ private struct OrbitAskThreadSidebar: View {
             }
 
             ZStack(alignment: .bottom) {
-                GeometryReader { geo in
+                VStack(spacing: 0) {
                     ScrollView(showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 2) {
                             topSections
-
-                            Spacer(minLength: 14)
-
-                            bottomShelves
                         }
                         .padding(.horizontal, 6)
                         .padding(.vertical, 8)
-                        .frame(minHeight: geo.size.height, alignment: .top)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: .infinity)
+
+                    if showsBottomShelves {
+                        Rectangle()
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.06))
+                            .frame(height: 0.5)
+
+                        bottomShelves
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 6)
                     }
                 }
 
                 if recentlySettledID != nil {
                     undoPill
                         .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
+                        .padding(.bottom, showsBottomShelves ? 44 : 8)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
@@ -2293,41 +2315,61 @@ private struct OrbitAskThreadSidebar: View {
         }
     }
 
-    // MARK: - Bottom Shelves (Working + Settled)
+    // MARK: - Pinned Bottom Shelves (Working + Settled)
+
+    private var showsWorkingShelf: Bool {
+        layout.workingShelfEnabled && !buckets.working.isEmpty
+    }
+
+    private var showsBottomShelves: Bool {
+        showsWorkingShelf || !buckets.settled.isEmpty
+    }
 
     @ViewBuilder
     private var bottomShelves: some View {
-        if layout.workingShelfEnabled && !buckets.working.isEmpty {
-            shelfHeader(
-                title: String(localized: "Working"),
-                count: buckets.working.count,
-                isExpanded: workingExpanded,
-                showsLiveSpinner: true
-            ) {
-                withAnimation(.easeOut(duration: 0.16)) { workingExpanded.toggle() }
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            if showsWorkingShelf {
+                OrbitAskShelfRowButton(
+                    title: String(localized: "Working"),
+                    count: buckets.working.count,
+                    isExpanded: workingExpanded,
+                    showsLiveSpinner: true
+                ) {
+                    withAnimation(.easeOut(duration: 0.16)) { workingExpanded.toggle() }
+                }
 
-            if workingExpanded {
-                ForEach(buckets.working) { item in
-                    threadRow(item)
+                if workingExpanded {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(buckets.working) { item in
+                                threadRow(item)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 168)
                 }
             }
-        }
 
-        if !buckets.settled.isEmpty {
-            let showSettledRows = settledExpanded || !searchText.isEmpty
-            shelfHeader(
-                title: String(localized: "Settled"),
-                count: buckets.settled.count,
-                isExpanded: showSettledRows,
-                showsLiveSpinner: false
-            ) {
-                withAnimation(.easeOut(duration: 0.16)) { settledExpanded.toggle() }
-            }
+            if !buckets.settled.isEmpty {
+                let showSettledRows = settledExpanded || !searchText.isEmpty
+                OrbitAskShelfRowButton(
+                    title: String(localized: "Settled"),
+                    count: buckets.settled.count,
+                    isExpanded: showSettledRows,
+                    showsLiveSpinner: false
+                ) {
+                    withAnimation(.easeOut(duration: 0.16)) { settledExpanded.toggle() }
+                }
 
-            if showSettledRows {
-                ForEach(buckets.settled) { item in
-                    threadRow(item)
+                if showSettledRows {
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(buckets.settled) { item in
+                                threadRow(item)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 224)
                 }
             }
         }
@@ -2340,42 +2382,6 @@ private struct OrbitAskThreadSidebar: View {
             .padding(.horizontal, 9)
             .padding(.top, 2)
             .padding(.bottom, 2)
-    }
-
-    private func shelfHeader(
-        title: String,
-        count: Int,
-        isExpanded: Bool,
-        showsLiveSpinner: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                    .frame(width: 10)
-                if showsLiveSpinner {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.5)
-                        .frame(width: 9, height: 9)
-                }
-                Text(verbatim: title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                Text("\(count)")
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Row & Undo Pill
@@ -2487,6 +2493,62 @@ private struct OrbitAskThreadSidebar: View {
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
         }
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 8, y: 2)
+    }
+}
+
+/// T3-style collapsible shelf row (`Settled        144 >` / `Working   ◌ 2 >`)
+/// anchored cleanly at the bottom of the sidebar with trailing count and disclosure chevron.
+private struct OrbitAskShelfRowButton: View {
+    let title: String
+    let count: Int
+    let isExpanded: Bool
+    let showsLiveSpinner: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if showsLiveSpinner {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.52)
+                        .frame(width: 10, height: 10)
+                }
+                Text(verbatim: title)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text("\(count)")
+                    .font(.system(size: 12))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: 10)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isHovered
+                            ? Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.045)
+                            : Color.clear
+                    )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
     }
 }
 

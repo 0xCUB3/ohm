@@ -374,6 +374,15 @@ private struct OrbitGeneralSettingsPane: View {
                     Text("Sidebar Thread Rows")
                     Text("Choose what Ask thread cards show, and where.")
                 }
+                Toggle(
+                    isOn: Binding(
+                        get: { sidebarLayoutStore.layout.workingShelfEnabled },
+                        set: { sidebarLayoutStore.layout.workingShelfEnabled = $0 }
+                    )
+                ) {
+                    Text("Working section")
+                    Text("Group background running threads into a collapsible Working shelf at the bottom.")
+                }
             }
             .sheet(isPresented: $showsSidebarRowCustomizer) {
                 OrbitSidebarRowLayoutSheet(store: sidebarLayoutStore)
