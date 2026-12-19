@@ -1173,7 +1173,14 @@ private struct OrbitAskTabContent: View {
                 Button("Refresh Agents") { Task { await ask.refreshProviders() } }
                 if let onOpenSettings { Button("Ask Settings…") { onOpenSettings(.ask) } }
             } label: {
-                Label(label, systemImage: provider?.symbol ?? "cpu")
+                HStack(spacing: 5) {
+                    OrbitProviderIcon(
+                        providerID: provider?.id ?? providerID,
+                        fallbackSymbol: provider?.symbol ?? "cpu",
+                        size: 13.5
+                    )
+                    Text(verbatim: label)
+                }
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -1524,13 +1531,21 @@ struct OrbitAskTurnView: View {
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                     if turn.state == .done {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 10) {
                             copyButton
                             if let retry, retryBlocker == nil {
                                 retryInlineButton(action: retry)
                             }
+                            Text(
+                                verbatim: (turn.finishedAt ?? turn.startedAt).formatted(
+                                    date: .omitted, time: .shortened)
+                            )
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
                         }
-                        .opacity(isHovering || copied ? 1 : 0)
+                        .padding(.top, 2)
+                        .opacity(isHovering || copied ? 1 : 0.001)
                         .animation(.easeOut(duration: 0.14), value: isHovering)
                     }
                 }
@@ -1664,7 +1679,7 @@ struct OrbitAskTurnView: View {
 
     private func retryInlineButton(action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: "arrow.clockwise")
+            Image(systemName: "arrow.uturn.left")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .frame(width: 22, height: 22)
@@ -1746,7 +1761,12 @@ struct OrbitAskStepsDisclosure: View {
 
     private static func actionLabel(for toolName: String) -> String {
         let lower = toolName.lowercased()
-        if lower.contains("search") { return "Searched web" }
+        if lower.contains("curl") || lower.contains("bash") || lower.contains("shell")
+            || lower.contains("run") || lower.contains("exec") || lower.contains("terminal")
+        {
+            return "Ran command"
+        }
+        if lower.contains("search") || lower.contains("web") { return "Searched web" }
         if lower.contains("fetch") { return "Fetched page" }
         if lower.contains("open") { return "Opened tab" }
         if lower.contains("snapshot") { return "Inspected page" }
@@ -1754,7 +1774,6 @@ struct OrbitAskStepsDisclosure: View {
         if lower.contains("act") || lower.contains("batch") { return "Interacted with page" }
         if lower.contains("repl") { return "Ran page script" }
         if lower.contains("screenshot") { return "Captured screenshot" }
-        if lower.contains("run") || lower.contains("bash") || lower.contains("shell") { return "Ran command" }
         if lower.contains("write") || lower.contains("edit") { return "Edited file" }
         if lower.contains("read") { return "Read file" }
         if lower.contains("memory") { return "Checked memory" }
@@ -1763,122 +1782,142 @@ struct OrbitAskStepsDisclosure: View {
 
     private static func symbol(for toolName: String) -> String {
         let name = toolName.lowercased()
-        if name.contains("run") || name.contains("bash") || name.contains("terminal") { return "terminal" }
+        if name.contains("curl") || name.contains("run") || name.contains("bash")
+            || name.contains("shell") || name.contains("exec") || name.contains("terminal")
+        {
+            return "terminal"
+        }
         if name.contains("write") || name.contains("edit") { return "doc.badge.gearshape" }
         if name.contains("read") && !name.contains("browser") { return "doc.text" }
-        if name.contains("search") { return "magnifyingglass" }
+        if name.contains("search") || name.contains("web") { return "magnifyingglass" }
         if name.contains("browser") || name.contains("snapshot") || name.contains("act") || name.contains("open") {
             return "globe"
         }
         return "wrench.and.screwdriver"
     }
 
-    private var summary: String {
-        if turn.state.isRunning, let step = turn.steps.last(where: { !$0.isFinished }) {
-            let label = Self.actionLabel(for: step.toolName)
-            return step.detail.map { "\(label) · \($0)" } ?? label
+    private static func durationLabel(from start: Date, to end: Date) -> String {
+        let total = max(1, Int(end.timeIntervalSince(start).rounded()))
+        if total < 60 { return "\(total)s" }
+        let mins = total / 60
+        let secs = total % 60
+        return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+    }
+
+    private func summary(now: Date) -> String {
+        if turn.state.isRunning {
+            let elapsed = Self.durationLabel(from: turn.startedAt, to: now)
+            if let step = turn.steps.last(where: { !$0.isFinished }) {
+                return "Working \(elapsed) · \(Self.actionLabel(for: step.toolName))"
+            }
+            return "Working \(elapsed)"
+        }
+        if let end = turn.finishedAt {
+            return "Worked for \(Self.durationLabel(from: turn.startedAt, to: end))"
         }
         let count = turn.steps.count
         if count == 0 { return "Reasoning" }
-        if count == 1, let only = turn.steps.first {
-            let label = Self.actionLabel(for: only.toolName)
-            return only.detail.map { "\(label) · \($0)" } ?? label
-        }
-        let lastLabel = turn.steps.last.map { Self.actionLabel(for: $0.toolName) } ?? "Tool"
-        return "\(lastLabel) · \(count) steps"
+        return count == 1 ? "1 step" : "\(count) steps"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                guard hasDetails else { return }
-                let animation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.16)
-                withAnimation(animation) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    if turn.state.isRunning {
-                        ProgressView().controlSize(.mini).scaleEffect(0.68)
-                    } else {
-                        Image(systemName: Self.symbol(for: turn.steps.last?.toolName ?? ""))
-                            .font(.system(size: 10.5))
+        TimelineView(.periodic(from: .now, by: turn.state.isRunning ? 1 : 3600)) { context in
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    guard hasDetails else { return }
+                    let animation: Animation? = reduceMotion ? nil : .easeOut(duration: 0.16)
+                    withAnimation(animation) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if turn.state.isRunning {
+                            ProgressView().controlSize(.mini).scaleEffect(0.65)
+                        }
+                        Text(verbatim: summary(now: context.date))
+                            .font(.system(size: 12, weight: .regular))
                             .foregroundStyle(.secondary)
-                    }
-                    Text(verbatim: summary)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if hasDetails {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background {
-                    Capsule().fill(Color.primary.opacity(0.05))
-                }
-                .overlay {
-                    Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                }
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-
-            if expanded, hasDetails {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(turn.steps) { step in
-                        HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            stepStatusGlyph(step)
-                                .frame(width: 11, height: 11)
-                            Image(systemName: Self.symbol(for: step.toolName))
-                                .font(.system(size: 10))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        if hasDetails {
+                            Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(.tertiary)
-                                .frame(width: 12)
-                            Text(verbatim: Self.actionLabel(for: step.toolName))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(.primary.opacity(0.86))
-                            if let detail = step.detail, !detail.isEmpty {
-                                Text(verbatim: detail)
-                                    .font(.system(size: 11.5, design: detail.hasPrefix("/") ? .monospaced : .default))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if detail.hasPrefix("/") {
-                                    Button {
-                                        if FileManager.default.fileExists(atPath: detail) {
-                                            NSWorkspace.shared.activateFileViewerSelecting([
-                                                URL(fileURLWithPath: detail)
-                                            ])
+                        }
+                        Spacer(minLength: 8)
+                        if !turn.state.isRunning {
+                            Text(
+                                verbatim: (turn.finishedAt ?? turn.startedAt).formatted(
+                                    date: .omitted, time: .shortened)
+                            )
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if expanded, hasDetails {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(turn.steps) { step in
+                            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                stepStatusGlyph(step)
+                                    .frame(width: 11, height: 11)
+                                Image(systemName: Self.symbol(for: step.toolName))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 12)
+                                Text(verbatim: Self.actionLabel(for: step.toolName))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.primary.opacity(0.86))
+                                if let detail = step.detail, !detail.isEmpty {
+                                    Text(verbatim: detail)
+                                        .font(
+                                            .system(size: 11.5, design: detail.hasPrefix("/") ? .monospaced : .default)
+                                        )
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    if detail.hasPrefix("/") {
+                                        Button {
+                                            if FileManager.default.fileExists(atPath: detail) {
+                                                NSWorkspace.shared.activateFileViewerSelecting([
+                                                    URL(fileURLWithPath: detail)
+                                                ])
+                                            }
+                                        } label: {
+                                            Image(systemName: "arrow.up.forward.square")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.tertiary)
                                         }
-                                    } label: {
-                                        Image(systemName: "arrow.up.forward.square")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.tertiary)
+                                        .buttonStyle(.plain)
+                                        .help("Reveal file in Finder")
                                     }
-                                    .buttonStyle(.plain)
-                                    .help("Reveal file in Finder")
                                 }
                             }
                         }
+                        if !turn.reasoning.isEmpty {
+                            Text(verbatim: turn.reasoning)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, turn.steps.isEmpty ? 0 : 4)
+                        }
                     }
-                    if !turn.reasoning.isEmpty {
-                        Text(verbatim: turn.reasoning)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, turn.steps.isEmpty ? 0 : 4)
+                    .padding(.leading, 12)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.12))
+                            .frame(width: 1)
                     }
+                    .padding(.leading, 4)
                 }
-                .padding(.leading, 12)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.12))
-                        .frame(width: 1)
-                }
-                .padding(.leading, 8)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.07))
+                    .frame(height: 0.5)
             }
         }
     }

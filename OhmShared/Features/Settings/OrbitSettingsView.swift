@@ -1364,10 +1364,13 @@ private struct OrbitAIMemorySettingsPane: View {
             ask: AskSessionStore
         ) -> some View {
             HStack(spacing: 10) {
-                Image(systemName: provider.symbol)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(provider.isEnabled && provider.isInstalled ? Color.primary : Color.secondary)
-                    .frame(width: 20, alignment: .center)
+                OrbitProviderIcon(
+                    providerID: provider.baseKindID,
+                    fallbackSymbol: provider.symbol,
+                    size: 16,
+                    muted: !(provider.isEnabled && provider.isInstalled)
+                )
+                .frame(width: 20, alignment: .center)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
@@ -1438,10 +1441,12 @@ private struct OrbitAIMemorySettingsPane: View {
 
             return VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) {
-                    Image(systemName: provider.symbol)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 20, alignment: .center)
+                    OrbitProviderIcon(
+                        providerID: provider.baseKindID,
+                        fallbackSymbol: provider.symbol,
+                        size: 16
+                    )
+                    .frame(width: 20, alignment: .center)
                     Text(provider.title)
                         .font(.system(size: 13.5, weight: .semibold))
                     Spacer()

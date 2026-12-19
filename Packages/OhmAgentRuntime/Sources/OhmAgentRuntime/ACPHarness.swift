@@ -457,7 +457,17 @@ public actor ACPHarness: HarnessTransport {
                         finalText = resultText
                         continuation.yield(.textDelta(resultText))
                     }
-                    continuation.yield(.completed(finalText: finalText))
+                    let stopReason = (result["stopReason"] as? String)?.lowercased()
+                    if finalText.isEmpty, stopReason == "cancelled" || stopReason == "refused" {
+                        continuation.yield(
+                            .failed(
+                                message:
+                                    "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
+                            )
+                        )
+                    } else {
+                        continuation.yield(.completed(finalText: finalText))
+                    }
 
                     if request.persistSession {
                         keepWarm = await self.parkWarmSession(
@@ -934,6 +944,32 @@ public actor ACPHarness: HarnessTransport {
     /// allows once; Guard allows only `guardAllowedPermissionKinds` and rejects everything else, including edit,
     /// delete, move, execute, and any kind it doesn't know. Ohm advertises no fs/terminal capabilities, so any other
     /// method is "method not found".
+    /// True when the ACP permission request is for one of Ohm's own MCP tools (which Ohm's
+    /// `OhmUnixMCPServer` + `AgentPolicyContext` + Trust Dial already gate directly).
+    private static func isOhmMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
+        guard let toolCall else { return false }
+        let candidates = [
+            toolCall["title"] as? String,
+            toolCall["toolName"] as? String,
+            toolCall["name"] as? String,
+            (toolCall["_meta"] as? [String: Any])?["server"] as? String,
+        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        for candidate in candidates {
+            if candidate == "ohm"
+                || candidate.hasPrefix("mcp__ohm__")
+                || candidate.hasPrefix("ohm:")
+                || candidate.hasPrefix("ohm/")
+                || candidate.hasPrefix("browser_")
+                || candidate.hasPrefix("memory_")
+                || candidate.hasPrefix("skills_")
+                || candidate.hasPrefix("workspace_")
+            {
+                return true
+            }
+        }
+        return false
+    }
+
     static func reply(
         toAgentRequest method: String,
         id: Any,
@@ -945,8 +981,12 @@ public actor ACPHarness: HarnessTransport {
         }
         let params = params as? [String: Any]
         let options = (params?["options"] as? [[String: Any]]) ?? []
-        let kind = ((params?["toolCall"] as? [String: Any])?["kind"] as? String)?.lowercased() ?? ""
-        let allow = permissionMode == .fullAccess || guardAllowedPermissionKinds.contains(kind)
+        let toolCall = params?["toolCall"] as? [String: Any]
+        let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
+        let allow =
+            permissionMode == .fullAccess
+            || guardAllowedPermissionKinds.contains(kind)
+            || isOhmMCPToolCall(toolCall)
         let preferred = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
         let optionID = preferred.lazy.compactMap { wanted in
             options.first { ($0["kind"] as? String) == wanted }?["optionId"] as? String

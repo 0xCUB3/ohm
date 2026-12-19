@@ -97,16 +97,15 @@ enum AskSidebarRowPreset: String, CaseIterable, Identifiable, Sendable {
         case .standard:
             AskSidebarRowLayout(
                 top: [
-                    AskSidebarRowToken(item: .workspace),
+                    AskSidebarRowToken(item: .title),
                     AskSidebarRowToken(id: "spacer-top", item: .spacer),
                     AskSidebarRowToken(item: .statusTime),
                 ],
-                middle: [
-                    AskSidebarRowToken(item: .title)
-                ],
+                middle: [],
                 bottom: [
-                    AskSidebarRowToken(item: .host),
+                    AskSidebarRowToken(item: .workspace),
                     AskSidebarRowToken(id: "spacer-bottom", item: .spacer),
+                    AskSidebarRowToken(item: .host, compact: true),
                     AskSidebarRowToken(item: .provider),
                 ],
                 hidden: [],

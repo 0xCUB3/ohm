@@ -18,6 +18,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     let hostName: String?
     let hostSymbol: String
     let hostIsRemote: Bool
+    let providerID: String?
     let providerSymbol: String?
     let providerLabel: String?
     let status: LiveStatus
@@ -55,6 +56,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             hostName: host?.name,
             hostSymbol: host?.symbol ?? "desktopcomputer",
             hostIsRemote: thread.hostDeviceID != nil,
+            providerID: thread.providerID,
             providerSymbol: provider?.symbol ?? providerSymbolFallback(for: thread.providerID),
             providerLabel: provider?.title,
             status: status,
@@ -83,8 +85,9 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
                 hostName: multipleHosts ? "Mac Studio" : "This Mac",
                 hostSymbol: "macstudio",
                 hostIsRemote: multipleHosts,
+                providerID: "claude",
                 providerSymbol: "sparkle",
-                providerLabel: "Claude Code",
+                providerLabel: "Claude",
                 status: .needsInput,
                 relativeTime: "now",
                 isPinned: false,
@@ -98,6 +101,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
                 hostName: "This Mac",
                 hostSymbol: "laptopcomputer",
                 hostIsRemote: false,
+                providerID: "codex",
                 providerSymbol: "terminal",
                 providerLabel: "Codex",
                 status: .working,
@@ -113,8 +117,9 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
                 hostName: multipleHosts ? "Mac mini" : "This Mac",
                 hostSymbol: "macmini",
                 hostIsRemote: multipleHosts,
-                providerSymbol: "sparkle",
-                providerLabel: "Claude Code",
+                providerID: "antigravity",
+                providerSymbol: "atom",
+                providerLabel: "Antigravity",
                 status: .idle,
                 relativeTime: "2h",
                 isPinned: false,
@@ -258,11 +263,14 @@ struct OrbitAskSidebarRowContent: View {
             }
 
         case .provider:
-            if let symbol = snapshot.providerSymbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
-                    .help(snapshot.providerLabel ?? "")
+            if snapshot.providerID != nil || snapshot.providerSymbol != nil {
+                OrbitProviderIcon(
+                    providerID: snapshot.providerID,
+                    fallbackSymbol: snapshot.providerSymbol ?? "cpu",
+                    size: 13.5,
+                    muted: isMutedSettled
+                )
+                .help(snapshot.providerLabel ?? "")
             }
 
         case .statusTime:
