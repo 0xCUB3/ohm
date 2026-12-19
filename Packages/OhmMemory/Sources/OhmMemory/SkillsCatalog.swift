@@ -446,14 +446,13 @@ public enum SkillsCatalog {
                 "Drive live Ohm browser tabs, snapshots, actions, REPL, screenshots, linked Macs, and Mac apps from the `ohm` CLI.",
             markdown: """
                 # Skill: Ohm Browser (`ohm`)
-                Drive live Ohm tabs directly (auto-discovers your local socket; Private Spaces are excluded):
+                Drive live Ohm tabs (auto-discovers local socket; Private Spaces excluded):
                 - Tabs: `ohm tabs [--json]`, `ohm open <url> [--background]`.
-                - Inspect & act: `ohm snapshot [--tab <id>] [--all]`, then `ohm act <ref> click|fill|type|press|select|hover|scroll [text]`. Take refs from a snapshot first.
-                - Visual: `ohm screenshot [--tab <id>] [--annotated] [--out <path>]`.
-                - Multi-step JS: `ohm repl <js>` or `ohm browse script -e 'await withTab("https://example.com", p => p.text())'` (`withTabs` closes opened tabs).
-                - Linked Macs: `ohm devices` lists/drives paired Macs.
-                - Mac apps (when enabled): `ohm computer tree --app Notes`, `ohm computer click --app Notes --ref e5`.
-                - Memory & skills: `ohm memory search <query>`, `ohm skills show <name>`.
+                - Act: `ohm snapshot [--tab <id>]`, then `ohm act <ref> click|fill|type|press|select|hover|scroll [text]`.
+                - Visual & JS: `ohm screenshot [--out <path>]`, `ohm repl <js>`, `ohm browse script -e 'await withTab(url, p => p.text())'`.
+                - Devices & Mac apps: `ohm devices`, `ohm computer tree|click --app <App>`.
+                - Memory & skills: `ohm memory search <q>`, `ohm skills show <name>`.
+                - Rich visuals in Ohm Ask: fenced `ohm-chart` JSON (`{"type":"line|bar|area|point","title":"...","data":[{"x":"...","y":1}]}`) for native charts, or self-contained `ohm-visual` HTML/SVG (no external URLs/servers).
                 """
         ),
     ]

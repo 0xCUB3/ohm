@@ -18,6 +18,7 @@ struct OrbitWebContentSurface: View {
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
+    var onDockAskToSidebar: ((UUID) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var splitFractions: [CGFloat] = []
@@ -57,13 +58,15 @@ struct OrbitWebContentSurface: View {
                     coordinator: transientBrowsing
                 )
                 .id(peekRequest.id)
-                .transition(.orbitFluidPop(
-                    anchor: .center,
-                    appearScale: 0.93,
-                    dismissScale: 0.95,
-                    appearBlur: 4,
-                    dismissBlur: 5
-                ))
+                .transition(
+                    .orbitFluidPop(
+                        anchor: .center,
+                        appearScale: 0.93,
+                        dismissScale: 0.95,
+                        appearBlur: 4,
+                        dismissBlur: 5
+                    )
+                )
                 .zIndex(40)
             }
         }
@@ -115,7 +118,9 @@ struct OrbitWebContentSurface: View {
                         let isFocused = model.browser.shownTab?.id == tab.id
                         paneCard(tab: tab, space: space, isFocused: isFocused, isSplit: true)
                             .frame(width: width)
-                            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
+                            .contentShape(
+                                RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
+                            )
                             .simultaneousGesture(
                                 TapGesture().onEnded {
                                     model.focusSplitCard(tab.id)
@@ -129,7 +134,8 @@ struct OrbitWebContentSurface: View {
                     let xOffset = leadingOffset(forDivider: dividerIndex, widths: widths, gap: gap)
                     OrbitSplitDividerHandle(
                         onDragChanged: { deltaX in
-                            updateSplitDrag(dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth, count: count)
+                            updateSplitDrag(
+                                dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth, count: count)
                         },
                         onDragEnded: {
                             commitSplitDrag()
@@ -244,7 +250,10 @@ struct OrbitWebContentSurface: View {
             if tab.isStartPage || !tab.surface.showsPage && tab.nativeView != .ask {
                 OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
             } else if tab.nativeView == .ask {
-                OrbitAskTabView(onOpenSettings: onOpenSettings)
+                OrbitAskTabView(
+                    onOpenSettings: onOpenSettings,
+                    onDockToSidebar: onDockAskToSidebar
+                )
             } else if let page = model.pages.surfacePage(for: tab.id, in: space, accessController: model.spaceAccess) {
                 let isActiveCommandPage = (model.pages.commandPage === page)
                 OrbitLiveWebPane(
@@ -291,13 +300,15 @@ private struct OrbitLiveWebPane: View {
             if page.isFindPresented {
                 OrbitFloatingFindPill(page: page, isPageActive: isPageActive)
                     .padding(8)
-                    .transition(.orbitFluidPop(
-                        anchor: .topTrailing,
-                        appearScale: 0.75,
-                        dismissScale: 0.50,
-                        appearBlur: 4,
-                        dismissBlur: 6
-                    ))
+                    .transition(
+                        .orbitFluidPop(
+                            anchor: .topTrailing,
+                            appearScale: 0.75,
+                            dismissScale: 0.50,
+                            appearBlur: 4,
+                            dismissBlur: 6
+                        )
+                    )
                     .zIndex(20)
             }
         }
@@ -595,14 +606,14 @@ private struct OrbitSplitDividerHandle: View {
                         onDragEnded()
                     }
             )
-        .onDisappear {
-            if isHovered || isDragging {
-                isHovered = false
-                isDragging = false
-                NSCursor.arrow.set()
+            .onDisappear {
+                if isHovered || isDragging {
+                    isHovered = false
+                    isDragging = false
+                    NSCursor.arrow.set()
+                }
             }
-        }
-        .accessibilityIdentifier("orbit-split-seam-handle")
+            .accessibilityIdentifier("orbit-split-seam-handle")
     }
 }
 
@@ -693,8 +704,8 @@ private struct OrbitLockedSpaceCard: View {
 
 // MARK: - Concentric 9 pt Card Styling (Zero Heavy Border)
 
-private extension View {
-    func orbitWebCardStyle(colorScheme: ColorScheme, showsFocusRim: Bool = false) -> some View {
+extension View {
+    fileprivate func orbitWebCardStyle(colorScheme: ColorScheme, showsFocusRim: Bool = false) -> some View {
         let card = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
         return clipShape(card)
             .overlay {

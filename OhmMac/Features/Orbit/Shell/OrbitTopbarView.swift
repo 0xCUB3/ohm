@@ -14,6 +14,9 @@ struct OrbitTopbarView: View {
     let isFullScreen: Bool
     let onToggleSidebar: () -> Void
     let onOpenCommandPalette: () -> Void
+    let onOpenAskTab: () -> Void
+    let onToggleAskDrawer: () -> Void
+    let isAskDrawerVisible: Bool
     let agentBeads: OrbitAgentBeadsController
     var activeDrawerThreadID: UUID? = nil
 
@@ -82,7 +85,10 @@ struct OrbitTopbarView: View {
     }
 
     var body: some View {
-        ZStack {
+        let hasOpenAskTab = horizontalTabs.contains { $0.nativeView == .ask }
+        let showsAskControls = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+
+        return ZStack {
             // Empty regions of the Topbar smoothly drag the borderless window.
             OrbitWindowDragArea()
 
@@ -118,6 +124,13 @@ struct OrbitTopbarView: View {
                     )
                 }
 
+                // 5. Always-available quiet pinned Ask entry at the leading edge of the tab strip
+                //    when no Ask tab is currently open (when open, the Ask tab itself sits here).
+                if showsAskControls && !hasOpenAskTab {
+                    OrbitPinnedAskTopbarButton(action: onOpenAskTab)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
                 // 6. Left-aligned horizontal tabs with matched-geometry morph to Sidebar.
                 if let space = activeSpace, !horizontalTabs.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -146,9 +159,9 @@ struct OrbitTopbarView: View {
                 // 7. Draggable open spacer keeping tabs strictly left-aligned.
                 Spacer(minLength: 12)
 
-                // 8. Trailing adaptive Agent status pill (0 px when idle or on Ask tab), `+`, and optional Downloads.
+                // 8. Trailing adaptive Agent status pill, right Ask sidebar toggle, `+`, and optional Downloads.
                 HStack(spacing: 6) {
-                    if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
+                    if showsAskControls {
                         OrbitAgentBeadsButton(
                             ohm: ohm,
                             controller: agentBeads,
@@ -156,6 +169,16 @@ struct OrbitTopbarView: View {
                             currentSpaceID: activeSpace?.id,
                             isOnAskTab: model.browser.shownTab?.nativeView == .ask
                         )
+
+                        if model.browser.shownTab?.nativeView != .ask {
+                            OrbitButton(
+                                systemImage: "sidebar.right",
+                                accessibilityLabel: "Toggle Ask Sidebar",
+                                isActive: isAskDrawerVisible,
+                                action: onToggleAskDrawer
+                            )
+                            .help("Toggle Ask Sidebar (⌥⌘A)")
+                        }
                     }
 
                     OrbitButton(
@@ -224,6 +247,47 @@ struct OrbitTopbarView: View {
                 downloadCenter: model.pages.downloadCenter
             )
         }
+    }
+}
+
+// MARK: - Quiet Pinned Ask Tab Pill
+
+private struct OrbitPinnedAskTopbarButton: View {
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text("Ask")
+                    .font(.system(size: 12.5, weight: .medium))
+            }
+            .foregroundStyle(
+                isHovered
+                    ? OrbitTokens.primaryInk(for: colorScheme)
+                    : OrbitTokens.secondaryInk(for: colorScheme)
+            )
+            .padding(.horizontal, 9)
+            .frame(height: OrbitTokens.controlHeight)
+            .background {
+                if isHovered {
+                    RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+                        .fill(OrbitTokens.hoverFill(for: colorScheme))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
+        }
+        .help("Open Ask Workspace (⇧⌘A)")
+        .accessibilityLabel("Ask")
+        .accessibilityIdentifier("orbit-topbar-ask-button")
     }
 }
 

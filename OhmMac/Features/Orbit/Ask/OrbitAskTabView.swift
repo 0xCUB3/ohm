@@ -75,6 +75,7 @@ struct OrbitAskTabView: View {
     var isSourcePickerPresented: Binding<Bool>? = nil
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
+    var onDockToSidebar: ((UUID) -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -89,6 +90,7 @@ struct OrbitAskTabView: View {
                     externalSourcePickerPresented: isSourcePickerPresented,
                     onOpenSettings: onOpenSettings,
                     onExpandToFullTab: onExpandToFullTab,
+                    onDockToSidebar: onDockToSidebar,
                     onCloseDrawer: onCloseDrawer
                 )
             } else {
@@ -116,7 +118,7 @@ struct OrbitAskTabView: View {
 // MARK: - Tab Content
 
 private struct OrbitAskTabContent: View {
-    static let readingWidth = OrbitTokens.readingWidth
+    static let readingWidth: CGFloat = 740
 
     let ask: AskSessionStore
     let boundThreadID: Binding<UUID?>?
@@ -124,6 +126,7 @@ private struct OrbitAskTabContent: View {
     let externalSourcePickerPresented: Binding<Bool>?
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onExpandToFullTab: (() -> Void)?
+    let onDockToSidebar: ((UUID) -> Void)?
     let onCloseDrawer: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1011,13 +1014,21 @@ private struct OrbitAskTabContent: View {
                     isComposerFocused = true
                 }.fixedSize().help("New Thread").accessibilityIdentifier("orbit-ask-new-thread")
             }
+            if let onDockToSidebar, let thread {
+                Button("Dock to Sidebar", systemImage: "sidebar.right") {
+                    onDockToSidebar(thread.id)
+                }
+                .fixedSize()
+                .help("Dock to Sidebar")
+                .accessibilityIdentifier("orbit-ask-dock-sidebar")
+            }
             if let onExpandToFullTab {
                 Button("Open as Full Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpandToFullTab)
                     .fixedSize().help("Open as Full Tab").accessibilityIdentifier("orbit-ask-drawer-expand")
             }
             if let onCloseDrawer {
                 Button("Close Ask", systemImage: "xmark", action: onCloseDrawer)
-                    .fixedSize().help("Close Ask (⇧⌘A)").accessibilityIdentifier("orbit-ask-drawer-close")
+                    .fixedSize().help("Close Ask Sidebar (⌥⌘A)").accessibilityIdentifier("orbit-ask-drawer-close")
             }
         }
         .buttonStyle(.borderless).labelStyle(.iconOnly)
@@ -1228,12 +1239,16 @@ private struct OrbitAskTabContent: View {
     private func transcriptArea(width: CGFloat) -> some View {
         if let thread, !thread.turns.isEmpty {
             let opensAtTop = !thread.isRunning && thread.turns.count == 1
+            let isCompact = onCloseDrawer != nil
+            let bodySize: CGFloat = isCompact ? 13 : 14
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: isCompact ? 20 : 28) {
                     ForEach(thread.turns) { turn in
                         OrbitAskTurnView(
                             turn: turn,
                             isRemoteHost: thread.hostDeviceID != nil,
+                            isCompact: isCompact,
+                            bodyFontSize: bodySize,
                             answer: { approvalID, allowed, path in
                                 ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
                             },
@@ -1245,7 +1260,8 @@ private struct OrbitAskTabContent: View {
                     }
                 }
                 .frame(width: max(0, width - 2 * OrbitTokens.inset), alignment: .leading)
-                .padding(OrbitTokens.inset)
+                .padding(.horizontal, OrbitTokens.inset)
+                .padding(.vertical, isCompact ? OrbitTokens.inset : 22)
             }
             .id(thread.id)
             .transaction { $0.animation = nil }
@@ -1445,7 +1461,8 @@ private struct OrbitAskTabContent: View {
 struct OrbitAskTurnView: View {
     let turn: BrowserAskTurn
     var isRemoteHost: Bool = false
-    var bodyFontSize: CGFloat = OrbitTokens.prose
+    var isCompact: Bool = false
+    var bodyFontSize: CGFloat = 14
     let answer: (UUID, Bool, String?) -> Void
     var takeOver: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
@@ -1454,6 +1471,7 @@ struct OrbitAskTurnView: View {
     var allowAlways: ((UUID) -> Void)? = nil
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
     @State private var copied = false
 
@@ -1479,56 +1497,41 @@ struct OrbitAskTurnView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: displayPrompt)
-                .font(.system(size: bodyFontSize, weight: .semibold))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            if !turn.attachments.isEmpty {
-                Label(turn.attachments.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            if !turn.reply.isEmpty {
-                OrbitAskMarkdownView(
-                    text: turn.reply,
-                    bodyFont: .system(size: bodyFontSize),
-                    mathFontSize: bodyFontSize + 1
-                )
-                .lineSpacing(3)
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                if turn.state == .done {
-                    copyButton.opacity(isHovering || copied ? 1 : 0)
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            userMessageBlock
+
+            // Chronological execution order: tool-call timeline runs before the assistant's reply prose.
+            if !turn.steps.isEmpty || !turn.reasoning.isEmpty {
+                OrbitAskStepsDisclosure(turn: turn)
             }
 
-            if let page = turn.attachedPage {
-                let sources = page.sources ?? []
-                if sources.isEmpty {
-                    if let quote = page.selection {
-                        receipt(page.displayTitle, quote, page.address, page.tabID)
-                    } else {
-                        Text(verbatim: page.displayTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                } else {
-                    let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
-                    let count = sources.count + (extra ? 1 : 0)
-                    DisclosureGroup(count == 1 ? "1 source" : "\(count) sources") {
-                        if let quote = page.selection { receipt("Selection", quote, page.address, page.tabID) }
-                        ForEach(sources) { source in
-                            receipt(source.title, source.excerpt, source.address, source.id)
-                        }
-                    }.font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if !turn.steps.isEmpty || !turn.reasoning.isEmpty { OrbitAskStepsDisclosure(turn: turn) }
             if !turn.actionReceipts.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(turn.actionReceipts) { receipt in
                         OrbitAskReceiptRow(receipt: receipt, showsOpenInFinder: !isRemoteHost)
+                    }
+                }
+            }
+
+            if !turn.reply.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    OrbitAskMarkdownView(
+                        text: turn.reply,
+                        bodyFont: .system(size: bodyFontSize),
+                        mathFontSize: bodyFontSize + 0.5
+                    )
+                    .lineSpacing(4)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                    if turn.state == .done {
+                        HStack(spacing: 6) {
+                            copyButton
+                            if let retry, retryBlocker == nil {
+                                retryInlineButton(action: retry)
+                            }
+                        }
+                        .opacity(isHovering || copied ? 1 : 0)
+                        .animation(.easeOut(duration: 0.14), value: isHovering)
                     }
                 }
             }
@@ -1551,6 +1554,85 @@ struct OrbitAskTurnView: View {
         .onHover { isHovering = $0 }
     }
 
+    /// Clean, softly tinted right-aligned user message bubble (keeps user intent visually distinct from assistant prose).
+    private var userMessageBlock: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            if let page = turn.attachedPage {
+                userAttachedContextPill(page)
+            }
+            if !turn.attachments.isEmpty {
+                Label(turn.attachments.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background {
+                        Capsule().fill(Color.primary.opacity(0.05))
+                    }
+            }
+
+            HStack(spacing: 0) {
+                Spacer(minLength: isCompact ? 16 : 64)
+                Text(verbatim: displayPrompt)
+                    .font(.system(size: bodyFontSize, weight: .regular))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9.5)
+                    .background {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.095 : 0.055))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.07), lineWidth: 0.5)
+                    }
+                    .frame(maxWidth: isCompact ? .infinity : 540, alignment: .trailing)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder
+    private func userAttachedContextPill(_ page: BrowserAskPageContext) -> some View {
+        let sources = page.sources ?? []
+        if sources.isEmpty {
+            if let quote = page.selection {
+                receipt(page.displayTitle, quote, page.address, page.tabID)
+            } else if !page.displayTitle.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 10))
+                    Text(verbatim: page.displayTitle)
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background {
+                    Capsule().fill(Color.primary.opacity(0.05))
+                }
+                .frame(maxWidth: isCompact ? 260 : 380, alignment: .trailing)
+            }
+        } else {
+            let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
+            let count = sources.count + (extra ? 1 : 0)
+            DisclosureGroup(count == 1 ? "1 source" : "\(count) sources") {
+                if let quote = page.selection { receipt("Selection", quote, page.address, page.tabID) }
+                ForEach(sources) { source in
+                    receipt(source.title, source.excerpt, source.address, source.id)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
     /// Copies the finished reply, as Markdown, and shows a checkmark briefly.
     private var copyButton: some View {
         Button {
@@ -1562,15 +1644,35 @@ struct OrbitAskTurnView: View {
                 copied = false
             }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 20)
-                .contentShape(Rectangle())
+            HStack(spacing: 4) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10.5))
+                if copied {
+                    Text("Copied")
+                        .font(.system(size: 11))
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(copied ? "Copied" : "Copy")
-        .help("Copy")
+        .help("Copy response")
+    }
+
+    private func retryInlineButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Retry")
+        .help("Retry turn")
     }
 
     private var displayPrompt: String {
@@ -1642,22 +1744,48 @@ struct OrbitAskStepsDisclosure: View {
 
     private var hasDetails: Bool { !turn.steps.isEmpty || !turn.reasoning.isEmpty }
 
-    private var activeToolSymbol: String {
-        let name = (turn.steps.last?.toolName ?? "").lowercased()
+    private static func actionLabel(for toolName: String) -> String {
+        let lower = toolName.lowercased()
+        if lower.contains("search") { return "Searched web" }
+        if lower.contains("fetch") { return "Fetched page" }
+        if lower.contains("open") { return "Opened tab" }
+        if lower.contains("snapshot") { return "Inspected page" }
+        if lower.contains("read") && lower.contains("browser") { return "Read page" }
+        if lower.contains("act") || lower.contains("batch") { return "Interacted with page" }
+        if lower.contains("repl") { return "Ran page script" }
+        if lower.contains("screenshot") { return "Captured screenshot" }
+        if lower.contains("run") || lower.contains("bash") || lower.contains("shell") { return "Ran command" }
+        if lower.contains("write") || lower.contains("edit") { return "Edited file" }
+        if lower.contains("read") { return "Read file" }
+        if lower.contains("memory") { return "Checked memory" }
+        return toolName
+    }
+
+    private static func symbol(for toolName: String) -> String {
+        let name = toolName.lowercased()
         if name.contains("run") || name.contains("bash") || name.contains("terminal") { return "terminal" }
         if name.contains("write") || name.contains("edit") { return "doc.badge.gearshape" }
-        if name.contains("read") || name.contains("workspace") { return "doc.text" }
-        if name.contains("browser") || name.contains("snapshot") || name.contains("act") { return "globe" }
+        if name.contains("read") && !name.contains("browser") { return "doc.text" }
+        if name.contains("search") { return "magnifyingglass" }
+        if name.contains("browser") || name.contains("snapshot") || name.contains("act") || name.contains("open") {
+            return "globe"
+        }
         return "wrench.and.screwdriver"
     }
 
     private var summary: String {
         if turn.state.isRunning, let step = turn.steps.last(where: { !$0.isFinished }) {
-            return step.detail.map { "\(step.toolName) · \($0)" } ?? step.toolName
+            let label = Self.actionLabel(for: step.toolName)
+            return step.detail.map { "\(label) · \($0)" } ?? label
         }
         let count = turn.steps.count
         if count == 0 { return "Reasoning" }
-        return count == 1 ? "1 tool call" : "\(count) tool calls"
+        if count == 1, let only = turn.steps.first {
+            let label = Self.actionLabel(for: only.toolName)
+            return only.detail.map { "\(label) · \($0)" } ?? label
+        }
+        let lastLabel = turn.steps.last.map { Self.actionLabel(for: $0.toolName) } ?? "Tool"
+        return "\(lastLabel) · \(count) steps"
     }
 
     var body: some View {
@@ -1671,12 +1799,12 @@ struct OrbitAskStepsDisclosure: View {
                     if turn.state.isRunning {
                         ProgressView().controlSize(.mini).scaleEffect(0.68)
                     } else {
-                        Image(systemName: activeToolSymbol)
-                            .font(.system(size: 10))
+                        Image(systemName: Self.symbol(for: turn.steps.last?.toolName ?? ""))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
                     Text(verbatim: summary)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -1686,25 +1814,34 @@ struct OrbitAskStepsDisclosure: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Color.primary.opacity(0.05), in: Capsule())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background {
+                    Capsule().fill(Color.primary.opacity(0.05))
+                }
+                .overlay {
+                    Capsule().strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                }
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
 
             if expanded, hasDetails {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(turn.steps) { step in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
                             stepStatusGlyph(step)
-                                .frame(width: 10, height: 10)
-                            Text(verbatim: step.toolName)
-                                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.primary.opacity(0.85))
+                                .frame(width: 11, height: 11)
+                            Image(systemName: Self.symbol(for: step.toolName))
+                                .font(.system(size: 10))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 12)
+                            Text(verbatim: Self.actionLabel(for: step.toolName))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.primary.opacity(0.86))
                             if let detail = step.detail, !detail.isEmpty {
                                 Text(verbatim: detail)
-                                    .font(.system(size: 11, design: detail.hasPrefix("/") ? .monospaced : .default))
+                                    .font(.system(size: 11.5, design: detail.hasPrefix("/") ? .monospaced : .default))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
@@ -1728,20 +1865,20 @@ struct OrbitAskStepsDisclosure: View {
                     }
                     if !turn.reasoning.isEmpty {
                         Text(verbatim: turn.reasoning)
-                            .font(.system(size: 11.5))
+                            .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, turn.steps.isEmpty ? 0 : 3)
+                            .padding(.top, turn.steps.isEmpty ? 0 : 4)
                     }
                 }
-                .padding(.leading, 10)
+                .padding(.leading, 12)
                 .overlay(alignment: .leading) {
                     Rectangle()
                         .fill(Color.primary.opacity(0.12))
                         .frame(width: 1)
                 }
-                .padding(.leading, 6)
+                .padding(.leading, 8)
             }
         }
     }

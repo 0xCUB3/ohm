@@ -1,12 +1,13 @@
-#if os(macOS)
-import AppKit
-private typealias PlatformMathImage = NSImage
-#else
-import UIKit
-private typealias PlatformMathImage = UIImage
-#endif
 import SwiftUI
 @_spi(Textual) import SwiftUIMath
+
+#if os(macOS)
+    import AppKit
+    private typealias PlatformMathImage = NSImage
+#else
+    import UIKit
+    private typealias PlatformMathImage = UIImage
+#endif
 
 /// Parses Markdown text into blocks including display math (`$$...$$`, `\[...\]`)
 /// and splits inline paragraphs into Markdown spans and inline LaTeX spans (`$...$`, `\(...\)`),
@@ -377,7 +378,7 @@ struct BrowserAskDisplayMathBlock: View {
             ",\\;", ", \\;",
             ",\\:", ", \\:",
             ",\\ ", ", \\ ",
-            ",~", ", ~"
+            ",~", ", ~",
         ]
         let bareQuadSeparators = ["\\qquad", "\\quad"]
 
@@ -479,7 +480,7 @@ struct BrowserAskDisplayMathBlock: View {
     private static func wrapMatrixCellLeadingUnaryMinus(_ text: String) -> String {
         guard text.contains("\\begin{"), text.contains("-") else { return text }
         let matrixEnvs: Set<String> = [
-            "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array", "cases"
+            "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array", "cases",
         ]
         var out = ""
         out.reserveCapacity(text.count + 16)
@@ -508,8 +509,9 @@ struct BrowserAskDisplayMathBlock: View {
                             let c = text[i]
                             out.append(c)
                             i = text.index(after: i)
-                            if c == "{" { depth += 1 }
-                            else if c == "}" {
+                            if c == "{" {
+                                depth += 1
+                            } else if c == "}" {
                                 depth -= 1
                                 if depth == 0 { break }
                             }
@@ -645,9 +647,9 @@ struct BrowserAskRichParagraph: View {
                         scale: displayScale
                     ) {
                         #if os(macOS)
-                        partial + Text(Image(nsImage: rendered.image)).baselineOffset(-rendered.descent)
+                            partial + Text(Image(nsImage: rendered.image)).baselineOffset(-rendered.descent)
                         #else
-                        partial + Text(Image(uiImage: rendered.image)).baselineOffset(-rendered.descent)
+                            partial + Text(Image(uiImage: rendered.image)).baselineOffset(-rendered.descent)
                         #endif
                     } else {
                         partial + Text(verbatim: raw)
@@ -661,15 +663,53 @@ struct BrowserAskRichParagraph: View {
     }
 }
 
-/// Shared cross-platform Orbit Markdown + full offline KaTeX renderer for macOS, iPadOS, and iOS.
-/// - Plain prose without math/tables renders via zero-overhead native SwiftUI (0 WebKit helpers at State-0).
-/// - Replies containing LaTeX math (`$...$`, `$$...$$`, `\(...\)`, `\[...\]`, `\begin{...}`) or Markdown
-///   tables render through bundled offline KaTeX 0.16.22 with all Computer Modern `.woff2` fonts.
+/// Shared cross-platform Orbit Markdown + offline KaTeX + native Swift Charts + sandboxed visual renderer.
+/// - Plain prose without math/tables/visuals renders via zero-overhead native SwiftUI (0 WebKit helpers at State-0).
+/// - Replies containing `ohm-chart` JSON render natively via Apple's Swift Charts framework.
+/// - Replies containing `ohm-visual`, `svg`, or `mermaid` render in strictly sandboxed zero-network cards.
+/// - Replies containing LaTeX math or Markdown tables render through bundled offline KaTeX 0.16.22.
 struct OrbitAskMarkdownView: View {
     let text: String
-    var bodyFont: Font = .system(size: 13.5)
+    var bodyFont: Font = .system(size: 14)
     var mathFontSize: CGFloat = 14.5
     var useSerif: Bool = false
+
+    var body: some View {
+        if OrbitAskRichBlockParser.containsRichVisual(text) {
+            let segments = OrbitAskRichBlockParser.parse(text)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .markdown(let chunk):
+                        OrbitAskMarkdownChunkView(
+                            text: chunk,
+                            bodyFont: bodyFont,
+                            mathFontSize: mathFontSize,
+                            useSerif: useSerif
+                        )
+                    case .chart(let spec, let rawJSON):
+                        OrbitAskChartCard(spec: spec, rawJSON: rawJSON)
+                    case .visual(let kind, let source):
+                        OrbitAskVisualCard(kind: kind, source: source)
+                    }
+                }
+            }
+        } else {
+            OrbitAskMarkdownChunkView(
+                text: text,
+                bodyFont: bodyFont,
+                mathFontSize: mathFontSize,
+                useSerif: useSerif
+            )
+        }
+    }
+}
+
+private struct OrbitAskMarkdownChunkView: View {
+    let text: String
+    let bodyFont: Font
+    let mathFontSize: CGFloat
+    let useSerif: Bool
 
     private var needsKaTeX: Bool {
         OrbitKaTeXDetector.containsMath(text) || text.contains("\n|")
@@ -684,36 +724,114 @@ struct OrbitAskMarkdownView: View {
             )
         } else {
             let blocks = BrowserAskMathParser.blocks(in: text)
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                     switch block {
                     case .heading(let title):
                         Text(verbatim: title)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.primary)
+                            .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
                     case .paragraph(let body):
-                        BrowserAskRichParagraph(text: body, font: bodyFont, mathFontSize: mathFontSize)
+                        if body.hasPrefix("> ") {
+                            let quoteText = body.split(separator: "\n", omittingEmptySubsequences: false)
+                                .map { line -> String in
+                                    let s = String(line)
+                                    return s.hasPrefix("> ") ? String(s.dropFirst(2)) : s
+                                }
+                                .joined(separator: "\n")
+                            BrowserAskRichParagraph(text: quoteText, font: bodyFont, mathFontSize: mathFontSize)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 12)
+                                .padding(.vertical, 4)
+                                .overlay(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                        .fill(Color.primary.opacity(0.22))
+                                        .frame(width: 2.5)
+                                }
+                        } else {
+                            BrowserAskRichParagraph(text: body, font: bodyFont, mathFontSize: mathFontSize)
+                        }
                     case .displayMath(let latex):
                         BrowserAskDisplayMathBlock(latex: latex, fontSize: mathFontSize + 1)
-                    case .code(_, let code):
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(verbatim: code)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
-                                .padding(10)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(.primary.opacity(0.06))
-                        )
+                    case .code(let language, let code):
+                        OrbitAskCodeBlockView(language: language, code: code)
                     }
                 }
             }
             .textSelection(.enabled)
         }
+    }
+}
+
+private struct OrbitAskCodeBlockView: View {
+    let language: String?
+    let code: String
+
+    @State private var copied = false
+
+    private var displayLanguage: String {
+        let trimmed = language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "code" : trimmed
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(verbatim: displayLanguage)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                #if os(macOS)
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(code, forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            copied = false
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10))
+                            Text(copied ? "Copied" : "Copy")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                #endif
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background {
+                Rectangle().fill(Color.primary.opacity(0.035))
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: code)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
@@ -761,9 +879,9 @@ private final class BrowserAskInlineMathCache {
         let renderer = ImageRenderer(content: view)
         renderer.scale = max(2.0, scale)
         #if os(macOS)
-        guard let image = renderer.nsImage else { return nil }
+            guard let image = renderer.nsImage else { return nil }
         #else
-        guard let image = renderer.uiImage else { return nil }
+            guard let image = renderer.uiImage else { return nil }
         #endif
         let entry = Entry(image: image, descent: bounds.descent)
         cache.setObject(entry, forKey: key)

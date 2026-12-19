@@ -170,6 +170,7 @@ struct OrbitMacShellView: View {
             OrbitCommandPaletteOverlay(
                 model: model,
                 controller: paletteController,
+                onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
                 onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) },
                 onToggleSidebar: { toggleSidebarLayout() },
                 onOpenSettings: { destination in openSettingsDestination(destination) }
@@ -347,7 +348,8 @@ struct OrbitMacShellView: View {
                         model: model,
                         transientBrowsing: transientBrowsing,
                         onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
-                        onOpenSettings: { destination in openSettingsDestination(destination) }
+                        onOpenSettings: { destination in openSettingsDestination(destination) },
+                        onDockAskToSidebar: { threadID in dockAskTabToSidebar(threadID: threadID) }
                     )
                     .environment(\.browserPagePresentationWindowID, model.pages.windowID)
 
@@ -416,6 +418,12 @@ struct OrbitMacShellView: View {
                     } else {
                         openCommandPalette(mode: nil, opensInNewTab: false)
                     }
+                },
+                onOpenAskFullTab: {
+                    openAskFullTab()
+                },
+                onToggleAskSidebar: {
+                    toggleAskDrawer()
                 }
             )
             .frame(width: 0, height: 0)
@@ -443,6 +451,9 @@ struct OrbitMacShellView: View {
                     isFullScreen: isFullScreen,
                     onToggleSidebar: toggleSidebarLayout,
                     onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
+                    onOpenAskTab: { openAskFullTab() },
+                    onToggleAskDrawer: { toggleAskDrawer() },
+                    isAskDrawerVisible: showsAskDrawerCard,
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
@@ -662,7 +673,43 @@ struct OrbitMacShellView: View {
         }
     }
 
+    private func openAskFullTab() {
+        guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
+        if showsAskDrawer {
+            withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
+                showsAskDrawer = false
+            }
+        }
+        _ = model.browser.openAsk()
+        model.pages.select()
+        paletteController.dismiss()
+        model.chrome.dismissCommandPalette()
+    }
+
+    private func dockAskTabToSidebar(threadID: UUID) {
+        guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
+        if let space = model.browser.shownSpace {
+            let webTab =
+                space.tabs.models
+                .filter { $0.nativeView != .ask && !$0.isStartPage }
+                .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
+            if let webTab {
+                model.browser.selectTab(webTab.id)
+                model.pages.select()
+            } else if let newTabID = model.browser.openNewTab() {
+                model.browser.selectTab(newTabID)
+                model.pages.select()
+            }
+        }
+        openAskInDrawer(threadID: threadID)
+    }
+
     private func openAskInTab(threadID: UUID) {
+        if showsAskDrawer {
+            withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
+                showsAskDrawer = false
+            }
+        }
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         ohm?.activate().ask.selectThread(threadID)
         _ = model.browser.openAsk()
@@ -1131,6 +1178,8 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
     let onCommitRecent: (RecentTabItem) -> Void
     let onToggleReaderFocus: () -> Void
     let onToggleCommandBar: () -> Void
+    let onOpenAskFullTab: () -> Void
+    let onToggleAskSidebar: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -1156,6 +1205,8 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         view.onCommitRecent = onCommitRecent
         view.onToggleReaderFocus = onToggleReaderFocus
         view.onToggleCommandBar = onToggleCommandBar
+        view.onOpenAskFullTab = onOpenAskFullTab
+        view.onToggleAskSidebar = onToggleAskSidebar
     }
 
     @MainActor
@@ -1173,6 +1224,8 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         var onCommitRecent: ((RecentTabItem) -> Void)?
         var onToggleReaderFocus: (() -> Void)?
         var onToggleCommandBar: (() -> Void)?
+        var onOpenAskFullTab: (() -> Void)?
+        var onToggleAskSidebar: (() -> Void)?
 
         private var monitors: [Any] = []
         private var observers: [NSObjectProtocol] = []
@@ -1246,6 +1299,21 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
             // `⌘K` toggles the center Command Bar in the user's configured default mode.
             if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "k", !event.isARepeat {
                 onToggleCommandBar?()
+                return nil
+            }
+
+            // `⇧⌘A` opens/focuses the full-screen Ask workspace tab.
+            if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "a", !event.isARepeat
+            {
+                onOpenAskFullTab?()
+                return nil
+            }
+
+            // `⌥⌘A` toggles the right-hand Ask sidebar beside the active webpage.
+            if modifiers == [.command, .option], event.charactersIgnoringModifiers?.lowercased() == "a",
+                !event.isARepeat
+            {
+                onToggleAskSidebar?()
                 return nil
             }
 

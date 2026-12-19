@@ -2,15 +2,32 @@ import AppKit
 import Observation
 import SwiftUI
 
+/// Destination when dispatching a prompt from Command Bar `Ask` mode.
+enum OrbitAskDispatchDestination: Equatable, Sendable {
+    /// Default `Return`: opens the full-screen Ask workspace tab.
+    case fullTab
+    /// `Option+Return`: opens side-by-side in the right-hand Ask sidebar.
+    case sidebar
+    /// `Cmd+Return`: launches in the background into the `Working` shelf.
+    case background
+
+    static func resolve(modifiers: NSEvent.ModifierFlags) -> OrbitAskDispatchDestination {
+        if modifiers.contains(.command) { return .background }
+        if modifiers.contains(.option) { return .sidebar }
+        return .fullTab
+    }
+}
+
 /// Minimal, native two-mode center Command Bar (`Search` | `Ask`).
 /// - `Tab` (or clicking the right-side segmented pill) switches cleanly between `Search` and `Ask`
 ///   without mutating the user's typed query.
-/// - `Ask` mode dispatches straight to the unified Ask sidebar (`Return`) or background `Working`
-///   shelf (`⌘Return`) with zero cramped inline chat sheet.
-/// - `Search` mode shows up to 5 crisp rows (direct URL, open tabs, history, web search, and `>` commands).
+/// - `Ask` mode dispatches straight to the full-screen Ask tab (`Return`), right-hand Ask sidebar
+///   (`⌥Return`), or background `Working` shelf (`⌘Return`).
+/// - `Search` mode shows up to 6 crisp rows (inline URL completion, open tabs, history, web search, and `>` commands).
 struct OrbitCommandPaletteOverlay: View {
     let model: BrowserRootModel
     let controller: OrbitCommandPaletteController
+    let onOpenInTab: (UUID) -> Void
     let onOpenInSplit: (UUID) -> Void
     let onToggleSidebar: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
@@ -472,7 +489,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func handleReturn(modifiers: NSEvent.ModifierFlags) {
         if activeMode == .ask {
-            dispatchAsk(background: modifiers.contains(.command))
+            dispatchAsk(destination: OrbitAskDispatchDestination.resolve(modifiers: modifiers))
             return
         }
 
@@ -486,7 +503,7 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private func dispatchAsk(background: Bool) {
+    private func dispatchAsk(destination: OrbitAskDispatchDestination) {
         let prompt = trimmedQuery
         guard !prompt.isEmpty, canUseAsk, let ask = ohm?.activate().ask else { return }
         let host = controller.selectedAskHostID
@@ -497,11 +514,16 @@ struct OrbitCommandPaletteOverlay: View {
             tabID: page != nil && host == nil ? model.browser.shownTab?.id : nil,
             spaceID: model.browser.shownSpace?.id,
             hostDeviceID: host,
-            select: false
+            select: destination == .fullTab
         )
         controller.dismiss()
-        if !background {
+        switch destination {
+        case .fullTab:
+            onOpenInTab(thread.id)
+        case .sidebar:
             onOpenInSplit(thread.id)
+        case .background:
+            break
         }
     }
 
@@ -1517,7 +1539,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                     }
 
                     if Self.returnKeyCodes.contains(keyCode),
-                        !mods.intersection([.command, .shift]).isEmpty,
+                        !mods.intersection([.command, .shift, .option]).isEmpty,
                         (editor as? NSTextView)?.hasMarkedText() != true
                     {
                         self.syncLiveText()
