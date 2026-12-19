@@ -28,7 +28,7 @@ public sealed class SpaceTemplate {
     /// What an ordinary Space searches and keeps: the device's default search
     /// and suggestions, which it follows.
     private static readonly BrowsingPreferences OrdinaryBrowsing = new(BuiltInSearchProvider.Google, SelectedCustomEngineId: null, [],
-        SearchSuggestionsEnabled: false, FollowsDefaultSearch: true, FollowsDefaultSuggestions: true, CurrentTabCleanup.After12Hours,
+        SearchSuggestionsEnabled: true, FollowsDefaultSearch: true, FollowsDefaultSuggestions: true, CurrentTabCleanup.After12Hours,
         ContentBlockingPolicy.Balanced, KeepsEverything);
 
     /// A Space that offers to save passwords and sync Ohm's with iCloud.

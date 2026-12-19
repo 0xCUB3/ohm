@@ -20,7 +20,7 @@ extension BrowsingPreferences {
     ) -> BrowsingPreferences {
         BrowsingPreferences(
             selectedBuiltInEngine: engine ?? .google, selectedCustomEngineID: nil, customSearchProviders: [],
-            searchSuggestionsEnabled: false, followsDefaultSearch: engine == nil, followsDefaultSuggestions: true,
+            searchSuggestionsEnabled: true, followsDefaultSearch: engine == nil, followsDefaultSuggestions: true,
             currentTabCleanup: cleanup, contentBlocking: blocking,
             dataRetention: DataRetentionPreferences(history: .forever, archive: .forever, downloads: .forever))
     }

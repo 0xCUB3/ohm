@@ -127,10 +127,10 @@ public sealed record SearchCatalog(IReadOnlyList<SearchProviderSettings> BuiltIn
 
     /// What a device that never chose offers, in `language` and `region`:
     /// every built-in as it ships, Google as the default, DuckDuckGo in
-    /// private windows, and no suggestions.
+    /// private windows, and search suggestions enabled.
     internal static SearchCatalog Starting(string? language, string? region) =>
         new([.. BuiltInSearchProvider.All.Select(SearchProviderSettings.Starting)], [], BuiltInSearchProvider.Google, DefaultCustomId: null,
-            BuiltInSearchProvider.DuckDuckGo, PrivateCustomId: null, SuggestionsEnabled: false, language, region);
+            BuiltInSearchProvider.DuckDuckGo, PrivateCustomId: null, SuggestionsEnabled: true, language, region);
 
     #endregion
 

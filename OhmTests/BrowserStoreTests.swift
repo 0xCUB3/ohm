@@ -21,6 +21,7 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertTrue(browsing.followsDefaultSearch)
         XCTAssertFalse(browsing.followsDefaultSuggestions)
         XCTAssertFalse(browsing.searchSuggestionsEnabled)
+        XCTAssertTrue(BrowsingPreferences.seeded.searchSuggestionsEnabled)
         XCTAssertEqual(browsing.currentTabCleanup, .never)
         XCTAssertFalse(
             try XCTUnwrap(store.shownSpace)
