@@ -318,8 +318,7 @@ struct OrbitAskSidebarRowContent: View {
     }
 }
 
-/// Native, minimal Settings sheet for customizing Ask sidebar thread rows,
-/// modeled on T3 Code's Sidebar Thread Rows editor.
+/// Native, minimal Settings sheet for customizing Ask sidebar thread rows.
 struct OrbitSidebarRowLayoutSheet: View {
     @Bindable var store: AskSidebarRowLayoutStore
     @Environment(\.dismiss) private var dismiss

@@ -8,6 +8,7 @@ import Synchronization
 
 public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
     case authenticated
+    case configured
     case unauthenticated
     case unavailable
     case unknown
@@ -268,13 +269,13 @@ public enum AntigravityProfileSupport {
 
         switch effectiveMethod {
         case .geminiAPIKey:
-            return hasAPIKey ? (.authenticated, "API key") : (.unauthenticated, nil)
+            return hasAPIKey ? (.configured, "API key") : (.unauthenticated, nil)
         case .agentPlatform:
             if hasAPIKey {
-                return (.authenticated, "API key")
+                return (.configured, "API key")
             }
             if hasProject && hasLocation, let project = gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines) {
-                return (.authenticated, "Vertex AI · \(project)")
+                return (.configured, "Vertex AI · \(project)")
             }
             return (.unauthenticated, nil)
         case .oauthBusiness:
@@ -1018,6 +1019,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     private let scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)?
     private let lock = Mutex<Void>(())
     private var _lastPersistenceError: String?
+    private var unmigratedPlaintextProviderIDs: Set<String> = []
 
     public var lastPersistenceError: String? {
         lock.withLock { _ in _lastPersistenceError }
@@ -1053,6 +1055,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 for (id, entry) in config.providers {
                     let clean = entry.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
                     try secretStore.write(clean, for: id)
+                    unmigratedPlaintextProviderIDs.remove(id)
                 }
                 try writeConfigUnlocked(config)
                 _lastPersistenceError = nil
@@ -1223,9 +1226,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             do {
                 if let secretDeleteID {
                     try secretStore.delete(for: secretDeleteID)
+                    unmigratedPlaintextProviderIDs.remove(secretDeleteID)
                 }
                 if let secretWrite {
                     try secretStore.write(secretWrite.value, for: secretWrite.providerID)
+                    unmigratedPlaintextProviderIDs.remove(secretWrite.providerID)
                 }
                 try writeConfigUnlocked(config)
                 _lastPersistenceError = nil
@@ -1645,9 +1650,11 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 if !trimmed.isEmpty {
                     do {
                         try secretStore.write(trimmed, for: id)
+                        unmigratedPlaintextProviderIDs.remove(id)
                         decoded.providers[id]?.apiKey = nil
                         needsScrubRewrite = true
                     } catch {
+                        unmigratedPlaintextProviderIDs.insert(id)
                         allMigrated = false
                         _lastPersistenceError = error.localizedDescription
                         Self.logger.error(
@@ -1655,9 +1662,12 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         )
                     }
                 } else {
+                    unmigratedPlaintextProviderIDs.remove(id)
                     decoded.providers[id]?.apiKey = nil
                     needsScrubRewrite = true
                 }
+            } else {
+                unmigratedPlaintextProviderIDs.remove(id)
             }
         }
         if needsScrubRewrite, allMigrated {
@@ -1670,7 +1680,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             }
         }
 
-        for id in Array(decoded.providers.keys) {
+        for id in Array(decoded.providers.keys) where !unmigratedPlaintextProviderIDs.contains(id) {
             if let stored = secretStore.read(for: id), !stored.isEmpty {
                 decoded.providers[id]?.apiKey = stored
             }
@@ -1682,8 +1692,28 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         let dir = storageURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var scrubbed = config
-        for id in scrubbed.providers.keys {
-            scrubbed.providers[id]?.apiKey = nil
+        for id in Array(scrubbed.providers.keys) {
+            if unmigratedPlaintextProviderIDs.contains(id) {
+                let pending = scrubbed.providers[id]?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !pending.isEmpty {
+                    do {
+                        try secretStore.write(pending, for: id)
+                        unmigratedPlaintextProviderIDs.remove(id)
+                        scrubbed.providers[id]?.apiKey = nil
+                    } catch {
+                        scrubbed.providers[id]?.apiKey = pending
+                        _lastPersistenceError = error.localizedDescription
+                        Self.logger.error(
+                            "Preserving unmigrated plaintext API key for \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                        )
+                    }
+                } else {
+                    unmigratedPlaintextProviderIDs.remove(id)
+                    scrubbed.providers[id]?.apiKey = nil
+                }
+            } else {
+                scrubbed.providers[id]?.apiKey = nil
+            }
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

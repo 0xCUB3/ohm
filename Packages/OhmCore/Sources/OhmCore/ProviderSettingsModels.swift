@@ -316,6 +316,11 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
                 return "Authenticated · \(authDetail)"
             }
             return "Authenticated"
+        case "configured":
+            if let authDetail, !authDetail.isEmpty {
+                return "Configured · \(authDetail)"
+            }
+            return "Configured"
         case "unauthenticated":
             if let signInHint, !signInHint.isEmpty {
                 return "Not signed in · \(signInHint)"
@@ -330,7 +335,8 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var isReadyToRun: Bool {
-        isInstalled && isEnabled && (authStatus == "authenticated" || authStatus == "unknown")
+        isInstalled && isEnabled
+            && (authStatus == "authenticated" || authStatus == "configured" || authStatus == "unknown")
     }
 }
 

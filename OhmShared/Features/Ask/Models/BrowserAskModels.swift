@@ -858,10 +858,13 @@ protocol BrowserAskBackend: AnyObject {
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent>
     /// Stops turn `turnID` of thread `threadID`, and nothing after it.
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async
-    /// Answers the approval `approvalID` asked for.
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async
+    /// Answers the approval `approvalID` asked for. Returns `false` if delivery failed.
+    @discardableResult
+    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool
     /// Answers a workspace approval, optionally supplying a folder chosen via the OS picker.
+    @discardableResult
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?) async
+        -> Bool
     /// The memory notes each reply of a paired Mac's session `sessionID`
     /// received, as that Mac has them now, by the reply's message ID; nil
     /// when the Mac can't be read.
@@ -881,7 +884,10 @@ protocol BrowserAskBackend: AnyObject {
 }
 
 extension BrowserAskBackend {
-    func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async {
+    @discardableResult
+    func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async
+        -> Bool
+    {
         await answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }

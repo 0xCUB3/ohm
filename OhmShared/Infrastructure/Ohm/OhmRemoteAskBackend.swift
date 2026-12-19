@@ -263,28 +263,36 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async {
-        guard let host = hostDeviceID else { return }
+    @discardableResult
+    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
+        guard let host = hostDeviceID else { return false }
         do {
             try await bridge.call(host) { try await $0.respondApproval(approvalID: approvalID, approved: allowed) }
             approvalOwners.removeValue(forKey: approvalID)
+            if lastApprovalError?.approvalID == approvalID { lastApprovalError = nil }
+            return true
         } catch {
             recordApprovalFailure(approvalID: approvalID, error: error)
+            return false
         }
     }
 
+    @discardableResult
     func answerWorkspace(
         approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?
-    ) async {
-        guard let host = hostDeviceID else { return }
+    ) async -> Bool {
+        guard let host = hostDeviceID else { return false }
         do {
             try await bridge.call(host) {
                 try await $0.respondApproval(
                     approvalID: approvalID, approved: allowed, chosenWorkspacePath: chosenWorkspacePath)
             }
             approvalOwners.removeValue(forKey: approvalID)
+            if lastApprovalError?.approvalID == approvalID { lastApprovalError = nil }
+            return true
         } catch {
             recordApprovalFailure(approvalID: approvalID, error: error)
+            return false
         }
     }
 
@@ -295,12 +303,6 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             "Failed to deliver approval \(approvalID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
         )
         onApprovalError?(approvalID, error)
-        if let owner = approvalOwners.removeValue(forKey: approvalID),
-            let active = activeContinuationsBySession[owner.sessionID],
-            active.turnID == owner.turnID
-        {
-            active.continuation.yield(.failed(message))
-        }
     }
 
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {

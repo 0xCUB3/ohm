@@ -214,8 +214,10 @@ final class OrbitProviderSettingsTests: XCTestCase {
         XCTAssertEqual(agyStatus.authMethod, "gemini-api-key")
         XCTAssertEqual(agyStatus.gcpProject, "my-proj")
         XCTAssertEqual(agyStatus.gcpLocation, "us-central1")
-        XCTAssertEqual(agyStatus.authStatus, "authenticated")
+        XCTAssertEqual(agyStatus.authStatus, "configured")
         XCTAssertEqual(agyStatus.authDetail, "API key")
+        XCTAssertEqual(agyStatus.compactStatusLine, "Configured · API key")
+        XCTAssertTrue(agyStatus.isReadyToRun)
 
         let encodedStatus = String(decoding: try JSONEncoder().encode(agyStatus), as: UTF8.self)
         XCTAssertFalse(encodedStatus.contains(secret))

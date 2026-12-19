@@ -153,8 +153,7 @@ enum AskSidebarRowPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Customizable layout for Ask sidebar thread cards, inspired by T3 Code's
-/// `sidebarRowLayout` with a native SwiftUI representation.
+/// Customizable layout for Ask sidebar thread cards with a native SwiftUI representation.
 struct AskSidebarRowLayout: Codable, Equatable, Sendable {
     var top: [AskSidebarRowToken]
     var middle: [AskSidebarRowToken]

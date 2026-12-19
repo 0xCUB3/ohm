@@ -361,6 +361,78 @@ struct ACPAuthAndEnvironmentTests {
         #expect(failing.lastPersistenceError != nil)
     }
 
+    @Test("Failed Keychain migration preserves unmigrated plaintext API key across unrelated saves")
+    func failedKeychainMigrationPreservesPlaintextKey() throws {
+        final class ToggleFailingSecretStore: ProviderSecretStore, @unchecked Sendable {
+            private let lock = NSLock()
+            var shouldFail = true
+            private var storage: [String: String] = [:]
+
+            func read(for providerID: String) -> String? {
+                lock.withLock { storage[providerID] }
+            }
+
+            func write(_ secret: String?, for providerID: String) throws {
+                try lock.withLock {
+                    if shouldFail {
+                        throw ProviderSecretStoreError.keychainFailure(operation: "write", status: -25308)
+                    }
+                    storage[providerID] = secret
+                }
+            }
+
+            func delete(for providerID: String) throws {
+                try lock.withLock {
+                    if shouldFail {
+                        throw ProviderSecretStoreError.keychainFailure(operation: "delete", status: -25308)
+                    }
+                    storage.removeValue(forKey: providerID)
+                }
+            }
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-migrate-preserve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storageURL = root.appendingPathComponent("providers.json")
+        let legacyKey = "sk-legacy-plaintext-key-keep-me"
+        let seed = MacProviderSettingsData(
+            providers: [
+                "antigravity": ProviderUserConfig(
+                    isEnabled: true,
+                    baseKindID: "antigravity",
+                    authMethod: "gemini-api-key",
+                    apiKey: legacyKey
+                )
+            ]
+        )
+        try JSONEncoder().encode(seed).write(to: storageURL)
+
+        let secretStore = ToggleFailingSecretStore()
+        let service = LocalProviderSettingsService(
+            storageURL: storageURL,
+            secretStore: secretStore,
+            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
+        )
+
+        // Unrelated patch while Keychain is failing must preserve the unmigrated plaintext key on disk.
+        _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        let persistedAfterFail = try JSONDecoder().decode(
+            MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+        #expect(persistedAfterFail.providers["antigravity"]?.apiKey == legacyKey)
+        #expect(persistedAfterFail.providers["codex"]?.isEnabled == false)
+
+        // Once Keychain recovers, a subsequent save retries migration and scrubs plaintext from disk.
+        secretStore.shouldFail = false
+        _ = try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: true))
+        let persistedAfterRecovery = try JSONDecoder().decode(
+            MacProviderSettingsData.self, from: Data(contentsOf: storageURL))
+        #expect(persistedAfterRecovery.providers["antigravity"]?.apiKey == nil)
+        #expect(secretStore.read(for: "antigravity") == legacyKey)
+    }
+
     @Test("DiscoveredHarness runtimeFingerprint reflects credential epoch and environment changes")
     func runtimeFingerprintChangesOnEpochAndEnv() {
         let base = DiscoveredHarness(

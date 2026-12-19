@@ -252,11 +252,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {
             return nil
         }
+        let requestedTurnID = request.turnID.flatMap(UUID.init(uuidString:))
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
-                page: page(request.activeTabURL, title: request.activeTabTitle))
+                page: page(request.activeTabURL, title: request.activeTabTitle),
+                turnID: requestedTurnID)
         else { return nil }
         return detail(thread)
     }

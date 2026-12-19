@@ -186,7 +186,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 } else {
                     models = []
                 }
-                let isReady = harness.authStatus == .authenticated || harness.authStatus == .unknown
+                let isReady =
+                    harness.authStatus == .authenticated || harness.authStatus == .configured
+                    || harness.authStatus == .unknown
                 let title = harness.displayNameOverride ?? descriptor?.displayName ?? harness.name
                 return BrowserAskProvider(
                     id: harness.providerID, title: title,
@@ -322,7 +324,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             HarnessProviderDescriptor.builtIn.first(where: {
                 guard let h = harnesses[$0.id] else { return false }
                 return [.claudeCode, .codex, .acp].contains($0.harnessKind)
-                    && (h.authStatus == .authenticated || h.authStatus == .unknown)
+                    && (h.authStatus == .authenticated || h.authStatus == .configured || h.authStatus == .unknown)
             })?.id
             ?? HarnessProviderDescriptor.builtIn.first(where: { harnesses[$0.id] != nil })?.id
             ?? harnesses.keys.sorted().first
@@ -483,14 +485,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async {
+    @discardableResult
+    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
         approvals.answer(approvalID, allowed: allowed)
+        return true
     }
 
+    @discardableResult
     func answerWorkspace(
         approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?
-    ) async {
+    ) async -> Bool {
         approvals.answerWorkspace(approvalID, allowed: allowed, chosenWorkspacePath: chosenWorkspacePath)
+        return true
     }
 
     func shutdown() async {

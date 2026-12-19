@@ -427,6 +427,7 @@ private struct OrbitMobileAskContent: View {
                                     isSteered: ask.isSteered(turn.id),
                                     showsPrompt: true,
                                     resolvingApprovalIDs: ask.resolvingApprovalIDs,
+                                    approvalErrorsByID: ask.approvalErrorsByID,
                                     onAnswerApproval: { approvalID, allowed, path in
                                         ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
                                     },
@@ -805,6 +806,7 @@ struct OrbitAskTurnContentView: View {
     var isSteered: Bool = false
     var showsPrompt: Bool = true
     var resolvingApprovalIDs: Set<UUID> = []
+    var approvalErrorsByID: [UUID: String] = [:]
     let onAnswerApproval: (UUID, Bool, String?) -> Void
     let onRetry: (String) -> Void
 
@@ -863,6 +865,7 @@ struct OrbitAskTurnContentView: View {
                 OrbitAskApprovalInlineCard(
                     approval: approval,
                     isResolving: resolvingApprovalIDs.contains(approval.id),
+                    errorMessage: approvalErrorsByID[approval.id],
                     onAnswer: onAnswerApproval
                 )
             }
@@ -952,6 +955,7 @@ struct OrbitAskTurnContentView: View {
 private struct OrbitAskApprovalInlineCard: View {
     let approval: BrowserAskApproval
     var isResolving: Bool = false
+    var errorMessage: String? = nil
     let onAnswer: (UUID, Bool, String?) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -992,6 +996,12 @@ private struct OrbitAskApprovalInlineCard: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(palette.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+
+            if let errorMessage, !isResolving {
+                Label(errorMessage, systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(OhmStatusTone.danger.color)
             }
 
             HStack(spacing: 8) {

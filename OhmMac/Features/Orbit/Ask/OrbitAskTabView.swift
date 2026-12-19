@@ -143,6 +143,7 @@ private struct OrbitAskTabContent: View {
     @State private var localShowsSourcePicker = false
     @AppStorage("orbit.ask.showsThreadSidebar") private var showsThreadSidebar = true
     @AppStorage("orbit.ask.threadSidebarWidth") private var storedThreadSidebarWidth: Double = 248
+    @State private var liveThreadSidebarWidth: Double?
     @State private var isDropTargeted = false
     @State private var recentlySettledID: UUID?
     @State private var undoClearTask: Task<Void, Never>?
@@ -159,7 +160,7 @@ private struct OrbitAskTabContent: View {
         CGFloat(
             min(
                 Self.threadSidebarWidthRange.upperBound,
-                max(Self.threadSidebarWidthRange.lowerBound, storedThreadSidebarWidth)
+                max(Self.threadSidebarWidthRange.lowerBound, liveThreadSidebarWidth ?? storedThreadSidebarWidth)
             )
         )
     }
@@ -1001,7 +1002,8 @@ private struct OrbitAskTabContent: View {
                                         width: $storedThreadSidebarWidth,
                                         range: Self.threadSidebarWidthRange,
                                         defaultWidth: Self.defaultThreadSidebarWidth,
-                                        invertDelta: false
+                                        invertDelta: false,
+                                        liveWidth: $liveThreadSidebarWidth
                                     )
                                 }
                                 .zIndex(1)
@@ -1646,6 +1648,8 @@ private struct OrbitAskTabContent: View {
                                     isRemoteHost: thread.hostDeviceID != nil,
                                     isCompact: isCompact,
                                     bodyFontSize: bodySize,
+                                    resolvingApprovalIDs: ask.resolvingApprovalIDs,
+                                    approvalErrorsByID: ask.approvalErrorsByID,
                                     answer: { approvalID, allowed, path in
                                         ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
                                     },
@@ -2092,6 +2096,8 @@ struct OrbitAskTurnView: View {
     var isRemoteHost: Bool = false
     var isCompact: Bool = false
     var bodyFontSize: CGFloat = 14
+    var resolvingApprovalIDs: Set<UUID> = []
+    var approvalErrorsByID: [UUID: String] = [:]
     let answer: (UUID, Bool, String?) -> Void
     var takeOver: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
@@ -2207,6 +2213,8 @@ struct OrbitAskTurnView: View {
                 OrbitAskApprovalView(
                     approval: approval,
                     isRemoteHost: isRemoteHost,
+                    isResolving: resolvingApprovalIDs.contains(approval.id),
+                    errorMessage: approvalErrorsByID[approval.id],
                     answer: { allowed, chosenPath in
                         answer(approval.id, allowed, chosenPath)
                     },
@@ -2401,6 +2409,8 @@ struct OrbitAskTurnView: View {
 struct OrbitAskApprovalView: View {
     let approval: BrowserAskApproval
     var isRemoteHost: Bool = false
+    var isResolving: Bool = false
+    var errorMessage: String? = nil
     let answer: (_ allowed: Bool, _ chosenWorkspacePath: String?) -> Void
     var takeOver: (() -> Void)? = nil
     var allowAlways: (() -> Void)? = nil
@@ -2487,6 +2497,20 @@ struct OrbitAskApprovalView: View {
 
     @ViewBuilder
     private var approvalAccessory: some View {
+        if isResolving {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("Waiting for Mac…")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+        } else if let errorMessage {
+            Label(errorMessage, systemImage: "exclamationmark.triangle")
+                .font(.system(size: 11.5))
+                .foregroundStyle(OhmStatusTone.danger.color)
+        }
+
         if showsDetail, let detail = approval.detail, !detail.isEmpty {
             Text(verbatim: detail)
                 .font(.system(size: 11.5))

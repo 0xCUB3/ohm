@@ -1266,6 +1266,7 @@ private struct OrbitAIMemorySettingsPane: View {
 
         private enum ProviderAuthState: String {
             case authenticated
+            case configured
             case unauthenticated
             case unknown
 
@@ -1281,6 +1282,7 @@ private struct OrbitAIMemorySettingsPane: View {
         @State private var selectedProviderID: String = "codex"
         @State private var isCheckingProviders = false
         @State private var scopeNotice: String?
+        @State private var credentialSaveError: String?
         @State private var displayNameDraft = ""
         @State private var customPathDraft = ""
         @State private var customArgsDraft = ""
@@ -1790,6 +1792,7 @@ private struct OrbitAIMemorySettingsPane: View {
             gcpLocationDraft = provider.gcpLocation ?? ""
             apiKeyDraft = ""
             authCodeDraft = ""
+            credentialSaveError = nil
             antigravityMethodDraft =
                 provider.authMethod ?? AntigravityAuthMethod.oauthPersonal.rawValue
             authController.resetIfIdle(for: provider.id)
@@ -1804,6 +1807,7 @@ private struct OrbitAIMemorySettingsPane: View {
             if !provider.isEnabled { return .secondary.opacity(0.55) }
             switch ProviderAuthState(provider.authStatus) {
             case .authenticated: return OhmStatusTone.success.color
+            case .configured: return OhmStatusTone.warning.color
             case .unauthenticated: return OhmStatusTone.warning.color
             case .unknown: return .secondary.opacity(0.65)
             }
@@ -2116,7 +2120,10 @@ private struct OrbitAIMemorySettingsPane: View {
             let isActiveHere = authController.activeProviderID == provider.id
             let isBusyHere = isActiveHere && authController.isBusy
             let isAnyAuthBusy = authController.isBusy || isPreparingAuth
-            let isSignedIn = ProviderAuthState(provider.authStatus) == .authenticated
+            let authState = ProviderAuthState(provider.authStatus)
+            let isSignedIn = authState == .authenticated
+            let isConfigured = authState == .configured
+            let hasCredential = isSignedIn || isConfigured
             let agyMethod =
                 AntigravityAuthMethod(rawValue: antigravityMethodDraft) ?? .oauthPersonal
 
@@ -2273,7 +2280,7 @@ private struct OrbitAIMemorySettingsPane: View {
                     } else {
                         let primaryTitle: String = {
                             if provider.baseKindID == "antigravity" && !agyMethod.usesBrowser {
-                                return isSignedIn ? String(localized: "Reconnect") : String(localized: "Connect")
+                                return hasCredential ? String(localized: "Reconnect") : String(localized: "Connect")
                             }
                             return isSignedIn ? String(localized: "Change account") : String(localized: "Sign in")
                         }()
@@ -2284,7 +2291,7 @@ private struct OrbitAIMemorySettingsPane: View {
                         .controlSize(.small)
                         .disabled(!provider.isInstalled || !provider.isEnabled || isAnyAuthBusy)
 
-                        if isSignedIn {
+                        if hasCredential {
                             let isAntigravityAPIKey =
                                 provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey && provider.hasAPIKey
                             Button(isAntigravityAPIKey ? "Remove key" : "Sign out") {
@@ -2332,7 +2339,16 @@ private struct OrbitAIMemorySettingsPane: View {
                 }
 
                 // Inline success / error feedback banner
-                if isActiveHere, let error = authController.errorMessage {
+                if let saveError = credentialSaveError {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(OhmStatusTone.danger.color)
+                        Text(saveError)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(OhmStatusTone.danger.color)
+                    }
+                } else if isActiveHere, let error = authController.errorMessage {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
@@ -2387,14 +2403,20 @@ private struct OrbitAIMemorySettingsPane: View {
                 agyMethod.supportsAPIKey
             {
                 isPreparingAuth = true
-                apiKeyDraft = ""
+                credentialSaveError = nil
                 Task {
                     defer { isPreparingAuth = false }
-                    await applyPatch(
+                    let saved = await applyPatch(
                         RemoteProviderSettingsPatch(providerID: provider.id, apiKey: ""),
                         ask: ask
                     )
-                    await ask.refreshProviders()
+                    if saved {
+                        apiKeyDraft = ""
+                        await ask.refreshProviders()
+                    } else {
+                        credentialSaveError =
+                            scopeNotice ?? String(localized: "Could not remove credentials. Try again.")
+                    }
                 }
                 return
             }
@@ -2422,6 +2444,7 @@ private struct OrbitAIMemorySettingsPane: View {
             else { return }
             isPreparingAuth = true
             authCodeDraft = ""
+            credentialSaveError = nil
             let method = selectedAuthMethod(for: provider)
             let pendingAPIKey = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             let pendingProject = gcpProjectDraft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2435,7 +2458,12 @@ private struct OrbitAIMemorySettingsPane: View {
                     if !pendingAPIKey.isEmpty { patch.apiKey = pendingAPIKey }
                     if !pendingProject.isEmpty { patch.gcpProject = pendingProject }
                     if !pendingLocation.isEmpty { patch.gcpLocation = pendingLocation }
-                    await applyPatch(patch, ask: ask)
+                    let saved = await applyPatch(patch, ask: ask)
+                    guard saved else {
+                        credentialSaveError =
+                            scopeNotice ?? String(localized: "Could not save credentials. Try again.")
+                        return
+                    }
                     if !pendingAPIKey.isEmpty {
                         apiKeyDraft = ""
                     }
@@ -2481,6 +2509,11 @@ private struct OrbitAIMemorySettingsPane: View {
                     return "Authenticated · \(detail)"
                 }
                 return "Authenticated"
+            case .configured:
+                if let detail = provider.authDetail, !detail.isEmpty {
+                    return "Configured · \(detail)"
+                }
+                return "Configured"
             case .unauthenticated:
                 if let hint = provider.signInHint {
                     return "Not signed in · \(hint)"
@@ -2553,14 +2586,22 @@ private struct OrbitAIMemorySettingsPane: View {
             else { return }
             let trimmed = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            apiKeyDraft = ""
+            credentialSaveError = nil
             Task {
-                await applyPatch(
+                let saved = await applyPatch(
                     RemoteProviderSettingsPatch(providerID: provider.id, apiKey: trimmed),
                     scope: activeScope,
                     ask: ask
                 )
-                await ask.refreshProviders()
+                if saved {
+                    if apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                        apiKeyDraft = ""
+                    }
+                    await ask.refreshProviders()
+                } else {
+                    credentialSaveError =
+                        scopeNotice ?? String(localized: "Could not save API key. Try again.")
+                }
             }
         }
 
@@ -2596,18 +2637,19 @@ private struct OrbitAIMemorySettingsPane: View {
             }
         }
 
+        @discardableResult
         private func applyPatch(
             _ patch: RemoteProviderSettingsPatch,
             scope: ProviderSettingsScope? = nil,
             ask: AskSessionStore
-        ) async {
+        ) async -> Bool {
             let requestedScope = scope ?? snapshotScope ?? settingsScope
-            guard requestedScope == settingsScope else { return }
+            guard requestedScope == settingsScope else { return false }
             scopeRevision &+= 1
             let requestRevision = scopeRevision
             isCheckingProviders = true
             let outcome = await ask.applyProviderSettings(patch, scope: requestedScope)
-            guard settingsScope == requestedScope, scopeRevision == requestRevision else { return }
+            guard settingsScope == requestedScope, scopeRevision == requestRevision else { return false }
             isCheckingProviders = false
             if let snapshot = outcome.primarySnapshot {
                 snapshotScope = requestedScope
@@ -2617,8 +2659,11 @@ private struct OrbitAIMemorySettingsPane: View {
                 } else if let first = snapshot.providers.first {
                     selectProvider(first)
                 }
+                scopeNotice = outcome.warningMessage
+                return true
             }
-            scopeNotice = outcome.warningMessage
+            scopeNotice = outcome.warningMessage ?? String(localized: "Could not save provider settings.")
+            return false
         }
 
         @ViewBuilder

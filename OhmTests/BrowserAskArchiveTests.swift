@@ -449,11 +449,53 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(failed)
         XCTAssertEqual(store.thread(thread.id)?.turns.last?.pendingApprovals, [approval])
         XCTAssertFalse(store.resolvingApprovalIDs.contains(approval.id))
+        XCTAssertNotNil(store.approvalErrorsByID[approval.id])
 
         let confirmed = await store.resolveApproval(approval.id, allowed: true) { true }
         XCTAssertTrue(confirmed)
         XCTAssertTrue(store.thread(thread.id)?.turns.last?.pendingApprovals.isEmpty == true)
+        XCTAssertNil(store.approvalErrorsByID[approval.id])
         backend.finishStream()
+    }
+
+    @MainActor
+    func testHostTurnPreservesRequestedTurnIDInTurnAndEvents() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        var emittedTurnIDs: [UUID] = []
+        store.onTurnEvent = { _, turnID, _ in
+            emittedTurnIDs.append(turnID)
+        }
+
+        let clientTurnID = UUID()
+        let hosted = try XCTUnwrap(
+            store.hostTurn(
+                sessionID: nil,
+                prompt: "Hello from iPhone",
+                steer: false,
+                workspacePath: nil,
+                clearWorkspace: false,
+                page: nil,
+                turnID: clientTurnID
+            )
+        )
+        XCTAssertEqual(hosted.turns.last?.id, clientTurnID)
+        await backend.waitForRun()
+        backend.emit(.textDelta("Hi"))
+        backend.emit(.completed("Hi"))
+        backend.finishStream()
+        await waitUntil { store.thread(hosted.id)?.turns.last?.state == .done }
+
+        XCTAssertFalse(emittedTurnIDs.isEmpty)
+        XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
     }
 }
 
@@ -491,7 +533,7 @@ private final class StubEventStreamBackend: BrowserAskBackend {
         continuation = nil
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
     func shutdown() async {}
 }
 
@@ -505,7 +547,7 @@ private final class StubLocalProviderBackend: BrowserAskBackend {
         AsyncStream { $0.finish() }
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
     func shutdown() async {}
 }
 
@@ -523,7 +565,7 @@ private final class StubRemoteAskBackend: BrowserAskBackend {
         AsyncStream { $0.finish() }
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
 
     func waitForFetchStart() async {
         if didStartFetch { return }
