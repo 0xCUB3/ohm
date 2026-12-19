@@ -405,6 +405,39 @@ extension BrowserAskTurn {
     }
 }
 
+/// Single unified lifecycle state for an Ask thread across the Ask page,
+/// side drawer, top-bar status pill, and iOS.
+enum BrowserAskLifecycleState: String, Hashable, Sendable {
+    case draft
+    case needsInput
+    case working
+    case failed
+    case unreadDone
+    case active
+    case settled
+
+    /// Whether this thread surfaces in the browser shell's compact status pill on web tabs.
+    var surfacesInShellStatus: Bool {
+        switch self {
+        case .needsInput, .working, .failed, .unreadDone: true
+        case .draft, .active, .settled: false
+        }
+    }
+
+    /// Priority rank for sorting shell status threads (lower = more urgent).
+    var shellStatusRank: Int {
+        switch self {
+        case .needsInput: 0
+        case .working: 1
+        case .failed: 2
+        case .unreadDone: 3
+        case .active: 4
+        case .settled: 5
+        case .draft: 6
+        }
+    }
+}
+
 /// A conversation: the Mac that runs it, the project folder it works in, the
 /// model it asks, and its turns.
 struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
@@ -451,6 +484,21 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     /// Whether the thread has at least one finished turn and is currently idle.
     var hasCompletedRun: Bool {
         !isRunning && turns.contains { $0.state == .done || $0.state.failureMessage != nil }
+    }
+
+    /// Single source-of-truth lifecycle state used by Ask sidebar, side drawer, and shell status pill.
+    var lifecycleState: BrowserAskLifecycleState {
+        if pendingApproval != nil { return .needsInput }
+        if isRunning { return .working }
+        if turns.isEmpty { return .draft }
+        if isSettled { return .settled }
+        if turns.last?.state.failureMessage != nil { return .failed }
+        if hasUnread { return .unreadDone }
+        return .active
+    }
+
+    var surfacesInShellStatus: Bool {
+        !isArchived && lifecycleState.surfacesInShellStatus
     }
 
     /// Compact relative timestamp matching T3 Code's quiet sidebar cadence ("now", "2m", "3h", "4d").

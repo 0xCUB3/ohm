@@ -146,14 +146,15 @@ struct OrbitTopbarView: View {
                 // 7. Draggable open spacer keeping tabs strictly left-aligned.
                 Spacer(minLength: 12)
 
-                // 8. Trailing borderless-safe Agent Dots (0 px when idle), `+`, and optional Downloads.
+                // 8. Trailing adaptive Agent status pill (0 px when idle or on Ask tab), `+`, and optional Downloads.
                 HStack(spacing: 6) {
                     if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
                         OrbitAgentBeadsButton(
                             ohm: ohm,
                             controller: agentBeads,
                             activeDrawerThreadID: activeDrawerThreadID,
-                            currentSpaceID: activeSpace?.id
+                            currentSpaceID: activeSpace?.id,
+                            isOnAskTab: model.browser.shownTab?.nativeView == .ask
                         )
                     }
 

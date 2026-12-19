@@ -76,7 +76,6 @@ struct OrbitAskTabView: View {
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
-    var onClearDone: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
@@ -90,8 +89,7 @@ struct OrbitAskTabView: View {
                     externalSourcePickerPresented: isSourcePickerPresented,
                     onOpenSettings: onOpenSettings,
                     onExpandToFullTab: onExpandToFullTab,
-                    onCloseDrawer: onCloseDrawer,
-                    onClearDone: onClearDone
+                    onCloseDrawer: onCloseDrawer
                 )
             } else {
                 VStack(spacing: 6) {
@@ -127,7 +125,6 @@ private struct OrbitAskTabContent: View {
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onExpandToFullTab: (() -> Void)?
     let onCloseDrawer: (() -> Void)?
-    let onClearDone: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isComposerFocused: Bool
@@ -263,11 +260,16 @@ private struct OrbitAskTabContent: View {
         .help("Attach files, folder, or browser tab")
     }
 
-    /// Slim removable chips shown above the composer only when a folder, tab, or comparison source is attached.
+    /// Slim removable chips shown above the composer when a tab, comparison source, or
+    /// (when not already shown in the full-tab header) a workspace folder is attached.
+    private var showsFolderInHeader: Bool {
+        onCloseDrawer == nil && showsThreadSidebar && !(thread?.turns.isEmpty ?? true) && thread?.workspaceName != nil
+    }
+
     @ViewBuilder
     private var activeContextStrip: some View {
         let attachedPage = ask.attachedPage(for: thread?.id)
-        let workspaceName = thread?.workspaceName
+        let workspaceName = showsFolderInHeader ? nil : thread?.workspaceName
         if attachedPage != nil || workspaceName != nil || !chosen.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -663,6 +665,7 @@ private struct OrbitAskTabContent: View {
         if let thread { return thread }
         let created = ask.startThread(select: boundThreadID == nil)
         if let boundThreadID {
+            ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
             boundThreadID.wrappedValue = created.id
         }
         return created
@@ -899,19 +902,46 @@ private struct OrbitAskTabContent: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if let workspaceName = thread.workspaceName {
-                        HStack(spacing: 3) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 9.5))
-                            Text(verbatim: workspaceName)
-                                .font(.system(size: 11))
-                                .lineLimit(1)
+                        Menu {
+                            if thread.hostDeviceID == nil {
+                                Button(action: chooseWorkspaceFolder) {
+                                    Label("Change Folder…", systemImage: "folder.badge.plus")
+                                }
+                                if let path = thread.workspacePath {
+                                    Button {
+                                        NSWorkspace.shared.activateFileViewerSelecting([
+                                            URL(fileURLWithPath: path, isDirectory: true)
+                                        ])
+                                    } label: {
+                                        Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+                                    }
+                                }
+                                Divider()
+                            }
+                            Button(role: .destructive) {
+                                ask.setWorkspace(nil, for: thread.id)
+                            } label: {
+                                Label("Clear Folder", systemImage: "xmark.circle")
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "folder")
+                                    .font(.system(size: 9.5))
+                                Text(verbatim: workspaceName)
+                                    .font(.system(size: 11))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background {
+                                Capsule().fill(Color.primary.opacity(0.055))
+                            }
                         }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background {
-                            Capsule().fill(Color.primary.opacity(0.055))
-                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .disabled(thread.isRunning)
                     }
                 }
             }
@@ -1036,13 +1066,6 @@ private struct OrbitAskTabContent: View {
                             }
                         }
                     }
-                }
-            }
-
-            if let onClearDone {
-                Divider()
-                Button(action: onClearDone) {
-                    Label("Clear Done Agents", systemImage: "checkmark.circle")
                 }
             }
 

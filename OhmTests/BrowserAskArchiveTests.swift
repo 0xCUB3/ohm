@@ -162,6 +162,24 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Un-settling brings a settled thread back to Active.
         store.unsettleThread(settledThread.id)
         XCTAssertFalse(store.thread(settledThread.id)?.isSettled == true)
+
+        // Unified shell status excludes settled, read active, and empty draft threads;
+        // drawer close auto-settles idle unpinned threads while leaving pinned threads active.
+        let emptyDraft = store.startThread(select: false)
+        XCTAssertEqual(emptyDraft.lifecycleState, .draft)
+        XCTAssertFalse(emptyDraft.surfacesInShellStatus)
+
+        store.markUnread(activeThread.id)
+        XCTAssertEqual(store.thread(activeThread.id)?.lifecycleState, .unreadDone)
+        XCTAssertEqual(store.shellStatusThreads().map(\.id), [activeThread.id])
+
+        XCTAssertTrue(store.settleIfIdleFromDrawer(activeThread.id))
+        XCTAssertEqual(store.thread(activeThread.id)?.lifecycleState, .settled)
+        XCTAssertTrue(store.shellStatusThreads().isEmpty)
+
+        // Pinned threads are never auto-settled on drawer close.
+        XCTAssertFalse(store.settleIfIdleFromDrawer(pinnedThread.id))
+        XCTAssertFalse(store.thread(pinnedThread.id)?.isSettled == true)
     }
 
     func testSidebarRowLayoutNormalizationAndPresets() throws {

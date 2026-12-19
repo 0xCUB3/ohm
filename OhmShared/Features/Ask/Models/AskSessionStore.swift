@@ -310,6 +310,47 @@ final class AskSessionStore {
         return true
     }
 
+    /// Auto-settles an idle, unpinned thread when the user closes the side drawer
+    /// (keeping running, needs-input, or pinned threads active).
+    @discardableResult
+    func settleIfIdleFromDrawer(_ id: UUID) -> Bool {
+        guard let thread = thread(id), thread.canSettle, !thread.isPinned, !thread.isSettled else { return false }
+        return settleThread(id)
+    }
+
+    /// Settles all idle, unpinned threads currently surfacing as unread/done or failed.
+    func settleAllDone(in spaceID: UUID? = nil) {
+        var changed = false
+        let now = Date()
+        for index in threads.indices {
+            let thread = threads[index]
+            guard !thread.isArchived, !thread.isPinned, thread.canSettle, !thread.isSettled else { continue }
+            guard spaceID == nil || thread.spaceID == nil || thread.spaceID == spaceID else { continue }
+            guard thread.lifecycleState == .unreadDone || thread.lifecycleState == .failed else { continue }
+            threads[index].settledAt = now
+            threads[index].hasUnread = false
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    /// Threads that should surface in the browser shell's compact status pill
+    /// (`needsInput`, `working`, `failed`, or `unreadDone` — never settled or empty drafts).
+    func shellStatusThreads(in spaceID: UUID? = nil) -> [BrowserAskThread] {
+        threads
+            .filter { thread in
+                guard thread.surfacesInShellStatus else { return false }
+                guard spaceID == nil || thread.spaceID == nil || thread.spaceID == spaceID else { return false }
+                return true
+            }
+            .sorted { lhs, rhs in
+                let lr = lhs.lifecycleState.shellStatusRank
+                let rr = rhs.lifecycleState.shellStatusRank
+                if lr != rr { return lr < rr }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+    }
+
     /// Brings a settled thread back into Active.
     func unsettleThread(_ id: UUID) {
         guard let thread = thread(id), thread.settledAt != nil else { return }
@@ -659,17 +700,18 @@ final class AskSessionStore {
         update(id, touch: false) { $0.isArchived = true }
     }
 
-    /// Archives every unpinned thread that is idle, waits on nothing, and
-    /// last moved before `interval` ago.
+    /// Settles every unpinned thread that is idle, waits on nothing, and
+    /// last moved before `interval` ago (unifying legacy stale archival into Settled).
     func archiveStaleThreads(olderThan interval: TimeInterval = 86_400, now: Date = Date()) {
         let cutoff = now.addingTimeInterval(-interval)
         var changed = false
         for index in threads.indices {
             let thread = threads[index]
-            guard !thread.isArchived, !thread.isPinned, !thread.isRunning, thread.pendingApproval == nil,
+            guard !thread.isArchived, !thread.isSettled, !thread.isPinned, thread.canSettle,
                 thread.updatedAt < cutoff, mayArchive(thread.id)
             else { continue }
-            threads[index].isArchived = true
+            threads[index].settledAt = now
+            threads[index].hasUnread = false
             changed = true
         }
         if changed { save() }
