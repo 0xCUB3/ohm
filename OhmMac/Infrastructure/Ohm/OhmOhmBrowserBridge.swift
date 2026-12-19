@@ -403,11 +403,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         try VaultOriginMatcher.validateRPID(record.metadata.rpId, forTabOrigin: tabURL)
 
+        let policyOverride = application.vault.credentialPolicyOverride(for: credentialID)
         let context = VirtualAuthenticatorContext(
             spaceID: space.id,
             isPrivateSpace: false,
             isSpaceLocked: false,
             spaceDefaultPolicy: application.vault.spaceDefaultPolicy(for: space.id),
+            policyOverride: { $0 == credentialID ? policyOverride : nil },
             actor: agentClient ?? agentName,
             isDeviceUnlocked: { OhmAgentVaultController.isSessionUnlocked() },
             requestConfirmation: { [agentName] rpId, userName in

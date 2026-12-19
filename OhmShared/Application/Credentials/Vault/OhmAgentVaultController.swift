@@ -121,6 +121,16 @@ final class OhmAgentVaultController {
         }
     }
 
+    func policyOverridesSnapshot(for credentialIDs: [UUID]) -> [UUID: VaultAgentPolicy] {
+        var overrides: [UUID: VaultAgentPolicy] = [:]
+        for id in credentialIDs {
+            if let policy = credentialPolicyOverride(for: id) {
+                overrides[id] = policy
+            }
+        }
+        return overrides
+    }
+
     // MARK: - Actions - Ephemeral Read-Back Redaction Tracking
 
     func trackFilledSecret(_ value: String, forTab tabID: UUID) {
@@ -285,7 +295,8 @@ final class OhmAgentVaultController {
                     hasPassword: false,
                     hasTOTP: false,
                     hasPasskey: true,
-                    policy: passkey.agentPolicy ?? effectivePolicy(for: passkey.id, in: spaceID),
+                    policy: credentialPolicyOverride(for: passkey.id) ?? passkey.agentPolicy
+                        ?? spaceDefaultPolicy(for: spaceID),
                     passkeyCredentialID: passkey.credentialIDBase64URL
                 )
             )
@@ -333,18 +344,6 @@ final class OhmAgentVaultController {
             return ["fallback": true]
         }
 
-        let context = VirtualAuthenticatorContext(
-            spaceID: spaceID,
-            isPrivateSpace: false,
-            isSpaceLocked: false,
-            spaceDefaultPolicy: spaceDefaultPolicy(for: spaceID),
-            actor: "webauthn-bridge",
-            isDeviceUnlocked: { Self.isSessionUnlocked() },
-            requestConfirmation: { [weak self] requestedRPID, userName in
-                await self?.confirmPasskeyRequest(rpId: requestedRPID, userName: userName) ?? false
-            }
-        )
-
         if kind == "get" {
             let allowIDs = ((dict["allowCredentials"] as? [String]) ?? []).compactMap(VaultBase64URL.decode)
             let mediation = (dict["mediation"] as? String)?.lowercased()
@@ -356,6 +355,19 @@ final class OhmAgentVaultController {
             // Only intercept when Ohm Vault actually holds a matching passkey; otherwise fall back to Apple Passkeys.
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId.lowercased(), in: spaceID)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
+            let overrides = policyOverridesSnapshot(for: candidates.map(\.id))
+            let context = VirtualAuthenticatorContext(
+                spaceID: spaceID,
+                isPrivateSpace: false,
+                isSpaceLocked: false,
+                spaceDefaultPolicy: spaceDefaultPolicy(for: spaceID),
+                policyOverride: { overrides[$0] },
+                actor: "webauthn-bridge",
+                isDeviceUnlocked: { Self.isSessionUnlocked() },
+                requestConfirmation: { [weak self] requestedRPID, userName in
+                    await self?.confirmPasskeyRequest(rpId: requestedRPID, userName: userName) ?? false
+                }
+            )
             do {
                 let response = try await authenticator.assert(
                     rpId: rpId,
@@ -467,8 +479,8 @@ final class OhmAgentVaultController {
                         in: spaceID
                     )
                 }
-                // Newly imported credentials default to `.never` until the user opts in.
-                setCredentialPolicy(.never, for: savedDescriptor.id)
+                // Inherit the Space Default policy (which defaults safely to `.never` until changed).
+                setCredentialPolicy(nil, for: savedDescriptor.id)
 
             case .update(let existingID, let incoming):
                 let existingExtras = (try? await browser.credentialExtras(id: existingID, in: spaceID)) ?? .empty
@@ -505,7 +517,7 @@ final class OhmAgentVaultController {
                     userDisplayName: incoming.userDisplayName,
                     signCount: 0,
                     createdAt: incoming.createdAt ?? Date(),
-                    agentPolicy: .never,
+                    agentPolicy: nil,
                     hasHMACSecretExtension: incoming.hasHMACSecretExtension,
                     hasLargeBlobExtension: incoming.hasLargeBlobExtension
                 )

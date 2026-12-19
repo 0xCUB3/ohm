@@ -166,4 +166,94 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         let updated = await store.passkeyRecord(id: metadata.id, in: spaceID)
         XCTAssertEqual(updated?.metadata.signCount, 5)
     }
+
+    func testSpaceDefaultAlwaysYoloAndPerCredentialOverride() async throws {
+        let spaceID = UUID()
+        let suiteName = "app.ohm.tests.vault-policy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = InMemoryVaultPasskeyStore()
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            defaults: defaults,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { _ in false }
+
+        // Imported passkey starts with `agentPolicy: nil` so it inherits Space Default.
+        let privateKey = P256.Signing.PrivateKey()
+        let metadata = VaultPasskeyMetadata(
+            spaceID: spaceID,
+            credentialID: Data([7, 7, 7, 7]),
+            rpId: "canvas.mit.edu",
+            userHandle: Data("skula".utf8),
+            userName: "skula",
+            userDisplayName: "Alexander",
+            signCount: 0,
+            agentPolicy: nil
+        )
+        await store.savePasskey(
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation),
+            in: spaceID
+        )
+
+        let body: [String: Any] = [
+            "kind": "get",
+            "rpId": "canvas.mit.edu",
+            "challenge": VaultBase64URL.encode(Data("yolo-challenge".utf8)),
+        ]
+
+        // 1. Default Space policy is `.never` -> blocked with fallback.
+        let blockedRes = await controller.handleWebAuthnMessage(
+            body,
+            tabID: UUID(),
+            tabOrigin: "https://canvas.mit.edu/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertEqual(blockedRes["fallback"] as? Bool, true)
+
+        // 2. Flip Space Default to `.always` (YOLO) -> imported passkey signs immediately without prompting.
+        controller.setSpaceDefaultPolicy(.always, for: spaceID)
+        let yoloRes = await controller.handleWebAuthnMessage(
+            body,
+            tabID: UUID(),
+            tabOrigin: "https://canvas.mit.edu/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertNil(yoloRes["fallback"])
+        XCTAssertEqual(yoloRes["credentialID"] as? String, metadata.credentialIDBase64URL)
+        XCTAssertEqual(auth.callCount, 0)
+
+        // 3. Pinning an explicit per-credential `.never` override blocks it even in YOLO Space.
+        controller.setCredentialPolicy(.never, for: metadata.id)
+        let pinnedBlockedRes = await controller.handleWebAuthnMessage(
+            body,
+            tabID: UUID(),
+            tabOrigin: "https://canvas.mit.edu/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertEqual(pinnedBlockedRes["fallback"] as? Bool, true)
+
+        // 4. Clearing the override (`nil`) falls back to Space Default (`.always`) again.
+        controller.setCredentialPolicy(nil, for: metadata.id)
+        let resumedYoloRes = await controller.handleWebAuthnMessage(
+            body,
+            tabID: UUID(),
+            tabOrigin: "https://canvas.mit.edu/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertNil(resumedYoloRes["fallback"])
+        XCTAssertEqual(resumedYoloRes["credentialID"] as? String, metadata.credentialIDBase64URL)
+    }
 }

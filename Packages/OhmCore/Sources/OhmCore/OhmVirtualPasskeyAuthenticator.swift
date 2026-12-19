@@ -48,6 +48,7 @@ public struct VirtualAuthenticatorContext: Sendable {
     public let isPrivateSpace: Bool
     public let isSpaceLocked: Bool
     public let spaceDefaultPolicy: VaultAgentPolicy
+    public let policyOverride: (@Sendable (UUID) -> VaultAgentPolicy?)?
     public let actor: String
     public let isDeviceUnlocked: @Sendable () -> Bool
     public let requestConfirmation: @Sendable (_ rpId: String, _ userName: String) async -> Bool
@@ -57,6 +58,7 @@ public struct VirtualAuthenticatorContext: Sendable {
         isPrivateSpace: Bool = false,
         isSpaceLocked: Bool = false,
         spaceDefaultPolicy: VaultAgentPolicy = .never,
+        policyOverride: (@Sendable (UUID) -> VaultAgentPolicy?)? = nil,
         actor: String = "agent",
         isDeviceUnlocked: @escaping @Sendable () -> Bool = { true },
         requestConfirmation: @escaping @Sendable (_ rpId: String, _ userName: String) async -> Bool = { _, _ in false }
@@ -65,6 +67,7 @@ public struct VirtualAuthenticatorContext: Sendable {
         self.isPrivateSpace = isPrivateSpace
         self.isSpaceLocked = isSpaceLocked
         self.spaceDefaultPolicy = spaceDefaultPolicy
+        self.policyOverride = policyOverride
         self.actor = actor
         self.isDeviceUnlocked = isDeviceUnlocked
         self.requestConfirmation = requestConfirmation
@@ -132,7 +135,8 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         // Verify the private key is parseable before prompting or arming.
         _ = try Self.importP256PrivateKey(from: record.privateKeyData)
 
-        let effectivePolicy = record.metadata.agentPolicy ?? context.spaceDefaultPolicy
+        let effectivePolicy =
+            context.policyOverride?(record.metadata.id) ?? record.metadata.agentPolicy ?? context.spaceDefaultPolicy
         do {
             try await enforcePolicy(
                 effectivePolicy, rpId: rpId, userName: record.metadata.userName, preAuthorized: false, context: context)
@@ -197,7 +201,8 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             throw OhmVaultError.credentialNotFound(preferredRecordID ?? UUID())
         }
 
-        let effectivePolicy = record.metadata.agentPolicy ?? context.spaceDefaultPolicy
+        let effectivePolicy =
+            context.policyOverride?(record.metadata.id) ?? record.metadata.agentPolicy ?? context.spaceDefaultPolicy
         do {
             try await enforcePolicy(
                 effectivePolicy,

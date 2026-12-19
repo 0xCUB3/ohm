@@ -211,22 +211,25 @@ struct OrbitVaultSettingsPane: View {
                             }
                         }
                         Spacer(minLength: 8)
+                        let spaceDefault = vault.spaceDefaultPolicy(for: space.id)
                         Picker(
                             "Agent Policy",
-                            selection: Binding<VaultAgentPolicy>(
-                                get: { item.policy },
+                            selection: Binding<VaultAgentPolicy?>(
+                                get: { vault.credentialPolicyOverride(for: item.id) },
                                 set: { newPolicy in
                                     vault.setCredentialPolicy(newPolicy, for: item.id)
                                     Task { await reload() }
                                 }
                             )
                         ) {
+                            Text("Default (\(spaceDefault.title))").tag(Optional<VaultAgentPolicy>.none)
+                            Divider()
                             ForEach(VaultAgentPolicy.allCases, id: \.self) { policy in
-                                Text(policy.title).tag(policy)
+                                Text(policy.title).tag(Optional(policy))
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 130)
+                        .frame(width: 150)
                     }
                 }
             }

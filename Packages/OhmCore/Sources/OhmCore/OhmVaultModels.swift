@@ -28,7 +28,7 @@ public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable 
         case .never: "Agents cannot use this credential."
         case .ask: "Confirm with Touch ID or approval before each use."
         case .whileUnlocked: "Agents can fill or sign while your device is unlocked."
-        case .always: "Agents can fill or sign autonomously."
+        case .always: "YOLO mode: agents fill passwords, 2FA codes, and passkeys automatically without prompting."
         }
     }
 
