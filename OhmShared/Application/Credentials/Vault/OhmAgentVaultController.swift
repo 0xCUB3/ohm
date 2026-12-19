@@ -23,6 +23,7 @@ final class OhmAgentVaultController {
     private struct ArmedPasskeyRequest {
         let credentialID: UUID
         let rpId: String
+        let preAuthorized: Bool
         let expiresAt: Date
     }
 
@@ -43,6 +44,9 @@ final class OhmAgentVaultController {
     @ObservationIgnored let auditLog: VaultAuditLog
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let deviceAuthenticator: any BrowserDeviceAuthenticating
+    /// Checks whether a Space is currently locked so WebAuthn requests fail closed even if a caller
+    /// cannot supply `BrowserSpaceAccessController` directly.
+    @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var recentSecretsByTab: [UUID: [TrackedSecret]] = [:]
     @ObservationIgnored private var armedPasskeysByTab: [UUID: ArmedPasskeyRequest] = [:]
 
@@ -148,15 +152,16 @@ final class OhmAgentVaultController {
 
     // MARK: - Actions - Armed Agent Passkey Requests
 
-    func armPasskeyAssertion(tabID: UUID, credentialID: UUID, rpId: String) {
+    func armPasskeyAssertion(tabID: UUID, credentialID: UUID, rpId: String, preAuthorized: Bool = true) {
         armedPasskeysByTab[tabID] = ArmedPasskeyRequest(
             credentialID: credentialID,
             rpId: rpId.lowercased(),
+            preAuthorized: preAuthorized,
             expiresAt: Date().addingTimeInterval(Self.armedPasskeyTTL)
         )
     }
 
-    func consumeArmedPasskey(tabID: UUID, rpId: String) -> UUID? {
+    func consumeArmedPasskey(tabID: UUID, rpId: String) -> (credentialID: UUID, preAuthorized: Bool)? {
         guard let armed = armedPasskeysByTab[tabID] else { return nil }
         if armed.expiresAt < Date() {
             armedPasskeysByTab[tabID] = nil
@@ -164,7 +169,7 @@ final class OhmAgentVaultController {
         }
         guard armed.rpId == rpId.lowercased() else { return nil }
         armedPasskeysByTab[tabID] = nil
-        return armed.credentialID
+        return (armed.credentialID, armed.preAuthorized)
     }
 
     // MARK: - Actions - Policy Enforcement
@@ -301,8 +306,8 @@ final class OhmAgentVaultController {
         isPrivate: Bool,
         isLocked: Bool
     ) async -> [String: Any] {
-        guard !isPrivate, !isLocked,
-            let dict = body as? [String: Any],
+        let effectiveLocked = isLocked || (spaceLockChecker?(spaceID) ?? false)
+        guard let dict = body as? [String: Any],
             let kind = dict["kind"] as? String,
             let rpId = (dict["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
             !rpId.isEmpty,
@@ -313,10 +318,25 @@ final class OhmAgentVaultController {
             return ["fallback": true]
         }
 
+        if isPrivate || effectiveLocked {
+            await auditLog.record(
+                VaultAuditEntry(
+                    spaceID: spaceID,
+                    origin: verifiedOrigin,
+                    rpId: rpId,
+                    actor: "webauthn-bridge",
+                    action: .signPasskey,
+                    outcome: .denied,
+                    detail: isPrivate ? "Private Space blocked" : "Locked Space blocked"
+                )
+            )
+            return ["fallback": true]
+        }
+
         let context = VirtualAuthenticatorContext(
             spaceID: spaceID,
-            isPrivateSpace: isPrivate,
-            isSpaceLocked: isLocked,
+            isPrivateSpace: false,
+            isSpaceLocked: false,
             spaceDefaultPolicy: spaceDefaultPolicy(for: spaceID),
             actor: "webauthn-bridge",
             isDeviceUnlocked: { Self.isSessionUnlocked() },
@@ -327,7 +347,12 @@ final class OhmAgentVaultController {
 
         if kind == "get" {
             let allowIDs = ((dict["allowCredentials"] as? [String]) ?? []).compactMap(VaultBase64URL.decode)
-            let armedID = tabID.flatMap { consumeArmedPasskey(tabID: $0, rpId: rpId) }
+            let mediation = (dict["mediation"] as? String)?.lowercased()
+            let armed = tabID.flatMap { consumeArmedPasskey(tabID: $0, rpId: rpId) }
+            // Never interrupt browser conditional UI autofill unless an agent explicitly armed this tab.
+            if mediation == "conditional", armed == nil {
+                return ["fallback": true]
+            }
             // Only intercept when Ohm Vault actually holds a matching passkey; otherwise fall back to Apple Passkeys.
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId.lowercased(), in: spaceID)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
@@ -337,7 +362,8 @@ final class OhmAgentVaultController {
                     tabOrigin: verifiedOrigin,
                     challenge: challenge,
                     allowCredentialIDs: allowIDs,
-                    preferredRecordID: armedID,
+                    preferredRecordID: armed?.credentialID,
+                    preAuthorized: armed?.preAuthorized ?? false,
                     context: context
                 )
                 return [

@@ -156,6 +156,10 @@ final class BrowserMacApplication {
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
         let spaceAccess = BrowserSpaceAccessController()
+        vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
+            guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
+            return spaceAccess.isLocked(space)
+        }
         spaceAccess.announce = { message in
             BrowserNoticeCenter.shared.post(BrowserNotice(message: message, systemImage: "lock.fill"))
         }

@@ -92,13 +92,71 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
 
     // MARK: - Actions - Assertions
 
+    /// Validates origin/`rpId`, key integrity, and policy for a specific passkey without signing
+    /// a dummy challenge or incrementing `signCount`. Used by `vault_passkey` to pre-authorize an
+    /// upcoming page `navigator.credentials.get` request so `.ask` prompts only once.
+    public func authorizePasskey(
+        rpId: String,
+        tabOrigin: String,
+        recordID: UUID,
+        context: VirtualAuthenticatorContext
+    ) async throws -> VaultPasskeyMetadata {
+        guard !context.isPrivateSpace else {
+            await recordAudit(
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: recordID,
+                action: .signPasskey, outcome: .denied, detail: "Private Space blocked")
+            throw OhmVaultError.privateSpaceBlocked
+        }
+        guard !context.isSpaceLocked else {
+            await recordAudit(
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: recordID,
+                action: .signPasskey, outcome: .denied, detail: "Locked Space blocked")
+            throw OhmVaultError.lockedSpaceBlocked
+        }
+
+        do {
+            try VaultOriginMatcher.validateRPID(rpId, forTabOrigin: tabOrigin)
+        } catch {
+            await recordAudit(
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: recordID,
+                action: .signPasskey, outcome: .denied, detail: error.localizedDescription)
+            throw error
+        }
+
+        guard let record = try await store.passkeyRecord(id: recordID, in: context.spaceID),
+            record.metadata.rpId == rpId.lowercased()
+        else {
+            throw OhmVaultError.credentialNotFound(recordID)
+        }
+
+        // Verify the private key is parseable before prompting or arming.
+        _ = try Self.importP256PrivateKey(from: record.privateKeyData)
+
+        let effectivePolicy = record.metadata.agentPolicy ?? context.spaceDefaultPolicy
+        do {
+            try await enforcePolicy(
+                effectivePolicy, rpId: rpId, userName: record.metadata.userName, preAuthorized: false, context: context)
+        } catch {
+            await recordAudit(
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
+                action: .signPasskey, outcome: .denied, detail: error.localizedDescription)
+            throw error
+        }
+
+        return record.metadata
+    }
+
     /// Performs a WebAuthn `navigator.credentials.get` assertion for `rpId` on `tabOrigin`.
+    /// When `preAuthorized` is true (from an immediate prior `authorizePasskey` call for this
+    /// tab and credential), `.ask` skips re-prompting while Private Space, Locked Space, `rpId`,
+    /// `.never`, and `.whileUnlocked` checks remain enforced.
     public func assert(
         rpId: String,
         tabOrigin: String,
         challenge: Data,
         allowCredentialIDs: [Data] = [],
         preferredRecordID: UUID? = nil,
+        preAuthorized: Bool = false,
         context: VirtualAuthenticatorContext
     ) async throws -> WebAuthnAssertionResponse {
         guard !context.isPrivateSpace else {
@@ -141,7 +199,13 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
 
         let effectivePolicy = record.metadata.agentPolicy ?? context.spaceDefaultPolicy
         do {
-            try await enforcePolicy(effectivePolicy, rpId: rpId, userName: record.metadata.userName, context: context)
+            try await enforcePolicy(
+                effectivePolicy,
+                rpId: rpId,
+                userName: record.metadata.userName,
+                preAuthorized: preAuthorized,
+                context: context
+            )
         } catch {
             await recordAudit(
                 context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
@@ -307,12 +371,14 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         _ policy: VaultAgentPolicy,
         rpId: String,
         userName: String,
+        preAuthorized: Bool,
         context: VirtualAuthenticatorContext
     ) async throws {
         switch policy {
         case .never:
             throw OhmVaultError.deniedByPolicy(.never)
         case .ask:
+            guard !preAuthorized else { return }
             let approved = await context.requestConfirmation(rpId, userName)
             guard approved else { throw OhmVaultError.userDeclined }
         case .whileUnlocked:

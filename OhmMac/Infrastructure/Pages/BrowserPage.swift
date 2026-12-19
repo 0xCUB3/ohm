@@ -275,6 +275,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// used it since, which the diagnostic log notes once they do.
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
+    @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     var credentialState: BrowserCredentialPageState<BrowserCredentialSession.FillTarget> {
         credentialSession.state
     }
@@ -481,7 +482,10 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             }
             _ = scripting.install(
                 BrowserContentScript(
-                    source: ProbeScript.webAuthnPageBridgeScript(handlerName: "ohmWebAuthn"),
+                    source: ProbeScript.webAuthnIsolatedRelayScript(
+                        handlerName: "ohmWebAuthn",
+                        channelNonce: webAuthnRelayNonce
+                    ),
                     handlerName: "ohmWebAuthn",
                     mainFrameOnly: false
                 )
@@ -943,6 +947,27 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         BrowserNoticeCenter.shared.post(.passwordsLeftToExtension)
     }
 
+    /// Installs the main-world WebAuthn relay bridge on engines whose content scripts run in an
+    /// isolated world (Chromium). Evaluates directly in `.page` world so strict site CSP never
+    /// blocks inline scripts, and is idempotent per document.
+    func installWebAuthnPageBridgeIfNeeded() async {
+        guard allowsCredentialAccess, !isPrivateBrowsing, pageEngine.contentScripting != nil else { return }
+        let script = ProbeScript.webAuthnMainWorldRelayBridgeScript(channelNonce: webAuthnRelayNonce)
+        _ = await enginePage.evaluate(script, in: .page, timeout: .seconds(5))
+    }
+
+    /// True when the page's Space is currently locked (fail-closed if the Space is missing while
+    /// a `BrowserSpaceAccessController` is active).
+    private var isSpaceLockedForVault: Bool {
+        if let browser = linkDestinationHost.browser ?? host?.browser,
+            let spaceAccess = linkDestinationHost.spaceAccess
+        {
+            guard let space = browser.spaceModel(spaceID) else { return true }
+            return spaceAccess.isLocked(space)
+        }
+        return false
+    }
+
     /// Routes an in-page WebAuthn (`navigator.credentials.get` / `.create`) request to Ohm Vault's
     /// local P-256 virtual passkey authenticator, resolving back into the page or falling back to
     /// macOS `ASAuthorization` (Apple Passkeys).
@@ -952,6 +977,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         let currentSpaceID = spaceID
         let currentPageID = corePage.id
         let privateBrowsing = isPrivateBrowsing
+        let spaceLocked = isSpaceLockedForVault
         Task { @MainActor [weak self] in
             guard let self else { return }
             let response: [String: Any]
@@ -962,7 +988,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     tabOrigin: verifiedOrigin,
                     spaceID: currentSpaceID,
                     isPrivate: privateBrowsing,
-                    isLocked: false
+                    isLocked: spaceLocked
                 )
             } else {
                 response = ["fallback": true]

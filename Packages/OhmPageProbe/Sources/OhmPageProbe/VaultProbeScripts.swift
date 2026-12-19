@@ -230,41 +230,273 @@ extension ProbeScript {
 
     // MARK: - Actions - WebAuthn Virtual Authenticator Bridge
 
-    /// Page-world bridge script that intercepts `navigator.credentials.get` and `.create`
-    /// for `publicKey` requests, asks Ohm's native virtual passkey authenticator first, and
-    /// transparently falls back to macOS `ASAuthorization` (Apple Passkeys) when Ohm Vault
-    /// declines or has no matching credential.
+    /// Shared WebAuthn `navigator.credentials.get` / `.create` override that constructs
+    /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
+    /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`.
+    private static func webAuthnOverrideBody(transportSetupJS: String) -> String {
+        """
+        (() => {
+          if (globalThis.__ohmWebAuthnInstalled) return;
+          if (!navigator.credentials || typeof navigator.credentials.get !== 'function') return;
+          globalThis.__ohmWebAuthnInstalled = true;
+
+          const origGet = navigator.credentials.get.bind(navigator.credentials);
+          const origCreate = navigator.credentials.create.bind(navigator.credentials);
+          const pending = new Map();
+          let seq = 0;
+
+          const toBase64URL = (buf) => {
+            if (!buf) return '';
+            const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+          };
+
+          const fromBase64URL = (str) => {
+            if (!str) return new ArrayBuffer(0);
+            let b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
+            while (b64.length % 4) b64 += '=';
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return bytes.buffer;
+          };
+
+          const resolvePending = (requestId, response) => {
+            const cb = pending.get(requestId);
+            if (!cb) return;
+            pending.delete(requestId);
+            cb(response);
+          };
+
+          globalThis.__ohmResolveWebAuthn = resolvePending;
+
+          \(transportSetupJS)
+
+          const askNative = (payload) => new Promise((resolve) => {
+            const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
+            const timer = setTimeout(() => {
+              pending.delete(requestId);
+              resolve({ fallback: true });
+            }, 30000);
+            pending.set(requestId, (response) => {
+              clearTimeout(timer);
+              resolve(response || { fallback: true });
+            });
+            if (!sendToBridge({ ...payload, requestId })) {
+              clearTimeout(timer);
+              pending.delete(requestId);
+              resolve({ fallback: true });
+            }
+          });
+
+          const buildAssertionCredential = (res) => {
+            const rawId = fromBase64URL(res.credentialID);
+            const clientDataJSON = fromBase64URL(res.clientDataJSON);
+            const authenticatorData = fromBase64URL(res.authenticatorData);
+            const signature = fromBase64URL(res.signature);
+            const userHandle = res.userHandle ? fromBase64URL(res.userHandle) : null;
+
+            const responseProto = typeof AuthenticatorAssertionResponse !== 'undefined'
+              ? AuthenticatorAssertionResponse.prototype
+              : Object.prototype;
+            const response = Object.create(responseProto);
+            Object.defineProperties(response, {
+              clientDataJSON: { value: clientDataJSON, enumerable: true },
+              authenticatorData: { value: authenticatorData, enumerable: true },
+              signature: { value: signature, enumerable: true },
+              userHandle: { value: userHandle, enumerable: true }
+            });
+
+            const credProto = typeof PublicKeyCredential !== 'undefined'
+              ? PublicKeyCredential.prototype
+              : Object.prototype;
+            const cred = Object.create(credProto);
+            Object.defineProperties(cred, {
+              id: { value: res.credentialID, enumerable: true },
+              rawId: { value: rawId, enumerable: true },
+              type: { value: 'public-key', enumerable: true },
+              authenticatorAttachment: { value: 'platform', enumerable: true },
+              response: { value: response, enumerable: true },
+              getClientExtensionResults: { value: () => ({}), enumerable: false },
+              toJSON: {
+                value: () => ({
+                  id: res.credentialID,
+                  rawId: res.credentialID,
+                  type: 'public-key',
+                  authenticatorAttachment: 'platform',
+                  response: {
+                    clientDataJSON: res.clientDataJSON,
+                    authenticatorData: res.authenticatorData,
+                    signature: res.signature,
+                    userHandle: res.userHandle || null
+                  },
+                  clientExtensionResults: {}
+                }),
+                enumerable: false
+              }
+            });
+            return cred;
+          };
+
+          const buildAttestationCredential = (res) => {
+            const rawId = fromBase64URL(res.credentialID);
+            const attestationObject = fromBase64URL(res.attestationObject);
+            const clientDataJSON = fromBase64URL(res.clientDataJSON);
+            const publicKeySPKI = res.publicKeySPKI ? fromBase64URL(res.publicKeySPKI) : null;
+
+            const responseProto = typeof AuthenticatorAttestationResponse !== 'undefined'
+              ? AuthenticatorAttestationResponse.prototype
+              : Object.prototype;
+            const response = Object.create(responseProto);
+            Object.defineProperties(response, {
+              clientDataJSON: { value: clientDataJSON, enumerable: true },
+              attestationObject: { value: attestationObject, enumerable: true },
+              getTransports: { value: () => ['internal'], enumerable: false },
+              getPublicKey: { value: () => publicKeySPKI, enumerable: false },
+              getPublicKeyAlgorithm: { value: () => -7, enumerable: false }
+            });
+
+            const credProto = typeof PublicKeyCredential !== 'undefined'
+              ? PublicKeyCredential.prototype
+              : Object.prototype;
+            const cred = Object.create(credProto);
+            Object.defineProperties(cred, {
+              id: { value: res.credentialID, enumerable: true },
+              rawId: { value: rawId, enumerable: true },
+              type: { value: 'public-key', enumerable: true },
+              authenticatorAttachment: { value: 'platform', enumerable: true },
+              response: { value: response, enumerable: true },
+              getClientExtensionResults: { value: () => ({}), enumerable: false },
+              toJSON: {
+                value: () => ({
+                  id: res.credentialID,
+                  rawId: res.credentialID,
+                  type: 'public-key',
+                  authenticatorAttachment: 'platform',
+                  response: {
+                    clientDataJSON: res.clientDataJSON,
+                    attestationObject: res.attestationObject,
+                    transports: ['internal']
+                  },
+                  clientExtensionResults: {}
+                }),
+                enumerable: false
+              }
+            });
+            return cred;
+          };
+
+          navigator.credentials.get = async function(options) {
+            const pk = options && options.publicKey;
+            if (!pk) return origGet(options);
+            const allowCredentials = Array.isArray(pk.allowCredentials)
+              ? pk.allowCredentials.map((c) => toBase64URL(c.id)).filter(Boolean)
+              : [];
+            const res = await askNative({
+              kind: 'get',
+              rpId: pk.rpId || location.hostname,
+              origin: location.origin,
+              challenge: toBase64URL(pk.challenge),
+              allowCredentials,
+              mediation: options.mediation || 'optional',
+              userVerification: pk.userVerification || 'preferred'
+            });
+            if (!res || res.fallback) return origGet(options);
+            if (res.error) throw new DOMException(res.error, 'NotAllowedError');
+            return buildAssertionCredential(res);
+          };
+
+          navigator.credentials.create = async function(options) {
+            const pk = options && options.publicKey;
+            if (!pk) return origCreate(options);
+            const res = await askNative({
+              kind: 'create',
+              rpId: pk.rp?.id || location.hostname,
+              origin: location.origin,
+              challenge: toBase64URL(pk.challenge),
+              userHandle: toBase64URL(pk.user?.id),
+              userName: pk.user?.name || '',
+              userDisplayName: pk.user?.displayName || pk.user?.name || ''
+            });
+            if (!res || res.fallback) return origCreate(options);
+            if (res.error) throw new DOMException(res.error, 'NotAllowedError');
+            return buildAttestationCredential(res);
+          };
+        })();
+        """
+    }
+
+    /// Direct page-world bridge script (used on WebKit where the message handler is registered
+    /// in `.page` world). Intercepts `navigator.credentials.get` / `.create`, queries Ohm Vault,
+    /// and transparently falls back to macOS `ASAuthorization` when Ohm Vault returns `{ fallback: true }`.
     public static func webAuthnPageBridgeScript(handlerName: String = "ohmWebAuthn") -> String {
         let handlerLiteral = encodeJSONLiteral(handlerName)
+        let transport = """
+              const HANDLER = \(handlerLiteral);
+              const sendToBridge = (payload) => {
+                const wk = globalThis.webkit?.messageHandlers?.[HANDLER];
+                if (wk && typeof wk.postMessage === 'function') {
+                  wk.postMessage(payload);
+                  return true;
+                }
+                const ohmPost = globalThis.__ohmPostMessage;
+                if (typeof ohmPost === 'function') {
+                  ohmPost(HANDLER, payload);
+                  return true;
+                }
+                return false;
+              };
+            """
+        return webAuthnOverrideBody(transportSetupJS: transport)
+    }
+
+    /// Main-world bridge script for engines whose content scripts run in an isolated world
+    /// (such as Chromium). Communicates with `webAuthnIsolatedRelayScript` over a per-page
+    /// random-nonce `CustomEvent` pair and also accepts direct `globalThis.__ohmResolveWebAuthn` calls.
+    public static func webAuthnMainWorldRelayBridgeScript(channelNonce: String) -> String {
+        let reqEvent = encodeJSONLiteral("__ohm_webauthn_req_\(channelNonce)")
+        let resEvent = encodeJSONLiteral("__ohm_webauthn_res_\(channelNonce)")
+        let transport = """
+              const REQ_EVENT = \(reqEvent);
+              const RES_EVENT = \(resEvent);
+              document.addEventListener(RES_EVENT, (ev) => {
+                try {
+                  const data = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+                  if (data && data.requestId) resolvePending(data.requestId, data.response);
+                } catch (_) {}
+              });
+              const sendToBridge = (payload) => {
+                try {
+                  document.dispatchEvent(new CustomEvent(REQ_EVENT, { detail: JSON.stringify(payload) }));
+                  return true;
+                } catch (_) {
+                  return false;
+                }
+              };
+            """
+        return webAuthnOverrideBody(transportSetupJS: transport)
+    }
+
+    /// Isolated-world relay script installed via `BrowserPageContentScripting` on Chromium.
+    /// Listens for main-world WebAuthn requests keyed by `channelNonce`, forwards them to the
+    /// native message handler, and exposes `globalThis.__ohmResolveWebAuthnRelay` for relaying
+    /// responses back into the main world.
+    public static func webAuthnIsolatedRelayScript(
+        handlerName: String = "ohmWebAuthn",
+        channelNonce: String
+    ) -> String {
+        let handlerLiteral = encodeJSONLiteral(handlerName)
+        let reqEvent = encodeJSONLiteral("__ohm_webauthn_req_\(channelNonce)")
+        let resEvent = encodeJSONLiteral("__ohm_webauthn_res_\(channelNonce)")
         return """
             (() => {
-              if (globalThis.__ohmWebAuthnInstalled) return;
-              if (!navigator.credentials || typeof navigator.credentials.get !== 'function') return;
-              globalThis.__ohmWebAuthnInstalled = true;
-
+              if (globalThis.__ohmWebAuthnRelayInstalled) return;
+              globalThis.__ohmWebAuthnRelayInstalled = true;
               const HANDLER = \(handlerLiteral);
-              const origGet = navigator.credentials.get.bind(navigator.credentials);
-              const origCreate = navigator.credentials.create.bind(navigator.credentials);
-              const pending = new Map();
-              let seq = 0;
-
-              const toBase64URL = (buf) => {
-                if (!buf) return '';
-                const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-                let bin = '';
-                for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-                return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
-              };
-
-              const fromBase64URL = (str) => {
-                if (!str) return new ArrayBuffer(0);
-                let b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
-                while (b64.length % 4) b64 += '=';
-                const bin = atob(b64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                return bytes.buffer;
-              };
+              const REQ_EVENT = \(reqEvent);
+              const RES_EVENT = \(resEvent);
 
               const postToNative = (payload) => {
                 const wk = globalThis.webkit?.messageHandlers?.[HANDLER];
@@ -280,121 +512,21 @@ extension ProbeScript {
                 return false;
               };
 
-              const askNative = (payload) => new Promise((resolve) => {
-                const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
-                const timer = setTimeout(() => {
-                  pending.delete(requestId);
-                  resolve({ fallback: true });
-                }, 30000);
-                pending.set(requestId, (response) => {
-                  clearTimeout(timer);
-                  resolve(response || { fallback: true });
-                });
-                if (!postToNative({ ...payload, requestId })) {
-                  clearTimeout(timer);
-                  pending.delete(requestId);
-                  resolve({ fallback: true });
-                }
+              globalThis.__ohmResolveWebAuthnRelay = (requestId, response) => {
+                document.dispatchEvent(new CustomEvent(RES_EVENT, {
+                  detail: JSON.stringify({ requestId, response })
+                }));
+              };
+
+              document.addEventListener(REQ_EVENT, (ev) => {
+                try {
+                  const payload = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+                  if (!payload || !payload.requestId) return;
+                  if (!postToNative(payload)) {
+                    globalThis.__ohmResolveWebAuthnRelay(payload.requestId, { fallback: true });
+                  }
+                } catch (_) {}
               });
-
-              globalThis.__ohmResolveWebAuthn = (requestId, response) => {
-                const cb = pending.get(requestId);
-                if (!cb) return;
-                pending.delete(requestId);
-                cb(response);
-              };
-
-              navigator.credentials.get = async function(options) {
-                const pk = options && options.publicKey;
-                if (!pk) return origGet(options);
-                const allowCredentials = Array.isArray(pk.allowCredentials)
-                  ? pk.allowCredentials.map((c) => toBase64URL(c.id)).filter(Boolean)
-                  : [];
-                const res = await askNative({
-                  kind: 'get',
-                  rpId: pk.rpId || location.hostname,
-                  origin: location.origin,
-                  challenge: toBase64URL(pk.challenge),
-                  allowCredentials,
-                  userVerification: pk.userVerification || 'preferred'
-                });
-                if (!res || res.fallback) return origGet(options);
-                if (res.error) throw new DOMException(res.error, 'NotAllowedError');
-                const rawId = fromBase64URL(res.credentialID);
-                const response = {
-                  clientDataJSON: fromBase64URL(res.clientDataJSON),
-                  authenticatorData: fromBase64URL(res.authenticatorData),
-                  signature: fromBase64URL(res.signature),
-                  userHandle: res.userHandle ? fromBase64URL(res.userHandle) : null
-                };
-                return {
-                  id: res.credentialID,
-                  rawId,
-                  type: 'public-key',
-                  authenticatorAttachment: 'platform',
-                  response,
-                  getClientExtensionResults: () => ({}),
-                  toJSON: () => ({
-                    id: res.credentialID,
-                    rawId: res.credentialID,
-                    type: 'public-key',
-                    authenticatorAttachment: 'platform',
-                    response: {
-                      clientDataJSON: res.clientDataJSON,
-                      authenticatorData: res.authenticatorData,
-                      signature: res.signature,
-                      userHandle: res.userHandle || null
-                    },
-                    clientExtensionResults: {}
-                  })
-                };
-              };
-
-              navigator.credentials.create = async function(options) {
-                const pk = options && options.publicKey;
-                if (!pk) return origCreate(options);
-                const res = await askNative({
-                  kind: 'create',
-                  rpId: pk.rp?.id || location.hostname,
-                  origin: location.origin,
-                  challenge: toBase64URL(pk.challenge),
-                  userHandle: toBase64URL(pk.user?.id),
-                  userName: pk.user?.name || '',
-                  userDisplayName: pk.user?.displayName || pk.user?.name || ''
-                });
-                if (!res || res.fallback) return origCreate(options);
-                if (res.error) throw new DOMException(res.error, 'NotAllowedError');
-                const rawId = fromBase64URL(res.credentialID);
-                const attestationObject = fromBase64URL(res.attestationObject);
-                const clientDataJSON = fromBase64URL(res.clientDataJSON);
-                const publicKeySPKI = res.publicKeySPKI ? fromBase64URL(res.publicKeySPKI) : null;
-                return {
-                  id: res.credentialID,
-                  rawId,
-                  type: 'public-key',
-                  authenticatorAttachment: 'platform',
-                  response: {
-                    clientDataJSON,
-                    attestationObject,
-                    getTransports: () => ['internal'],
-                    getPublicKey: () => publicKeySPKI,
-                    getPublicKeyAlgorithm: () => -7
-                  },
-                  getClientExtensionResults: () => ({}),
-                  toJSON: () => ({
-                    id: res.credentialID,
-                    rawId: res.credentialID,
-                    type: 'public-key',
-                    authenticatorAttachment: 'platform',
-                    response: {
-                      clientDataJSON: res.clientDataJSON,
-                      attestationObject: res.attestationObject,
-                      transports: ['internal']
-                    },
-                    clientExtensionResults: {}
-                  })
-                };
-              };
             })();
             """
     }

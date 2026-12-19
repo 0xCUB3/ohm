@@ -123,6 +123,10 @@ private final class BrowserMobileApplication {
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
         passkeyAccess = BrowserPasskeyAccessController(core: core)
         let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
+            guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
+            return spaceAccess.isLocked(space)
+        }
         OhmAgentVaultController.active = vault
         self.vault = vault
         shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)

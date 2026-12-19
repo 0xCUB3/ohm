@@ -363,6 +363,106 @@ struct OhmVaultTests {
         }
     }
 
+    @Test(
+        "authorizePasskey + pre-authorized assert increments signCount once, prompts once for .ask, and blocks locked Spaces"
+    )
+    func preAuthorizedPasskeySinglePromptAndLockedSpaceBlock() async throws {
+        let spaceID = UUID()
+        let store = InMemoryVaultPasskeyStore()
+        let audit = VaultAuditLog()
+        let authenticator = OhmVirtualPasskeyAuthenticator(store: store, auditLog: audit)
+
+        let privateKey = P256.Signing.PrivateKey()
+        let credID = Data([0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22])
+        let metadata = VaultPasskeyMetadata(
+            spaceID: spaceID,
+            credentialID: credID,
+            rpId: "github.com",
+            userHandle: Data("alice-id".utf8),
+            userName: "alice",
+            userDisplayName: "Alice",
+            signCount: 10,
+            agentPolicy: .ask
+        )
+        await store.savePasskey(
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation),
+            in: spaceID
+        )
+
+        actor PromptCounter {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        let prompts = PromptCounter()
+
+        // Locked Space is rejected before prompting or incrementing signCount.
+        await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
+            _ = try await authenticator.authorizePasskey(
+                rpId: "github.com",
+                tabOrigin: "https://github.com/login",
+                recordID: metadata.id,
+                context: VirtualAuthenticatorContext(
+                    spaceID: spaceID,
+                    isSpaceLocked: true,
+                    requestConfirmation: { _, _ in
+                        await prompts.increment()
+                        return true
+                    }
+                )
+            )
+        }
+        #expect(await prompts.count == 0)
+
+        // authorizePasskey prompts once for `.ask` and does NOT burn a signCount.
+        let authorized = try await authenticator.authorizePasskey(
+            rpId: "github.com",
+            tabOrigin: "https://github.com/login",
+            recordID: metadata.id,
+            context: VirtualAuthenticatorContext(
+                spaceID: spaceID,
+                requestConfirmation: { _, _ in
+                    await prompts.increment()
+                    return true
+                }
+            )
+        )
+        #expect(authorized.signCount == 10)
+        #expect(await prompts.count == 1)
+
+        // Follow-up pre-authorized assertion signs the real challenge, increments signCount ONCE (10 -> 11),
+        // and does NOT trigger a second confirmation prompt.
+        let realChallenge = Data("real-page-challenge-xyz".utf8)
+        let assertion = try await authenticator.assert(
+            rpId: "github.com",
+            tabOrigin: "https://github.com/login",
+            challenge: realChallenge,
+            preferredRecordID: metadata.id,
+            preAuthorized: true,
+            context: VirtualAuthenticatorContext(
+                spaceID: spaceID,
+                requestConfirmation: { _, _ in
+                    await prompts.increment()
+                    return true
+                }
+            )
+        )
+        #expect(assertion.signCount == 11)
+        #expect(await prompts.count == 1)
+        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion, publicKey: privateKey.publicKey))
+
+        // Locked Space is STILL blocked even if preAuthorized is true.
+        await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
+            _ = try await authenticator.assert(
+                rpId: "github.com",
+                tabOrigin: "https://github.com/login",
+                challenge: realChallenge,
+                preferredRecordID: metadata.id,
+                preAuthorized: true,
+                context: VirtualAuthenticatorContext(spaceID: spaceID, isSpaceLocked: true)
+            )
+        }
+    }
+
     // MARK: - 5. SecretRedactor Vault Extensions
 
     @Test("SecretRedactor redacts otpauth URIs and known freshly vault-filled secrets")

@@ -419,25 +419,29 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         )
 
-        // Arm the tab's WebAuthn bridge for any immediate page `navigator.credentials.get` call
-        // and verify policy + signing capability now.
-        let probeChallenge = Data(UUID().uuidString.utf8)
-        let assertion = try await application.vault.authenticator.assert(
+        // Validate origin/rpId, key integrity, and policy once (prompting Touch ID at most once for `.ask`)
+        // without burning a signCount on a dummy challenge; the real page `navigator.credentials.get`
+        // consumes this short-lived pre-authorization and signs the real challenge once.
+        let authorized = try await application.vault.authenticator.authorizePasskey(
             rpId: record.metadata.rpId,
             tabOrigin: tabURL,
-            challenge: probeChallenge,
-            preferredRecordID: credentialID,
+            recordID: credentialID,
             context: context
         )
+        await page.installWebAuthnPageBridgeIfNeeded()
         application.vault.armPasskeyAssertion(
-            tabID: page.corePage.id, credentialID: credentialID, rpId: record.metadata.rpId)
+            tabID: page.corePage.id,
+            credentialID: credentialID,
+            rpId: authorized.rpId,
+            preAuthorized: true
+        )
 
         return VaultPasskeyResult(
             ok: true,
-            rpId: record.metadata.rpId,
-            credentialID: assertion.credentialIDBase64URL,
-            signCount: assertion.signCount,
-            detail: "Ohm Vault passkey assertion authorized and armed for \(record.metadata.rpId)."
+            rpId: authorized.rpId,
+            credentialID: authorized.credentialIDBase64URL,
+            signCount: authorized.signCount,
+            detail: "Ohm Vault passkey pre-authorized and armed for \(authorized.rpId)."
         )
     }
 
