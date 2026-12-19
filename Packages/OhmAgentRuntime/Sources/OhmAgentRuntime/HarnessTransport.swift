@@ -212,8 +212,8 @@ public enum SubprocessLifecycle {
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var pid: pid_t = 0
-        let status = DevSetupScanner.withCStringArray(arguments) { argv in
-            DevSetupScanner.withCStringArray(envStrings) { envp in
+        let status = Self.withCStringArray(arguments) { argv in
+            Self.withCStringArray(envStrings) { envp in
                 posix_spawn(&pid, executable, &fileActions, &attr, argv, envp)
             }
         }
@@ -228,6 +228,22 @@ public enum SubprocessLifecycle {
 
     struct SpawnError: Error {
         let status: Int32
+    }
+
+    static func withCStringArray<R>(
+        _ strings: [String],
+        body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> R
+    ) -> R {
+        var cStrings: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        cStrings.append(nil)
+        defer {
+            for ptr in cStrings where ptr != nil {
+                free(ptr)
+            }
+        }
+        return cStrings.withUnsafeBufferPointer { buf in
+            body(buf.baseAddress!)
+        }
     }
 
     /// Creates a `0700` per-run temp directory for harness config files (MCP config, instructions) and tracks it

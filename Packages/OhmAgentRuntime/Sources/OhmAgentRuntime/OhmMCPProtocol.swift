@@ -145,11 +145,11 @@ public enum OhmMCPProtocol {
 
     public static let instructions = """
         Ohm is the user's own Mac browser. Fast loop: call browser_fetch(urls: [...]) first for public pages, \
-        sitemaps, and XML/JSON APIs (up to 10 parallel URLs, 0 tabs). For JS/cookie pages use browser_open(urls: [...], \
+        sitemaps, and APIs (up to 10 parallel URLs, 0 tabs). For JS/cookie pages use browser_open(urls: [...], \
         returnRead: true) or browser_snapshot -> browser_act / browser_batch; act results carry the post-action diff. \
         Use browser_repl for multi-step JS (fetchAll, openAll, page.locator(ref).fill). For localhost debugging read \
-        browser_console and browser_network; arrange windows with browser_split and browser_space. Private Space tabs \
-        are off-limits. If a call returns kind "stopped_by_user", stop immediately.
+        browser_console and browser_network. Private Space tabs are off-limits. If a call returns kind \
+        "stopped_by_user", stop immediately.
         """
 
     public static let stoppedByUserKind = "stopped_by_user"

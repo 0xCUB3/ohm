@@ -94,21 +94,6 @@ struct UnifiedGrammarTests {
         ])
     }
 
-    @Test("Pi model discovery preserves ACP IDs and parses session defaults")
-    func piModels() {
-        let models = DevSetupScanner.parsePiModels("""
-        provider model context max-out thinking images
-        openai-codex gpt-6.3-astra 272K 128K yes yes
-        openai-codex gpt-6.3-astra 272K 128K yes yes
-        local text 8K 4K no no
-        """)
-        #expect(models.map(\.id) == ["openai-codex/gpt-6.3-astra", "local/text"])
-        #expect(models.first?.name == "GPT 6.3 Astra")
-        #expect(models.last?.efforts.isEmpty == true)
-        #expect(ACPHarness.currentModel(in: ["configOptions": [["category": "model", "currentValue": "pi/test"]]]) == "pi/test")
-        #expect(ACPHarness.currentModel(in: ["models": ["currentModelId": "legacy"]]) == "legacy")
-    }
-
     @Test("Pi turn statistics are not answer text")
     func piStatistics() {
         var visible = ""

@@ -749,7 +749,7 @@ public actor OhmUnixMCPServer {
                     "contents": [["uri": content.uri, "mimeType": content.mimeType, "text": content.text]]
                 ])
             } catch {
-                return OhmMCPProtocol.error(id: id, code: -32002, message: OhmLiveClient.plainMessage("\(error)"))
+                return OhmMCPProtocol.error(id: id, code: -32002, message: OhmSocketClient.plainMessage("\(error)"))
             }
 
         default:

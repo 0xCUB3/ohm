@@ -103,7 +103,7 @@ struct RuntimeEdgeCaseTests {
         #expect(down["isError"] as? Bool == true)
         let text = ((down["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         // Either the reconnect finds no socket or the reply notices the hang-up first; both say what happened.
-        #expect(text == OhmLiveClientError.notRunning.description || text.hasPrefix("Ohm closed the connection"))
+        #expect(text == OhmSocketClientError.notRunning.description || text.hasPrefix("Ohm closed the connection"))
 
         let restarted = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher(), sessionNonce: nonce)
         try await restarted.start()
@@ -138,7 +138,7 @@ struct RuntimeEdgeCaseTests {
         let reply = try await bridge.request(4, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         let result = try #require(reply["result"] as? [String: Any])
         #expect(result["isError"] as? Bool == true)
-        #expect(((result["content"] as? [[String: Any]])?.first?["text"] as? String) == OhmLiveClientError.noResponse.description)
+        #expect(((result["content"] as? [[String: Any]])?.first?["text"] as? String) == OhmSocketClientError.noResponse.description)
 
         // Still alive: setup requests keep working locally.
         #expect(try await bridge.request(5, "ping")["result"] != nil)
@@ -240,10 +240,10 @@ struct ReplErrorTextAndContextCutTests {
         }
         #expect("\(try #require(rejected))".hasSuffix("console output before the error:\nbefore"))
 
-        #expect(OhmLiveClient.plainMessage(#"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
+        #expect(OhmSocketClient.plainMessage(#"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
             == #"loopBreakerTripped(tool: "browser_snapshot", consecutiveCount: 3)"#)
-        #expect(OhmLiveClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
-        #expect(OhmLiveClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
+        #expect(OhmSocketClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
+        #expect(OhmSocketClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
     }
 
     @Test("The prompt's live snapshot is cut on a line boundary, never mid-ref")

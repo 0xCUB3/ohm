@@ -110,7 +110,6 @@ final class BrowserMacShell {
         mouseButtons.start()
         running?.agents.start()
         application.ohm.resumeHostingIfChosen()
-        application.ohm.resumeRoutinesIfScheduled()
         application.filterLists.start()
         // Sync waits past the first frame, which it would otherwise contend with.
         Task {

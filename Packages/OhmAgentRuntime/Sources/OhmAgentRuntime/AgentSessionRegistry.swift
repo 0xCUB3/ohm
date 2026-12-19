@@ -525,7 +525,7 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
 public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
-        "status", "tabs", "open", "browse", "computer"
+        "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "service", "computer"
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space"
@@ -606,12 +606,12 @@ public enum OhmCLIArgParser {
         switch (args.first, Array(args.dropFirst())) {
         case ("list", []): return .list
         case ("show", let rest) where rest.count == 1: return .show(rest[0])
-        case ("install", ["--auto"]): return .installAuto
+        case ("install", []), ("install", ["--auto"]): return .installAuto
         case ("status", []): return .status(asJSON: false)
         case ("status", ["--json"]): return .status(asJSON: true)
         default:
             throw AgentSessionRegistryError.invalidInput(
-                "Usage: ohm skills list | show <name> | install --auto | status [--json]")
+                "Usage: ohm skills list | show <name> | install [--auto] | status [--json]")
         }
     }
 
@@ -777,17 +777,15 @@ public enum OhmCLIArgParser {
         return opts
     }
 
-    /// Maps a `--harness` value to the harness it names; `auto` returns nil.
+    /// Maps a `--harness` value to one of Ohm's 3 CLI harnesses; `auto` returns nil.
     public static func harnessKind(forFlag raw: String) throws -> HarnessKind? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "auto": return nil
-        case "local": return .foundationModels
         case "claude": return .claudeCode
         case "codex": return .codex
-        case "acp": return .acp
-        case "lite": return .swiftLite
+        case "acp", "antigravity", "agy": return .acp
         default:
-            throw AgentSessionRegistryError.invalidInput("Invalid --harness '\(raw)' (expected auto|local|claude|codex|acp|lite)")
+            throw AgentSessionRegistryError.invalidInput("Invalid --harness '\(raw)' (expected auto|claude|codex|acp)")
         }
     }
 

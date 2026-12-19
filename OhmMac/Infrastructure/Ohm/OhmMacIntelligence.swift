@@ -7,15 +7,11 @@ extension OhmIntelligenceHost {
     /// Link for its iPhone, iPad and other Macs.
     static func mac(_ application: BrowserMacApplication) -> OhmIntelligenceHost {
         OhmIntelligenceHost { [unowned application] in
-            var backend: OhmMacAskBackend?
-            let intelligence = OhmIntelligence(
+            OhmIntelligence(
                 local: { _, memory in
-                    backend = OhmMacAskBackend(browser: OhmOhmBrowserBridge(application: application), memory: memory)
-                    return backend
+                    OhmMacAskBackend(browser: OhmOhmBrowserBridge(application: application), memory: memory)
                 },
                 hosting: { bridge, ask in OhmMacDeviceLinkHost(application: application, bridge: bridge, ask: ask) })
-            intelligence.routines = backend?.routines
-            return intelligence
         }
     }
 }

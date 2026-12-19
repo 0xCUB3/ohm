@@ -105,39 +105,4 @@ struct MultiTurnAnswerHygieneTests {
         #expect(deltas(events) == ["Let me check the table.", "Jensen first, Jackson last"])
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
-
-    @Test("SwiftLite: a planning sentence beside tool calls is not glued onto the next iteration's answer")
-    func swiftLitePlanningSentence() async throws {
-        let anthropicTool = [
-            #"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me check..."}}"#,
-            #"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"skills_list","input":{}}}"#,
-            #"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}"#
-        ]
-        let anthropicAnswer = [#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The answer is 42"}}"#]
-        let openAITool = [
-            #"data: {"choices":[{"delta":{"content":"Let me check..."}}]}"#,
-            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"skills_list","arguments":"{}"}}]}}]}"#,
-            "data: [DONE]"
-        ]
-        let openAIAnswer = [#"data: {"choices":[{"delta":{"content":"The answer is 42"}}]}"#, "data: [DONE]"]
-        for (provider, turns) in [(LiteProviderKind.anthropicMessages, [anthropicTool, anthropicAnswer]), (.openAIChatCompletions, [openAITool, openAIAnswer])] {
-            let next = Mutex(0)
-            let transport = MockHTTPTransport { _ in
-                let index = next.withLock { index in
-                    defer { index += 1 }
-                    return min(index, turns.count - 1)
-                }
-                return LiteHTTPResponse(statusCode: 200, lines: makeLineStream(turns[index]))
-            }
-            let harness = SwiftLiteRunnerHarness(
-                config: LiteEndpointConfig(provider: provider, baseURL: URL(string: "https://api.example.com")!, model: "m", apiKey: "sk-test"),
-                dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()),
-                transport: transport
-            )
-            var events: [HarnessEvent] = []
-            for await event in await harness.start(request: HarnessRequest(prompt: "Go")) { events.append(event) }
-            #expect(events.contains(.toolCallStarted(name: "skills_list", callID: provider == .anthropicMessages ? "toolu_1" : "call_1")))
-            #expect(events.last == .completed(finalText: "The answer is 42"), "\(provider)")
-        }
-    }
 }

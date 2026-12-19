@@ -1,8 +1,5 @@
 import Foundation
 import OhmCore
-#if canImport(FoundationModels)
-import FoundationModels
-#endif
 
 public struct HarnessModel: Sendable, Hashable, Identifiable, Codable {
     public let id: String
@@ -403,13 +400,6 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         }
         return modelID
             .replacingOccurrences(of: #"-\d{8}$"#, with: "", options: .regularExpression)
-    }
-
-    public static func checkOnDeviceStatus() -> OnDeviceModelStatus {
-        if FoundationModelsHarness.isSystemModelAvailable {
-            return .ready
-        }
-        return .unavailable(reason: FoundationModelsHarness.unavailableReason)
     }
 
     // MARK: - Codex model/list parsing & cache

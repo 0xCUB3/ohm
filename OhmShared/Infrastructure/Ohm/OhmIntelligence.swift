@@ -3,10 +3,6 @@ import Observation
 import OhmCore
 import OhmMemory
 
-#if os(macOS)
-    import OhmAgentRuntime
-#endif
-
 /// Ohm's intelligence in Ohm: Ask, its memory and Device Link, with the
 /// platform's local Ask backend and Device Link host when it has them (the
 /// Mac).
@@ -16,10 +12,6 @@ final class OhmIntelligence {
     let ask: AskSessionStore
     let memory: MemorySessionStore
     let deviceLink: DeviceLinkSessionStore
-    #if os(macOS)
-        /// The scheduled prompts this Mac runs, which Settings lists.
-        var routines: OhmRoutineScheduler?
-    #endif
 
     /// `local` runs Ask on this device and `hosting` lets it host Device Link;
     /// both take the store's Device Link bridge, which they share, and
@@ -460,18 +452,6 @@ final class OhmIntelligenceHost {
         guard deviceLink.canHost else { return }
         Task { await deviceLink.setHosting(true) }
     }
-
-    #if os(macOS)
-        /// Makes Ohm's intelligence at launch only when an enabled routine
-        /// waits to run, so it fires without the person opening Ask.
-        func resumeRoutinesIfScheduled() {
-            let saved = OhmLocalArchive<[OhmRoutine]>("Ask", "routines.json").url
-            guard let data = try? Data(contentsOf: saved),
-                (try? JSONDecoder().decode([OhmRoutine].self, from: data))?.contains(where: \.isEnabled) == true
-            else { return }
-            activate()
-        }
-    #endif
 
     func shutdown() async {
         await intelligence?.shutdown()

@@ -170,7 +170,7 @@ struct OhmCLI {
     /// Launch Services to hand the URL to Ohm, which also launches Ohm when it is closed. An explicit socket
     /// names one running Ohm, so when it is down the command fails instead of opening the URL somewhere else.
     private static func handleOpen(url: URL, background: Bool, target: OhmLiveTarget) {
-        let client = OhmLiveClient(target: target)
+        let client = OhmSocketClient(target: target)
         if client.isTargeted {
             do {
                 _ = try client.callTool("browser_open", arguments: [
@@ -178,7 +178,7 @@ struct OhmCLI {
                 ])
                 print("Opened \(url.absoluteString) in Ohm\(background ? " (background tab)" : "").")
                 return
-            } catch OhmLiveClientError.notRunning where !client.socketIsExplicit {
+            } catch OhmSocketClientError.notRunning where !client.socketIsExplicit {
                 // Fall through: Launch Services starts Ohm and opens the URL.
             } catch {
                 fail("ohm open: \(error)")
@@ -210,7 +210,7 @@ struct OhmCLI {
 
     private static func handleStatus(_ args: [String], target: OhmLiveTarget) {
         guard args.allSatisfy({ $0 == "--json" }) else { fail("Usage: ohm status [--json]", code: 2) }
-        let client = OhmLiveClient(target: target, timeoutSeconds: 5)
+        let client = OhmSocketClient(target: target, timeoutSeconds: 5)
         do {
             try client.ping()
         } catch {
@@ -228,7 +228,7 @@ struct OhmCLI {
         guard args.allSatisfy({ $0 == "--json" }) else { fail("Usage: ohm tabs [--json]", code: 2) }
         let json: String
         do {
-            json = try OhmLiveClient(target: target).callTool("browser_tabs")
+            json = try OhmSocketClient(target: target).callTool("browser_tabs")
         } catch {
             fail("ohm tabs: \(error)")
         }
@@ -316,7 +316,7 @@ struct OhmCLI {
             fail("ohm browse: the script is empty.", code: 2)
         }
         do {
-            let reply = try OhmLiveClient(target: target).callTool("browser_repl", arguments: ["code": script.wrapped(code)])
+            let reply = try OhmSocketClient(target: target).callTool("browser_repl", arguments: ["code": script.wrapped(code)])
             let (logs, valueJSON) = OhmCLIBrowseScript.splitReply(reply)
             if let logs { fputs(logs + "\n", stderr) }
             print(valueJSON)
@@ -330,10 +330,10 @@ struct OhmCLI {
         do {
             command = try OhmCLIArgParser.parseComputer(args)
         } catch {
-            fail("ohm computer: \(OhmLiveClient.plainMessage("\(error)"))", code: 2)
+            fail("ohm computer: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
         }
         do {
-            let reply = try OhmLiveClient(target: target).callTool("computer", arguments: command.toolArguments)
+            let reply = try OhmSocketClient(target: target).callTool("computer", arguments: command.toolArguments)
             if command.action == .screenshot, let path = OhmJSON.parseObject(reply)?["path"] as? String {
                 print(path)
             } else {
@@ -396,7 +396,7 @@ struct OhmCLI {
     }
 
     private static func handleDoctor() {
-        let report = DevSetupScanner.scan(checkAuth: true)
+        let report = HarnessDiscovery.scan(checkAuth: true)
         print("Ohm Metaharness Doctor")
         print("Login Shell: \(report.loginShell)")
         print("Discovery PATH entries: \(report.discoveryPATH.count)")
@@ -407,10 +407,6 @@ struct OhmCLI {
             for h in report.harnesses {
                 print("  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]")
             }
-        }
-        print("MCP Servers discovered (metadata only): \(report.mcpServers.count)")
-        for s in report.mcpServers {
-            print("  - \(s.name) (\(s.transport)) from \(s.sourcePath)")
         }
     }
 
@@ -519,7 +515,7 @@ struct OhmCLI {
         let code = args.joined(separator: " ")
         guard !code.isEmpty else { fail("Usage: ohm repl <js-code>", code: 2) }
 
-        let client = OhmLiveClient(target: target)
+        let client = OhmSocketClient(target: target)
         if client.isTargeted {
             do {
                 print(try client.callTool("browser_repl", arguments: ["code": code]))
@@ -547,7 +543,7 @@ struct OhmCLI {
     }
 
     private static func handleMCP(target: OhmLiveTarget) {
-        let code = OhmMCPStdioBridge.run(options: OhmMCPStdioBridge.Options(client: OhmLiveClient(target: target)))
+        let code = OhmMCPStdioBridge.run(options: OhmMCPStdioBridge.Options(client: OhmSocketClient(target: target)))
         if code != 0 {
             exit(code)
         }
@@ -708,11 +704,10 @@ struct OhmCLI {
 
     private static func unavailableHarnessMessage(_ kind: HarnessKind) -> String {
         switch kind {
-        case .foundationModels: "--harness local needs the on-device Apple Intelligence model, which is unavailable on this Mac."
-        case .claudeCode: "--harness claude needs the `claude` CLI, which was not found on your login-shell PATH (see `ohm doctor`)."
-        case .codex: "--harness codex needs the `codex` CLI, which was not found on your login-shell PATH (see `ohm doctor`)."
-        case .acp: "--harness acp needs an ACP agent (agy, opencode, or gemini), and none was found (see `ohm doctor`)."
-        case .swiftLite: "--harness lite needs a Swift Lite endpoint and API key, and the ohm CLI has none configured."
+        case .claudeCode: "--harness claude needs the `claude` CLI on your login-shell PATH (see `ohm doctor`)."
+        case .codex: "--harness codex needs the `codex` CLI on your login-shell PATH (see `ohm doctor`)."
+        case .acp: "--harness acp needs an ACP agent (antigravity/agy, opencode, or cursor-agent) on your PATH (see `ohm doctor`)."
+        case .foundationModels, .swiftLite: "Only claude, codex, and acp harnesses are supported."
         }
     }
 
@@ -725,38 +720,23 @@ struct OhmCLI {
         }
         guard !opts.prompt.isEmpty else { fail(usage(for: "exec"), code: 2) }
 
-        let report = DevSetupScanner.scan(checkAuth: false)
-        var available: Set<HarnessKind> = []
-        if FoundationModelsHarness.isSystemModelAvailable { available.insert(.foundationModels) }
-        if report.executablePath(for: "claude") != nil { available.insert(.claudeCode) }
-        if report.executablePath(for: "codex") != nil { available.insert(.codex) }
-        if report.harnesses.contains(where: { $0.harnessKind == .acp }) { available.insert(.acp) }
-
-        let keepOnThisMac = opts.harness == .foundationModels
-        let router = IntelligenceRouter()
+        let report = HarnessDiscovery.scan(checkAuth: false)
+        let preferredOrder: [HarnessKind] = [.claudeCode, .codex, .acp]
         let selected: HarnessKind
-        do {
-            // An explicit `--harness` must run that harness or fail; only `auto` falls back.
-            selected = try await router.selectHarness(
-                modelTier: opts.modelTier,
-                keepOnThisMac: keepOnThisMac,
-                preferredHarness: opts.harness,
-                availableHarnesses: available,
-                isPrivateSpace: opts.isPrivate,
-                requirePreferred: opts.harness != nil
-            )
-        } catch IntelligenceRoutingError.preferredUnavailable(let kind) {
-            fail("ohm exec: \(unavailableHarnessMessage(kind)) Omit --harness (or pass --harness auto) to use any available harness.")
-        } catch {
-            fail("ohm exec: \(error)")
+        if let requested = opts.harness {
+            guard report.harnesses.contains(where: { $0.harnessKind == requested }) else {
+                fail("ohm exec: \(unavailableHarnessMessage(requested))")
+            }
+            selected = requested
+        } else if let first = preferredOrder.first(where: { kind in report.harnesses.contains(where: { $0.harnessKind == kind }) }) {
+            selected = first
+        } else {
+            fail("ohm exec: no supported CLI harness found (install claude, codex, or antigravity).")
         }
 
-        // Harnesses spawn `ohm mcp` for browser tools; point them at this binary, not a `PATH` lookup.
         let ohmPath = OhmCLIArgParser.currentExecutablePath()
         let transport: any HarnessTransport
         switch selected {
-        case .foundationModels:
-            transport = FoundationModelsHarness()
         case .claudeCode:
             transport = ClaudeCodeHarness(executablePath: report.executablePath(for: "claude")!, ohmBinaryPath: ohmPath)
         case .codex:
@@ -771,8 +751,8 @@ struct OhmCLI {
                 displayName: acpHarness.displayName,
                 ohmExecutablePath: ohmPath
             )
-        case .swiftLite:
-            fail("ohm exec: \(unavailableHarnessMessage(.swiftLite))")
+        case .foundationModels, .swiftLite:
+            fail("ohm exec: \(unavailableHarnessMessage(selected))")
         }
 
         let sessionID = UUID()
@@ -806,22 +786,19 @@ struct OhmCLI {
             systemPromptParts.append("Target Ohm Space: \(space)")
         }
         systemPromptParts.append("Reasoning Effort: \(opts.effortLabel)")
-        let cliEffort = opts.effort
-        // The agent reaches Ohm's browser tools through the live app socket, with the session key it requires.
-        let live = OhmLiveClient(target: target)
+        let live = OhmSocketClient(target: target)
         let liveSocketPath = (!opts.isPrivate && FileManager.default.fileExists(atPath: live.socketPath)) ? live.socketPath : nil
         let req = HarnessRequest(
             sessionID: sessionID,
             prompt: opts.prompt,
             systemPrompt: systemPromptParts.joined(separator: "\n\n"),
             model: opts.model,
-            reasoningEffort: cliEffort,
+            reasoningEffort: opts.effort,
             fastMode: opts.fastMode,
             workingDirectory: workingDirectoryURL,
             policyContext: AgentPolicyContext(
                 isPrivateSpace: opts.isPrivate,
-                trustDialMode: opts.trustDialMode,
-                keepOnThisMac: keepOnThisMac
+                trustDialMode: opts.trustDialMode
             ),
             permissionMode: effectivePermissionMode,
             mcpSocketPath: liveSocketPath,
@@ -839,41 +816,30 @@ struct OhmCLI {
                 fputs("\nohm exec: timed out after \(String(format: "%g", timeoutSeconds))s and stopped the agent.\n", stderr)
                 failedFlag.markFailed()
                 await transport.stop()
-                await router.forceKillAll()
             }
         } else {
             timeoutTask = nil
         }
 
-        do {
-            _ = try await router.runSupervised(
-                transport: transport,
-                request: req,
-                estimatedMicros: 50_000
-            ) { event in
-                if case .failed = event { failedFlag.markFailed() }
-                if emitJSON {
-                    printJSON(["event": "\(event)"])
-                } else {
-                    switch event {
-                    case .textDelta(let text):
-                        summaryBox.append(text)
-                        print(text, terminator: "")
-                        fflush(stdout)
-                    case .completed(let finalText):
-                        if !finalText.isEmpty { summaryBox.set(finalText) }
-                        print("")
-                    case .failed(let msg):
-                        fputs("\nohm exec: \(msg)\n", stderr)
-                    default:
-                        break
-                    }
+        for await event in await transport.start(request: req) {
+            if case .failed = event { failedFlag.markFailed() }
+            if emitJSON {
+                printJSON(["event": "\(event)"])
+            } else {
+                switch event {
+                case .textDelta(let text):
+                    summaryBox.append(text)
+                    print(text, terminator: "")
+                    fflush(stdout)
+                case .completed(let finalText):
+                    if !finalText.isEmpty { summaryBox.set(finalText) }
+                    print("")
+                case .failed(let msg):
+                    fputs("\nohm exec: \(msg)\n", stderr)
+                default:
+                    break
                 }
             }
-        } catch {
-            timeoutTask?.cancel()
-            _ = try? await registry.stop(id: sessionID, summary: "Failed: \(error)")
-            fail("ohm exec: \(error)")
         }
         timeoutTask?.cancel()
         if failedFlag.didFail {

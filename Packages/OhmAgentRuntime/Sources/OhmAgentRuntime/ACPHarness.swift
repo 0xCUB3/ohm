@@ -131,7 +131,7 @@ public actor ACPHarness: HarnessTransport {
 
         let task = Task.detached(priority: .userInitiated) { () -> WarmSession? in
             var environment = ProcessInfo.processInfo.environment
-            let discoveryPath = DevSetupScanner.captureLoginPATH(shell: DevSetupScanner.resolveLoginShell())
+            let discoveryPath = HarnessDiscovery.captureLoginPATH(shell: HarnessDiscovery.resolveLoginShell())
             if !discoveryPath.isEmpty {
                 environment["PATH"] = discoveryPath.joined(separator: ":")
             }

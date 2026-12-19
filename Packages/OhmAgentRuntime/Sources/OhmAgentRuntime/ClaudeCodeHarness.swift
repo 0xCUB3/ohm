@@ -805,7 +805,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 let micros = Int64((costUSD * 1_000_000.0).rounded())
                 let usage = obj["usage"] as? [String: Any]
                 // Count cached prompt tokens too, matching Codex's `input_tokens` (which includes cached input).
-                let inTok = SwiftLiteRunnerHarness.anthropicPromptTokens(usage)
+                let inTok = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+                    .reduce(0) { $0 + ((usage?[$1] as? Int) ?? 0) }
                 let outTok = (usage?["output_tokens"] as? Int) ?? 0
                 events.append(.usage(inputTokens: inTok, outputTokens: outTok, costMicros: micros))
             }

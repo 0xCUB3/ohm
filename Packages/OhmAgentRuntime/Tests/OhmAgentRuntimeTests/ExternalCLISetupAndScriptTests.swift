@@ -244,9 +244,10 @@ struct ExternalCLISetupAndScriptTests {
 
         #expect(try OhmCLIArgParser.parseSkills(["list"]) == .list)
         #expect(try OhmCLIArgParser.parseSkills(["show", "github"]) == .show("github"))
+        #expect(try OhmCLIArgParser.parseSkills(["install"]) == .installAuto)
         #expect(try OhmCLIArgParser.parseSkills(["install", "--auto"]) == .installAuto)
         #expect(try OhmCLIArgParser.parseSkills(["status", "--json"]) == .status(asJSON: true))
-        #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseSkills(["install"]) }
+        #expect(throws: AgentSessionRegistryError.self) { try OhmCLIArgParser.parseSkills(["install", "--bogus"]) }
     }
 }
 
@@ -372,7 +373,7 @@ struct ComputerToolGateTests {
             #expect(direct.isError && direct.contentJSON.contains(reason), "\(direct.contentJSON)")
             #expect(
                 reason != "computerUseBlocked"
-                    || OhmLiveClient.toolErrorMessage(direct.contentJSON).hasPrefix("Computer use is off."))
+                    || OhmSocketClient.toolErrorMessage(direct.contentJSON).hasPrefix("Computer use is off."))
             let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
             await #expect(throws: OhmJSREPLError.self) {
                 try await repl.evaluate("await computer('tree', { app: 'Notes' })", context: context)

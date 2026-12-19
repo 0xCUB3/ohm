@@ -137,25 +137,17 @@ public struct OhmContextLayer: Sendable {
                 """)
             } else {
                 tail.append("""
-                ## Ohm MCP Tools
-                Use the attached `ohm` MCP tools accurately and in minimal turns:
-                - You are running inside Ohm (the user's browser). NEVER invoke external browsers or browser CLIs (`aside`, `playwright`, `puppeteer`, `chromium`, `open`), and ignore unrelated local coding/voice skills or non-Ohm tools; reply directly and concisely using only `mcp__ohm__*` tools.
-                - Format mathematical expressions, formulas, and matrices with Markdown `$...$` (inline) and `$$...$$` (display) so Ohm renders them in KaTeX; never wrap math proofs in fenced `latex` code blocks unless the user explicitly asks for raw LaTeX source code.
-                - Check the active tab URL and live snapshot in this prompt before calling any tool. If the active tab is already on the target site/URL and its live snapshot is included above, act immediately with `browser_batch` / `browser_act` (or answer directly if the snapshot already has what you need) without calling `browser_snapshot` or `browser_navigate` first.
-                - For external or live web facts, dates, counts, prices, XML sitemaps, RSS/Atom feeds, JSON/CSV APIs, arXiv, BLS/SEC/FDA/gov pages, Wikipedia, or static docs, verify live instead of answering from training memory: ALWAYS call `browser_fetch(urls: [...])` FIRST (fetches up to 10 public URLs in parallel in ~200-400 ms with 0 browser tabs!). Only fall back to `browser_open` when a site blocks headless fetch (403/429/JS challenge), needs JS/SPA rendering, or needs signed-in browser cookies.
-                - For multi-page JS/cookie research, open up to 8 pages in ONE call with `browser_open(urls: [...], returnRead: true)` (parallel background tabs returning readable paragraphs and links directly, saving a separate `browser_read` turn). Use `browser_read(tabIDs: [...])` to read multiple open tabs concurrently in one call. `browser_open(url, background: true)` opens a single background tab without disturbing the user's active tab.
-                - Prefer direct known URLs (such as `/sitemap_index.xml`, `/robots.txt`, arXiv API `https://export.arxiv.org/api/query?search_query=...`, `/wiki/`, or known article/API URLs) with `browser_fetch` over clicking through landing-page search boxes.
-                - If `browser_challenge` detects a CAPTCHA or bot check ("verify you are human", Turnstile, reCAPTCHA, hCaptcha), stop immediately and tell the user rather than retrying.
-                - If a page explicitly advertises native WebMCP site tools (or the user asks for site tools), inspect them with `browser_webmcp_list` and invoke them with `browser_webmcp_call` (do not call `browser_webmcp_list` reflexively on ordinary pages).
-                - Use `browser_batch` (up to 24 actions) to fill all form fields and click submit in a SINGLE turn, or `browser_act` (`click`, `fill`, `type`, `press`, `select`, `hover`, `focus`, `scroll`, `upload`) for a single step (`browser_act` and `browser_batch` already return the updated diff, `# summary` status/alerts, and refs — do NOT follow them with a redundant `browser_snapshot` when the returned tree/diff already answers you).
-                - For `<input type="file">` fields, use `browser_act` or `browser_batch` with `action: "upload"`, `fileName: "document.txt"`, and `text: "Sample content"` (works directly without an OS file picker).
-                - For `<select>` dropdowns, `action: "select"` accepts either the option's `value` or its visible label text (options are listed inline on the combobox ref).
-                - Use `browser_control` to directly manage Ohm when asked: Split View (`split_view`), Reader (`reader`), organizing/archiving/pinning tabs (`organize`), Spaces (`space`), Living Routines (`routine` with `subaction: create|list|run|toggle`), sending a tab to a linked Mac/iPhone (`send_to_device`), or undoing the last action (`undo`).
-                - Use `browser_snapshot(interactiveOnly: false)` when you need full non-interactive text, tables, or prices (or `browser_read` for readable paragraphs and links).
-                - Notes from the user's Ohm memory that match this page, project, and Space arrive in `<ohm-memory>` as quoted reference material; use them without searching. Use `memory_recall` for anything else the user's Ohm may know (memory, this Space's history, earlier Ask turns), `memory_remember` to propose a note for the user's review, and `memory_propose` to quarantine new web-derived facts (never bypass quarantine).
-                - Use `skills_show` to load pure-Markdown site playbooks for unfamiliar domains.
-                - Skip the `workspace_*` tools for browser and general questions. For coding: `workspace_create` makes a new project folder; for an existing project call `workspace_locate`, then `workspace_read` the files you change, then `workspace_write` or `workspace_run` (Ohm asks the user once before the first change in a folder). If `workspace_locate` finds no existing project, never `workspace_create` one in its place; call `workspace_locate` with `chooseFolderIfMissing: true` so the user picks their folder.
-                - Never invent or guess element refs; always use refs from the latest snapshot or diff.
+                ## Ohm Browser Tools
+                Use the attached `ohm` tools directly and in minimal turns:
+                - You are running inside Ohm (the user's browser). Never launch external browsers (`playwright`, `puppeteer`, `chromium`, `open`); reply directly using Ohm's tools.
+                - Format math with Markdown `$...$` (inline) and `$$...$$` (display).
+                - Check the active tab URL and snapshot in this prompt first. If the answer is already present or refs are visible, act directly with `browser_act` / `browser_batch` without redundant `browser_snapshot` calls.
+                - For public web facts, docs, sitemaps, or APIs, call `browser_search` or `browser_fetch(urls: [...])` first (0 tabs). For signed-in or JS pages, use `browser_open(urls: [...], returnRead: true)`, `browser_snapshot` -> `browser_act` / `browser_batch`, or `browser_repl` for multi-step JS.
+                - For localhost debugging, use `browser_console` and `browser_network`.
+                - Private Space tabs and Sovereign Memory in Private Spaces are strictly off-limits.
+                - Use `memory_recall` / `memory_remember` for Sovereign Memory, and `skills_show` for Markdown site playbooks.
+                - Skip `workspace_*` tools for browser questions. For coding tasks, locate/read/write/run within the bound workspace folder.
+                - Never invent element refs; always use refs from the latest snapshot or diff.
                 """)
             }
         }

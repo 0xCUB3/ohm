@@ -805,9 +805,7 @@ private struct OrbitAIMemorySettingsPane: View {
 
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
-    #if os(macOS)
-        @AppStorage("ohm.ask.autoLearnSiteSkills") private var autoLearnSiteSkills = true
-    #else
+    #if !os(macOS)
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
     #endif
@@ -819,9 +817,6 @@ private struct OrbitAIMemorySettingsPane: View {
                     askSections(ask)
                     trustSection(ask)
                     OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
-                    if let routines = ohm?.intelligence?.routines {
-                        routinesSection(routines)
-                    }
                 } else {
                     Section("Ask") {
                         ProgressView("Starting Ohm intelligence…")
@@ -927,8 +922,6 @@ private struct OrbitAIMemorySettingsPane: View {
                     )
                 )
 
-                Toggle("Auto-learn site skills", isOn: $autoLearnSiteSkills)
-
                 HStack {
                     Spacer()
                     if ask.isRefreshingProviders {
@@ -967,52 +960,6 @@ private struct OrbitAIMemorySettingsPane: View {
                     "\(ask.trust.dial.subtitle) On sites you always allow, agents act without asking. Sending, submitting, paying and anything that can’t be undone always asks first."
                 )
             }
-        }
-
-        @ViewBuilder
-        private func routinesSection(_ routines: OhmRoutineScheduler) -> some View {
-            Section {
-                let list = routines.list()
-                if list.isEmpty {
-                    Text("No routines yet. Ask an agent to do something on a schedule.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(list) { routine in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: routine.title).fontWeight(.medium)
-                            Text(verbatim: routineStatus(routine, running: routines.inFlight.contains(routine.id)))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                        Spacer(minLength: 0)
-                        Button(
-                            routine.isEnabled ? "Pause" : "Resume",
-                            systemImage: routine.isEnabled ? "pause.circle" : "play.circle"
-                        ) {
-                            routine.isEnabled ? routines.pause(id: routine.id) : routines.resume(id: routine.id)
-                        }
-                        Button("Run Now", systemImage: "arrow.clockwise") {
-                            Task { await routines.runNow(id: routine.id) }
-                        }
-                        .disabled(!routine.isEnabled || routines.inFlight.contains(routine.id))
-                        Button("Delete", systemImage: "trash") { routines.delete(id: routine.id) }
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                }
-            } header: {
-                Text("Routines")
-            }
-        }
-
-        private func routineStatus(_ routine: OhmRoutine, running: Bool) -> String {
-            let schedule = routine.schedule.displayLabel
-            if running { return "\(schedule) · \(RoutineRunStatus.running.label)" }
-            guard routine.isEnabled else { return "\(schedule) · Paused. \(routine.lastSummary ?? "")" }
-            let next = routine.nextFireAt.map { " · Next \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""
-            return "\(schedule)\(next) · \(routine.lastStatus.label)"
         }
     #else
         @ViewBuilder

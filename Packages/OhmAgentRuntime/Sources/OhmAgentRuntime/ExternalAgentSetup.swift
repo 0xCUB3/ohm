@@ -438,7 +438,7 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
-        let found = DevSetupScanner.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID)
+        let found = HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID)
         return Set(skillClients.filter { found.contains($0.rawValue) })
     }
 

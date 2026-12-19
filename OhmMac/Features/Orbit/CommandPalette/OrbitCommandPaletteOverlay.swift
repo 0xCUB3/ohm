@@ -27,8 +27,6 @@ struct OrbitCommandPaletteOverlay: View {
     @State private var userPicked: Bool = false
     @State private var lastReorderedAt: Date = .distantPast
     @State private var tieBreakTask: Task<Void, Never>?
-    @State private var siteSkill: OrbitPaletteSiteSkill?
-    @State private var siteSkillTask: Task<Void, Never>?
 
     private static let compactWidth: CGFloat = 456
     private static let expandedAskWidth: CGFloat = 540
@@ -207,7 +205,6 @@ struct OrbitCommandPaletteOverlay: View {
                         scheduleSearchRefresh(for: controller.query)
                         refreshRouting(for: controller.query)
                     }
-                    refreshSiteSkill()
                 }
                 .onChange(of: controller.activeAskThreadID) { _, _ in
                     measuredAskContentHeight = 44
@@ -216,8 +213,6 @@ struct OrbitCommandPaletteOverlay: View {
                     searchEngine.cancel()
                     tieBreakTask?.cancel()
                     tieBreakTask = nil
-                    siteSkillTask?.cancel()
-                    siteSkillTask = nil
                     routeResult = .empty
                     userPicked = false
                 }
@@ -1004,11 +999,6 @@ struct OrbitCommandPaletteOverlay: View {
             )
         }
 
-        // Compiled Site Skill for this page: on top when the query is empty, after the first row on a match.
-        if let skillItem = siteSkillItem(matching: raw) {
-            items.insert(skillItem, at: raw.isEmpty ? 0 : min(items.count, 1))
-        }
-
         // Strong command matches when typing an action phrase without `>` (never on raw URLs)
         if raw.count >= 2 && !Self.looksLikeURL(raw) {
             let commandMatches = matchedBrowserCommands(matching: raw, allowAllWhenEmpty: false)
@@ -1098,47 +1088,6 @@ struct OrbitCommandPaletteOverlay: View {
 
         default:
             return nil
-        }
-    }
-
-    // MARK: - Compiled Site Skills
-
-    /// The palette row for the compiled skill on this page's host, shown on an empty query or when the
-    /// query names the skill. Running it hands its intent to Ask on this page.
-    private func siteSkillItem(matching raw: String) -> OrbitPaletteItem? {
-        guard canUseAsk, let skill = siteSkill,
-            skill.host == OrbitCompiledSkillIndex.host(of: activeWebPage?.live.documentURL)
-        else { return nil }
-        if !raw.isEmpty {
-            let needle = raw.lowercased()
-            guard needle.count >= 2, !Self.looksLikeURL(raw),
-                skill.name.lowercased().contains(needle) || skill.intent.contains(needle)
-            else { return nil }
-        }
-        return OrbitPaletteItem(
-            id: "skill-\(skill.id.uuidString)",
-            title: skill.name,
-            subtitle: "Replay · no AI calls",
-            symbol: "arrow.turn.down.right",
-            faviconData: nil,
-            badge: skill.latencyLabel ?? "Skill",
-            action: .ask(skill.intent.isEmpty ? skill.name : skill.intent)
-        )
-    }
-
-    /// Looks up the active page's compiled skill off the main actor; never blocks on disk.
-    private func refreshSiteSkill() {
-        siteSkillTask?.cancel()
-        guard canUseAsk, let host = OrbitCompiledSkillIndex.host(of: activeWebPage?.live.documentURL) else {
-            siteSkillTask = nil
-            siteSkill = nil
-            return
-        }
-        if siteSkill?.host != host { siteSkill = nil }
-        siteSkillTask = Task { @MainActor in
-            let match = await OrbitCompiledSkillIndex.bestMatch(forHost: host)
-            guard !Task.isCancelled else { return }
-            siteSkill = match
         }
     }
 
@@ -1515,46 +1464,6 @@ private struct OrbitPaletteItem: Identifiable {
 // MARK: - Compiled Site Skills Index
 
 /// The compiled skill the palette offers for one host.
-private struct OrbitPaletteSiteSkill: Equatable, Sendable {
-    let id: UUID
-    let host: String
-    let name: String
-    /// Normalized intent words, which also serve as the Ask prompt that runs the skill.
-    let intent: String
-    /// A measured replay time, such as "20 ms", once one is recorded; nil shows "Skill".
-    let latencyLabel: String?
-}
-
-/// Reads compiled skills from Ohm's device-local `Skills/compiled.json` through `OhmCompiledSkills.store`,
-/// whose actor keeps file I/O off the main actor.
-private enum OrbitCompiledSkillIndex {
-    /// `url`'s host, lowercased and without `www.`; nil for pages without a web host.
-    static func host(of url: URL?) -> String? {
-        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-            var host = url.host()?.lowercased(), !host.isEmpty
-        else { return nil }
-        if host.hasPrefix("www.") { host.removeFirst(4) }
-        return host
-    }
-
-    /// The most-run, newest-version skill whose domain is `host` or one of its parent domains, among those
-    /// Ask replays with nobody asked, so the row's "no AI calls" holds.
-    static func bestMatch(forHost host: String) async -> OrbitPaletteSiteSkill? {
-        guard let skills = try? await OhmCompiledSkills.store.loadAll() else { return nil }
-        let best =
-            skills
-            .filter {
-                (host == $0.domain || host.hasSuffix("." + $0.domain))
-                    && OhmSkillExecutor.replaysSilently($0, origin: "https://\(host)")
-            }
-            .max { ($0.runCount, $0.version) < ($1.runCount, $1.version) }
-        guard let best else { return nil }
-        let latency = await OhmCompiledSkills.replayMilliseconds[best.id].map { "\($0) ms" }
-        return OrbitPaletteSiteSkill(
-            id: best.id, host: host, name: best.name, intent: best.intentSignature, latencyLabel: latency)
-    }
-}
-
 // MARK: - Off-Main OhmKernel Ranking & OpenSearch Suggestions Engine
 
 @MainActor

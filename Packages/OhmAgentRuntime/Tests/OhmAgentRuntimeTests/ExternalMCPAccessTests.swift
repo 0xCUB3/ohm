@@ -239,11 +239,11 @@ struct SmartStdioBridgeTests {
         let capabilities = try #require(result["capabilities"] as? [String: Any])
         #expect(capabilities["tools"] != nil && capabilities["resources"] != nil)
         let instructions = try #require(result["instructions"] as? String)
-        for phrase in ["browser_snapshot", "browser_repl", "browser_console", "browser_split", "Private Space", "stopped_by_user"] {
+        for phrase in ["browser_snapshot", "browser_repl", "browser_console", "Private Space", "stopped_by_user"] {
             #expect(instructions.contains(phrase))
         }
         let words = instructions.split(whereSeparator: \.isWhitespace).count
-        #expect((70...140).contains(words))
+        #expect((50...140).contains(words))
         #expect((result["serverInfo"] as? [String: Any])?["name"] as? String == "ohm")
 
         let future = try await bridge.request(2, "initialize", ["protocolVersion": "2099-01-01"])
@@ -255,7 +255,7 @@ struct SmartStdioBridgeTests {
         let tools = try #require((try await bridge.request(4, "tools/list")["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         let names = Set(tools.compactMap { $0["name"] as? String })
         #expect(names == AgentToolCatalog.mcpToolNames)
-        for name in ["browser_evaluate", "browser_console", "browser_network", "browser_split", "browser_space", "browser_pick"] {
+        for name in ["browser_evaluate", "browser_console", "browser_network"] {
             #expect(names.contains(name))
         }
 
@@ -269,7 +269,7 @@ struct SmartStdioBridgeTests {
         #expect(((try await bridge.request(7, "prompts/list")["error"] as? [String: Any])?["code"] as? Int) == -32601)
         let call = try await bridge.request(8, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         #expect(isToolError(call))
-        #expect(toolText(call) == OhmLiveClientError.notRunning.description)
+        #expect(toolText(call) == OhmSocketClientError.notRunning.description)
         let read = try await bridge.request(9, "resources/read", ["uri": "ohm://tabs"])
         #expect(read["error"] != nil)
 
@@ -355,17 +355,16 @@ struct ExternalClientAccessTests {
         #expect(OhmUnixMCPServer.readPersistentKey(at: link) == nil, "symlinks are refused")
     }
 
-    @Test("OhmLiveClient reads the key file only for the default socket without an explicit nonce")
+    @Test("OhmSocketClient resolves key files without explicit nonces and honors explicit overrides")
     func liveClientKeyFile() {
-        let plain = OhmLiveClient(environment: [:])
+        let plain = OhmSocketClient(environment: [:])
         #expect(plain.keyFileURL == OhmUnixMCPServer.defaultKeyURL)
-        #expect(!plain.isTargeted)
-        #expect(OhmLiveClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == nil)
-        #expect(OhmLiveClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:]).keyFileURL == nil)
-        #expect(OhmLiveClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")
+        #expect(OhmSocketClient(environment: ["OHM_MCP_NONCE": "k"]).keyFileURL == nil)
+        #expect(OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:]).keyFileURL == URL(fileURLWithPath: "/tmp/mcp.key"))
+        #expect(OhmSocketClient(target: OhmLiveTarget(nonce: "abc"), environment: [:]).resolvedNonce() == "abc")
         let options = OhmMCPStdioBridge.Options(client: plain)
         #expect(!options.socketIsExplicit && options.launchApp != nil && options.nonce == nil)
-        #expect(OhmMCPStdioBridge.Options(client: OhmLiveClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:])).launchApp == nil)
+        #expect(OhmMCPStdioBridge.Options(client: OhmSocketClient(target: OhmLiveTarget(socketPath: "/tmp/x.sock"), environment: [:])).launchApp == nil)
     }
 
     @Test("Zero dispatchers until the first authenticated call; one isolated dispatcher per client; clientInfo reaches Ohm")
@@ -645,59 +644,6 @@ struct NewMCPToolTests {
         // A bridge that hasn't wired the hook reports it instead of pretending the log is empty.
         let unwired = await call(AgentToolDispatcher(bridge: MockBrowserBridge()), "browser_console", [:])
         #expect(unwired.isError && unwired.contentJSON.contains("unsupportedAction"))
-    }
-
-    @Test("browser_split and browser_space validate input, attach opened tabs, and refuse Private Spaces")
-    func splitAndSpace() async throws {
-        let browser = DevToolsBridge()
-        let dispatcher = AgentToolDispatcher(bridge: browser)
-
-        let opened = await call(dispatcher, "browser_split", ["action": "open", "url": "http://localhost:3000/docs", "side": "trailing"])
-        #expect(!opened.isError)
-        let openedRaw = try #require(OhmJSON.parseObject(opened.contentJSON)?["openedTabID"] as? String)
-        let openedID = try #require(UUID(uuidString: openedRaw))
-        #expect(await dispatcher.attachedTabIDs.contains(openedID))
-        let ratio = await call(dispatcher, "browser_split", ["action": "set_ratio", "ratio": 0.95])
-        #expect(!ratio.isError)
-        let requests = await browser.splitRequests
-        #expect(requests.first?.side == .trailing && requests.first?.url?.path == "/docs")
-        #expect(requests.last?.action == .setRatio && requests.last?.ratio == 0.8, "ratio clamped")
-        #expect(await call(dispatcher, "browser_split", ["action": "open"]).isError)
-        #expect(await call(dispatcher, "browser_split", ["action": "explode"]).isError)
-        #expect(await call(dispatcher, "browser_split", ["action": "swap"], AgentPolicyContext(isPrivateSpace: true)).isError)
-
-        let spaceDispatcher = AgentToolDispatcher(bridge: browser)
-        let list = await call(spaceDispatcher, "browser_space", ["action": "list"])
-        #expect(list.contentJSON.contains("Work"))
-        let moved = await call(spaceDispatcher, "browser_space", [
-            "action": "move_tab", "tabID": browser.remoteTab.id.uuidString, "spaceID": browser.workSpace.id.uuidString, "select": true
-        ])
-        #expect(!moved.isError)
-        let created = await call(spaceDispatcher, "browser_space", ["action": "create", "name": "  Launch prep  "])
-        #expect(!created.isError)
-        let spaceRequests = await browser.spaceRequests
-        #expect(spaceRequests.first?.action == .moveTab && spaceRequests.first?.select == true)
-        #expect(spaceRequests.last?.name == "Launch prep")
-        let hiddenSpace = await call(spaceDispatcher, "browser_space", ["action": "switch", "spaceID": UUID().uuidString])
-        #expect(hiddenSpace.isError && hiddenSpace.contentJSON.contains("privateSpaceReadBlocked"))
-        let privateTabMove = await call(spaceDispatcher, "browser_space", [
-            "action": "move_tab", "tabID": browser.privateTab.id.uuidString, "spaceID": browser.workSpace.id.uuidString
-        ])
-        #expect(privateTabMove.isError)
-        #expect(await browser.spaceRequests.count == 2)
-    }
-
-    @Test("browser_pick returns what the person clicked, or a clear cancel")
-    func pick() async throws {
-        let browser = DevToolsBridge()
-        let dispatcher = AgentToolDispatcher(bridge: browser)
-        let cancelled = OhmJSON.parseObject(await call(dispatcher, "browser_pick", ["prompt": "Click the broken button"]).contentJSON)
-        #expect(cancelled?["picked"] as? Bool == false)
-        await browser.setPickResult(AgentPickedElement(ref: "e7", selector: "#save", role: "button", name: "Save", tagName: "BUTTON", text: "Save", url: "http://localhost:3000/"))
-        let picked = OhmJSON.parseObject(await call(dispatcher, "browser_pick", ["timeoutSeconds": 1]).contentJSON)
-        #expect(picked?["picked"] as? Bool == true)
-        #expect(picked?["ref"] as? String == "e7" && picked?["selector"] as? String == "#save")
-        #expect(await call(dispatcher, "browser_pick", ["tabID": browser.privateTab.id.uuidString]).isError)
     }
 
     @Test("resources/read serves tabs, spaces, tab text, and skills, and never a Private Space tab")

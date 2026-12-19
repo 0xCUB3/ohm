@@ -30,7 +30,7 @@ public enum OhmJSREPLError: Error, Sendable, Equatable, CustomStringConvertible 
             let stuck = pending.isEmpty ? "" : "\nStill waiting on: " + pending.joined(separator: "; ")
             return "Timed out after \(String(format: "%g", seconds))s" + stuck + Self.logSection(logs)
         case .bridgeFailed(let raw):
-            return OhmLiveClient.toolErrorMessage(raw)
+            return OhmSocketClient.toolErrorMessage(raw)
         }
     }
 
@@ -810,7 +810,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               goBack: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'back' }),
               goForward: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'forward' }),
               reload: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'reload' }),
-              bringToFront: () => __ohmDispatch('browser_bring_to_front', tabID ? { tabID } : {}),
+              bringToFront: () => __ohmDispatch('browser_focus', tabID ? { tabID } : {}),
               close: () => __ohmDispatch('browser_close', tabID ? { tabID } : {}),
               listWebMCPTools: () => __ohmDispatch('browser_webmcp_list', tabID ? { tabID } : {}),
               callWebMCPTool: (name, args) => __ohmDispatch('browser_webmcp_call', {
