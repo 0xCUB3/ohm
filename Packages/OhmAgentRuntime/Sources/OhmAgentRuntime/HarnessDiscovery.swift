@@ -71,6 +71,23 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
         }
         return []
     }
+
+    /// Constructs the on-demand CLI transport for this harness so `OhmMacAskBackend`, `ohm`, and `ohmd` share one factory.
+    public func makeTransport(ohmBinaryPath: String = OhmCLIArgParser.currentExecutablePath()) -> any HarnessTransport {
+        switch harnessKind {
+        case .claudeCode:
+            return ClaudeCodeHarness(executablePath: executablePath, ohmBinaryPath: ohmBinaryPath)
+        case .codex:
+            return CodexHarness(executablePath: executablePath, ohmBinaryPath: ohmBinaryPath)
+        case .acp, .foundationModels, .swiftLite:
+            return ACPHarness(
+                executablePath: executablePath,
+                arguments: acpArguments,
+                displayName: displayName,
+                ohmExecutablePath: ohmBinaryPath
+            )
+        }
+    }
 }
 
 public struct HarnessDiscoveryReport: Sendable, Codable, Equatable {

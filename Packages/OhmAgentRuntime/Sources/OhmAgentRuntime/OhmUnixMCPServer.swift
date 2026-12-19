@@ -756,6 +756,9 @@ public actor OhmUnixMCPServer {
                 UUID.init(uuidString:))
             let policy = await context.policy(targetTabID: targetTabID)
             let dispatcher = await session.dispatcher(from: context.dispatcherSource)
+            if !context.allowWorkspaceTools {
+                await dispatcher.restrictTools(to: context.toolNames)
+            }
             let result = await dispatcher.dispatch(
                 AgentToolCall(name: name, argumentsJSON: OhmJSON.string(args)), context: policy)
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.toolCallResult(result))

@@ -3,7 +3,7 @@
     {
       "id": "ask-native-thread-workspace",
       "category": "new",
-      "message": "Ask now includes a collapsible multi-Mac thread sidebar grouped by Mac and project folder, workspace folder binding, toggleable @tab context pills, drag-and-drop attachments, compact tool-call timelines, and inline secret input cards.",
+      "message": "Ask now includes a collapsible multi-Mac thread sidebar grouped by Mac and project folder, workspace folder binding, toggleable @tab context pills, drag-and-drop attachments, and compact tool-call timelines.",
       "platforms": [
         "mac",
         "ios"

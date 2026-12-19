@@ -525,6 +525,7 @@ public actor AgentToolDispatcher {
     public let spendLedger: SpendLedger
     public let artifactsDirectory: URL
     public let workspaceService: OhmWorkspaceService
+    public private(set) var allowedToolNames: Set<String>?
     public private(set) var attachedTabID: UUID?
     public private(set) var attachedTabIDs: Set<UUID> = []
     public private(set) var drivingSessionGeneration: UInt64 = 0
@@ -556,6 +557,7 @@ public actor AgentToolDispatcher {
         artifactsDirectory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "ohm-artifacts", isDirectory: true),
         workspaceService: OhmWorkspaceService? = nil,
+        allowedToolNames: Set<String>? = nil,
         loopThreshold: Int = 3
     ) {
         self.bridge = bridge
@@ -563,7 +565,16 @@ public actor AgentToolDispatcher {
         self.spendLedger = spendLedger
         self.artifactsDirectory = artifactsDirectory
         self.workspaceService = workspaceService ?? OhmWorkspaceService()
+        self.allowedToolNames = allowedToolNames
         self.loopThreshold = max(2, loopThreshold)
+    }
+
+    public func restrictTools(to allowed: Set<String>?) {
+        if let existing = allowedToolNames, let allowed {
+            allowedToolNames = existing.intersection(allowed)
+        } else {
+            allowedToolNames = allowed
+        }
     }
 
     // MARK: - Actions - Driving & Scope
@@ -664,6 +675,9 @@ public actor AgentToolDispatcher {
         context: AgentPolicyContext = AgentPolicyContext()
     ) async -> AgentToolResult {
         do {
+            if let allowedToolNames, !allowedToolNames.contains(call.name) {
+                throw AgentDispatchError.unknownTool(call.name)
+            }
             let args = try decodeArguments(call.argumentsJSON)
 
             let signature = Self.callSignature(name: call.name, argumentsJSON: call.argumentsJSON)
@@ -1827,15 +1841,32 @@ public actor AgentToolDispatcher {
         ])
     }
 
+    private static let supportedActVerbs: Set<String> = [
+        "click", "type", "press", "select", "hover", "focus", "scroll", "upload",
+    ]
+
     private func performValidatedAction(
         toolName: String, tabID: UUID, ref: String, rawAction: String, text: String?,
         clearFirstOverride: Bool?, bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> AgentActResult {
         let trimmed = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let action = trimmed == "fill" ? "type" : trimmed
+        guard Self.supportedActVerbs.contains(action) else {
+            throw AgentDispatchError.invalidArguments(
+                "Unsupported action '\(rawAction)'. Expected click, fill, type, press, select, hover, focus, scroll, or upload."
+            )
+        }
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
         let domain = await resolveTabDomain(tabID: tabID, bridge: bridge)
-        let matchedRef = latestRefsByTabID[tabID]?.first(where: { Self.refMatches($0, target: ref) })
+        var matchedRef = latestRefsByTabID[tabID]?.first(where: { Self.refMatches($0, target: ref) })
+        if matchedRef == nil,
+            let fresh = try? await bridge.snapshot(
+                tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
+        {
+            latestRefsByTabID[tabID] = fresh.refs
+            latestGenerationByTabID[tabID] = fresh.generation
+            matchedRef = fresh.refs.first(where: { Self.refMatches($0, target: ref) })
+        }
         if matchedRef?.isSensitive == true { scopeTaintGate.markReadCredentialed() }
 
         let mutates = !["hover", "focus", "scroll"].contains(action)

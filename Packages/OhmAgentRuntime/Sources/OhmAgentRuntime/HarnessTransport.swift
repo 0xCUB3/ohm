@@ -788,7 +788,7 @@ public struct HarnessRequest: Sendable {
         When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
         FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
         For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
-        For form interactions, use `browser_batch` in one turn. If `browser_challenge` or a bot check appears, stop immediately and tell the user rather than retrying.
+        For form interactions, use `browser_batch` in one turn. If a CAPTCHA or bot check appears, stop immediately and tell the user rather than retrying.
         """
 
     private static let workspacePreamble = """

@@ -21,9 +21,7 @@ struct OhmCLI {
         case .unknownOption(let flag):
             fail("ohm: unknown option '\(flag)'. Run `ohm --help` for usage.", code: 2)
         case .missingValue(let flag):
-            fail(
-                "ohm: \(flag) needs a value. In Ohm, choose Connect Terminal Tools to copy `ohm --socket <path> --nonce <key>`.",
-                code: 2)
+            fail("ohm: \(flag) requires a value. Run `ohm --help` for usage.", code: 2)
         case .openURL(let url):
             handleOpen(url: url, background: false, target: target)
         case .execPrompt(let execArgs):
@@ -71,7 +69,7 @@ struct OhmCLI {
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
           ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
-          ohm devices [list | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt>] [--json]
+          ohm devices [list | pair | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
           ohm service install [--binary <path>] | uninstall | status [--json]
           ohm skills install | list | show <name> | status [--json]
           ohm status [--json]
@@ -133,7 +131,6 @@ struct OhmCLI {
                 Page methods:
                   page.url()                   page.title()                page.snapshot(opts?)
                   page.read()                  page.screenshot(opts?)      page.annotatedScreenshot()
-                  page.pdf({ path? })          page.setViewportSize({ width, height })
                   page.waitForSelector(sel, { timeout? })
                   page.goto(url)               page.goBack()               page.goForward()
                   page.reload()                page.bringToFront()         page.close()
@@ -148,14 +145,15 @@ struct OhmCLI {
                 # Ohm CLI Guide (`ohm`)
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
-                - `ohm exec` routes tasks through FoundationModels, Claude Code, Codex, ACP, or Swift Lite Runner with `--effort`, `--timeout`, `--permission`, and `--space`.
+                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
-                - `ohm status`, `ohm tabs`, and `ohm open <url>` check, list, and open tabs in the running Ohm app (choose Connect Terminal Tools in Ohm first).
-                - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, PDF/viewport/wait tools, memory, and jailed `./artifacts/`.
+                - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
+                - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
                 - `ohm browse script -e 'await withTabs([a, b], p => p.title())'` runs JavaScript in the running Ohm app (or `--file`, or stdin). The result prints as one line of JSON; console output goes to stderr. `--close` closes every tab the script opens.
+                - `ohm devices` lists paired Macs and drives remote tabs or agent sessions via `ohmd` (`list`, `pair`, `tabs`, `open`, `send`, `steer`, `stop`).
                 - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `tree`, `click`, `type`, `key`, `open`, `screenshot`.
                 - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
-                - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`). `ohm skills install --auto` adds the Ohm skill to Claude Code and Codex and never touches files you changed or deleted; `ohm skills status` shows where it stands.
+                - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`). `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
                 - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.
                 - `ohm connect` shows which AI apps are installed and use Ohm; `ohm connect --install claude|codex|cursor|opencode|all` adds Ohm to them (no keys in their config).
                 """)
@@ -322,11 +320,18 @@ struct OhmCLI {
         if let tabID { arguments["tabID"] = tabID }
         do {
             let reply = try OhmSocketClient(target: target).callTool("browser_act", arguments: arguments)
+            let obj = OhmJSON.parseObject(reply)
+            let ok = (obj?["ok"] as? Bool) ?? true
             if asJSON {
                 print(reply)
+                if !ok { exit(1) }
                 return
             }
-            if let obj = OhmJSON.parseObject(reply) {
+            if !ok {
+                let reason = (obj?["error"] as? String) ?? (obj?["message"] as? String) ?? reply
+                fail("ohm act: \(reason)")
+            }
+            if let obj {
                 let diff = (obj["diff"] as? String) ?? ""
                 let tree = (obj["tree"] as? String) ?? ""
                 let title = (obj["title"] as? String) ?? ""
@@ -424,7 +429,7 @@ struct OhmCLI {
                 return
             }
             if devices.isEmpty {
-                print("No linked devices. Pair a Mac or iPhone in Ohm Settings -> Devices (or run `ohmd --pair`).")
+                print("No linked devices. Pair a Mac or iPhone in Ohm Settings -> Devices (or run `ohm devices pair`).")
                 return
             }
             for device in devices {
@@ -438,6 +443,17 @@ struct OhmCLI {
         let service = OhmServiceManager()
         do {
             switch action {
+            case "pair":
+                let reply = try service.callControl(["action": "pair"])
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm devices pair: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    if let code = reply["code"] as? String { print("Pairing code: \(code)") }
+                    if let url = reply["url"] as? String, !url.isEmpty { print("Invite link:  \(url)") }
+                }
             case "tabs":
                 guard let device = rest.first else { fail("Usage: ohm devices tabs <device> [--json]", code: 2) }
                 let reply = try service.callControl(["action": "tabs", "device": device])
@@ -452,6 +468,16 @@ struct OhmCLI {
                     fail("ohm devices open: \((reply["error"] as? String) ?? "failed")")
                 }
                 print("Sent \(rest[1]) to \(rest[0]).")
+            case "stop":
+                guard rest.count >= 2 else { fail("Usage: ohm devices stop <device> <session-id>", code: 2) }
+                guard UUID(uuidString: rest[1]) != nil else {
+                    fail("ohm devices stop: invalid session ID '\(rest[1])'", code: 2)
+                }
+                let reply = try service.callControl(["action": "stop", "device": rest[0], "sessionID": rest[1]])
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm devices stop: \((reply["error"] as? String) ?? "failed")")
+                }
+                print("Stopped session \(rest[1]) on \(rest[0]).")
             case "send", "steer":
                 var positional: [String] = []
                 var cwd: String?
@@ -486,6 +512,9 @@ struct OhmCLI {
                     device = positional[0]
                     prompt = positional.dropFirst().joined(separator: " ")
                 }
+                if let sessionID, UUID(uuidString: sessionID) == nil {
+                    fail("ohm devices \(action): invalid session ID '\(sessionID)'", code: 2)
+                }
                 var payload: [String: Any] = ["action": action, "device": device, "prompt": prompt]
                 if let cwd { payload["cwd"] = cwd }
                 if let sessionID { payload["sessionID"] = sessionID }
@@ -496,7 +525,7 @@ struct OhmCLI {
                 print(OhmJSONPretty.string(reply))
             default:
                 fail(
-                    "Usage: ohm devices list | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt>",
+                    "Usage: ohm devices list | pair | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt> | stop <device> <session-id>",
                     code: 2)
             }
         } catch {
@@ -586,11 +615,11 @@ struct OhmCLI {
             let detail =
                 switch status.state {
                 case .installed: "installed"
-                case .stale: "out of date; run `ohm skills install --auto`"
+                case .stale: "out of date; run `ohm skills install`"
                 case .edited: "you edited it, so Ohm leaves it alone"
                 case .foreign: "something else is there, so Ohm leaves it alone"
                 case .removedByUser: "you removed it, so Ohm won't add it again"
-                case .notInstalled: "not installed; run `ohm skills install --auto`"
+                case .notInstalled: "not installed; run `ohm skills install`"
                 case .agentNotDetected: "\(status.agentName) isn't installed"
                 }
             print("\(status.agentName)\t\(tildePath(status.destinationPath))\t\(detail)")
@@ -861,7 +890,7 @@ struct OhmCLI {
         } catch {
             if "\(error)".contains("Browser bridge unavailable") {
                 fail(
-                    "ohm repl: browser functions need the running Ohm app. In Ohm, choose Connect Terminal Tools and run the copied command in front of this one (`ohm --socket … --nonce … repl <code>`)."
+                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings -> AI & Memory) and re-run `ohm repl <code>`."
                 )
             }
             fail("ohm repl: \(error)")
@@ -1090,25 +1119,10 @@ struct OhmCLI {
         }
 
         let ohmPath = OhmCLIArgParser.currentExecutablePath()
-        let transport: any HarnessTransport
-        switch selected {
-        case .claudeCode:
-            transport = ClaudeCodeHarness(executablePath: report.executablePath(for: "claude")!, ohmBinaryPath: ohmPath)
-        case .codex:
-            transport = CodexHarness(executablePath: report.executablePath(for: "codex")!, ohmBinaryPath: ohmPath)
-        case .acp:
-            guard let acpHarness = report.harnesses.first(where: { $0.harnessKind == .acp }) else {
-                fail("ohm exec: \(unavailableHarnessMessage(.acp))")
-            }
-            transport = ACPHarness(
-                executablePath: acpHarness.executablePath,
-                arguments: acpHarness.acpArguments,
-                displayName: acpHarness.displayName,
-                ohmExecutablePath: ohmPath
-            )
-        case .foundationModels, .swiftLite:
+        guard let matchedHarness = report.harnesses.first(where: { $0.harnessKind == selected }) else {
             fail("ohm exec: \(unavailableHarnessMessage(selected))")
         }
+        let transport = matchedHarness.makeTransport(ohmBinaryPath: ohmPath)
 
         let sessionID = UUID()
         let registry = AgentSessionRegistry(isPrivateSpace: opts.isPrivate)

@@ -52,10 +52,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     func beginPairing() async -> BrowserDeviceInvite? {
         guard let server else { return nil }
         let identity = await bridge.identity()
-        var routes = [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
-        if let tailscale = await TailscaleRouteProbe.detectTailscaleRoute() {
-            routes.append(tailscale)
-        }
+        let routes = [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
         let invite = await server.startPairingCeremony(routes: routes)
         guard let url = invite.toUniversalURL() else { return nil }
         return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt)
@@ -70,7 +67,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
-        await server?.updatePeerScope(id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: .ask)
+        await server?.updatePeerScope(
+            id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: Self.currentTrustDial())
+    }
+
+    private static func currentTrustDial() -> TrustDialMode {
+        switch OhmAskTrust.saved.dial {
+        case .look: return .look
+        case .ask: return .ask
+        case .handsFree: return .handsFree
+        }
     }
 
     private func makeServer() async -> DeviceLinkHostServer {
@@ -78,7 +84,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let server = DeviceLinkHostServer(
             identity: identity, transport: LANLinkTransport(localDeviceID: identity.deviceID),
             lookupPeer: { [weak self] fingerprint in await self?.bridge.device(fingerprint: fingerprint) },
-            lookupTrustDial: { .ask },
+            lookupTrustDial: { await MainActor.run { Self.currentTrustDial() } },
             onPeerPaired: { [weak self] device in await self?.bridge.remember(device) })
         await server.register(
             TabsLinkCapability(
@@ -130,75 +136,74 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     // MARK: - Actions - Ask
 
+    private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
+        guard thread.hostDeviceID == nil else { return false }
+        if let spaceID = thread.spaceID {
+            let spaces = application.browser.core.state.workspaces.values
+                .filter(\.kind.keepsAppPreferences)
+                .flatMap(\.spaces.models)
+            guard let space = spaces.first(where: { $0.id == spaceID }),
+                !application.spaceAccess.isLocked(space)
+            else { return false }
+        }
+        return true
+    }
+
+    private func installEventForwarderIfNeeded() {
+        guard let store = ask(), store.onTurnEvent == nil else { return }
+        store.onTurnEvent = { [weak self] threadID, _, event in
+            guard let self, let server = self.server,
+                let thread = self.ask()?.thread(threadID),
+                self.isShareableThread(thread),
+                let wire = Self.streamEvent(from: event)
+            else { return }
+            Task { await server.broadcastAgentEvent(wire, sessionID: threadID) }
+        }
+    }
+
+    private static func streamEvent(from event: BrowserAskEvent) -> RemoteAgentStreamEvent? {
+        switch event {
+        case .textDelta(let chunk): return .textDelta(chunk)
+        case .reasoningDelta(let chunk): return .reasoningDelta(chunk)
+        case .modelResolved(let label): return .modelResolved(label)
+        case .stepStarted(let id, let toolName): return .toolCallStarted(id: id, toolName: toolName)
+        case .stepDetail(let id, let detail): return .toolCallDetail(id: id, detail: detail)
+        case .stepFinished(let id, let isError): return .toolCallFinished(id: id, isError: isError)
+        case .approval(let approval): return .approvalRequired(Self.approval(approval))
+        case .completed(let finalText): return .completed(finalText: finalText)
+        case .failed(let message): return .failed(message: message)
+        case .stopped: return .stopped
+        case .reply, .approvalResolved, .approvalsSynced, .actionReceiptsSynced,
+            .workspacePathSynced, .workspaceBound, .memoryUsed, .remoteSession:
+            return nil
+        }
+    }
+
     private func sessions() -> [RemoteChatSessionSummary] {
-        ask()?.threads.filter { $0.hostDeviceID == nil }.map(summary) ?? []
+        ask()?.threads.filter { isShareableThread($0) }.map(summary) ?? []
     }
 
     private func detail(_ id: UUID) -> RemoteChatSessionDetail? {
-        ask()?.thread(id).map(detail)
+        guard let thread = ask()?.thread(id), isShareableThread(thread) else { return nil }
+        return detail(thread)
     }
 
     private func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
+        installEventForwarderIfNeeded()
+        if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {
+            return nil
+        }
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page(request.activeTabURL, title: request.activeTabTitle))
         else { return nil }
-        startRelayStream(for: thread.id)
         return detail(thread)
     }
 
-    private func startRelayStream(for threadID: UUID) {
-        guard let server else { return }
-        Task { @MainActor [weak self] in
-            var sentReplyCount = 0
-            var sentStepCount = 0
-            var sentApprovalIDs: Set<UUID> = []
-            while let self, let thread = self.ask()?.thread(threadID), let turn = thread.turns.last {
-                if turn.reply.count > sentReplyCount {
-                    let delta = String(turn.reply.dropFirst(sentReplyCount))
-                    sentReplyCount = turn.reply.count
-                    await server.broadcastAgentEvent(.textDelta(delta), sessionID: threadID)
-                }
-                if turn.steps.count > sentStepCount {
-                    for step in turn.steps.dropFirst(sentStepCount) {
-                        await server.broadcastAgentEvent(
-                            .toolCallStarted(id: step.id, toolName: step.toolName), sessionID: threadID)
-                        if let detail = step.detail {
-                            await server.broadcastAgentEvent(
-                                .toolCallDetail(id: step.id, detail: detail), sessionID: threadID)
-                        }
-                        if step.isFinished {
-                            await server.broadcastAgentEvent(
-                                .toolCallFinished(id: step.id, isError: step.isError), sessionID: threadID)
-                        }
-                    }
-                    sentStepCount = turn.steps.count
-                }
-                for approval in turn.pendingApprovals where sentApprovalIDs.insert(approval.id).inserted {
-                    await server.broadcastAgentEvent(.approvalRequired(Self.approval(approval)), sessionID: threadID)
-                }
-                if !turn.state.isRunning {
-                    switch turn.state {
-                    case .done:
-                        await server.broadcastAgentEvent(.completed(finalText: turn.reply), sessionID: threadID)
-                    case .failed(let message):
-                        await server.broadcastAgentEvent(.failed(message: message), sessionID: threadID)
-                    case .stopped, .redirected:
-                        await server.broadcastAgentEvent(.stopped, sessionID: threadID)
-                    case .running:
-                        break
-                    }
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(80))
-            }
-        }
-    }
-
     private func stop(_ id: UUID) -> Bool {
-        guard let ask = ask(), ask.thread(id) != nil else { return false }
+        guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }
         ask.stop(id)
         return true
     }

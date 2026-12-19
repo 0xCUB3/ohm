@@ -28,7 +28,9 @@ final class OhmMacExternalAgentHost {
         init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL) {
             self.bridge = bridge
             self.artifacts = artifacts
-            dispatcher = AgentToolDispatcher(bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts)
+            dispatcher = AgentToolDispatcher(
+                bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts,
+                allowedToolNames: AgentToolCatalog.mcpToolNames)
         }
     }
 
@@ -119,7 +121,19 @@ final class OhmMacExternalAgentHost {
         let artifacts = folder.appending(path: "artifacts", directoryHint: .isDirectory)
         do {
             // Earlier versions left Ohm's own folder readable by other accounts.
-            if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL { chmod(folder.path, 0o700) }
+            if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL {
+                chmod(folder.path, 0o700)
+                if let bundled = Bundle.main.url(
+                    forResource: "ohm", withExtension: nil, subdirectory: "Helpers"
+                )?.path ?? Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path as String?,
+                    FileManager.default.isExecutableFile(atPath: bundled)
+                {
+                    let setup = ExternalAgentSetup()
+                    if setup.cliSymlinkStatus(expectedTarget: bundled) == .missing {
+                        _ = try? setup.installCLISymlink(from: bundled)
+                    }
+                }
+            }
             let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
             // Captures outlive the one-call connection that made them, but not the next launch.
             try? FileManager.default.removeItem(at: artifacts)

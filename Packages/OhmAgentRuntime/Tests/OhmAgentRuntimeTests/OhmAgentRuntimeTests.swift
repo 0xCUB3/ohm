@@ -286,4 +286,31 @@ struct OhmAgentRuntimeCoreTests {
         #expect(try manager.uninstall(unload: false))
         #expect(!manager.status(checkLaunchctl: false).isInstalled)
     }
+
+    @Test("External MCP dispatcher blocks workspace tools even when invoked via nested REPL dispatch")
+    func externalREPLCannotEscapeToWorkspaceTools() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-repl-sec-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let bridge = MockBrowserBridge()
+        let dispatcher = AgentToolDispatcher(
+            bridge: bridge, artifactsDirectory: dir, allowedToolNames: AgentToolCatalog.mcpToolNames)
+        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5, artifactsDirectory: dir)
+        await #expect(throws: (any Error).self) {
+            _ = try await repl.evaluate("await __ohmDispatch('workspace_list', {});")
+        }
+    }
+
+    @Test("AgentToolDispatcher rejects unknown browser_act verbs explicitly")
+    func dispatcherRejectsUnknownActVerbs() async {
+        let bridge = MockBrowserBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let res = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e1","action":"bogusVerb"}"#),
+            context: AgentPolicyContext(trustDialMode: .handsFree)
+        )
+        #expect(res.isError)
+        #expect(res.contentJSON.contains("Unsupported action"))
+        #expect(await bridge.recordedActions.isEmpty)
+    }
 }

@@ -55,13 +55,9 @@ public struct OhmSocketClient: Sendable {
         }
     }
 
-    /// Safely auto-discovers the current user's live Ohm Unix socket, verifying owner UID and permissions.
+    /// Returns the current user's default Ohm Unix socket path.
     public static func discoverLocalSocketURL() -> URL {
-        let defaultURL = OhmUnixMCPServer.defaultSocketURL
-        if isOwnedLiveSocket(at: defaultURL) {
-            return defaultURL
-        }
-        return defaultURL
+        OhmUnixMCPServer.defaultSocketURL
     }
 
     /// Verifies that `url` is a Unix domain socket owned by the current effective user inside a `0700` user-owned directory.
@@ -321,6 +317,12 @@ public enum OhmMCPStdioBridge {
             }
         }
         guard res == 0 else {
+            Darwin.close(fd)
+            return nil
+        }
+        var peerUID: uid_t = 0
+        var peerGID: gid_t = 0
+        guard getpeereid(fd, &peerUID, &peerGID) == 0, peerUID == geteuid() else {
             Darwin.close(fd)
             return nil
         }

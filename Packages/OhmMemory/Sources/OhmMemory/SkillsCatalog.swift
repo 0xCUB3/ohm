@@ -150,7 +150,7 @@ public enum SkillsCatalog {
             summary: "Read pages, toggles, and database views; wait for async hydration.",
             markdown: """
                 # Skill: Notion (`notion.so`, `notion.site`)
-                - Blocks hydrate after load: `browser_wait(selector: ".notion-page-content")` before `browser_read`.
+                - Blocks hydrate after load: snapshot or retry `browser_read` if content is still loading.
                 - Collapsed toggles hide their children; expand the needed toggle refs first.
                 - Databases are virtualized: switch to Table view and use filters instead of scrolling for rows.
                 - Gate edits, sharing, and comments behind user intent.
@@ -317,7 +317,7 @@ public enum SkillsCatalog {
             summary: "Read Apple API docs, availability, and WWDC session transcripts.",
             markdown: """
                 # Skill: Apple Developer (`developer.apple.com`)
-                - Symbols are `/documentation/<framework>/<symbol>`, rendered client-side: `browser_wait(selector: "main h1")`, then `browser_read`.
+                - Symbols are `/documentation/<framework>/<symbol>`, rendered client-side: snapshot or retry `browser_read` once hydrated.
                 - Report availability badges (e.g. `iOS 26.0+`), any Deprecated banner, and the declaration in the requested language.
                 - Search `/search/?q=<terms>`; WWDC sessions are `/videos/play/wwdc<year>/<id>` with a readable Transcript.
                 - Never sign in, download profiles, or change account settings without explicit user intent.
@@ -424,7 +424,7 @@ public enum SkillsCatalog {
             markdown: """
                 # Skill: Wolfram Alpha (`wolframalpha.com`)
                 - Open queries directly via `https://www.wolframalpha.com/input?i=<url-encoded-query>` instead of typing in the homepage search box.
-                - Wait for result pods to render (`browser_wait(selector: "main section")`), then `browser_read` — pod answers render in `<img alt>` values that `browser_read` extracts directly.
+                - Wait for result pods to render, then call `browser_read` — pod answers render in `<img alt>` values that `browser_read` extracts directly.
                 - Use `browser_snapshot` only if you need to click pod buttons (`More`, `Exact form`, `Approximate form`).
                 """
         ),

@@ -1,4 +1,5 @@
 import AppKit
+import OhmAgentRuntime
 import OhmMemory
 import SwiftUI
 import UniformTypeIdentifiers
@@ -137,8 +138,10 @@ private struct OrbitAskTabContent: View {
     @State private var sourceError = false
     @State private var changedSources: [String] = []
     @State private var localShowsSourcePicker = false
-    @State private var showsThreadSidebar = true
+    @SceneStorage("orbitAskShowsThreadSidebar") private var showsThreadSidebar = true
     @State private var isDropTargeted = false
+
+    private var isDrawer: Bool { onCloseDrawer != nil }
 
     private var showsSourcePicker: Bool {
         get { externalSourcePickerPresented?.wrappedValue ?? localShowsSourcePicker }
@@ -185,81 +188,145 @@ private struct OrbitAskTabContent: View {
         .help("Choose up to six open pages to compare")
     }
 
+    @ViewBuilder
     private var workspaceButton: some View {
+        let isLocal = thread?.hostDeviceID == nil
         let currentName = thread?.workspaceName
-        return Menu {
-            if thread?.hostDeviceID == nil {
-                Button {
-                    chooseWorkspaceFolder()
-                } label: {
-                    Label("Choose Folder…", systemImage: "folder.badge.plus")
+        if isLocal || thread?.workspacePath != nil {
+            Menu {
+                if isLocal {
+                    Button {
+                        chooseWorkspaceFolder()
+                    } label: {
+                        Label("Choose Folder…", systemImage: "folder.badge.plus")
+                    }
                 }
-            }
-            if let path = thread?.workspacePath {
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path, isDirectory: true)])
-                } label: {
-                    Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+                if let path = thread?.workspacePath {
+                    if isLocal {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([
+                                URL(fileURLWithPath: path, isDirectory: true)
+                            ])
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+                        }
+                    }
+                    Button(role: .destructive) {
+                        if let id = thread?.id { ask.setWorkspace(nil, for: id) }
+                    } label: {
+                        Label("Clear Folder", systemImage: "xmark.circle")
+                    }
                 }
-                Button(role: .destructive) {
-                    if let id = thread?.id { ask.setWorkspace(nil, for: id) }
-                } label: {
-                    Label("Clear Folder", systemImage: "xmark.circle")
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: currentName == nil ? "folder" : "folder.fill")
+                        .font(.system(size: 10.5))
+                    if !isDrawer || currentName != nil {
+                        Text(verbatim: currentName ?? String(localized: "Folder"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: isDrawer ? 82 : 120)
+                    }
                 }
+                .foregroundStyle(currentName == nil ? Color.secondary : Color.primary)
+                .padding(.horizontal, isDrawer && currentName == nil ? 6 : 7)
+                .frame(height: 22)
+                .background(Color.primary.opacity(currentName == nil ? 0.04 : 0.08), in: Capsule())
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: currentName == nil ? "folder" : "folder.fill")
-                    .font(.system(size: 10.5))
-                Text(verbatim: currentName ?? String(localized: "Folder"))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 120)
-            }
-            .foregroundStyle(currentName == nil ? Color.secondary : Color.primary)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(Color.primary.opacity(currentName == nil ? 0.04 : 0.08), in: Capsule())
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .disabled(thread?.isRunning == true)
+            .help(currentName.map { "Workspace: \($0)" } ?? "Bind a workspace folder to this thread")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .disabled(thread?.isRunning == true)
-        .help("Bind a workspace folder to this thread")
     }
 
     @ViewBuilder
-    private var activeTabContextPill: some View {
-        if thread?.hostDeviceID == nil, let activePage = currentWebPageContext {
-            let isAttached = ask.attachedPage(for: thread?.id) != nil
-            Button {
-                let targetID = thread?.id
-                ask.setAttachedPage(isAttached ? nil : activePage, for: targetID)
-            } label: {
-                HStack(spacing: 4) {
-                    Text("@tab")
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    Text(verbatim: activePage.displayTitle)
-                        .font(.system(size: 11.5))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 140)
-                    if isAttached {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+    private var activeTabContextControl: some View {
+        if thread?.hostDeviceID == nil {
+            let attached = ask.attachedPage(for: thread?.id)
+            if let activePage = currentWebPageContext {
+                Button {
+                    ask.setAttachedPage(attached == nil ? activePage : nil, for: thread?.id)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("@tab")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        if !isDrawer {
+                            Text(verbatim: (attached ?? activePage).displayTitle)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 130)
+                        }
                     }
+                    .foregroundStyle(attached != nil ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(
+                        attached != nil ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
+                        in: Capsule()
+                    )
                 }
-                .foregroundStyle(isAttached ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(
-                    (isAttached ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05)),
-                    in: Capsule()
-                )
+                .buttonStyle(.plain)
+                .help(attached != nil ? "Detach tab context" : "Attach \(activePage.displayTitle) (@tab)")
+            } else if !openAttachablePages.isEmpty {
+                Menu {
+                    if attached != nil {
+                        Button(role: .destructive) {
+                            ask.setAttachedPage(nil, for: thread?.id)
+                        } label: {
+                            Label("Detach Current Tab", systemImage: "xmark.circle")
+                        }
+                        Divider()
+                    }
+                    ForEach(openAttachablePages, id: \.id) { item in
+                        Button {
+                            ask.setAttachedPage(item.context, for: thread?.id)
+                        } label: {
+                            Label(
+                                item.title,
+                                systemImage: attached?.address == item.context.address ? "checkmark" : "globe")
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("@tab")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        if let attached, !isDrawer {
+                            Text(verbatim: attached.displayTitle)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 130)
+                        }
+                    }
+                    .foregroundStyle(attached != nil ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(
+                        attached != nil ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
+                        in: Capsule()
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .help("Attach an open tab as context (@tab)")
             }
-            .buttonStyle(.plain)
-            .help(isAttached ? "Remove active tab context" : "Attach active tab context (@tab)")
+        }
+    }
+
+    private var openAttachablePages: [(id: UUID, title: String, context: BrowserAskPageContext)] {
+        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
+            let space = model.browser.shownSpace
+        else { return [] }
+        return space.tabs.models.compactMap { tab in
+            guard tab.nativeView == nil, !tab.isStartPage,
+                let page = model.askPage(tab.id),
+                let ctx = BrowserAskPageContext(page: page)
+            else { return nil }
+            let title = ctx.displayTitle.isEmpty ? tab.displayTitle : ctx.displayTitle
+            return (tab.id, title, ctx)
         }
     }
 
@@ -282,12 +349,19 @@ private struct OrbitAskTabContent: View {
             panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let active = ensureActiveThread()
-        ask.setWorkspace(url.path, for: active.id)
+        let selectedPath = url.path
+        Task {
+            let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath)
+            await MainActor.run {
+                guard let approved else { return }
+                let active = ensureActiveThread()
+                ask.setWorkspace(approved, for: active.id)
+            }
+        }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard thread?.hostDeviceID == nil else { return false }
+        guard !reading, thread?.hostDeviceID == nil else { return false }
         var handled = false
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -302,17 +376,21 @@ private struct OrbitAskTabContent: View {
                     guard let url, url.isFileURL else { return }
                     Task { @MainActor in attach([url]) }
                 }
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            } else if provider.canLoadObject(ofClass: NSImage.self) {
                 handled = true
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.png.identifier) { data, _ in
-                    guard let data else { return }
+                provider.loadObject(ofClass: NSImage.self) { object, _ in
+                    guard let image = object as? NSImage,
+                        let tiff = image.tiffRepresentation,
+                        let rep = NSBitmapImageRep(data: tiff),
+                        let png = rep.representation(using: .png, properties: [:])
+                    else { return }
                     let folder = FileManager.default.temporaryDirectory
                         .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
                     let file = folder.appending(path: "Dropped Image.png")
                     guard
                         (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true))
                             != nil,
-                        (try? data.write(to: file)) != nil
+                        (try? png.write(to: file)) != nil
                     else { return }
                     Task { @MainActor in attach([file]) }
                 }
@@ -671,7 +749,8 @@ private struct OrbitAskTabContent: View {
     }
 
     private func header(showsSidebarToggle: Bool) -> some View {
-        HStack(spacing: 8) {
+        let sidebarVisible = showsSidebarToggle && showsThreadSidebar
+        return HStack(spacing: 8) {
             if showsSidebarToggle {
                 Button("Toggle Threads", systemImage: "sidebar.left") {
                     withAnimation(.easeOut(duration: 0.16)) { showsThreadSidebar.toggle() }
@@ -679,8 +758,16 @@ private struct OrbitAskTabContent: View {
                 .fixedSize()
                 .help(showsThreadSidebar ? "Hide Threads Sidebar" : "Show Threads Sidebar")
             }
-            threadSwitcherMenu
-                .layoutPriority(0)
+            if !sidebarVisible {
+                threadSwitcherMenu
+                    .layoutPriority(0)
+            } else if let title = thread?.title, !title.isEmpty {
+                Text(verbatim: title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             Spacer(minLength: 8)
             if let thread, thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                 Button {
@@ -712,7 +799,7 @@ private struct OrbitAskTabContent: View {
                 }
                 .fixedSize()
             }
-            if onCloseDrawer == nil {
+            if onCloseDrawer == nil && !sidebarVisible {
                 Button("New Thread", systemImage: "plus") {
                     let created = ask.startThread(select: boundThreadID == nil)
                     selectThread(created.id)
@@ -955,11 +1042,11 @@ private struct OrbitAskTabContent: View {
                 .frame(maxWidth: Self.readingWidth)
             }
 
-            if let page = ask.attachedPage(for: thread?.id) {
+            if let page = ask.attachedPage(for: thread?.id), isDrawer {
                 HStack(spacing: 6) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    Text("@tab")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.accentColor)
                     Text(verbatim: page.displayTitle)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -1019,7 +1106,7 @@ private struct OrbitAskTabContent: View {
                     }
                     if !reading && thread?.hostDeviceID == nil { attachButton }
                     workspaceButton
-                    activeTabContextPill
+                    activeTabContextControl
                     Spacer(minLength: 4)
                     if host?.isLocal != false { modelControls }
                     Button(action: submitOrStop) {
@@ -1415,9 +1502,13 @@ struct OrbitAskStepsDisclosure: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                if detail.hasPrefix("/"), FileManager.default.fileExists(atPath: detail) {
+                                if detail.hasPrefix("/") {
                                     Button {
-                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: detail)])
+                                        if FileManager.default.fileExists(atPath: detail) {
+                                            NSWorkspace.shared.activateFileViewerSelecting([
+                                                URL(fileURLWithPath: detail)
+                                            ])
+                                        }
                                     } label: {
                                         Image(systemName: "arrow.up.forward.square")
                                             .font(.system(size: 10))
@@ -1479,11 +1570,6 @@ struct OrbitAskApprovalView: View {
     @State private var showsDetail = false
     @State private var showsRemotePathEntry = false
     @State private var remoteFolderPath = ""
-    @State private var secretInputValue = ""
-
-    private var isSecretPrompt: Bool {
-        approval.toolName == "secret_input"
-    }
 
     private var primaryTitle: String? {
         switch approval.kind {
@@ -1548,77 +1634,17 @@ struct OrbitAskApprovalView: View {
     }
 
     var body: some View {
-        if isSecretPrompt {
-            secretInputCard
-        } else {
-            OrbitApprovalCard(
-                approval: approval,
-                subtitle: subtitle,
-                primaryTitle: primaryTitle,
-                showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),
-                accessibilityPrefix: "orbit-ask-approval",
-                secondaryActions: secondaryActions,
-                onPrimary: primaryAction,
-                onSkip: { answer(false, nil) },
-                accessory: { approvalAccessory }
-            )
-        }
-    }
-
-    private var secretInputCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "key.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                Text(verbatim: approval.summary)
-                    .font(.system(size: 12.5, weight: .medium))
-                Spacer(minLength: 0)
-            }
-            if let hint = approval.detail, !hint.isEmpty {
-                Text(verbatim: hint)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                SecureField("Enter secret…", text: $secretInputValue)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .onSubmit(submitSecret)
-                Button("Submit", action: submitSecret)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .disabled(secretInputValue.isEmpty)
-                Button("Cancel") {
-                    secretInputValue = ""
-                    answer(false, nil)
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.5)
-        }
-    }
-
-    private func submitSecret() {
-        let value = secretInputValue
-        guard !value.isEmpty else { return }
-        secretInputValue = ""
-        answer(true, value)
+        OrbitApprovalCard(
+            approval: approval,
+            subtitle: subtitle,
+            primaryTitle: primaryTitle,
+            showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),
+            accessibilityPrefix: "orbit-ask-approval",
+            secondaryActions: secondaryActions,
+            onPrimary: primaryAction,
+            onSkip: { answer(false, nil) },
+            accessory: { approvalAccessory }
+        )
     }
 
     @ViewBuilder
@@ -1910,8 +1936,13 @@ private struct OrbitAskThreadSidebar: View {
 
     @ViewBuilder
     private func hostSection(_ host: BrowserAskHost) -> some View {
-        let hostThreads = ask.threads.filter { !$0.isArchived && $0.hostDeviceID == host.id }
-        let workspaceGroups = groupedByWorkspace(hostThreads)
+        let workspaceGroups = ask.groups.compactMap { group -> BrowserAskThreadGroup? in
+            guard group.hostDeviceID == host.id else { return nil }
+            let visible = group.threads.filter { !$0.isArchived }
+            guard !visible.isEmpty else { return nil }
+            return BrowserAskThreadGroup(
+                hostDeviceID: group.hostDeviceID, workspacePath: group.workspacePath, threads: visible)
+        }
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
@@ -1936,38 +1967,28 @@ private struct OrbitAskThreadSidebar: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
-                .disabled(!host.isLocal && !host.isReachable)
                 .help("New thread on \(host.name)")
             }
             .padding(.horizontal, 6)
 
             if workspaceGroups.isEmpty {
-                Text(host.isLocal ? "No threads yet" : (host.isReachable ? "Ready for remote tasks" : "Offline"))
+                Text(host.isLocal ? "No threads yet" : "Ready for remote tasks")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 2)
             } else {
-                ForEach(workspaceGroups, id: \.key) { group in
+                ForEach(workspaceGroups) { group in
                     VStack(alignment: .leading, spacing: 2) {
                         if workspaceGroups.count > 1 || group.workspacePath != nil {
                             HStack(spacing: 4) {
                                 Image(systemName: group.workspacePath == nil ? "globe" : "folder")
                                     .font(.system(size: 9.5))
-                                Text(verbatim: group.title)
+                                Text(verbatim: group.workspaceName ?? String(localized: "Browser"))
                                     .font(.system(size: 10.5, weight: .medium))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Spacer(minLength: 0)
-                                Button {
-                                    onNewThread(host.id, group.workspacePath)
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .buttonStyle(.plain)
-                                .help("New parallel thread in \(group.title)")
                             }
                             .foregroundStyle(.tertiary)
                             .padding(.horizontal, 8)
@@ -2080,31 +2101,5 @@ private struct OrbitAskThreadSidebar: View {
             return String(localized: "Working")
         }
         return nil
-    }
-
-    private struct WorkspaceThreadGroup {
-        let key: String
-        let title: String
-        let workspacePath: String?
-        var threads: [BrowserAskThread]
-    }
-
-    private func groupedByWorkspace(_ list: [BrowserAskThread]) -> [WorkspaceThreadGroup] {
-        var order: [String] = []
-        var map: [String: WorkspaceThreadGroup] = [:]
-        for item in list {
-            let key = item.workspacePath ?? "__browser__"
-            if map[key] == nil {
-                order.append(key)
-                map[key] = WorkspaceThreadGroup(
-                    key: key,
-                    title: item.workspaceName ?? String(localized: "Browser"),
-                    workspacePath: item.workspacePath,
-                    threads: []
-                )
-            }
-            map[key]?.threads.append(item)
-        }
-        return order.compactMap { map[$0] }
     }
 }

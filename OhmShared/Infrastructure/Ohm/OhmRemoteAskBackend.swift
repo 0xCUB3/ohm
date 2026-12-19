@@ -43,32 +43,21 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             continuation.yield(.failed(String(localized: "Pair a Mac to use Ask on this device.")))
             return
         }
-        let send = RemoteChatSendRequest(
-            sessionID: request.remoteSessionID, prompt: request.prompt, steer: request.steer,
-            activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
-            workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace)
-        var detail: RemoteChatSessionDetail
-        do {
-            detail = try await bridge.call(host) { try await $0.sendChatMessage(send) }
-        } catch {
-            continuation.yield(.failed(error.localizedDescription))
-            return
-        }
-        let sessionID = detail.session.id
-        continuation.yield(.remoteSession(sessionID))
+        // Generate or reuse the session ID up front and subscribe BEFORE sending so early deltas are never missed.
+        let plannedSessionID = request.remoteSessionID ?? UUID()
         var reply = ""
         var receipts: [RemoteChatMemoryReceipt] = []
         var pendingApprovals: [RemoteChatApproval] = []
         var actionReceipts: [RemoteChatActionReceipt] = []
         var knownWorkspacePath: String? = request.workspacePath
         var lastAnswer = ContinuousClock.now
-
-        // Subscribe to live server-pushed SecureChannel stream frames so token deltas,
-        // tool-call timelines, and approvals arrive immediately with zero polling lag.
         var sawLiveFrame = false
-        var liveStreamFinished = false
+        var liveStreamActive = false
+        var liveTerminalEvent: BrowserAskEvent?
+
         let liveTask: Task<Void, Never>?
-        if let eventStream = await bridge.subscribeAgentEvents(host, sessionID: sessionID) {
+        if let eventStream = await bridge.subscribeAgentEvents(host, sessionID: plannedSessionID) {
+            liveStreamActive = true
             liveTask = Task { @MainActor in
                 for await event in eventStream {
                     guard !Task.isCancelled else { break }
@@ -90,74 +79,92 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                         continuation.yield(.stepFinished(id: id, isError: isError))
                     case .approvalRequired(let approval):
                         continuation.yield(.approval(Self.approval(approval)))
-                    case .secretPrompt(let id, let label, let hint):
-                        continuation.yield(
-                            .approval(
-                                BrowserAskApproval(
-                                    id: id, summary: label, site: "", toolName: "secret_input",
-                                    kind: .action, detail: hint)))
-                    case .workspaceBound(let path, let created):
-                        knownWorkspacePath = path
-                        continuation.yield(.workspaceBound(path: path, created: created))
                     case .completed(let finalText):
-                        continuation.yield(.completed(finalText))
-                        liveStreamFinished = true
+                        liveTerminalEvent = .completed(finalText)
+                        liveStreamActive = false
                         return
                     case .failed(let message):
-                        continuation.yield(.failed(message))
-                        liveStreamFinished = true
+                        liveTerminalEvent = .failed(message)
+                        liveStreamActive = false
                         return
                     case .stopped:
-                        continuation.yield(.stopped)
-                        liveStreamFinished = true
+                        liveTerminalEvent = .stopped
+                        liveStreamActive = false
                         return
                     }
                 }
+                liveStreamActive = false
             }
         } else {
             liveTask = nil
         }
         defer { liveTask?.cancel() }
 
-        while !Task.isCancelled && !liveStreamFinished {
-            if !sawLiveFrame {
-                let (text, last, isStreaming) = Self.reply(to: request.prompt, in: detail)
-                if text != reply {
-                    reply = text
-                    continuation.yield(.reply(text, messageID: last?.id))
-                }
-                if let used = last?.memoryReceipts, used != receipts {
-                    receipts = used
-                    continuation.yield(.memoryUsed(spaceID: nil, receipts: used.map(Self.receipt)))
-                }
-                let currentApprovals = last?.pendingApprovals ?? []
-                if currentApprovals != pendingApprovals {
-                    pendingApprovals = currentApprovals
-                    continuation.yield(.approvalsSynced(currentApprovals.map(Self.approval)))
-                }
-                let currentActionReceipts = last?.actionReceipts ?? []
-                if currentActionReceipts != actionReceipts {
-                    actionReceipts = currentActionReceipts
-                    continuation.yield(.actionReceiptsSynced(currentActionReceipts.map(Self.actionReceipt)))
-                }
-                if let workspace = detail.session.workspacePath, workspace != knownWorkspacePath {
-                    knownWorkspacePath = workspace
-                    continuation.yield(.workspacePathSynced(workspace))
-                }
-                if !isStreaming, !detail.session.isRunning, let last {
-                    continuation.yield(Self.outcome(of: last))
-                    return
-                }
+        let send = RemoteChatSendRequest(
+            sessionID: plannedSessionID, prompt: request.prompt, steer: request.steer,
+            activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
+            workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace)
+        var detail: RemoteChatSessionDetail
+        do {
+            detail = try await bridge.call(host) { try await $0.sendChatMessage(send) }
+        } catch {
+            continuation.yield(.failed(error.localizedDescription))
+            return
+        }
+        let sessionID = detail.session.id
+        continuation.yield(.remoteSession(sessionID))
+
+        func reconcile(_ snapshot: RemoteChatSessionDetail, includeReply: Bool) -> (RemoteChatMessage?, Bool) {
+            let (text, last, isStreaming) = Self.reply(to: request.prompt, in: snapshot)
+            if includeReply, text != reply {
+                reply = text
+                continuation.yield(.reply(text, messageID: last?.id))
             }
-            try? await Task.sleep(for: sawLiveFrame ? .seconds(2) : Self.pollInterval)
-            guard !liveStreamFinished else { return }
+            if let used = last?.memoryReceipts, used != receipts {
+                receipts = used
+                continuation.yield(.memoryUsed(spaceID: nil, receipts: used.map(Self.receipt)))
+            }
+            let currentApprovals = last?.pendingApprovals ?? []
+            if currentApprovals != pendingApprovals {
+                pendingApprovals = currentApprovals
+                continuation.yield(.approvalsSynced(currentApprovals.map(Self.approval)))
+            }
+            let currentActionReceipts = last?.actionReceipts ?? []
+            if currentActionReceipts != actionReceipts {
+                actionReceipts = currentActionReceipts
+                continuation.yield(.actionReceiptsSynced(currentActionReceipts.map(Self.actionReceipt)))
+            }
+            if let workspace = snapshot.session.workspacePath, workspace != knownWorkspacePath {
+                knownWorkspacePath = workspace
+                continuation.yield(.workspacePathSynced(workspace))
+            }
+            return (last, isStreaming)
+        }
+
+        while !Task.isCancelled {
+            if let terminal = liveTerminalEvent {
+                if let finalSnapshot = try? await bridge.call(host, { try await $0.fetchChatSession(sessionID) }) {
+                    _ = reconcile(finalSnapshot, includeReply: true)
+                }
+                continuation.yield(terminal)
+                return
+            }
+            let (last, isStreaming) = reconcile(detail, includeReply: !sawLiveFrame || !liveStreamActive)
+            if !isStreaming, !detail.session.isRunning, let last {
+                continuation.yield(Self.outcome(of: last))
+                return
+            }
+            try? await Task.sleep(for: (sawLiveFrame && liveStreamActive) ? .seconds(2) : Self.pollInterval)
+            if let terminal = liveTerminalEvent {
+                if let finalSnapshot = try? await bridge.call(host, { try await $0.fetchChatSession(sessionID) }) {
+                    _ = reconcile(finalSnapshot, includeReply: true)
+                }
+                continuation.yield(terminal)
+                return
+            }
             do {
                 detail = try await bridge.call(host) { try await $0.fetchChatSession(sessionID) }
                 lastAnswer = .now
-                if sawLiveFrame, !detail.session.isRunning, let last = Self.reply(to: request.prompt, in: detail).1 {
-                    continuation.yield(Self.outcome(of: last))
-                    return
-                }
             } catch {
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
                 continuation.yield(.failed(error.localizedDescription))

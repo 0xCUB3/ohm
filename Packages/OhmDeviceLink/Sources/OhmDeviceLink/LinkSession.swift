@@ -526,8 +526,6 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     case toolCallDetail(id: String, detail: String)
     case toolCallFinished(id: String, isError: Bool)
     case approvalRequired(RemoteChatApproval)
-    case secretPrompt(id: UUID, label: String, hint: String?)
-    case workspaceBound(path: String, created: Bool)
     case completed(finalText: String?)
     case failed(message: String)
     case stopped
@@ -556,6 +554,10 @@ public struct DeviceLinkClient: Sendable {
 
     public init(session: LinkSession) {
         self.session = session
+    }
+
+    public func close() async {
+        await session.close()
     }
 
     /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).

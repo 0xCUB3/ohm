@@ -15,6 +15,9 @@ final class AskSessionStore {
 
     // MARK: - Variables
 
+    /// Optional observer invoked for live local-thread turn events (used by `OhmMacDeviceLinkHost` for direct streaming).
+    @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
+
     /// Every thread, most recently used first.
     private(set) var threads: [BrowserAskThread]
     var selectedThreadID: UUID?
@@ -200,7 +203,9 @@ final class AskSessionStore {
     /// `workspacePath`. Pass `select: false` for drawer or background tasks so
     /// the full Ask tab's selected thread is never overwritten.
     @discardableResult
-    func startThread(on hostDeviceID: UUID? = nil, workspacePath: String? = nil, select: Bool = true) -> BrowserAskThread {
+    func startThread(on hostDeviceID: UUID? = nil, workspacePath: String? = nil, select: Bool = true)
+        -> BrowserAskThread
+    {
         let thread = BrowserAskThread(
             id: UUID(), title: String(localized: "New Thread"),
             hostDeviceID: runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id,
@@ -751,6 +756,7 @@ final class AskSessionStore {
                 $0.approval = nil
             }
         }
+        onTurnEvent?(id, turnID, event)
     }
 
     /// Closes a turn whose events ended without saying how it went.

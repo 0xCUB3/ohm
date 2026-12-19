@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 import OhmCore
+import Security
 
 // MARK: - Modular Device Link Protocol Boundaries
 
@@ -182,4 +184,114 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case ping(Date)
     case pong(Date)
     case goodbye(reason: String)
+}
+
+/// Canonical Device Link storage shared by `Ohm.app` and headless `ohmd` so each Mac has ONE identity
+/// and ONE paired-device archive.
+public enum DeviceLinkSharedStorage {
+    private struct StoredIdentity: Codable {
+        let deviceID: UUID
+        let signingKeyData: Data
+    }
+
+    public static let defaultKeychainService = "app.ohm.browser.devicelink"
+    private static let keychainAccount = "identity.v1"
+
+    public static func directoryURL(
+        homeDirectory: URL? = nil
+    ) -> URL {
+        if let homeDirectory {
+            return
+                homeDirectory
+                .appendingPathComponent("Library/Application Support/Ohm/DeviceLink", isDirectory: true)
+                .standardizedFileURL
+        }
+        let appSupport =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return
+            appSupport
+            .appendingPathComponent("Ohm/DeviceLink", isDirectory: true)
+            .standardizedFileURL
+    }
+
+    public static func pairedDevicesURL(
+        homeDirectory: URL? = nil
+    ) -> URL {
+        directoryURL(homeDirectory: homeDirectory).appendingPathComponent("paired.json")
+    }
+
+    /// Loads or creates this device's persistent signing identity from Keychain (matching `Ohm.app`),
+    /// falling back to a `0600` file under `DeviceLink/` only when Keychain access is unavailable.
+    public static func loadOrCreateIdentity(
+        service: String = defaultKeychainService,
+        name: String,
+        kind: DeviceKind,
+        fallbackDirectory: URL? = nil
+    ) -> DeviceIdentity {
+        if let data = readKeychain(service: service),
+            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
+            let restored = DeviceIdentity(
+                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
+        {
+            return restored
+        }
+
+        let fallbackURL = (fallbackDirectory ?? directoryURL()).appendingPathComponent("identity.v1.json")
+        if let data = try? Data(contentsOf: fallbackURL),
+            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
+            let restored = DeviceIdentity(
+                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
+        {
+            _ = writeKeychain(service: service, data: data)
+            return restored
+        }
+
+        let fresh = DeviceIdentity(name: name, kind: kind)
+        if let data = try? JSONEncoder().encode(
+            StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
+        {
+            if !writeKeychain(service: service, data: data) {
+                let dir = fallbackURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                chmod(dir.path, 0o700)
+                try? data.write(to: fallbackURL, options: .atomic)
+                chmod(fallbackURL.path, 0o600)
+            }
+        }
+        return fresh
+    }
+
+    private static func readKeychain(service: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    @discardableResult
+    private static func writeKeychain(service: String, data: Data) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: keychainAccount,
+        ]
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = SecItemAdd(item as CFDictionary, nil)
+        if addStatus == errSecSuccess { return true }
+        if addStatus == errSecDuplicateItem {
+            return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+                == errSecSuccess
+        }
+        return false
+    }
 }

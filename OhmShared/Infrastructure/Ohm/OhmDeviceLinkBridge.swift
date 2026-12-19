@@ -52,6 +52,7 @@ final class OhmDeviceLinkBridge {
     private let archive = OhmLocalArchive<[LinkedDevice]>("DeviceLink", "paired.json")
     private lazy var devices: [LinkedDevice] = archive.read() ?? []
     private var reachable: Set<UUID> = []
+    private var unreachable: Set<UUID> = []
     private var links: [UUID: Link] = [:]
     private var dials: [UUID: Task<Link, Error>] = [:]
     private var lanTransport: LANLinkTransport?
@@ -64,7 +65,7 @@ final class OhmDeviceLinkBridge {
             BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly, pairedAt: device.pairedAt,
-                lastSeenAt: device.lastSeenAt, isReachable: reachable.contains(device.id))
+                lastSeenAt: device.lastSeenAt, isReachable: !unreachable.contains(device.id))
         }
     }
 
@@ -229,9 +230,11 @@ final class OhmDeviceLinkBridge {
         do {
             let link = try await dial.value
             links[device.id] = link
+            unreachable.remove(device.id)
             return link
         } catch {
             reachable.remove(device.id)
+            unreachable.insert(device.id)
             onChange?()
             throw error
         }
@@ -275,12 +278,14 @@ final class OhmDeviceLinkBridge {
     private func drop(_ id: UUID, _ link: Link) async {
         if links[id]?.session === link.session { links[id] = nil }
         reachable.remove(id)
+        unreachable.insert(id)
         onChange?()
         await link.session.close()
     }
 
     private func seen(_ id: UUID) {
-        let becameReachable = reachable.insert(id).inserted
+        let wasUnreachable = unreachable.remove(id) != nil
+        let becameReachable = reachable.insert(id).inserted || wasUnreachable
         if let index = devices.firstIndex(where: { $0.id == id }),
             Date().timeIntervalSince(devices[index].lastSeenAt) > 60
         {
@@ -330,79 +335,26 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Actions - Identity
 
-    /// This device's Device Link identity, read from the Keychain or made and
-    /// kept there the first time it is needed. The Keychain is used off the
-    /// main actor, so a Keychain prompt never stalls the app.
+    /// This device's Device Link identity, shared with `ohmd` via Keychain.
     func identity() async -> DeviceIdentity {
         if let identityTask { return await identityTask.value }
+        let service = ProductIdentity.bundleIdentifier + ".devicelink"
         #if os(macOS)
             let task = Task.detached(priority: .userInitiated) {
                 let name = Host.current().localizedName ?? String(localized: "Mac")
-                return DeviceLinkKeychain.identity(
-                    name: name, kind: name.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop)
+                return DeviceLinkSharedStorage.loadOrCreateIdentity(
+                    service: service, name: name,
+                    kind: name.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop)
             }
         #else
             let (name, kind) = (
                 UIDevice.current.name, UIDevice.current.userInterfaceIdiom == .pad ? DeviceKind.iPad : .iPhone
             )
-            let task = Task.detached(priority: .userInitiated) { DeviceLinkKeychain.identity(name: name, kind: kind) }
+            let task = Task.detached(priority: .userInitiated) {
+                DeviceLinkSharedStorage.loadOrCreateIdentity(service: service, name: name, kind: kind)
+            }
         #endif
         identityTask = task
         return await task.value
-    }
-}
-
-/// Where this device keeps its Device Link signing key: the Keychain, read
-/// and written only off the main actor.
-private enum DeviceLinkKeychain {
-    private struct StoredIdentity: Codable {
-        let deviceID: UUID
-        let signingKeyData: Data
-    }
-
-    private static let service = ProductIdentity.bundleIdentifier + ".devicelink"
-    private static let account = "identity.v1"
-
-    private static var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-    }
-
-    /// The kept identity named `name`, or a fresh one, kept from now on.
-    static func identity(name: String, kind: DeviceKind) -> DeviceIdentity {
-        dispatchPrecondition(condition: .notOnQueue(.main))
-        if let data = read(), let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
-            let identity = DeviceIdentity(
-                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
-        {
-            return identity
-        }
-        let fresh = DeviceIdentity(name: name, kind: kind)
-        if let data = try? JSONEncoder().encode(
-            StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
-        {
-            write(data)
-        }
-        return fresh
-    }
-
-    private static func read() -> Data? {
-        var query = query
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
-    }
-
-    private static func write(_ data: Data) {
-        var added = query
-        added[kSecValueData as String] = data
-        added[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemDelete(query as CFDictionary)
-        SecItemAdd(added as CFDictionary, nil)
     }
 }

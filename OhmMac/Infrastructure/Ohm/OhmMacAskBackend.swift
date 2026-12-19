@@ -343,23 +343,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func transport(for threadID: UUID, providerID: String) -> (any HarnessTransport)? {
         if let kept = transports[threadID], kept.providerID == providerID { return kept.transport }
-        guard let harness = harnesses[providerID],
-            let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == providerID })
-        else { return nil }
-        let transport: any HarnessTransport
-        switch descriptor.harnessKind {
-        case .claudeCode:
-            transport = ClaudeCodeHarness(executablePath: harness.executablePath, ohmBinaryPath: ohmPath)
-        case .codex:
-            transport = CodexHarness(executablePath: harness.executablePath, ohmBinaryPath: ohmPath)
-        case .acp:
-            transport = ACPHarness(
-                executablePath: harness.executablePath,
-                arguments: harness.customArguments ?? descriptor.defaultArguments,
-                displayName: descriptor.displayName, ohmExecutablePath: ohmPath)
-        case .foundationModels, .swiftLite:
-            return nil
-        }
+        guard let harness = harnesses[providerID] else { return nil }
+        let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
         if let replaced = transports[threadID]?.transport { Task { await replaced.stop() } }
         transports[threadID] = (providerID, transport)
         return transport

@@ -72,9 +72,25 @@ public struct OhmServiceManager: Sendable {
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    /// Generates the LaunchAgent property list dictionary for `ohmd`.
-    public func plistDictionary(binaryPath: String) -> [String: Any] {
-        [
+    public enum ServiceError: LocalizedError {
+        case launchctlFailed(command: String, exitCode: Int32, detail: String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .launchctlFailed(let command, let code, let detail):
+                let suffix = detail.isEmpty ? "" : ": \(detail)"
+                return "launchctl \(command) failed (exit \(code))\(suffix)"
+            }
+        }
+    }
+
+    /// Generates the LaunchAgent property list dictionary for `ohmd`, embedding the user's login PATH so
+    /// launchd-spawned CLI harnesses can locate `node`, `claude`, `codex`, and `agy`.
+    public func plistDictionary(
+        binaryPath: String,
+        loginPATH: String = HarnessDiscovery.captureLoginPATH().joined(separator: ":")
+    ) -> [String: Any] {
+        var dict: [String: Any] = [
             "Label": Self.label,
             "ProgramArguments": [binaryPath],
             "RunAtLoad": true,
@@ -84,6 +100,10 @@ public struct OhmServiceManager: Sendable {
             "StandardOutPath": logURL.path,
             "StandardErrorPath": logURL.path,
         ]
+        if !loginPATH.isEmpty {
+            dict["EnvironmentVariables"] = ["PATH": loginPATH]
+        }
+        return dict
     }
 
     /// Writes the LaunchAgent plist and loads it via `launchctl bootstrap` when `load` is true.
@@ -99,8 +119,19 @@ public struct OhmServiceManager: Sendable {
 
         if load {
             let domain = "gui/\(getuid())"
-            _ = runLaunchctl(["bootout", "\(domain)/\(Self.label)"])
-            _ = runLaunchctl(["bootstrap", domain, plistURL.path])
+            let target = "\(domain)/\(Self.label)"
+            _ = runLaunchctlResult(["bootout", target])
+            // Wait up to 3 seconds for the prior instance to finish exiting before bootstrapping.
+            let deadline = Date().addingTimeInterval(3.0)
+            while Date() < deadline {
+                let probe = runLaunchctlResult(["print", target])
+                if probe.exitCode != 0 { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            let boot = runLaunchctlResult(["bootstrap", domain, plistURL.path])
+            if boot.exitCode != 0 {
+                throw ServiceError.launchctlFailed(command: "bootstrap", exitCode: boot.exitCode, detail: boot.stderr)
+            }
         }
         return status(checkLaunchctl: load)
     }
@@ -110,14 +141,14 @@ public struct OhmServiceManager: Sendable {
     public func uninstall(unload: Bool = true) throws -> Bool {
         if unload {
             let domain = "gui/\(getuid())"
-            _ = runLaunchctl(["bootout", "\(domain)/\(Self.label)"])
+            _ = runLaunchctlResult(["bootout", "\(domain)/\(Self.label)"])
         }
         guard FileManager.default.fileExists(atPath: plistURL.path) else { return false }
         try FileManager.default.removeItem(at: plistURL)
         return true
     }
 
-    /// Returns whether `ohmd` is installed and running.
+    /// Returns whether `ohmd` is installed and actively responding.
     public func status(checkLaunchctl: Bool = true) -> Status {
         let installed = FileManager.default.fileExists(atPath: plistURL.path)
         var configuredBinary: String?
@@ -129,34 +160,43 @@ public struct OhmServiceManager: Sendable {
             configuredBinary = args.first
         }
         var pid: Int32?
-        if checkLaunchctl, let out = runLaunchctl(["print", "gui/\(getuid())/\(Self.label)"]) {
-            for line in out.split(separator: "\n") {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("pid = "), let parsed = Int32(trimmed.dropFirst("pid = ".count)) {
-                    pid = parsed
-                    break
+        if checkLaunchctl {
+            let out = runLaunchctlResult(["print", "gui/\(getuid())/\(Self.label)"])
+            if out.exitCode == 0 {
+                for line in out.stdout.split(separator: "\n") {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if trimmed.hasPrefix("pid = "), let parsed = Int32(trimmed.dropFirst("pid = ".count)) {
+                        pid = parsed
+                        break
+                    }
                 }
             }
         }
-        let socketLive = OhmSocketClient.isOwnedLiveSocket(at: controlSocketURL)
+        var rpcAlive = false
+        if let reply = try? callControl(["action": "status"], timeoutSeconds: 1), reply["ok"] as? Bool == true {
+            rpcAlive = true
+            if pid == nil, let rpcPID = reply["pid"] as? Int {
+                pid = Int32(rpcPID)
+            }
+        }
         return Status(
             label: Self.label,
             plistPath: plistURL.path,
             binaryPath: configuredBinary,
             isInstalled: installed,
-            isRunning: pid != nil || socketLive,
+            isRunning: pid != nil || rpcAlive,
             pid: pid
         )
     }
 
     /// Sends one JSON command to the running `ohmd` local control socket (`0600`).
-    public func callControl(_ payload: [String: Any]) throws -> [String: Any] {
+    public func callControl(_ payload: [String: Any], timeoutSeconds: Int = 30) throws -> [String: Any] {
         guard let fd = OhmMCPStdioBridge.connectUnixSocket(path: controlSocketURL.path) else {
             throw OhmSocketClientError.toolFailed("ohmd isn't running. Start it with `ohm service install` or `ohmd`.")
         }
         defer { close(fd) }
         SubprocessLifecycle.disableSigpipe(fd: fd)
-        var timeout = timeval(tv_sec: 30, tv_usec: 0)
+        var timeout = timeval(tv_sec: max(1, timeoutSeconds), tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let data = Data((OhmJSON.string(payload) + "\n").utf8)
         guard OhmMCPStdioBridge.writeAll(fd: fd, data: data),
@@ -168,21 +208,27 @@ public struct OhmServiceManager: Sendable {
         return response
     }
 
-    private func runLaunchctl(_ arguments: [String]) -> String? {
+    private func runLaunchctlResult(_ arguments: [String]) -> (exitCode: Int32, stdout: String, stderr: String) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         proc.arguments = arguments
         let out = Pipe()
+        let err = Pipe()
         proc.standardOutput = out
-        proc.standardError = FileHandle.nullDevice
+        proc.standardError = err
         proc.standardInput = FileHandle.nullDevice
         do {
             try proc.run()
+            let outData = out.fileHandleForReading.readDataToEndOfFile()
+            let errData = err.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            return (
+                proc.terminationStatus,
+                String(decoding: outData, as: UTF8.self),
+                String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            )
         } catch {
-            return nil
+            return (-1, "", error.localizedDescription)
         }
     }
 }
