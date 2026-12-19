@@ -186,7 +186,6 @@ struct OrbitCommandPaletteOverlay: View {
                     measuredAskContentHeight = 44
                     scheduleSearchRefresh(for: controller.query)
                     refreshRouting(for: controller.query)
-                    refreshSiteSkill()
                 }
                 .onChange(of: controller.query) { _, newValue in
                     selectedIndex = 0
@@ -264,7 +263,8 @@ struct OrbitCommandPaletteOverlay: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.45), lineWidth: 0.5)
+                .strokeBorder(
+                    Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.45), lineWidth: 0.5)
         }
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
     }
@@ -1791,7 +1791,10 @@ private struct OrbitPaletteEscapeFallback: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let win = self.window, event.window === win else { return event }

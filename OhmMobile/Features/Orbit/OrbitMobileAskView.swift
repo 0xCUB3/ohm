@@ -109,15 +109,30 @@ private struct OrbitMobileAskContent: View {
                     startNewThread()
                 }
                 if !ask.threads.isEmpty {
-                    Divider()
-                    ForEach(ask.threads.prefix(12)) { thread in
-                        Button {
-                            ask.selectedThreadID = thread.id
-                        } label: {
-                            Label(
-                                thread.title,
-                                systemImage: thread.id == activeThread?.id ? "checkmark" : "bubble.left"
-                            )
+                    ForEach(ask.hosts.filter { !$0.isLocal }, id: \.id) { mac in
+                        let macThreads = ask.threads.filter { !$0.isArchived && $0.hostDeviceID == mac.id }
+                        if !macThreads.isEmpty {
+                            Section(mac.name) {
+                                ForEach(macThreads.prefix(10)) { thread in
+                                    Button {
+                                        ask.selectedThreadID = thread.id
+                                    } label: {
+                                        let badge =
+                                            thread.pendingApproval != nil
+                                            ? " · Needs input"
+                                            : (thread.isRunning ? " · Working" : "")
+                                        let folder = thread.workspaceName.map { " [\($0)]" } ?? ""
+                                        Label(
+                                            "\(thread.title)\(folder)\(badge)",
+                                            systemImage: thread.id == activeThread?.id
+                                                ? "checkmark"
+                                                : (thread.pendingApproval != nil
+                                                    ? "exclamationmark.circle"
+                                                    : (thread.isRunning ? "ellipsis.circle" : "bubble.left"))
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -240,11 +255,13 @@ private struct OrbitMobileAskContent: View {
                     attachesPage.toggle()
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: attachesPage ? "doc.text.fill" : "doc.text")
-                            .font(.system(size: 11))
-                        Text(pageContext.displayTitle.isEmpty ? String(localized: "This Page") : pageContext.displayTitle)
-                            .font(.system(size: 11.5))
-                            .lineLimit(1)
+                        Text("@tab")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        Text(
+                            pageContext.displayTitle.isEmpty ? String(localized: "This Page") : pageContext.displayTitle
+                        )
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
                     }
                     .foregroundStyle(attachesPage ? palette.primaryText : palette.secondaryText)
                     .padding(.horizontal, 9)
@@ -473,10 +490,13 @@ struct OrbitAskTurnContentView: View {
                 ProgressView()
                     .controlSize(.mini)
                 Text(liveWorkingSummary)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(1)
             }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(palette.subtleControlFill, in: Capsule())
         } else if let label = workedLabel {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
@@ -484,16 +504,21 @@ struct OrbitAskTurnContentView: View {
                         showsSteps.toggle()
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .font(.system(size: 10))
                         Text(label)
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5, weight: .medium))
                         if !turn.steps.isEmpty {
                             Image(systemName: "chevron.right")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.system(size: 9, weight: .semibold))
                                 .rotationEffect(.degrees(showsSteps ? 90 : 0))
                         }
                     }
                     .foregroundStyle(palette.secondaryText)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(palette.subtleControlFill, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(turn.steps.isEmpty)
@@ -599,8 +624,13 @@ private struct OrbitAskApprovalInlineCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var folderPath = ""
     @State private var editsFolderPath = false
+    @State private var secretInputValue = ""
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
+
+    private var isSecretPrompt: Bool {
+        approval.toolName == "secret_input"
+    }
 
     private var needsFolderInput: Bool {
         approval.kind == .workspaceMissing || (approval.kind == .workspaceWrite && editsFolderPath)
@@ -613,10 +643,18 @@ private struct OrbitAskApprovalInlineCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(approval.summary)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                if let subtitle = approval.candidatePath.map(AskSessionStore.abbreviateHome)
+                HStack(spacing: 6) {
+                    if isSecretPrompt {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                    }
+                    Text(approval.summary)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(palette.primaryText)
+                }
+                if let subtitle = (isSecretPrompt ? approval.detail : nil)
+                    ?? approval.candidatePath.map(AskSessionStore.abbreviateHome)
                     ?? (approval.site.isEmpty ? nil : approval.site)
                 {
                     Text(subtitle)
@@ -626,7 +664,15 @@ private struct OrbitAskApprovalInlineCard: View {
                 }
             }
 
-            if needsFolderInput {
+            if isSecretPrompt {
+                SecureField("Enter secret…", text: $secretInputValue)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(palette.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            } else if needsFolderInput {
                 TextField("/Users/you/Projects/app", text: $folderPath)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -637,7 +683,18 @@ private struct OrbitAskApprovalInlineCard: View {
             }
 
             HStack(spacing: 8) {
-                if approval.kind == .workspaceWrite, !editsFolderPath {
+                if isSecretPrompt {
+                    primaryButton("Submit") {
+                        let value = secretInputValue
+                        secretInputValue = ""
+                        onAnswer(approval.id, true, value)
+                    }
+                    .disabled(secretInputValue.isEmpty)
+                    secondaryButton("Cancel") {
+                        secretInputValue = ""
+                        onAnswer(approval.id, false, nil)
+                    }
+                } else if approval.kind == .workspaceWrite, !editsFolderPath {
                     primaryButton("Allow") { onAnswer(approval.id, true, approval.candidatePath) }
                     secondaryButton("Other…") {
                         folderPath = approval.candidatePath ?? ""
