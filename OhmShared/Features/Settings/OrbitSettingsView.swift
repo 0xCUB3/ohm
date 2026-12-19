@@ -1195,59 +1195,9 @@ private struct OrbitSpacesSettingsPane: View {
     private struct OrbitExtensionsSettingsPane: View {
         let browser: BrowserStore
         let spaceAccess: BrowserSpaceAccessController
-        @State private var selectedSpaceID: UUID?
-
-        private var selectedSpace: SpaceModel? {
-            browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
-        }
 
         var body: some View {
-            Form {
-                if browser.spaceModels.count > 1 {
-                    Section("Space") {
-                        Picker("Space", selection: $selectedSpaceID) {
-                            ForEach(browser.spaceModels) { space in
-                                Text(space.settings.name).tag(Optional(space.id))
-                            }
-                        }
-                    }
-                }
-                if BrowserEngineRegistration.current.supports(.extensions) {
-                    Section("Manifest V3 Extensions") {
-                        HStack(spacing: 12) {
-                            if let space = selectedSpace, !spaceAccess.isLocked(space) {
-                                Button("Open Chrome Web Store") {
-                                    if let url = URL(string: "https://chromewebstore.google.com/") {
-                                        browser.openNewTab(url: url, in: space.id)
-                                    }
-                                }
-                                Button("Manage Extensions") {
-                                    if let url = URL(string: "chrome://extensions/") {
-                                        browser.openNewTab(url: url, in: space.id)
-                                    }
-                                }
-                                Button("Shortcuts…") {
-                                    if let url = URL(string: "chrome://extensions/shortcuts") {
-                                        browser.openNewTab(url: url, in: space.id)
-                                    }
-                                }
-                            } else {
-                                Text("Unlock this Space to manage its extensions.")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } else {
-                    Section("Manifest V3 Extensions") {
-                        Text("Chromium MV3 extensions are managed when running with the Chromium engine host.")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .formStyle(.grouped)
-            .onAppear {
-                if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
-            }
+            BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
         }
     }
 #endif

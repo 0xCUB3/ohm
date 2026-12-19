@@ -149,7 +149,10 @@ private struct OrbitAskTabContent: View {
     @State private var scrollToBottomRequest = 0
 
     private var isDrawer: Bool { onCloseDrawer != nil }
-    private var activeThreadID: UUID? { boundThreadID?.wrappedValue ?? ask.selectedThreadID }
+    private var activeThreadID: UUID? {
+        if let boundThreadID { return boundThreadID.wrappedValue }
+        return ask.selectedThreadID
+    }
     private var visibleThreadID: UUID? { (!isDrawer || isDrawerPresented) ? activeThreadID : nil }
     private var thread: BrowserAskThread? {
         if let id = activeThreadID { return ask.thread(id) }
@@ -377,6 +380,7 @@ private struct OrbitAskTabContent: View {
             sourceError: $sourceError,
             showsSourcePicker: showsSourcePickerBinding,
             onOpenSettings: onOpenSettings,
+            currentThreadID: { activeThreadID },
             ensureActiveThread: ensureActiveThread
         )
     }

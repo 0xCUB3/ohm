@@ -80,6 +80,7 @@ struct OrbitAskComposerView: View {
     @Binding var sourceError: Bool
     @Binding var showsSourcePicker: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
+    let currentThreadID: () -> UUID?
     let ensureActiveThread: () -> BrowserAskThread
 
     @Environment(\.colorScheme) private var colorScheme
@@ -268,7 +269,7 @@ struct OrbitAskComposerView: View {
             resetHybridSelection(clearOverride: true)
             refreshHybridSearch()
         }
-        .onChange(of: isUniversalNewTab) { _, universal in
+        .onChange(of: isUniversalNewTab, initial: true) { _, universal in
             if universal {
                 scheduleHybridSearch(for: draftText)
             } else {
@@ -312,7 +313,7 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    private static func writeTempAttachmentPNG(_ data: Data, named filename: String) -> URL? {
+    nonisolated private static func writeTempAttachmentPNG(_ data: Data, named filename: String) -> URL? {
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
         let file = folder.appending(path: filename)
@@ -589,7 +590,9 @@ struct OrbitAskComposerView: View {
                         ?? (item as? URL)
                     guard let url, url.isFileURL else { return }
                     Task { @MainActor in
-                        guard thread?.id == originThreadID, thread?.hostDeviceID == originHostDeviceID else { return }
+                        let liveID = currentThreadID()
+                        let liveHostID = liveID.flatMap { ask.thread($0)?.hostDeviceID }
+                        guard liveID == originThreadID, liveHostID == originHostDeviceID else { return }
                         attach([url])
                     }
                 }
@@ -602,7 +605,9 @@ struct OrbitAskComposerView: View {
                         let file = Self.writeTempAttachmentPNG(png, named: "Dropped Image.png")
                     else { return }
                     Task { @MainActor in
-                        guard thread?.id == originThreadID, thread?.hostDeviceID == originHostDeviceID else { return }
+                        let liveID = currentThreadID()
+                        let liveHostID = liveID.flatMap { ask.thread($0)?.hostDeviceID }
+                        guard liveID == originThreadID, liveHostID == originHostDeviceID else { return }
                         attach([file])
                     }
                 }
@@ -1005,6 +1010,7 @@ struct OrbitAskComposerView: View {
                 && ask.sendBlocker(in: thread) == nil
         else { return }
         let pendingID = thread?.id
+        let typedPrompt = trimmedPrompt
         let files = attachments
         let active = ensureActiveThread()
         let suggested =
@@ -1013,10 +1019,10 @@ struct OrbitAskComposerView: View {
             : chosen.count == 1
                 ? String(localized: "What matters on this page?")
                 : String(localized: "Compare these tabs. What matters most?")
-        let prompt = trimmedPrompt.isEmpty ? suggested : trimmedPrompt
+        let prompt = typedPrompt.isEmpty ? suggested : typedPrompt
         let picks = chosen
         let last = active.turns.last?.id
-        let draft = trimmedPrompt
+        let draft = typedPrompt
         let page = ask.attachedPage(for: active.id)
         guard !picks.isEmpty else {
             ask.send(prompt, in: active.id, page: page, attachments: files)
@@ -1027,9 +1033,14 @@ struct OrbitAskComposerView: View {
         reading = true
         Task { @MainActor in
             defer { reading = false }
-            guard active.hostDeviceID == nil, let sources = await model?.readSources(picks), thread?.id == active.id,
-                thread?.hostDeviceID == nil, thread?.turns.last?.id == last, draft == trimmedPrompt,
-                chosen == picks
+            guard active.hostDeviceID == nil, let sources = await model?.readSources(picks) else {
+                sourceError = true
+                return
+            }
+            let liveThread = currentThreadID().flatMap { ask.thread($0) }
+            let liveDraft = ask.draft(for: active.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard liveThread?.id == active.id, liveThread?.hostDeviceID == nil,
+                liveThread?.turns.last?.id == last, draft == liveDraft, chosen == picks
             else {
                 sourceError = true
                 return
