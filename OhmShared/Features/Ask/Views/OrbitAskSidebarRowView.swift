@@ -188,7 +188,7 @@ struct OrbitAskSidebarRowContent: View {
         case .host:
             return showHost && snapshot.hostName != nil
         case .provider:
-            return snapshot.providerSymbol != nil
+            return snapshot.providerID != nil || snapshot.providerSymbol != nil
         case .spacer:
             return true
         }

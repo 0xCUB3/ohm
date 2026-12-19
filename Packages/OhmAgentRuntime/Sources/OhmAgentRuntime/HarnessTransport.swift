@@ -778,9 +778,13 @@ public struct HarnessRequest: Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
-    private static let browserAgentPreamble = """
-        You are Ohm's browser agent. Complete the user's task end-to-end with the provided Ohm MCP tools, then reply concisely with the result. \
-        NEVER use shell/terminal commands (`curl`, `wget`, `bash`, `python`, `run_command`) to browse or fetch websites — local shell execution is blocked in Guard Mode and will cancel your turn; ALWAYS use Ohm's MCP browser tools (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`) for all web lookups and live pages. \
+    private static let guardShellPolicy = """
+        NEVER use shell/terminal commands (`curl`, `wget`, `bash`, `python`, `run_command`) to browse or fetch websites — \
+        local shell execution is blocked in Guard Mode and will cancel your turn; ALWAYS use Ohm's MCP browser tools \
+        (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`) for all web lookups and live pages.
+        """
+
+    private static let browserVisualsAndToolsGuidance = """
         Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
         RICH VISUALS (NATIVE IN OHM): NEVER draw ASCII or text-art charts/graphs. Whenever the user asks for a chart, plot, graph, forecast chart, trend, or numeric comparison, ALWAYS emit a fenced `ohm-chart` JSON block (Ohm renders it as an interactive native Swift Chart): ```ohm-chart\\n{"type":"line","title":"7-Day Temps","unit":"°F","series":[{"name":"High","data":[{"x":"Sat","y":40},{"x":"Sun","y":41}]},{"name":"Low","data":[{"x":"Sat","y":27},{"x":"Sun","y":21}]}]}\\n``` (types: line, bar, area, point). \
         Whenever the user asks to display weather, cards, dashboards, architecture diagrams, or visual summaries nicely, emit a self-contained fenced `ohm-visual` HTML/SVG block (using CSS variables `--fg`, `--muted`, `--surface`, `--border`, `--accent`, zero external URLs, never starting a local server). \
@@ -792,6 +796,17 @@ public struct HarnessRequest: Sendable {
         FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
         For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
         For form interactions, use `browser_batch` in one turn. If a CAPTCHA or bot check appears, stop immediately and tell the user rather than retrying.
+        """
+
+    private static let browserAgentPreamble = """
+        You are Ohm's browser agent. Complete the user's task end-to-end with the provided Ohm MCP tools, then reply concisely with the result. \
+        \(guardShellPolicy) \
+        \(browserVisualsAndToolsGuidance)
+        """
+
+    private static let fullAccessAgentPreamble = """
+        You are running inside Ohm Browser with Ohm's MCP browser tools attached (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`). \
+        \(browserVisualsAndToolsGuidance)
         """
 
     private static let workspacePreamble = """
@@ -809,6 +824,12 @@ public struct HarnessRequest: Sendable {
     var leanBrowserInstructions: String {
         guard let combined = combinedSystemPrompt else { return preamble }
         return "\(preamble)\n\n\(combined)"
+    }
+
+    /// System prompt for a Full Access turn with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
+    var fullAccessBrowserInstructions: String {
+        guard let combined = combinedSystemPrompt else { return Self.fullAccessAgentPreamble }
+        return "\(Self.fullAccessAgentPreamble)\n\n\(combined)"
     }
 
     /// Static system instructions for a pre-warmed persistent Guard turn (without `dynamicContextPrompt`).

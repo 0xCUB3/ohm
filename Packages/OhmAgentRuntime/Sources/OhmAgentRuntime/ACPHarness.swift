@@ -301,6 +301,10 @@ public actor ACPHarness: HarnessTransport {
             child = warm.child
         } else {
             var environment = ProcessInfo.processInfo.environment
+            let discoveryPath = HarnessDiscovery.captureLoginPATH(shell: HarnessDiscovery.resolveLoginShell())
+            if !discoveryPath.isEmpty {
+                environment["PATH"] = discoveryPath.joined(separator: ":")
+            }
             if let nonce = request.mcpNonce, !nonce.isEmpty {
                 environment["OHM_MCP_NONCE"] = nonce
             }
@@ -353,6 +357,7 @@ public actor ACPHarness: HarnessTransport {
                 var finalText = ""
                 var toolNames: [String: String] = [:]
                 var toolKinds: [String: HarnessToolKind] = [:]
+                var deniedPermissionInTurn = false
                 func call(
                     _ method: String,
                     _ params: [String: Any],
@@ -361,7 +366,8 @@ public actor ACPHarness: HarnessTransport {
                 ) throws(CallError) -> [String: Any] {
                     try Self.call(
                         method, params: params, id: id, child: child, agentName: agentName, buffer: &readBuffer,
-                        clock: clock, permissionMode: request.effectivePermissionMode, onNotification: onNotification
+                        clock: clock, permissionMode: request.effectivePermissionMode,
+                        deniedPermission: &deniedPermissionInTurn, onNotification: onNotification
                     )
                 }
 
@@ -458,7 +464,9 @@ public actor ACPHarness: HarnessTransport {
                         continuation.yield(.textDelta(resultText))
                     }
                     let stopReason = (result["stopReason"] as? String)?.lowercased()
-                    if finalText.isEmpty, stopReason == "cancelled" || stopReason == "refused" {
+                    if finalText.isEmpty,
+                        stopReason == "cancelled" || stopReason == "refused" || deniedPermissionInTurn
+                    {
                         continuation.yield(
                             .failed(
                                 message:
@@ -603,6 +611,12 @@ public actor ACPHarness: HarnessTransport {
     // MARK: - ACP Payload & Stream Helpers
 
     static func combinedPrompt(for request: HarnessRequest) -> String {
+        if request.isGuardBrowserTurn {
+            return "\(request.leanBrowserInstructions)\n\n\(request.prompt)"
+        }
+        if request.effectivePermissionMode == .fullAccess, !(request.mcpSocketPath ?? "").isEmpty {
+            return "\(request.fullAccessBrowserInstructions)\n\n\(request.prompt)"
+        }
         if let sys = request.combinedSystemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines),
             !sys.isEmpty
         {
@@ -691,17 +705,21 @@ public actor ACPHarness: HarnessTransport {
                 ?? (update["callId"] as? String)
                 ?? (update["id"] as? String)
                 ?? UUID().uuidString
+            let unwrappedMCP = unwrapMCPToolCall(from: update)
             let name =
-                (update["title"] as? String)
+                unwrappedMCP?.toolName
+                ?? (update["title"] as? String)
                 ?? (update["name"] as? String)
                 ?? (update["tool"] as? String)
                 ?? (update["kind"] as? String)
                 ?? "tool"
             toolNames[callID] = name
             let hasDetailFields =
-                update["kind"] != nil
+                unwrappedMCP != nil
+                || update["kind"] != nil
                 || (update["locations"] as? [[String: Any]])?.isEmpty == false
                 || update["rawInput"] != nil
+                || update["args"] != nil
                 || update["arguments"] != nil
             var out: [HarnessEvent] = [.toolCallStarted(name: name, callID: callID)]
             if hasDetailFields {
@@ -721,15 +739,19 @@ public actor ACPHarness: HarnessTransport {
                 ?? (update["callId"] as? String)
                 ?? (update["id"] as? String)
                 ?? ""
+            let unwrappedMCP = unwrapMCPToolCall(from: update)
             let name =
-                (update["title"] as? String)
+                unwrappedMCP?.toolName
+                ?? (update["title"] as? String)
                 ?? (update["name"] as? String)
                 ?? toolNames[callID]
                 ?? "tool"
             let hasDetailFields =
-                update["kind"] != nil
+                unwrappedMCP != nil
+                || update["kind"] != nil
                 || (update["locations"] as? [[String: Any]])?.isEmpty == false
                 || update["rawInput"] != nil
+                || update["args"] != nil
                 || update["arguments"] != nil
             if status == "completed" || status == "failed" {
                 let cachedKind = toolKinds.removeValue(forKey: callID)
@@ -795,11 +817,58 @@ public actor ACPHarness: HarnessTransport {
         return title.isEmpty ? nil : title
     }
 
+    private static func unwrapMCPToolCall(
+        from update: [String: Any]
+    ) -> (server: String?, toolName: String, arguments: [String: Any]?)? {
+        let container = (update["rawInput"] as? [String: Any]) ?? (update["args"] as? [String: Any])
+        guard let container else { return nil }
+        let rawTool = (container["ToolName"] as? String) ?? (container["toolName"] as? String)
+        guard let toolName = rawTool?.trimmingCharacters(in: .whitespacesAndNewlines), !toolName.isEmpty else {
+            return nil
+        }
+        let server = mcpServerName(in: container)
+        let isWrapper = server != nil || ((update["name"] as? String)?.lowercased() == "call_mcp_tool")
+        guard isWrapper else { return nil }
+        let arguments = (container["Arguments"] as? [String: Any]) ?? (container["arguments"] as? [String: Any])
+        return (server, toolName, arguments)
+    }
+
     private static func toolDetail(
         from update: [String: Any],
         name: String,
         cachedKind: HarnessToolKind? = nil
     ) -> (kind: HarnessToolKind, target: String?, count: Int?) {
+        if let mcp = unwrapMCPToolCall(from: update) {
+            let lowerTool = mcp.toolName.lowercased()
+            let mappedKind: HarnessToolKind = {
+                if lowerTool.contains("search") { return .webSearch }
+                if lowerTool.contains("fetch") { return .fetch }
+                if lowerTool.hasPrefix("browser_") { return .browser }
+                return .mcp
+            }()
+            let args = mcp.arguments
+            func argString(_ key: String) -> String? {
+                guard let v = (args?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty
+                else { return nil }
+                return v
+            }
+            let urls = (args?["urls"] as? [String])?.map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.filter { !$0.isEmpty }
+            let rawTarget =
+                argString("query")
+                ?? argString("url")
+                ?? urls?.first
+                ?? argString("file_path")
+                ?? argString("path")
+                ?? argString("pattern")
+                ?? argString("command")
+                ?? argString("cmd")
+            let target = rawTarget.map(HarnessToolKind.scrubURLTarget)
+            let count = (urls?.count ?? 0) > 1 ? urls?.count : nil
+            return (mappedKind, target, count)
+        }
+
         let rawKind = ((update["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lowerName = name.lowercased()
         let locations = update["locations"] as? [[String: Any]]
@@ -909,6 +978,7 @@ public actor ACPHarness: HarnessTransport {
         buffer: inout LineBuffer,
         clock: ActivityClock,
         permissionMode: HarnessPermissionMode,
+        deniedPermission: inout Bool,
         onNotification: ([String: Any]) -> Void
     ) throws(CallError) -> [String: Any] {
         guard writeJSONLine(["jsonrpc": "2.0", "id": id, "method": method, "params": params], to: child.inWriteFD)
@@ -920,12 +990,13 @@ public actor ACPHarness: HarnessTransport {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let requestMethod = obj["method"] as? String {
                 if let requestID = obj["id"] {
-                    _ = writeJSONLine(
-                        reply(
-                            toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                            permissionMode: permissionMode),
-                        to: child.inWriteFD
-                    )
+                    let result = replyWithDecision(
+                        toAgentRequest: requestMethod, id: requestID, params: obj["params"],
+                        permissionMode: permissionMode)
+                    if result.deniedPermission {
+                        deniedPermission = true
+                    }
+                    _ = writeJSONLine(result.payload, to: child.inWriteFD)
                 } else {
                     onNotification(obj)
                 }
@@ -937,22 +1008,55 @@ public actor ACPHarness: HarnessTransport {
         throw CallError(message: "\(agentName) exited before \(method) response")
     }
 
+    private static func call(
+        _ method: String,
+        params: [String: Any],
+        id: Int,
+        child: Child,
+        agentName: String,
+        buffer: inout LineBuffer,
+        clock: ActivityClock,
+        permissionMode: HarnessPermissionMode,
+        onNotification: ([String: Any]) -> Void
+    ) throws(CallError) -> [String: Any] {
+        var ignored = false
+        return try call(
+            method, params: params, id: id, child: child, agentName: agentName, buffer: &buffer,
+            clock: clock, permissionMode: permissionMode, deniedPermission: &ignored, onNotification: onNotification)
+    }
+
     /// The permission kinds Guard allows: only ones that can't change the workspace or run anything.
     static let guardAllowedPermissionKinds: Set<String> = ["read", "search", "list", "fetch", "think", "inspect"]
 
-    /// Ohm's answer to an agent-to-client request. Permission prompts follow the turn's permission mode: Full Access
-    /// allows once; Guard allows only `guardAllowedPermissionKinds` and rejects everything else, including edit,
-    /// delete, move, execute, and any kind it doesn't know. Ohm advertises no fs/terminal capabilities, so any other
-    /// method is "method not found".
+    private static func mcpServerName(in container: [String: Any]?) -> String? {
+        guard let container else { return nil }
+        for key in ["ServerName", "serverName", "server"] {
+            if let value = (container[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !value.isEmpty
+            {
+                return value.lowercased()
+            }
+        }
+        return nil
+    }
+
     /// True when the ACP permission request is for one of Ohm's own MCP tools (which Ohm's
     /// `OhmUnixMCPServer` + `AgentPolicyContext` + Trust Dial already gate directly).
     private static func isOhmMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
         guard let toolCall else { return false }
+        // Antigravity (`agy acp`) wraps MCP calls as `name: "call_mcp_tool"`, `kind: "execute"`,
+        // with `rawInput`/`args` carrying `ServerName: "ohm"` and `ToolName: "browser_..."`.
+        // When an explicit server name is present, check it authoritatively so third-party MCP
+        // servers can never bypass Guard Mode by mimicking an Ohm tool name.
+        for containerKey in ["rawInput", "args", "_meta"] {
+            if let server = mcpServerName(in: toolCall[containerKey] as? [String: Any]) {
+                return server == "ohm"
+            }
+        }
         let candidates = [
             toolCall["title"] as? String,
             toolCall["toolName"] as? String,
             toolCall["name"] as? String,
-            (toolCall["_meta"] as? [String: Any])?["server"] as? String,
         ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
         for candidate in candidates {
             if candidate == "ohm"
@@ -970,14 +1074,30 @@ public actor ACPHarness: HarnessTransport {
         return false
     }
 
+    /// Ohm's answer to an agent-to-client request. Permission prompts follow the turn's permission mode: Full Access
+    /// allows once; Guard allows only `guardAllowedPermissionKinds` and Ohm's own MCP tools (gated by Ohm's policy
+    /// engine), rejecting everything else, including edit, delete, move, execute, and any kind it doesn't know.
+    /// Ohm advertises no fs/terminal capabilities, so any other method is "method not found".
     static func reply(
         toAgentRequest method: String,
         id: Any,
         params: Any?,
         permissionMode: HarnessPermissionMode
     ) -> [String: Any] {
+        replyWithDecision(toAgentRequest: method, id: id, params: params, permissionMode: permissionMode).payload
+    }
+
+    private static func replyWithDecision(
+        toAgentRequest method: String,
+        id: Any,
+        params: Any?,
+        permissionMode: HarnessPermissionMode
+    ) -> (payload: [String: Any], deniedPermission: Bool) {
         guard method == "session/request_permission" else {
-            return ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found: \(method)"]]
+            return (
+                ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found: \(method)"]],
+                false
+            )
         }
         let params = params as? [String: Any]
         let options = (params?["options"] as? [[String: Any]]) ?? []
@@ -993,7 +1113,7 @@ public actor ACPHarness: HarnessTransport {
         }.first
         let outcome: [String: Any] =
             optionID.map { ["outcome": "selected", "optionId": $0] } ?? ["outcome": "cancelled"]
-        return ["jsonrpc": "2.0", "id": id, "result": ["outcome": outcome]]
+        return (["jsonrpc": "2.0", "id": id, "result": ["outcome": outcome]], !allow)
     }
 
     private static func writeJSONLine(_ obj: [String: Any], to fd: Int32) -> Bool {

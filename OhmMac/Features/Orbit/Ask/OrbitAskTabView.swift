@@ -1790,7 +1790,9 @@ struct OrbitAskStepsDisclosure: View {
         if name.contains("write") || name.contains("edit") { return "doc.badge.gearshape" }
         if name.contains("read") && !name.contains("browser") { return "doc.text" }
         if name.contains("search") || name.contains("web") { return "magnifyingglass" }
-        if name.contains("browser") || name.contains("snapshot") || name.contains("act") || name.contains("open") {
+        if name.contains("browser") || name.contains("fetch") || name.contains("snapshot") || name.contains("act")
+            || name.contains("open")
+        {
             return "globe"
         }
         return "wrench.and.screwdriver"

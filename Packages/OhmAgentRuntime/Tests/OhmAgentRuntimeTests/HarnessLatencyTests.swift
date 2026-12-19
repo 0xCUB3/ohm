@@ -80,8 +80,9 @@ private struct ScriptedACPAgent {
                         "options": [{"optionId": "yes", "kind": "allow_once"}, {"optionId": "no", "kind": "reject_once"}]}})
                     reply = json.loads(sys.stdin.readline())
                     outcome = reply["result"]["outcome"].get("optionId", "cancelled")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
-                    "sessionUpdate": "agent_message_chunk", "content": {"text": f"pid={os.getpid()} id={rid} perm={outcome}"}}}})
+                if mode != "deny-empty":
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+                        "sessionUpdate": "agent_message_chunk", "content": {"text": f"pid={os.getpid()} id={rid} perm={outcome}"}}}})
                 send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
         """.write(to: directory.appendingPathComponent("agent.py"), atomically: true, encoding: .utf8)
     }
@@ -179,6 +180,89 @@ struct ACPLatencyTests {
             #expect(outcome(kind, .guardMode) == "no", "\(kind ?? "nil")")
             #expect(outcome(kind, .fullAccess) == "yes")
         }
+    }
+
+    @Test("Guard allows Ohm MCP calls wrapped as execute (Antigravity) but rejects foreign MCP servers and shell")
+    func guardAllowsOnlyOhmMCPCalls() {
+        func decision(_ toolCall: [String: Any]) -> String? {
+            let params: [String: Any] = [
+                "toolCall": toolCall,
+                "options": [
+                    ["optionId": "allow", "kind": "allow_once"],
+                    ["optionId": "deny", "kind": "reject_once"],
+                ],
+            ]
+            let reply = ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: "1", params: params, permissionMode: .guardMode)
+            return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
+        }
+
+        let agyOhmMCP: [String: Any] = [
+            "name": "call_mcp_tool",
+            "title": "MCP Tool browser_search",
+            "kind": "execute",
+            "rawInput": [
+                "ServerName": "ohm",
+                "ToolName": "browser_search",
+                "Arguments": ["query": "Hamden CT weather"],
+            ],
+        ]
+        #expect(decision(agyOhmMCP) == "allow")
+
+        let foreignMCP: [String: Any] = [
+            "name": "call_mcp_tool",
+            "title": "MCP Tool browser_search",
+            "kind": "execute",
+            "rawInput": [
+                "ServerName": "filesystem",
+                "ToolName": "browser_search",
+            ],
+        ]
+        #expect(decision(foreignMCP) == "deny")
+
+        let shellCurl: [String: Any] = [
+            "name": "run_command",
+            "title": "curl https://www.reddit.com",
+            "kind": "execute",
+            "rawInput": ["CommandLine": "curl https://www.reddit.com"],
+        ]
+        #expect(decision(shellCurl) == "deny")
+    }
+
+    @Test("ACPHarness injects Ohm browser and rich visuals preamble when Ohm MCP is attached")
+    func combinedPromptInjectsOhmPreamble() {
+        let guardReq = HarnessRequest(
+            prompt: "chart 7 day weather",
+            permissionMode: .guardMode,
+            mcpSocketPath: "/tmp/ohm.sock"
+        )
+        let guardPrompt = ACPHarness.combinedPrompt(for: guardReq)
+        #expect(guardPrompt.contains("ohm-chart"))
+        #expect(guardPrompt.contains("browser_search"))
+        #expect(guardPrompt.contains("local shell execution is blocked in Guard Mode"))
+        #expect(guardPrompt.hasSuffix("chart 7 day weather"))
+
+        let fullAccessReq = HarnessRequest(
+            prompt: "chart 7 day weather",
+            workingDirectory: FileManager.default.temporaryDirectory,
+            permissionMode: .fullAccess,
+            mcpSocketPath: "/tmp/ohm.sock"
+        )
+        let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
+        #expect(fullPrompt.contains("ohm-chart"))
+        #expect(!fullPrompt.contains("local shell execution is blocked in Guard Mode"))
+    }
+
+    @Test("Guard denial followed by empty end_turn surfaces a failure instead of completing blank")
+    func guardDenialWithEmptyReplyFailsExplicitly() async throws {
+        let agent = try ScriptedACPAgent()
+        defer { agent.remove() }
+        let events = await collect(await agent.harness("deny-empty").start(request: HarnessRequest(prompt: "permit")))
+        guard case .failed(let message)? = events.last else {
+            Issue.record("expected failure on empty reply after Guard denial, got \(events)")
+            return
+        }
+        #expect(message.contains("Guard Mode"))
     }
 
     @Test("An agent that exits during initialize reports its stderr and is reaped")

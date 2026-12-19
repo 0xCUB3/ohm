@@ -406,6 +406,58 @@ struct UnifiedGrammarTests {
                     .toolCallDetail(callID: "t2", kind: .fetch, target: "https://x.com/path", count: nil),
                 ])
 
+        // Antigravity wraps Ohm MCP calls as `call_mcp_tool` with `kind: "execute"` and `rawInput.{ServerName,ToolName,Arguments}`.
+        let agyMCPFetch: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "t3",
+                    "name": "call_mcp_tool",
+                    "title": "MCP Tool browser_fetch",
+                    "kind": "execute",
+                    "rawInput": [
+                        "ServerName": "ohm",
+                        "ToolName": "browser_fetch",
+                        "Arguments": [
+                            "urls": ["https://www.reddit.com/?token=SECRET#top", "https://old.reddit.com/"]
+                        ],
+                    ],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                agyMCPFetch, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds) == [
+                    .toolCallStarted(name: "browser_fetch", callID: "t3"),
+                    .toolCallDetail(callID: "t3", kind: .fetch, target: "https://www.reddit.com/", count: 2),
+                ])
+
+        let agyMCPSearch: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "t4",
+                    "name": "call_mcp_tool",
+                    "title": "MCP Tool browser_search",
+                    "kind": "execute",
+                    "rawInput": [
+                        "ServerName": "ohm",
+                        "ToolName": "browser_search",
+                        "Arguments": ["query": "Hamden CT 7 day weather forecast"],
+                    ],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                agyMCPSearch, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds) == [
+                    .toolCallStarted(name: "browser_search", callID: "t4"),
+                    .toolCallDetail(
+                        callID: "t4", kind: .webSearch, target: "Hamden CT 7 day weather forecast", count: nil),
+                ])
+
         // P2-8 + P2-9: Claude MultiEdit distinct files & URL query/fragment scrubbing
         let claudePayload: [String: Any] = [
             "type": "assistant",
