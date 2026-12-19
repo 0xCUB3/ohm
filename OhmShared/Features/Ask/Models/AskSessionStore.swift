@@ -249,6 +249,91 @@ final class AskSessionStore {
         attachmentsByThreadID[id] = attachments.isEmpty ? nil : attachments
     }
 
+    /// Selects thread `id` and clears any unread badge on it.
+    func selectThread(_ id: UUID?) {
+        selectedThreadID = id
+        if let id { markRead(id) }
+    }
+
+    /// Triage buckets matching T3 Code's Pinned / Active / Working / Settled flow.
+    struct TriageBuckets: Sendable {
+        var pinned: [BrowserAskThread] = []
+        var active: [BrowserAskThread] = []
+        var working: [BrowserAskThread] = []
+        var settled: [BrowserAskThread] = []
+
+        var isEmpty: Bool {
+            pinned.isEmpty && active.isEmpty && working.isEmpty && settled.isEmpty
+        }
+    }
+
+    func triageBuckets(workingShelfEnabled: Bool, query: String = "") -> TriageBuckets {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hostNamesByID: [UUID?: String] = Dictionary(
+            hosts.map { ($0.id, $0.name.lowercased()) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let visible = threads.filter { thread in
+            guard !thread.isArchived else { return false }
+            guard !trimmed.isEmpty else { return true }
+            if thread.title.lowercased().contains(trimmed) { return true }
+            if let context = thread.contextLabel?.lowercased(), context.contains(trimmed) { return true }
+            if let host = hostNamesByID[thread.hostDeviceID], host.contains(trimmed) { return true }
+            return false
+        }
+
+        var buckets = TriageBuckets()
+        for thread in visible {
+            if thread.isSettled {
+                buckets.settled.append(thread)
+            } else if thread.isPinned {
+                buckets.pinned.append(thread)
+            } else if workingShelfEnabled && thread.isWorkingForShelf {
+                buckets.working.append(thread)
+            } else {
+                buckets.active.append(thread)
+            }
+        }
+        buckets.settled.sort { ($0.settledAt ?? $0.updatedAt) > ($1.settledAt ?? $1.updatedAt) }
+        return buckets
+    }
+
+    /// Moves an idle thread into the calm Settled shelf. Returns true if settled.
+    @discardableResult
+    func settleThread(_ id: UUID) -> Bool {
+        guard let thread = thread(id), thread.canSettle, !thread.isSettled else { return false }
+        update(id, touch: false) {
+            $0.settledAt = Date()
+            $0.hasUnread = false
+            $0.isPinned = false
+        }
+        return true
+    }
+
+    /// Brings a settled thread back into Active.
+    func unsettleThread(_ id: UUID) {
+        guard let thread = thread(id), thread.settledAt != nil else { return }
+        update(id, touch: false) {
+            $0.settledAt = nil
+        }
+    }
+
+    /// Marks an idle thread unread and returns it to Active so it surfaces for review.
+    func markUnread(_ id: UUID) {
+        guard let thread = thread(id), thread.hasCompletedRun else { return }
+        update(id, touch: false) {
+            $0.hasUnread = true
+            $0.settledAt = nil
+        }
+    }
+
+    func markRead(_ id: UUID) {
+        guard let thread = thread(id), thread.hasUnread else { return }
+        update(id, touch: false) {
+            $0.hasUnread = false
+        }
+    }
+
     func renameThread(_ id: UUID, to title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
@@ -346,6 +431,8 @@ final class AskSessionStore {
             $0.turns.append(turn)
             // A new prompt brings the thread back and hands it the page again.
             $0.isArchived = false
+            $0.settledAt = nil
+            $0.hasUnread = false
             $0.leaseHeldByUser = false
         }
         beginLease(id)
@@ -623,7 +710,10 @@ final class AskSessionStore {
     }
 
     func togglePin(_ id: UUID) {
-        update(id, touch: false) { $0.isPinned.toggle() }
+        update(id, touch: false) {
+            $0.isPinned.toggle()
+            if $0.isPinned { $0.settledAt = nil }
+        }
     }
 
     /// Binds thread `id` to tab `tabID`, or to none, and to Space `spaceID`
@@ -743,11 +833,23 @@ final class AskSessionStore {
                 $0.finishedAt = Date()
                 $0.approval = nil
             }
+            if id != selectedThreadID {
+                update(id, touch: false) {
+                    $0.hasUnread = true
+                    $0.settledAt = nil
+                }
+            }
         case .failed(let message):
             setTurn(turnID, in: id) {
                 $0.state = .failed(message)
                 $0.finishedAt = Date()
                 $0.approval = nil
+            }
+            if id != selectedThreadID {
+                update(id, touch: false) {
+                    $0.hasUnread = true
+                    $0.settledAt = nil
+                }
             }
         case .stopped:
             setTurn(turnID, in: id) {
@@ -762,11 +864,20 @@ final class AskSessionStore {
     /// Closes a turn whose events ended without saying how it went.
     private func finish(_ turnID: UUID, in id: UUID) {
         running[turnID] = nil
+        var completedImplicitly = false
         setTurn(turnID, in: id) { turn in
             guard turn.state.isRunning else { return }
             turn.state = .done
             turn.finishedAt = Date()
             turn.approval = nil
+            completedImplicitly = true
+        }
+        if completedImplicitly && id != selectedThreadID {
+            update(id, touch: false) {
+                $0.hasUnread = true
+                $0.settledAt = nil
+            }
+            return
         }
         save()
     }

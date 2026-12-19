@@ -318,6 +318,8 @@ private struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
+    @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
+    @State private var showsSidebarRowCustomizer = false
     @State private var engineFailure: String?
 
     private var defaultEngine: EngineKind {
@@ -346,6 +348,35 @@ private struct OrbitGeneralSettingsPane: View {
                     OrbitAppIconPicker()
                     Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
                 #endif
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        if let preset = sidebarLayoutStore.layout.matchingPreset {
+                            Text(preset.title)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Custom")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !sidebarLayoutStore.layout.isDefault {
+                            Button("Reset") {
+                                sidebarLayoutStore.reset()
+                            }
+                            .controlSize(.small)
+                        }
+                        Button("Customize…") {
+                            showsSidebarRowCustomizer = true
+                        }
+                        .controlSize(.small)
+                    }
+                } label: {
+                    Text("Sidebar Thread Rows")
+                    Text("Choose what Ask thread cards show, and where.")
+                }
+            }
+            .sheet(isPresented: $showsSidebarRowCustomizer) {
+                OrbitSidebarRowLayoutSheet(store: sidebarLayoutStore)
             }
 
             Section("Search") {

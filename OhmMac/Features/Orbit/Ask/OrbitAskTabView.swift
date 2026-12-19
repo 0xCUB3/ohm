@@ -140,6 +140,8 @@ private struct OrbitAskTabContent: View {
     @State private var localShowsSourcePicker = false
     @SceneStorage("orbitAskShowsThreadSidebar") private var showsThreadSidebar = true
     @State private var isDropTargeted = false
+    @State private var recentlySettledID: UUID?
+    @State private var undoClearTask: Task<Void, Never>?
 
     private var showsSourcePicker: Bool {
         get { externalSourcePickerPresented?.wrappedValue ?? localShowsSourcePicker }
@@ -618,8 +620,42 @@ private struct OrbitAskTabContent: View {
     private func selectThread(_ id: UUID?) {
         if let boundThreadID {
             boundThreadID.wrappedValue = id
+            if let id { ask.markRead(id) }
         } else {
-            ask.selectedThreadID = id
+            ask.selectThread(id)
+        }
+    }
+
+    private func settleWithUndo(_ id: UUID) {
+        let wasSelected = activeThreadID == id
+        guard ask.settleThread(id) else { return }
+        if wasSelected {
+            let layout = AskSidebarRowLayoutStore.shared.layout
+            let buckets = ask.triageBuckets(workingShelfEnabled: layout.workingShelfEnabled)
+            let nextID = buckets.pinned.first?.id ?? buckets.active.first?.id ?? buckets.working.first?.id
+            if let nextID {
+                selectThread(nextID)
+            }
+        }
+        recentlySettledID = id
+        undoClearTask?.cancel()
+        undoClearTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled && recentlySettledID == id {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    recentlySettledID = nil
+                }
+            }
+        }
+    }
+
+    private func undoSettle() {
+        guard let id = recentlySettledID else { return }
+        undoClearTask?.cancel()
+        ask.unsettleThread(id)
+        selectThread(id)
+        withAnimation(.easeOut(duration: 0.16)) {
+            recentlySettledID = nil
         }
     }
 
@@ -667,18 +703,26 @@ private struct OrbitAskTabContent: View {
         GeometryReader { proxy in
             let canShowSidebar = onCloseDrawer == nil && proxy.size.width >= 720
             let sidebarVisible = canShowSidebar && showsThreadSidebar
-            let sidebarWidth: CGFloat = sidebarVisible ? 236 : 0
+            let sidebarWidth: CGFloat = sidebarVisible ? 248 : 0
             let mainWidth = max(0, proxy.size.width - sidebarWidth)
             let width = min(mainWidth, Self.readingWidth + 2 * OrbitTokens.inset)
+            let isCenteredEmpty = onCloseDrawer == nil && (thread?.turns.isEmpty ?? true)
 
             HStack(spacing: 0) {
                 if sidebarVisible {
                     OrbitAskThreadSidebar(
                         ask: ask,
                         selectedThreadID: activeThreadID,
+                        recentlySettledID: recentlySettledID,
                         onSelect: { id in
                             selectThread(id)
                             isComposerFocused = true
+                        },
+                        onSettle: { id in
+                            settleWithUndo(id)
+                        },
+                        onUndoSettle: {
+                            undoSettle()
                         },
                         onNewThread: { hostID, workspacePath in
                             let created = ask.startThread(
@@ -689,34 +733,91 @@ private struct OrbitAskTabContent: View {
                     )
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity)
-                    Divider()
+                    Rectangle()
+                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.08))
+                        .frame(width: 0.5)
                 }
 
                 VStack(spacing: 0) {
-                    header(showsSidebarToggle: canShowSidebar).frame(width: width)
-                    ZStack(alignment: .bottomLeading) {
-                        transcriptArea(width: width).frame(width: width).frame(maxHeight: .infinity)
-                        if showsSourcePicker {
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .onTapGesture { showsSourcePicker = false }
-                            sourcePickerPopover
-                                .orbitGlassSurface(
-                                    in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                                )
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                                        .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-                                }
-                                .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
-                                .padding(.leading, OrbitTokens.inset)
-                                .padding(.bottom, 6)
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        }
+                    header(showsSidebarToggle: canShowSidebar)
+                        .frame(maxWidth: .infinity)
+                    if onCloseDrawer == nil {
+                        Rectangle()
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.06))
+                            .frame(height: 0.5)
                     }
-                    .frame(width: width)
-                    .frame(maxHeight: .infinity)
-                    composerBar.frame(width: width)
+                    if isCenteredEmpty {
+                        ZStack(alignment: .bottomLeading) {
+                            VStack(spacing: 16) {
+                                Spacer(minLength: 0)
+                                VStack(spacing: 6) {
+                                    Text(emptyCanvasTitle)
+                                        .font(.system(size: 20, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.88))
+                                    if let contextLabel = thread?.workspaceName {
+                                        Label(contextLabel, systemImage: "folder")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    } else if let host, !host.isLocal {
+                                        Label(host.name, systemImage: host.symbol)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                composerBar.frame(width: width)
+                                Spacer(minLength: 0)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            if showsSourcePicker {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { showsSourcePicker = false }
+                                sourcePickerPopover
+                                    .orbitGlassSurface(
+                                        in: RoundedRectangle(
+                                            cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                                    }
+                                    .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
+                                    .padding(
+                                        .leading, max(OrbitTokens.inset, (mainWidth - width) / 2 + OrbitTokens.inset)
+                                    )
+                                    .padding(.bottom, 18)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ZStack(alignment: .bottomLeading) {
+                            transcriptArea(width: width).frame(width: width).frame(maxHeight: .infinity)
+                            if showsSourcePicker {
+                                Color.clear
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { showsSourcePicker = false }
+                                sourcePickerPopover
+                                    .orbitGlassSurface(
+                                        in: RoundedRectangle(
+                                            cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                                    )
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+                                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
+                                    }
+                                    .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
+                                    .padding(.leading, OrbitTokens.inset)
+                                    .padding(.bottom, 6)
+                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            }
+                        }
+                        .frame(width: width)
+                        .frame(maxHeight: .infinity)
+                        composerBar.frame(width: width)
+                    }
                 }
                 .frame(width: mainWidth, height: proxy.size.height)
             }
@@ -770,6 +871,13 @@ private struct OrbitAskTabContent: View {
         }
     }
 
+    private var emptyCanvasTitle: String {
+        if let name = thread?.workspaceName, !name.isEmpty {
+            return String(localized: "Ask about \(name)")
+        }
+        return String(localized: "What can Ohm help with?")
+    }
+
     private func header(showsSidebarToggle: Bool) -> some View {
         let sidebarVisible = showsSidebarToggle && showsThreadSidebar
         return HStack(spacing: 8) {
@@ -783,14 +891,57 @@ private struct OrbitAskTabContent: View {
             if !sidebarVisible {
                 threadSwitcherMenu
                     .layoutPriority(0)
-            } else if let title = thread?.title, !title.isEmpty {
-                Text(verbatim: title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            } else if let thread, !thread.turns.isEmpty {
+                HStack(spacing: 6) {
+                    Text(verbatim: thread.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let workspaceName = thread.workspaceName {
+                        HStack(spacing: 3) {
+                            Image(systemName: "folder")
+                                .font(.system(size: 9.5))
+                            Text(verbatim: workspaceName)
+                                .font(.system(size: 11))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background {
+                            Capsule().fill(Color.primary.opacity(0.055))
+                        }
+                    }
+                }
             }
             Spacer(minLength: 8)
+            if let thread, thread.canSettle || thread.isSettled {
+                Button {
+                    if thread.isSettled {
+                        ask.unsettleThread(thread.id)
+                    } else {
+                        settleWithUndo(thread.id)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: thread.isSettled ? "checkmark.circle.fill" : "checkmark.circle")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(thread.isSettled ? "Settled" : "Settle")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(thread.isSettled ? Color.green : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(thread.isSettled ? 0.08 : 0.045))
+                    }
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(thread.isSettled ? "Un-settle thread" : "Settle thread")
+            }
             if let thread, thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                 Button {
                     if thread.leaseHeldByUser {
@@ -804,8 +955,10 @@ private struct OrbitAskTabContent: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(
-                            Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .background {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        }
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -853,10 +1006,12 @@ private struct OrbitAskTabContent: View {
                 Label("New Thread", systemImage: "plus")
             }
 
-            let visibleThreads = ask.threads.filter { !$0.isArchived }
-            if !visibleThreads.isEmpty {
+            let buckets = ask.triageBuckets(
+                workingShelfEnabled: AskSidebarRowLayoutStore.shared.layout.workingShelfEnabled)
+            let activeList = buckets.pinned + buckets.active + buckets.working
+            if !activeList.isEmpty {
                 Divider()
-                ForEach(visibleThreads.prefix(15)) { item in
+                ForEach(activeList.prefix(15)) { item in
                     Button {
                         selectThread(item.id)
                     } label: {
@@ -864,6 +1019,21 @@ private struct OrbitAskTabContent: View {
                             Label(item.title, systemImage: "checkmark")
                         } else {
                             Text(verbatim: item.title)
+                        }
+                    }
+                }
+            }
+            if !buckets.settled.isEmpty {
+                Menu("Settled (\(buckets.settled.count))") {
+                    ForEach(buckets.settled.prefix(15)) { item in
+                        Button {
+                            selectThread(item.id)
+                        } label: {
+                            if item.id == thread?.id {
+                                Label(item.title, systemImage: "checkmark")
+                            } else {
+                                Text(verbatim: item.title)
+                            }
                         }
                     }
                 }
@@ -878,6 +1048,20 @@ private struct OrbitAskTabContent: View {
 
             if let thread {
                 Divider()
+                if thread.canSettle || thread.isSettled {
+                    Button {
+                        if thread.isSettled {
+                            ask.unsettleThread(thread.id)
+                        } else {
+                            settleWithUndo(thread.id)
+                        }
+                    } label: {
+                        Label(
+                            thread.isSettled ? "Un-settle" : "Settle",
+                            systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                        )
+                    }
+                }
                 Button {
                     ask.togglePin(thread.id)
                 } label: {
@@ -1866,224 +2050,489 @@ struct OrbitAskHostMenu: View {
     }
 }
 
-// MARK: - Unified T3-Style Thread Sidebar
+// MARK: - T3-Style Working / Settled Thread Sidebar
 
-/// Persistent multi-Mac thread sidebar grouping threads by linked Mac (`This Mac`, linked remote Macs)
-/// and workspace/project folder, with live `working` / `needs input` / `done` status badges and quick
-/// parallel thread launching.
+/// Native T3 Code-inspired thread triage sidebar with Pinned, Active, collapsible
+/// Working and Settled shelves, customizable thread row cards, hover quick-settle,
+/// and subtle undo toast.
 private struct OrbitAskThreadSidebar: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
     let selectedThreadID: UUID?
+    let recentlySettledID: UUID?
     let onSelect: (UUID) -> Void
+    let onSettle: (UUID) -> Void
+    let onUndoSettle: () -> Void
     let onNewThread: (_ hostDeviceID: UUID?, _ workspacePath: String?) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var layoutStore = AskSidebarRowLayoutStore.shared
+    @State private var searchText = ""
+    @State private var showsSearch = false
+    @State private var showsLayoutSheet = false
+    @State private var renamingThreadID: UUID?
+    @State private var renameDraft = ""
+    @SceneStorage("orbitAskWorkingShelfExpanded") private var workingExpanded = true
+    @SceneStorage("orbitAskSettledShelfExpanded") private var settledExpanded = false
+
+    private var layout: AskSidebarRowLayout { layoutStore.layout }
+    private var showHost: Bool { ask.hosts.count > 1 }
+    private var buckets: AskSessionStore.TriageBuckets {
+        ask.triageBuckets(workingShelfEnabled: layout.workingShelfEnabled, query: searchText)
+    }
 
     // MARK: - Body
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Text("Threads")
-                    .font(.system(size: 12, weight: .semibold))
+            sidebarHeader
+
+            Rectangle()
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.06))
+                .frame(height: 0.5)
+
+            if showsSearch {
+                searchBar
+            }
+
+            ZStack(alignment: .bottom) {
+                GeometryReader { geo in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            topSections
+
+                            Spacer(minLength: 14)
+
+                            bottomShelves
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: geo.size.height, alignment: .top)
+                    }
+                }
+
+                if recentlySettledID != nil {
+                    undoPill
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 8)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+        }
+        .background {
+            Color.black.opacity(colorScheme == .dark ? 0.16 : 0.022)
+        }
+        .sheet(isPresented: $showsLayoutSheet) {
+            OrbitSidebarRowLayoutSheet(store: layoutStore)
+        }
+    }
+
+    // MARK: - Header & Search
+
+    private var sidebarHeader: some View {
+        HStack(spacing: 6) {
+            Text("Threads")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) {
+                    showsSearch.toggle()
+                    if !showsSearch { searchText = "" }
+                }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(showsSearch ? .primary : .secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help("Filter threads")
+
+            Button {
+                showsLayoutSheet = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help("Customize sidebar rows")
+
+            if ask.hosts.count > 1 {
+                Menu {
+                    ForEach(ask.hosts, id: \.id) { host in
+                        Button {
+                            onNewThread(host.id, nil)
+                        } label: {
+                            Label(
+                                host.isReachable ? host.name : "\(host.name) (Offline)",
+                                systemImage: host.symbol
+                            )
+                        }
+                        .disabled(!host.isReachable && !host.isLocal)
+                    }
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("New Thread")
+            } else {
                 Button {
                     onNewThread(nil, nil)
                 } label: {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
                 }
-                .buttonStyle(.borderless)
-                .help("New Thread on This Mac")
-            }
-            .padding(.horizontal, 12)
-            .frame(height: OrbitTokens.topbarHeight)
-
-            Divider()
-
-            ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(ask.hosts, id: \.id) { host in
-                        hostSection(host)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 10)
+                .buttonStyle(.plain)
+                .help("New Thread")
             }
         }
-        .background { Color.primary.opacity(0.02) }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .frame(height: OrbitTokens.topbarHeight)
     }
 
-    // MARK: - Actions - Sections
-
-    @ViewBuilder
-    private func hostSection(_ host: BrowserAskHost) -> some View {
-        let workspaceGroups = ask.groups.compactMap { group -> BrowserAskThreadGroup? in
-            guard group.hostDeviceID == host.id else { return nil }
-            let visible = group.threads.filter { !$0.isArchived }
-            guard !visible.isEmpty else { return nil }
-            return BrowserAskThreadGroup(
-                hostDeviceID: group.hostDeviceID, workspacePath: group.workspacePath, threads: visible)
-        }
-
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: host.symbol)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                Text(verbatim: host.name)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if !host.isLocal {
-                    Circle()
-                        .fill(host.isReachable ? Color.green.opacity(0.85) : Color.secondary.opacity(0.4))
-                        .frame(width: 5.5, height: 5.5)
-                }
-                Spacer(minLength: 4)
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.tertiary)
+            TextField("Filter threads…", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+            if !searchText.isEmpty {
                 Button {
-                    onNewThread(host.id, nil)
+                    searchText = ""
                 } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
-                .help("New thread on \(host.name)")
             }
-            .padding(.horizontal, 6)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
 
-            if workspaceGroups.isEmpty {
-                Text(host.isLocal ? "No threads yet" : "Ready for remote tasks")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+    // MARK: - Top Sections (Pinned + Active)
+
+    @ViewBuilder
+    private var topSections: some View {
+        if !buckets.pinned.isEmpty {
+            sectionMicroLabel("Pinned")
+            ForEach(buckets.pinned) { item in
+                threadRow(item)
+            }
+            if !buckets.active.isEmpty {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.07))
+                    .frame(height: 0.5)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-            } else {
-                ForEach(workspaceGroups) { group in
-                    VStack(alignment: .leading, spacing: 2) {
-                        if workspaceGroups.count > 1 || group.workspacePath != nil {
-                            HStack(spacing: 4) {
-                                Image(systemName: group.workspacePath == nil ? "globe" : "folder")
-                                    .font(.system(size: 9.5))
-                                Text(verbatim: group.workspaceName ?? String(localized: "Browser"))
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 0)
-                            }
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 3)
-                        }
+                    .padding(.vertical, 6)
+            }
+        }
 
-                        ForEach(group.threads) { item in
-                            threadRow(item)
-                        }
-                    }
+        if !buckets.active.isEmpty {
+            ForEach(buckets.active) { item in
+                threadRow(item)
+            }
+        } else if buckets.pinned.isEmpty && buckets.working.isEmpty {
+            VStack(spacing: 4) {
+                Text(
+                    !searchText.isEmpty
+                        ? "No matching threads"
+                        : (buckets.settled.isEmpty ? "No threads yet" : "All settled")
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 28)
+        }
+    }
+
+    // MARK: - Bottom Shelves (Working + Settled)
+
+    @ViewBuilder
+    private var bottomShelves: some View {
+        if layout.workingShelfEnabled && !buckets.working.isEmpty {
+            shelfHeader(
+                title: String(localized: "Working"),
+                count: buckets.working.count,
+                isExpanded: workingExpanded,
+                showsLiveSpinner: true
+            ) {
+                withAnimation(.easeOut(duration: 0.16)) { workingExpanded.toggle() }
+            }
+
+            if workingExpanded {
+                ForEach(buckets.working) { item in
+                    threadRow(item)
+                }
+            }
+        }
+
+        if !buckets.settled.isEmpty {
+            let showSettledRows = settledExpanded || !searchText.isEmpty
+            shelfHeader(
+                title: String(localized: "Settled"),
+                count: buckets.settled.count,
+                isExpanded: showSettledRows,
+                showsLiveSpinner: false
+            ) {
+                withAnimation(.easeOut(duration: 0.16)) { settledExpanded.toggle() }
+            }
+
+            if showSettledRows {
+                ForEach(buckets.settled) { item in
+                    threadRow(item)
                 }
             }
         }
     }
 
-    private func threadRow(_ item: BrowserAskThread) -> some View {
-        let isSelected = item.id == selectedThreadID
-        return Button {
-            onSelect(item.id)
-        } label: {
-            HStack(spacing: 6) {
-                statusBadge(for: item)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: item.title.isEmpty ? String(localized: "New Thread") : item.title)
-                        .font(.system(size: 12, weight: isSelected ? .medium : .regular))
-                        .foregroundStyle(isSelected ? .primary : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let subtitle = rowSubtitle(for: item) {
-                        Text(verbatim: subtitle)
-                            .font(.system(size: 10))
-                            .foregroundStyle(item.pendingApproval != nil ? Color.orange : Color.secondary.opacity(0.75))
-                            .lineLimit(1)
-                    }
+    private func sectionMicroLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 9)
+            .padding(.top, 2)
+            .padding(.bottom, 2)
+    }
+
+    private func shelfHeader(
+        title: String,
+        count: Int,
+        isExpanded: Bool,
+        showsLiveSpinner: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: 10)
+                if showsLiveSpinner {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.5)
+                        .frame(width: 9, height: 9)
                 }
-                Spacer(minLength: 0)
-                if item.isPinned {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 8.5))
-                        .foregroundStyle(.tertiary)
-                }
+                Text(verbatim: title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text("\(count)")
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? Color.primary.opacity(0.08) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
+            .frame(height: 28)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button {
-                ask.togglePin(item.id)
-            } label: {
-                Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
-            }
-            Button(role: .destructive) {
-                ask.deleteThread(item.id)
-            } label: {
-                Label("Delete Thread", systemImage: "trash")
-            }
-        }
     }
+
+    // MARK: - Row & Undo Pill
 
     @ViewBuilder
-    private func statusBadge(for item: BrowserAskThread) -> some View {
-        if item.pendingApproval != nil {
-            Circle()
-                .fill(Color.orange)
-                .frame(width: 7, height: 7)
-                .help("Needs input")
-        } else if item.isRunning {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.55)
-                .frame(width: 9, height: 9)
-                .help("Working")
-        } else if let last = item.turns.last {
-            switch last.state {
-            case .done:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.green.opacity(0.75))
-            case .failed:
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.red.opacity(0.8))
-            case .stopped, .redirected:
-                Circle()
-                    .fill(Color.secondary.opacity(0.4))
-                    .frame(width: 6, height: 6)
-            case .running:
-                ProgressView().controlSize(.mini).scaleEffect(0.55).frame(width: 9, height: 9)
+    private func threadRow(_ item: BrowserAskThread) -> some View {
+        if renamingThreadID == item.id {
+            HStack(spacing: 6) {
+                TextField("Thread title", text: $renameDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .onSubmit {
+                        ask.renameThread(item.id, to: renameDraft)
+                        renamingThreadID = nil
+                    }
+                    .onExitCommand { renamingThreadID = nil }
+                Button("Save") {
+                    ask.renameThread(item.id, to: renameDraft)
+                    renamingThreadID = nil
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
             }
         } else {
-            Circle()
-                .fill(Color.secondary.opacity(0.25))
-                .frame(width: 6, height: 6)
+            OrbitAskSidebarThreadCard(
+                snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
+                layout: layout,
+                showHost: showHost,
+                isSelected: item.id == selectedThreadID,
+                canQuickSettle: item.canSettle || item.isSettled,
+                onSelect: { onSelect(item.id) },
+                onQuickToggleSettle: {
+                    if item.isSettled {
+                        ask.unsettleThread(item.id)
+                    } else {
+                        onSettle(item.id)
+                    }
+                }
+            )
+            .contextMenu {
+                if item.canSettle || item.isSettled {
+                    Button {
+                        if item.isSettled {
+                            ask.unsettleThread(item.id)
+                        } else {
+                            onSettle(item.id)
+                        }
+                    } label: {
+                        Label(
+                            item.isSettled ? "Un-settle" : "Settle",
+                            systemImage: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                        )
+                    }
+                }
+                Button {
+                    ask.togglePin(item.id)
+                } label: {
+                    Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
+                }
+                if item.hasCompletedRun {
+                    Button {
+                        ask.markUnread(item.id)
+                    } label: {
+                        Label("Mark Unread", systemImage: "circle.badge")
+                    }
+                }
+                Divider()
+                Button {
+                    renameDraft = item.title
+                    renamingThreadID = item.id
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    ask.deleteThread(item.id)
+                } label: {
+                    Label("Delete Thread", systemImage: "trash")
+                }
+            }
         }
     }
 
-    private func rowSubtitle(for item: BrowserAskThread) -> String? {
-        if item.pendingApproval != nil { return String(localized: "Needs input") }
-        if item.isRunning {
-            if let step = item.runningTurn?.steps.last(where: { !$0.isFinished }) {
-                return step.toolName
-            }
-            return String(localized: "Working")
+    private var undoPill: some View {
+        HStack(spacing: 8) {
+            Text("Settled thread")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary.opacity(0.88))
+            Spacer(minLength: 4)
+            Button("Undo", action: onUndoSettle)
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
         }
-        return nil
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(colorScheme == .dark ? Color(white: 0.16) : Color.white)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+        }
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 8, y: 2)
+    }
+}
+
+/// Interactive thread card with quiet hover background and 1-click hover Settle / Un-settle button.
+private struct OrbitAskSidebarThreadCard: View {
+    let snapshot: OrbitAskSidebarRowSnapshot
+    let layout: AskSidebarRowLayout
+    let showHost: Bool
+    let isSelected: Bool
+    let canQuickSettle: Bool
+    let onSelect: () -> Void
+    let onQuickToggleSettle: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Button(action: onSelect) {
+                OrbitAskSidebarRowContent(
+                    snapshot: snapshot,
+                    layout: layout,
+                    showHost: showHost,
+                    isSelected: isSelected,
+                    isHovered: isHovered
+                )
+                .padding(.leading, 9)
+                .padding(.trailing, isHovered && canQuickSettle ? 28 : 9)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(cardFill)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            if isHovered && canQuickSettle {
+                Button(action: onQuickToggleSettle) {
+                    Image(systemName: snapshot.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        }
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 5)
+                .help(snapshot.isSettled ? "Un-settle thread" : "Settle thread")
+                .transition(.opacity)
+            }
+        }
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+    }
+
+    private var cardFill: Color {
+        if isSelected {
+            return Color.primary.opacity(colorScheme == .dark ? 0.105 : 0.075)
+        }
+        if isHovered {
+            return Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.04)
+        }
+        return Color.clear
     }
 }

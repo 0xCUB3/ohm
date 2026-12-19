@@ -121,6 +121,73 @@ final class BrowserAskArchiveTests: XCTestCase {
         await refreshTask.value
         XCTAssertNil(store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first?.excerpt)
     }
+
+    @MainActor
+    func testSidebarTriageWorkingAndSettledFlow() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+
+        let doneTurn = BrowserAskTurn(id: UUID(), prompt: "Summarize", reply: "Summary", state: .done)
+        let activeThread = BrowserAskThread(id: UUID(), title: "Active Thread", turns: [doneTurn])
+        var pinnedThread = BrowserAskThread(id: UUID(), title: "Pinned Thread", turns: [doneTurn])
+        pinnedThread.isPinned = true
+        var settledThread = BrowserAskThread(id: UUID(), title: "Settled Thread", turns: [doneTurn])
+        settledThread.settledAt = Date().addingTimeInterval(-300)
+        archive.write([activeThread, pinnedThread, settledThread])
+
+        let store = AskSessionStore(
+            local: nil, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: archive)
+
+        let initial = store.triageBuckets(workingShelfEnabled: true)
+        XCTAssertEqual(initial.pinned.map(\.id), [pinnedThread.id])
+        XCTAssertEqual(initial.active.map(\.id), [activeThread.id])
+        XCTAssertEqual(initial.settled.map(\.id), [settledThread.id])
+
+        // Settling moves an active thread into the Settled shelf.
+        XCTAssertTrue(store.settleThread(activeThread.id))
+        XCTAssertTrue(store.thread(activeThread.id)?.isSettled == true)
+        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true).active.count, 0)
+        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true).settled.count, 2)
+
+        // Marking unread wakes a settled thread back into Active; selecting clears unread.
+        store.markUnread(activeThread.id)
+        XCTAssertTrue(store.thread(activeThread.id)?.hasUnread == true)
+        XCTAssertFalse(store.thread(activeThread.id)?.isSettled == true)
+        store.selectThread(activeThread.id)
+        XCTAssertFalse(store.thread(activeThread.id)?.hasUnread == true)
+
+        // Un-settling brings a settled thread back to Active.
+        store.unsettleThread(settledThread.id)
+        XCTAssertFalse(store.thread(settledThread.id)?.isSettled == true)
+    }
+
+    func testSidebarRowLayoutNormalizationAndPresets() throws {
+        var layout = AskSidebarRowLayout.default
+        XCTAssertEqual(layout.matchingPreset, .standard)
+        XCTAssertTrue(layout.isDefault)
+
+        // Title can never be hidden.
+        layout = layout.moving(tokenID: AskSidebarRowItem.title.rawValue, to: .hidden)
+        XCTAssertFalse(layout.hidden.contains { $0.item == .title })
+
+        // Compact preset puts title on top and workspace+status on bottom.
+        let compact = layout.applying(preset: .compact)
+        XCTAssertEqual(compact.matchingPreset, .compact)
+        XCTAssertEqual(compact.top.map(\.item), [.title])
+        XCTAssertTrue(compact.middle.isEmpty)
+
+        // Codable round-trip preserves toggles and custom layout.
+        var custom = compact.togglingCompact(tokenID: AskSidebarRowItem.workspace.rawValue)
+        custom.titleWraps = true
+        custom.uniformHeight = true
+        let decoded = try JSONDecoder().decode(AskSidebarRowLayout.self, from: JSONEncoder().encode(custom))
+        XCTAssertEqual(decoded.normalized(), custom.normalized())
+        XCTAssertTrue(decoded.titleWraps)
+        XCTAssertTrue(decoded.uniformHeight)
+    }
 }
 
 @MainActor

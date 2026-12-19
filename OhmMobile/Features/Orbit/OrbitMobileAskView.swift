@@ -113,26 +113,51 @@ private struct OrbitMobileAskContent: View {
     private var headerBar: some View {
         HStack(spacing: 8) {
             Menu {
-                let pairedHosts = ask.hosts.filter { !$0.isLocal }
-                let pairedIDs = Set(pairedHosts.compactMap(\.id))
-                ForEach(pairedHosts, id: \.id) { mac in
-                    let macThreads = ask.threads.filter { !$0.isArchived && $0.hostDeviceID == mac.id }
-                    if !macThreads.isEmpty {
-                        Section(mac.name) {
-                            ForEach(macThreads) { thread in
-                                threadMenuButton(thread)
-                            }
+                let layout = AskSidebarRowLayoutStore.shared.layout
+                let buckets = ask.triageBuckets(workingShelfEnabled: layout.workingShelfEnabled)
+
+                if !buckets.pinned.isEmpty {
+                    Section("Pinned") {
+                        ForEach(buckets.pinned) { thread in
+                            threadMenuButton(thread)
                         }
                     }
                 }
-                let otherThreads = ask.threads.filter { thread in
-                    !thread.isArchived && (thread.hostDeviceID == nil || !pairedIDs.contains(thread.hostDeviceID!))
-                }
-                if !otherThreads.isEmpty {
-                    Section("Other Threads") {
-                        ForEach(otherThreads) { thread in
+                if !buckets.active.isEmpty {
+                    Section("Active") {
+                        ForEach(buckets.active) { thread in
                             threadMenuButton(thread)
                         }
+                    }
+                }
+                if !buckets.working.isEmpty {
+                    Section("Working (\(buckets.working.count))") {
+                        ForEach(buckets.working) { thread in
+                            threadMenuButton(thread)
+                        }
+                    }
+                }
+                if !buckets.settled.isEmpty {
+                    Menu("Settled (\(buckets.settled.count))") {
+                        ForEach(buckets.settled) { thread in
+                            threadMenuButton(thread)
+                        }
+                    }
+                }
+
+                if let thread = activeThread, thread.canSettle || thread.isSettled {
+                    Divider()
+                    Button {
+                        if thread.isSettled {
+                            ask.unsettleThread(thread.id)
+                        } else {
+                            ask.settleThread(thread.id)
+                        }
+                    } label: {
+                        Label(
+                            thread.isSettled ? "Un-settle" : "Settle",
+                            systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                        )
                     }
                 }
             } label: {
@@ -151,6 +176,24 @@ private struct OrbitMobileAskContent: View {
             }
 
             Spacer(minLength: 8)
+
+            if let thread = activeThread, thread.canSettle || thread.isSettled {
+                Button {
+                    if thread.isSettled {
+                        ask.unsettleThread(thread.id)
+                    } else {
+                        ask.settleThread(thread.id)
+                    }
+                } label: {
+                    Image(systemName: thread.isSettled ? "checkmark.circle.fill" : "checkmark.circle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(thread.isSettled ? Color.green : palette.secondaryText)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle().inset(by: -6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(thread.isSettled ? "Un-settle Thread" : "Settle Thread"))
+            }
 
             if let thread = activeThread, deviceLink.pairedMacs.count > 1 || host(for: thread)?.isReachable == false {
                 hostMenu(for: thread)
@@ -174,12 +217,12 @@ private struct OrbitMobileAskContent: View {
 
     private func threadMenuButton(_ thread: BrowserAskThread) -> some View {
         Button {
-            ask.selectedThreadID = thread.id
+            ask.selectThread(thread.id)
         } label: {
             let badge =
                 thread.pendingApproval != nil
                 ? " · Needs input"
-                : (thread.isRunning ? " · Working" : "")
+                : (thread.isRunning ? " · Working" : (thread.hasUnread ? " · Done" : ""))
             let folder = thread.workspaceName.map { " [\($0)]" } ?? ""
             Label(
                 "\(thread.title)\(folder)\(badge)",

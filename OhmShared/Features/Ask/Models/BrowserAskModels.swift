@@ -429,6 +429,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var isArchived = false
     /// Whether the thread stays on the Meniscus however old it gets.
     var isPinned = false
+    /// When the user settled this thread into the calm Settled shelf; nil when active.
+    var settledAt: Date? = nil
+    /// Whether a turn completed or failed while this thread wasn't open.
+    var hasUnread = false
     /// Whether the thread's hand reruns when its page changes.
     var watchEnabled = false
     /// Whether the person took the page back from the thread's hand.
@@ -438,6 +442,32 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var runningTurn: BrowserAskTurn? { turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { turns.last?.approval }
+    /// Actively running in the background without waiting on human input.
+    var isWorkingForShelf: Bool { isRunning && pendingApproval == nil }
+    /// Settled only when idle and not awaiting approval.
+    var isSettled: Bool { settledAt != nil && !isRunning && pendingApproval == nil }
+    /// Whether the user can settle this thread right now.
+    var canSettle: Bool { !isRunning && pendingApproval == nil && !turns.isEmpty }
+    /// Whether the thread has at least one finished turn and is currently idle.
+    var hasCompletedRun: Bool {
+        !isRunning && turns.contains { $0.state == .done || $0.state.failureMessage != nil }
+    }
+
+    /// Compact relative timestamp matching T3 Code's quiet sidebar cadence ("now", "2m", "3h", "4d").
+    func shortRelativeTime(relativeTo now: Date = Date()) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince(updatedAt)))
+        if elapsed < 60 { return String(localized: "now") }
+        let minutes = elapsed / 60
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours)h" }
+        let days = hours / 24
+        if days < 14 { return "\(days)d" }
+        let weeks = days / 7
+        if weeks < 8 { return "\(weeks)w" }
+        let months = max(1, days / 30)
+        return "\(months)mo"
+    }
 
     /// Quiet context label shown beside a task title in the sidebar: project
     /// folder name if bound, else page host if attached.
@@ -530,6 +560,8 @@ extension BrowserAskThread {
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
         isArchived = try values.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
         isPinned = try values.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        settledAt = try values.decodeIfPresent(Date.self, forKey: .settledAt)
+        hasUnread = try values.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
         watchEnabled = try values.decodeIfPresent(Bool.self, forKey: .watchEnabled) ?? false
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
     }
