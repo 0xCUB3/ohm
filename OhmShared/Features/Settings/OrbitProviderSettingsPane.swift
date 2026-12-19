@@ -504,33 +504,46 @@ import SwiftUI
 
         private func providerRow(_ provider: RemoteProviderStatus, isSelected: Bool) -> some View {
             HStack(spacing: 8) {
-                OrbitProviderIcon(
-                    providerID: provider.baseKindID,
-                    fallbackSymbol: provider.symbol,
-                    size: 16,
-                    muted: !(provider.isEnabled && provider.isInstalled)
-                )
-                .frame(width: 18, alignment: .center)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(provider.title)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(provider.isEnabled && provider.isInstalled ? .primary : .secondary)
-                            .lineLimit(1)
-                        if let version = provider.version {
-                            Text(version).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                                .lineLimit(1)
+                Button {
+                    selectProvider(provider)
+                } label: {
+                    HStack(spacing: 8) {
+                        OrbitProviderIcon(
+                            providerID: provider.baseKindID,
+                            fallbackSymbol: provider.symbol,
+                            size: 16,
+                            muted: !(provider.isEnabled && provider.isInstalled)
+                        )
+                        .frame(width: 18, alignment: .center)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(provider.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(provider.isEnabled && provider.isInstalled ? .primary : .secondary)
+                                    .lineLimit(1)
+                                if let version = provider.version {
+                                    Text(version).font(.system(size: 10, design: .monospaced)).foregroundStyle(
+                                        .tertiary
+                                    )
+                                    .lineLimit(1)
+                                }
+                            }
+                            HStack(spacing: 5) {
+                                statusDot(for: provider, size: 6)
+                                Text(provider.compactStatusLine).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
+                        Spacer(minLength: 4)
                     }
-                    HStack(spacing: 5) {
-                        statusDot(for: provider, size: 6)
-                        Text(provider.compactStatusLine).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(
-                            1)
-                    }
+                    .padding(.leading, 12)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
                 }
-                Spacer(minLength: 4)
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 Toggle(
-                    "",
+                    "Enable \(provider.title)",
                     isOn: Binding(
                         get: { provider.isEnabled && provider.isInstalled },
                         set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: $0)) }
@@ -540,12 +553,9 @@ import SwiftUI
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
+                .padding(.trailing, 12)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
             .background { if isSelected { Rectangle().fill(Color.primary.opacity(0.065)) } }
-            .contentShape(Rectangle())
-            .onTapGesture { selectProvider(provider) }
         }
 
         private func providerDetailCard(_ provider: RemoteProviderStatus) -> some View {

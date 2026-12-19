@@ -28,8 +28,13 @@ struct OrbitIPadShellView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @Namespace private var tabLayoutNamespace
-    @State private var splitRatio: CGFloat = 0.5
+    @AppStorage("orbit.ipad.splitRatio") private var splitRatio: Double = 0.5
     @State private var dragStartRatio: CGFloat?
+    @State private var splitEqualizeCount = 0
+
+    private var clampedSplitRatio: CGFloat {
+        CGFloat(min(0.72, max(0.28, splitRatio)))
+    }
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -53,7 +58,9 @@ struct OrbitIPadShellView: View {
             // extending to an exact uniform 5 pt bottom bezel.
             contentStage
                 .padding(.top, layoutMode == .topbar ? OrbitMobileTokens.ipadTopbarHeight : OrbitMobileTokens.ipadBezel)
-                .padding(.leading, layoutMode == .sidebar ? OrbitMobileTokens.ipadSidebarWidth : OrbitMobileTokens.ipadBezel)
+                .padding(
+                    .leading, layoutMode == .sidebar ? OrbitMobileTokens.ipadSidebarWidth : OrbitMobileTokens.ipadBezel
+                )
                 .padding(.trailing, OrbitMobileTokens.ipadBezel)
                 .padding(.bottom, OrbitMobileTokens.ipadBezel)
                 .ignoresSafeArea(edges: .bottom)
@@ -145,7 +152,9 @@ struct OrbitIPadShellView: View {
                                     size: 17,
                                     cornerRadius: 4
                                 )
-                                .frame(width: OrbitMobileTokens.ipadControlSize, height: OrbitMobileTokens.ipadControlSize)
+                                .frame(
+                                    width: OrbitMobileTokens.ipadControlSize, height: OrbitMobileTokens.ipadControlSize
+                                )
                                 .background(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                                         .fill(isSelected ? palette.activeTabFill : palette.subtleControlFill)
@@ -163,8 +172,13 @@ struct OrbitIPadShellView: View {
             if let space = activeSpace, !spaceAccess.isLocked(space) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
-                        ForEach(topbarTabs(in: space)) { tab in
-                            topbarTabPill(tab, in: space)
+                        ForEach(topbarEntries(in: space)) { entry in
+                            switch entry {
+                            case .tab(let tab):
+                                topbarTabPill(tab, in: space)
+                            case .folder(let folder, let tabs):
+                                topbarFolderMenu(folder, tabs: tabs)
+                            }
                         }
                     }
                 }
@@ -173,7 +187,7 @@ struct OrbitIPadShellView: View {
                 Spacer(minLength: 0)
             }
 
-            // 6. Trailing controls: borderless-safe agent beads (0 px when idle), optional downloads, and quiet `+`.
+            // 6. Trailing controls: borderless-safe agent beads (0 px when idle), optional downloads, settings, and quiet `+`.
             HStack(spacing: 4) {
                 OrbitMobileAgentBeadsPill(ohm: ohm) {
                     onOpenPalette(.ask(attachingPage: false))
@@ -184,6 +198,9 @@ struct OrbitIPadShellView: View {
                     topbarIconButton("arrow.down.circle", label: "Downloads", isEnabled: true) {
                         onOpenDownloads()
                     }
+                }
+                topbarIconButton("gearshape", label: "Settings", isEnabled: true) {
+                    onOpenSettings()
                 }
                 topbarIconButton("plus", label: "New Tab", isEnabled: true) {
                     onOpenPalette(.newTab)
@@ -246,7 +263,8 @@ struct OrbitIPadShellView: View {
             }
         }
         .contextMenu {
-            let tabURL: URL? = isActive
+            let tabURL: URL? =
+                isActive
                 ? (activePage?.live.displayURL ?? tab.url.flatMap(URL.init(string:)))
                 : tab.url.flatMap(URL.init(string:))
 
@@ -257,11 +275,17 @@ struct OrbitIPadShellView: View {
                 }
             }
             if let tabURL {
-                ShareLink(item: tabURL) {
-                    Label("Share…", systemImage: "square.and.arrow.up")
-                }
-                Button("Copy Link", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.url = tabURL
+                let copied = browser.core.linkToCopy(
+                    tabURL,
+                    title: isActive ? (activePage?.live.title ?? tab.displayTitle) : tab.displayTitle
+                )
+                if let cleanURL = copied.url {
+                    ShareLink(item: cleanURL) {
+                        Label("Share…", systemImage: "square.and.arrow.up")
+                    }
+                    Button("Copy Link", systemImage: "doc.on.doc") {
+                        BrowserPageLinkClipboard.copy(copied)
+                    }
                 }
             }
             if tab.surface == .webPage {
@@ -392,12 +416,13 @@ struct OrbitIPadShellView: View {
     private var sidebarFooter: some View {
         let spaces = browser.spaceModels
         return HStack(spacing: 4) {
+            topbarIconButton("gearshape", label: "Settings", isEnabled: true) {
+                onOpenSettings()
+            }
             if hasActiveDownloads {
                 topbarIconButton("arrow.down.circle", label: "Downloads", isEnabled: true) {
                     onOpenDownloads()
                 }
-            } else {
-                Spacer().frame(width: OrbitMobileTokens.ipadControlSize, height: 1)
             }
 
             Spacer(minLength: 0)
@@ -473,30 +498,37 @@ struct OrbitIPadShellView: View {
         GeometryReader { proxy in
             let gap = OrbitMobileTokens.ipadSplitGap
             let totalWidth = max(1, proxy.size.width - gap)
-            let leadingWidth = max(200, min(totalWidth - 200, totalWidth * splitRatio))
+            let leadingWidth = max(200, min(totalWidth - 200, totalWidth * clampedSplitRatio))
             let trailingWidth = max(200, totalWidth - leadingWidth)
 
             HStack(spacing: 0) {
                 splitCard(for: members[0], in: space)
                     .frame(width: leadingWidth)
 
-                // Exact 5 pt frosted gap with ≥44 pt invisible drag hit zone.
+                // Exact 5 pt frosted gap with ≥44 pt invisible drag hit zone; double-tap equalizes.
                 Color.clear
                     .frame(width: gap)
                     .contentShape(Rectangle().inset(by: -20))
                     .zIndex(5)
+                    .onTapGesture(count: 2) {
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+                            splitRatio = 0.5
+                        }
+                        splitEqualizeCount += 1
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 2)
                             .onChanged { value in
-                                let base = dragStartRatio ?? splitRatio
+                                let base = dragStartRatio ?? clampedSplitRatio
                                 if dragStartRatio == nil { dragStartRatio = base }
                                 let delta = value.translation.width / totalWidth
-                                splitRatio = min(0.72, max(0.28, base + delta))
+                                splitRatio = Double(min(0.72, max(0.28, base + delta)))
                             }
                             .onEnded { _ in
                                 dragStartRatio = nil
                             }
                     )
+                    .sensoryFeedback(.alignment, trigger: splitEqualizeCount)
 
                 splitCard(for: members[1], in: space)
                     .frame(width: trailingWidth)
@@ -566,24 +598,87 @@ struct OrbitIPadShellView: View {
         .accessibilityLabel(Text(label))
     }
 
-    private func topbarTabs(in space: SpaceModel) -> [TabStateModel] {
-        let rows = space.sidebar.section(.current).rows
-        var result: [TabStateModel] = []
-        for row in rows {
-            if row.kind.opensList { continue }
+    private enum TopbarEntry: Identifiable {
+        case tab(TabStateModel)
+        case folder(FolderStateModel, tabs: [TabStateModel])
+
+        var id: UUID {
+            switch self {
+            case .tab(let tab): tab.id
+            case .folder(let folder, _): folder.id
+            }
+        }
+    }
+
+    private func topbarEntries(in space: SpaceModel) -> [TopbarEntry] {
+        var result: [TopbarEntry] = []
+        for row in space.sidebar.section(.current).rows {
+            if row.kind.opensList, let folder = space.folders.model(row.id) {
+                let tabs = folderTabs(inside: folder.id, in: space)
+                if !tabs.isEmpty { result.append(.folder(folder, tabs: tabs)) }
+                continue
+            }
             for memberID in row.members {
                 if let tab = space.shownTab(memberID), OrbitMobileTokens.isVisibleMobileTab(tab) {
-                    result.append(tab)
+                    result.append(.tab(tab))
                 }
             }
             if row.members.isEmpty,
                 let tab = space.shownTab(row.id),
                 OrbitMobileTokens.isVisibleMobileTab(tab)
             {
-                result.append(tab)
+                result.append(.tab(tab))
             }
         }
         return result
+    }
+
+    private func folderTabs(inside folderID: UUID, in space: SpaceModel) -> [TabStateModel] {
+        var result: [TabStateModel] = []
+        for row in space.sidebar.inside(folderID).rows {
+            if row.kind.opensList {
+                result.append(contentsOf: folderTabs(inside: row.id, in: space))
+            } else {
+                let ids = row.members.isEmpty ? [row.id] : row.members
+                for id in ids {
+                    if let tab = space.shownTab(id), OrbitMobileTokens.isVisibleMobileTab(tab) {
+                        result.append(tab)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private func topbarFolderMenu(_ folder: FolderStateModel, tabs: [TabStateModel]) -> some View {
+        let isActive = tabs.contains { $0.id == browser.shownTab?.id }
+        let title = folder.title.isEmpty ? String(localized: "Folder") : folder.title
+        return Menu {
+            ForEach(tabs) { tab in
+                Button {
+                    selectTab(tab.id)
+                } label: {
+                    Label(
+                        displayTitle(for: tab),
+                        systemImage: tab.id == browser.shownTab?.id ? "checkmark" : "globe"
+                    )
+                }
+            }
+        } label: {
+            Label(title, systemImage: isActive ? "folder.fill" : "folder")
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
+                .foregroundStyle(isActive ? palette.primaryText : palette.primaryText.opacity(0.75))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: OrbitMobileTokens.ipadTabHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isActive ? palette.activeTabFill : palette.subtleControlFill)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
     }
 
     private func selectSpace(_ spaceID: UUID) {

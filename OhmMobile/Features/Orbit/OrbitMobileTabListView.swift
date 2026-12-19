@@ -247,6 +247,7 @@ struct OrbitUnboxedTabListView: View {
     let onToggleAdBlockerForTab: (TabStateModel) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
@@ -348,7 +349,9 @@ struct OrbitUnboxedTabListView: View {
 
     private func folderHeaderRow(folder: FolderStateModel, space: SpaceModel, depth: Int) -> some View {
         Button {
-            browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0)) {
+                browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
+            }
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
@@ -523,7 +526,9 @@ private struct OrbitSwipeableTabRow: View {
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragOffset: CGFloat = 0
+    @State private var didCrossCloseThreshold = false
 
     var body: some View {
         let palette = OrbitMobilePalette(colorScheme: colorScheme)
@@ -582,30 +587,36 @@ private struct OrbitSwipeableTabRow: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
                     .onChanged { value in
-                        guard canClose, abs(value.translation.width) > abs(value.translation.height) * 1.4 else {
+                        guard canClose,
+                            value.translation.width < 0,
+                            abs(value.translation.width) > abs(value.translation.height) * 1.5
+                        else {
                             return
                         }
-                        if value.translation.width < 0 {
-                            dragOffset = max(-84, value.translation.width)
-                        }
+                        let clamped = max(-84, value.translation.width)
+                        dragOffset = clamped
+                        didCrossCloseThreshold = clamped <= -64
                     }
                     .onEnded { value in
-                        guard canClose else {
-                            dragOffset = 0
-                            return
-                        }
-                        if value.translation.width < -64 {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                dragOffset = -120
-                            }
-                            onClose()
-                        } else {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        defer { didCrossCloseThreshold = false }
+                        guard canClose,
+                            value.translation.width < -64,
+                            abs(value.translation.width) > abs(value.translation.height) * 1.5
+                        else {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
                                 dragOffset = 0
                             }
+                            return
                         }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                            dragOffset = -120
+                        }
+                        onClose()
                     }
             )
+            .sensoryFeedback(.impact(weight: .light), trigger: didCrossCloseThreshold) { _, crossed in
+                crossed
+            }
         }
     }
 }
