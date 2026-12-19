@@ -1060,7 +1060,7 @@ private struct OrbitAIMemorySettingsPane: View {
         /// Why the running Ohm can't listen for the tool, if it can't.
         let failure: String?
 
-        @AppStorage(OhmMacExternalAgentHost.enabledKey) private var isEnabled = false
+        @AppStorage(OhmMacExternalAgentHost.enabledKey) private var isEnabled = true
         @AppStorage(OhmMacComputer.enabledKey) private var usesComputer = false
         @State private var link = CLISymlinkStatus.missing
         @State private var linkFailure: String?

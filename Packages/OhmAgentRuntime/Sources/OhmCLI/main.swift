@@ -37,7 +37,11 @@ struct OhmCLI {
             case "status": handleStatus(rest, target: target)
             case "tabs": handleTabs(rest, target: target)
             case "open": handleOpenCommand(rest, target: target)
+            case "snapshot": handleSnapshot(rest, target: target)
+            case "act": handleAct(rest, target: target)
+            case "screenshot": handleScreenshot(rest, target: target)
             case "browse": handleBrowse(rest, target: target)
+            case "devices": handleDevices(rest)
             case "computer": handleComputer(rest, target: target)
             case "mcp": handleMCP(target: target)
             case "connect": handleConnect(rest)
@@ -54,48 +58,36 @@ struct OhmCLI {
     }
 
     private static let usageText = """
-        ohm — Ohm Browser Metaharness & Aside++ CLI
+        ohm — Ohm Browser Universal CLI
 
         USAGE:
-          ohm <url>
-          ohm "<prompt>"
-          ohm guide [repl]
-          ohm exec [--model <m>] [--harness auto|local|claude|codex|acp|lite]
-                   [--effort low|medium|high|ultrabrowse] [--timeout <duration>]
-                   [--permission ask|guard|full-access] [--cwd <path>]
-                   [--space <name|id>] [--json] [--incognito] <prompt>
-          ohm status [--json]
           ohm tabs [--json]
           ohm open <url> [--background]
+          ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
+          ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
-          ohm computer apps|windows|tree|click|type|key|open|screenshot
-                       [--app <name>] [--bundle-id <id>] [--pid <n>] [--window-id <n>]
-                       [--ref <ref>] [--x <n>] [--y <n>] [--text <text>] [--key <key>]
-                       [--modifiers command,shift] [--depth <n>] [--max-nodes <n>]
+          ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
+          ohm devices [list] [--json]
+          ohm skills install | list | show <name> | status [--json]
+          ohm status [--json]
+          ohm exec [--model <m>] [--harness auto|claude|codex|acp]
+                   [--effort low|medium|high|max] [--timeout <duration>]
+                   [--permission ask|guard|full-access] [--cwd <path>]
+                   [--space <name|id>] [--json] [--incognito] <prompt>
+          ohm computer apps|windows|tree|click|type|key|open|screenshot [flags]
           ohm mcp
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
                       [--scope user|project] [--binary <path>] [--json]
-          ohm session list [--all] [--json]
-          ohm session resume <id> [prompt]
-          ohm session steer <id> <instruction>
-          ohm session queue <id> <instruction>
-          ohm session stop <id>
-          ohm session archive <id>
-          ohm session delete <id> --yes
-          ohm memory search <query> [--json] [--incognito]
-          ohm memory list [--json] [--incognito]
-          ohm memory show <file> [--incognito]
-          ohm memory path
-          ohm skills list | show <name> | install --auto | status [--json]
+          ohm session list|resume|steer|queue|stop|archive|delete [args]
+          ohm memory search|list|show|path [args]
           ohm doctor
+          ohm guide [repl]
 
         LIVE OHM APP:
-          status, tabs, open, repl, browse, computer and mcp talk to the running Ohm app. With "Let other AI apps use
-          Ohm" on (Settings -> AI Apps -> Other Apps) they connect on their own, using a private key
-          file instead of a session key. `ohm connect --install claude` adds Ohm to Claude Code
-          (also codex, cursor, opencode, or all). For a specific socket, put `--socket <path>
-          --nonce <key>` in front of a command or export OHM_MCP_SOCKET / OHM_MCP_NONCE.
+          Auto-discovers your running Ohm socket and local 0600 key file with zero setup.
+          Private Space tabs are structurally excluded. Optional overrides: --socket / --nonce
+          or OHM_MCP_SOCKET / OHM_MCP_NONCE.
         """
 
     /// The usage lines for one command, so `ohm session --help` stays in sync with `ohm --help`.
@@ -241,6 +233,181 @@ struct OhmCLI {
         for tab in tabs {
             let marker = tab.isActive ? "*" : " "
             print("\(marker) \(tab.id.uuidString)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)")
+        }
+    }
+
+    private static func handleSnapshot(_ args: [String], target: OhmLiveTarget) {
+        let usage = "Usage: ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]"
+        var arguments: [String: Any] = ["interactiveOnly": true]
+        var asJSON = false
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--tab" where i + 1 < args.count:
+                arguments["tabID"] = args[i + 1]
+                i += 2
+            case "--selector" where i + 1 < args.count:
+                arguments["selector"] = args[i + 1]
+                i += 2
+            case "--ref" where i + 1 < args.count:
+                arguments["ref"] = args[i + 1]
+                i += 2
+            case "--all":
+                arguments["interactiveOnly"] = false
+                i += 1
+            case "--json":
+                asJSON = true
+                i += 1
+            default:
+                fail(usage, code: 2)
+            }
+        }
+        do {
+            let json = try OhmSocketClient(target: target).callTool("browser_snapshot", arguments: arguments)
+            if asJSON {
+                print(json)
+                return
+            }
+            if let snap = try? JSONDecoder().decode(AgentSnapshotResult.self, from: Data(json.utf8)) {
+                print("# \(snap.title) (\(snap.url)) [refs: \(snap.refsCount)]")
+                print(snap.tree)
+            } else {
+                print(json)
+            }
+        } catch {
+            fail("ohm snapshot: \(error)")
+        }
+    }
+
+    private static func handleAct(_ args: [String], target: OhmLiveTarget) {
+        let usage = "Usage: ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]"
+        var positional: [String] = []
+        var tabID: String?
+        var asJSON = false
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--tab" where i + 1 < args.count:
+                tabID = args[i + 1]
+                i += 2
+            case "--json":
+                asJSON = true
+                i += 1
+            default:
+                positional.append(args[i])
+                i += 1
+            }
+        }
+        guard positional.count >= 2 else { fail(usage, code: 2) }
+        var arguments: [String: Any] = [
+            "ref": positional[0],
+            "action": positional[1],
+            "returnSnapshot": true,
+        ]
+        if positional.count > 2 {
+            arguments["text"] = positional.dropFirst(2).joined(separator: " ")
+        }
+        if let tabID { arguments["tabID"] = tabID }
+        do {
+            let reply = try OhmSocketClient(target: target).callTool("browser_act", arguments: arguments)
+            if asJSON {
+                print(reply)
+                return
+            }
+            if let obj = OhmJSON.parseObject(reply) {
+                let diff = (obj["diff"] as? String) ?? ""
+                let tree = (obj["tree"] as? String) ?? ""
+                let title = (obj["title"] as? String) ?? ""
+                let url = (obj["url"] as? String) ?? ""
+                if !title.isEmpty || !url.isEmpty { print("# \(title) (\(url))") }
+                if !diff.isEmpty { print(diff) } else if !tree.isEmpty { print(tree) } else { print(reply) }
+            } else {
+                print(reply)
+            }
+        } catch {
+            fail("ohm act: \(error)")
+        }
+    }
+
+    private static func handleScreenshot(_ args: [String], target: OhmLiveTarget) {
+        let usage = "Usage: ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]"
+        var arguments: [String: Any] = ["annotated": false, "format": "png"]
+        var outPath: String?
+        var asJSON = false
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--tab" where i + 1 < args.count:
+                arguments["tabID"] = args[i + 1]
+                i += 2
+            case "--format" where i + 1 < args.count:
+                arguments["format"] = args[i + 1].lowercased()
+                i += 2
+            case "--out" where i + 1 < args.count:
+                outPath = args[i + 1]
+                i += 2
+            case "--annotated":
+                arguments["annotated"] = true
+                i += 1
+            case "--json":
+                asJSON = true
+                i += 1
+            default:
+                fail(usage, code: 2)
+            }
+        }
+        do {
+            let reply = try OhmSocketClient(target: target).callTool("browser_screenshot", arguments: arguments)
+            guard let obj = OhmJSON.parseObject(reply) else {
+                print(reply)
+                return
+            }
+            let isPNG = obj["base64PNG"] is String
+            let b64 = (obj["base64PNG"] as? String) ?? (obj["base64JPEG"] as? String)
+            guard let b64, let data = Data(base64Encoded: b64) else {
+                print(reply)
+                return
+            }
+            let ext = isPNG ? "png" : "jpg"
+            let destination = outPath ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("ohm-screenshot-\(UUID().uuidString.prefix(8)).\(ext)").path
+            try data.write(to: URL(fileURLWithPath: destination), options: .atomic)
+            chmod(destination, 0o600)
+            if asJSON {
+                print(OhmJSONPretty.string([
+                    "path": destination,
+                    "byteCount": data.count,
+                    "mimeType": isPNG ? "image/png" : "image/jpeg",
+                    "tabID": (obj["tabID"] as? String) ?? "",
+                ]))
+            } else {
+                print(destination)
+            }
+        } catch {
+            fail("ohm screenshot: \(error)")
+        }
+    }
+
+    private static func handleDevices(_ args: [String]) {
+        let asJSON = args.contains("--json")
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let pairedURL = base.appendingPathComponent("Ohm/DeviceLink/paired.json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let devices = (try? Data(contentsOf: pairedURL)).flatMap { try? decoder.decode([LinkedDevice].self, from: $0) } ?? []
+        if asJSON {
+            printJSON(devices)
+            return
+        }
+        if devices.isEmpty {
+            print("No linked devices. Pair a Mac or iPhone in Ohm Settings -> Devices.")
+            return
+        }
+        for device in devices {
+            let scope = device.grantedScope >= .approve ? "ask+tabs" : "tabs-only"
+            let route = device.routes.first?.endpoint ?? "bonjour"
+            print("\(device.id.uuidString)\t\(device.name)\t\(device.kind.rawValue)\t\(scope)\t\(route)")
         }
     }
 

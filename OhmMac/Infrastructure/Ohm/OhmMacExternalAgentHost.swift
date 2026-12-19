@@ -40,16 +40,18 @@ final class OhmMacExternalAgentHost {
     /// Where Settings keeps whether the command line may reach Ohm.
     static let enabledKey = "ohm.cli.isEnabled"
 
-    /// The socket this launch should listen on now, or nil for none. An
-    /// isolated launch shares the installed app's preferences and folders, so
-    /// it listens only when the launch asks, and only on a socket it names
-    /// away from the person's own.
+    /// The socket this launch should listen on now, or nil for none. On normal
+    /// launches, the user-owned local socket (`0700` dir, `0600` key, Private
+    /// Space excluded) is enabled by default unless turned off in Settings so
+    /// `ohm` works with zero copy-paste friction. Isolated test launches never
+    /// touch the user's socket unless explicitly pointed at a separate path.
     private static var wantedSocket: URL? {
         let environment = ProcessInfo.processInfo.environment
         let isForced = environment["OHM_ENABLE_EXTERNAL_CLI"] == "1"
         let standard = OhmUnixMCPServer.defaultSocketURL.standardizedFileURL
         guard BrowserLaunchEnvironment.current.requiresIsolation else {
-            return isForced || UserDefaults.standard.bool(forKey: enabledKey) ? standard : nil
+            let enabled = UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
+            return isForced || enabled ? standard : nil
         }
         guard isForced, let path = environment["OHM_MCP_SOCKET"], path.hasPrefix("/") else { return nil }
         let socket = URL(filePath: path).standardizedFileURL

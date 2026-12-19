@@ -373,10 +373,22 @@ public struct ExternalAgentSetup: Sendable {
 
     // MARK: - Managed Skill
 
-    /// The agents whose skills folder Ohm can fill.
-    private static let skillClients: [ExternalAgentClient] = [.claude, .codex]
+    private struct ManagedSkillTarget {
+        let id: String
+        let displayName: String
+        let client: ExternalAgentClient?
+        let pathComponents: [String]
+    }
 
-    /// What Ohm last wrote for each agent, so it can tell its own copy from an edited, deleted or foreign one.
+    /// Universal `~/.agents/skills/ohm/SKILL.md` plus per-agent skill paths for Claude Code, Codex, and Antigravity.
+    private static let skillTargets: [ManagedSkillTarget] = [
+        ManagedSkillTarget(id: "agents", displayName: "Shared Agents", client: nil, pathComponents: [".agents", "skills", "ohm", "SKILL.md"]),
+        ManagedSkillTarget(id: "claude", displayName: "Claude Code", client: .claude, pathComponents: [".claude", "skills", "ohm", "SKILL.md"]),
+        ManagedSkillTarget(id: "codex", displayName: "Codex", client: .codex, pathComponents: [".codex", "skills", "ohm", "SKILL.md"]),
+        ManagedSkillTarget(id: "antigravity", displayName: "Antigravity", client: .antigravity, pathComponents: [".gemini", "antigravity", "skills", "ohm", "SKILL.md"]),
+    ]
+
+    /// What Ohm last wrote for each target, so it can tell its own copy from an edited, deleted or foreign one.
     private struct SkillManifest: Codable, Equatable {
         struct Entry: Codable, Equatable {
             var path: String
@@ -387,8 +399,7 @@ public struct ExternalAgentSetup: Sendable {
         var skills: [String: Entry] = [:]
     }
 
-    /// Where each agent's copy of the Ohm skill stands. Writes nothing. Finding the agents can run the login shell for
-    /// up to three seconds, so call it off the main thread. Tests pass `detectedAgents` and `manifestURL`.
+    /// Where each target's copy of the Ohm skill stands. Writes nothing.
     public static func skillsStatus(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         detectedAgents: Set<ExternalAgentClient>? = nil,
@@ -397,12 +408,14 @@ public struct ExternalAgentSetup: Sendable {
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
         let manifest = (try? setup.readSkillManifest(at: manifestURL)) ?? SkillManifest()
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
-        return skillClients.map { setup.skillStatus(for: $0, isDetected: detected.contains($0), manifest: manifest) }
+        return skillTargets.map { target in
+            let isDetected = target.client.map { detected.contains($0) } ?? true
+            return setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
+        }
     }
 
-    /// Writes the Ohm skill for each detected agent that has none and updates copies Ohm wrote. Everything else is left
-    /// as it is: edited and deleted copies, the person's own `ohm` folder, and symlinks. Returns the resulting status,
-    /// or throws the first failure once every agent was tried.
+    /// Writes the Ohm skill to `~/.agents/skills/ohm/SKILL.md` and each detected agent's skills folder.
+    /// Everything else is left untouched: edited and deleted copies, user-owned `ohm` folders, and symlinks.
     @discardableResult
     public static func installSkillsAuto(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -410,20 +423,20 @@ public struct ExternalAgentSetup: Sendable {
         manifestURL: URL? = nil
     ) throws -> [ManagedSkillTargetStatus] {
         let setup = ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: [])
-        // An unreadable manifest stops the install: without it, deleted copies would come back.
         let saved = try setup.readSkillManifest(at: manifestURL)
         var manifest = saved
         let detected = detectedAgents ?? detectSkillAgents(homeDirectory: homeDirectory)
         let skill = Data(SkillsCatalog.agentSkillFile.utf8)
         var failure: Error?
-        for client in skillClients {
-            let status = setup.skillStatus(for: client, isDetected: detected.contains(client), manifest: manifest)
+        for target in skillTargets {
+            let isDetected = target.client.map { detected.contains($0) } ?? true
+            let status = setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
             guard [.notInstalled, .stale, .installed].contains(status.state) else { continue }
             do {
                 if status.state != .installed {
                     try setup.writeAtomically(skill, to: URL(fileURLWithPath: status.destinationPath), scope: .project)
                 }
-                manifest.skills[client.rawValue] = .init(path: status.destinationPath, sha256: sha256(skill))
+                manifest.skills[target.id] = .init(path: status.destinationPath, sha256: sha256(skill))
             } catch {
                 failure = failure ?? error
             }
@@ -434,12 +447,18 @@ public struct ExternalAgentSetup: Sendable {
             try setup.writeAtomically(encoder.encode(manifest), to: setup.skillManifestURL(manifestURL), scope: .user)
         }
         if let failure { throw failure }
-        return skillClients.map { setup.skillStatus(for: $0, isDetected: detected.contains($0), manifest: manifest) }
+        return skillTargets.map { target in
+            let isDetected = target.client.map { detected.contains($0) } ?? true
+            return setup.skillStatus(for: target, isDetected: isDetected, manifest: manifest)
+        }
     }
 
     private static func detectSkillAgents(homeDirectory: URL) -> Set<ExternalAgentClient> {
-        let found = HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID)
-        return Set(skillClients.filter { found.contains($0.rawValue) })
+        let found = Set(HarnessDiscovery.scan(homeDirectory: homeDirectory, checkAuth: false).harnesses.map(\.providerID))
+        let clients: [ExternalAgentClient] = [.claude, .codex, .antigravity]
+        return Set(clients.filter { client in
+            found.contains(client.rawValue) || ExternalAgentSetup(homeDirectory: homeDirectory, searchPaths: []).markerExists(for: client)
+        })
     }
 
     private static func sha256(_ data: Data) -> String {
@@ -461,14 +480,13 @@ public struct ExternalAgentSetup: Sendable {
     }
 
     private func skillStatus(
-        for client: ExternalAgentClient, isDetected: Bool, manifest: SkillManifest
+        for target: ManagedSkillTarget, isDetected: Bool, manifest: SkillManifest
     ) -> ManagedSkillTargetStatus {
-        let components = [".\(client.rawValue)", "skills", "ohm", "SKILL.md"]
-        let destination = components.reduce(homeDirectory) { $0.appendingPathComponent($1) }
-        let written = manifest.skills[client.rawValue].flatMap { $0.path == destination.path ? $0.sha256 : nil }
-        let state = isDetected ? skillState(components: components, writtenSHA256: written) : .agentNotDetected
+        let destination = target.pathComponents.reduce(homeDirectory) { $0.appendingPathComponent($1) }
+        let written = manifest.skills[target.id].flatMap { $0.path == destination.path ? $0.sha256 : nil }
+        let state = isDetected ? skillState(components: target.pathComponents, writtenSHA256: written) : .agentNotDetected
         return ManagedSkillTargetStatus(
-            id: client.rawValue, agentName: client.displayName, destinationPath: destination.path, state: state)
+            id: target.id, agentName: target.displayName, destinationPath: destination.path, state: state)
     }
 
     private func skillState(components: [String], writtenSHA256: String?) -> ManagedSkillTargetStatus.State {

@@ -435,14 +435,17 @@ public enum SkillsCatalog {
         SiteSkill(
             name: "ohm",
             domain: "ohm.local",
-            summary: "Script Ohm tabs from the terminal or REPL, read pages, recall memory, and use Mac apps.",
+            summary: "Drive live Ohm browser tabs, snapshots, actions, REPL, screenshots, linked Macs, and Mac apps from the `ohm` CLI.",
             markdown: """
             # Skill: Ohm Browser (`ohm`)
-            - Script the running app: `ohm browse script -e 'await withTab("https://example.com", p => p.text())'`; `withTabs(urls, p => p.title())` runs many pages and closes every tab.
-            - `p` has `title()`, `url()`, `text()`, `snapshot()`, `click(ref)`, `fill(ref, value)`, `eval(js)`. Take refs from a snapshot first.
-            - Open tabs: `listBrowserTabs()`, then `attachBrowserTab(id)` / `attachActiveBrowserTab()`.
-            - Mac apps, if the user turned on computer use: `ohm computer tree --app Notes`, then `ohm computer click --app Notes --ref e5`.
-            - `memorySearch(query)` recalls verified notes (never in Private Space); `skillsShow(name)` loads site playbooks.
+            Drive live Ohm tabs directly (auto-discovers your local socket; Private Spaces are excluded):
+            - Tabs: `ohm tabs [--json]`, `ohm open <url> [--background]`.
+            - Inspect & act: `ohm snapshot [--tab <id>] [--all]`, then `ohm act <ref> click|fill|type|press|select|hover|scroll [text]`. Take refs from a snapshot first.
+            - Visual: `ohm screenshot [--tab <id>] [--annotated] [--out <path>]`.
+            - Multi-step JS: `ohm repl <js>` or `ohm browse script -e 'await withTab("https://example.com", p => p.text())'` (`withTabs` closes opened tabs).
+            - Linked Macs: `ohm devices` lists/drives paired Macs.
+            - Mac apps (when enabled): `ohm computer tree --app Notes`, `ohm computer click --app Notes --ref e5`.
+            - Memory & skills: `ohm memory search <query>`, `ohm skills show <name>`.
             """
         )
     ]

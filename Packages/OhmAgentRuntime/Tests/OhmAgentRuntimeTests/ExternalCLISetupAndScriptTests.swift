@@ -144,12 +144,14 @@ struct ExternalCLISetupAndScriptTests {
         }
         let claude = home.appendingPathComponent(".claude/skills/ohm/SKILL.md")
         let codex = home.appendingPathComponent(".codex/skills/ohm/SKILL.md")
+        let shared = home.appendingPathComponent(".agents/skills/ohm/SKILL.md")
         let manifest = home.appendingPathComponent("Library/Application Support/Ohm/cli-skills-manifest.json")
 
-        #expect(try install() == ["claude": .installed, "codex": .installed])
+        #expect(try install() == ["agents": .installed, "claude": .installed, "codex": .installed, "antigravity": .agentNotDetected])
+        #expect(FileManager.default.fileExists(atPath: shared.path))
         let skill = try String(contentsOf: claude, encoding: .utf8)
         #expect(skill.hasPrefix("---\nname: ohm\ndescription: "))
-        #expect(skill.contains("ohm browse script") && skill.contains("ohm computer"))
+        #expect(skill.contains("ohm browse script") && skill.contains("ohm computer") && skill.contains("ohm snapshot"))
 
         // An older copy Ohm wrote: its recorded digest matches the file, but not today's skill.
         let older = Data("older skill".utf8)
@@ -166,8 +168,8 @@ struct ExternalCLISetupAndScriptTests {
 
         try Data("my own notes".utf8).write(to: claude)
         try FileManager.default.removeItem(at: codex)
-        #expect(try install() == ["claude": .edited, "codex": .removedByUser])
-        #expect(try install() == ["claude": .edited, "codex": .removedByUser])
+        #expect(try install() == ["agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected])
+        #expect(try install() == ["agents": .installed, "claude": .edited, "codex": .removedByUser, "antigravity": .agentNotDetected])
         #expect(try String(contentsOf: claude, encoding: .utf8) == "my own notes")
         #expect(!FileManager.default.fileExists(atPath: codex.path))
 
@@ -192,7 +194,7 @@ struct ExternalCLISetupAndScriptTests {
         try fm.createSymbolicLink(at: home.appendingPathComponent(".codex/skills"), withDestinationURL: dotfiles)
 
         let result = try ExternalAgentSetup.installSkillsAuto(homeDirectory: home, detectedAgents: [.claude, .codex])
-        #expect(states(result) == ["claude": .foreign, "codex": .foreign])
+        #expect(states(result) == ["agents": .installed, "claude": .foreign, "codex": .foreign, "antigravity": .agentNotDetected])
         #expect(try fm.contentsOfDirectory(atPath: own.path) == ["notes.md"])
         #expect(try fm.contentsOfDirectory(atPath: dotfiles.path).isEmpty)
     }
@@ -202,7 +204,7 @@ struct ExternalCLISetupAndScriptTests {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let statuses = ExternalAgentSetup.skillsStatus(homeDirectory: home, detectedAgents: [.claude])
-        #expect(states(statuses) == ["claude": .notInstalled, "codex": .agentNotDetected])
+        #expect(states(statuses) == ["agents": .notInstalled, "claude": .notInstalled, "codex": .agentNotDetected, "antigravity": .agentNotDetected])
         #expect(try FileManager.default.contentsOfDirectory(atPath: home.path).isEmpty)
     }
 
