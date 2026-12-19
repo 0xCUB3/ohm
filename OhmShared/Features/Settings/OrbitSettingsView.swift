@@ -2040,7 +2040,7 @@ private struct OrbitPrivacySettingsPane: View {
     @State private var isClearing = false
     @State private var clearOutcome: String?
     @State private var websiteData: BrowserWebsiteDataList?
-    @State private var confirmsRemoveAllWebsiteData = false
+    @State private var pendingWebsiteDataRemoval: SettingsConfirmedCommit?
 
     private var selectedSpace: SpaceModel? {
         browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
@@ -2110,7 +2110,14 @@ private struct OrbitPrivacySettingsPane: View {
                                     }
                                 }
                                 Button("Remove All Website Data", role: .destructive) {
-                                    confirmsRemoveAllWebsiteData = true
+                                    guard let space = selectedSpace else { return }
+                                    pendingWebsiteDataRemoval = try? browser.core.query(
+                                        WebsiteDataRemoval(
+                                            workspaceID: browser.family.workspaceID,
+                                            spaceID: space.id,
+                                            requestID: UUID()
+                                        )
+                                    )
                                 }
                                 .disabled(websiteData.isRemoving)
                             }
@@ -2123,16 +2130,24 @@ private struct OrbitPrivacySettingsPane: View {
         }
         .formStyle(.grouped)
         .confirmationDialog(
-            "Remove All Website Data?",
-            isPresented: $confirmsRemoveAllWebsiteData,
+            pendingWebsiteDataRemoval?.title ?? String(localized: "Remove All Website Data?"),
+            isPresented: Binding(
+                get: { pendingWebsiteDataRemoval != nil },
+                set: { if !$0 { pendingWebsiteDataRemoval = nil } }
+            ),
             titleVisibility: .visible
         ) {
-            Button("Remove All Website Data", role: .destructive) {
-                Task { await websiteData?.removeAll() }
+            if let confirmation = pendingWebsiteDataRemoval {
+                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
+                    pendingWebsiteDataRemoval = nil
+                    Task { await websiteData?.removeAll() }
+                }
             }
-            Button("Cancel", role: .cancel) {}
+            Button("Cancel", role: .cancel) { pendingWebsiteDataRemoval = nil }
         } message: {
-            Text("This removes cookies, local storage, and cached data for all websites in this Space.")
+            if let confirmation = pendingWebsiteDataRemoval {
+                Text(confirmation.message)
+            }
         }
         .onAppear {
             if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }

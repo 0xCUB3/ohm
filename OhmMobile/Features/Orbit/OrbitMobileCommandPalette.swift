@@ -58,7 +58,7 @@ struct OrbitMobileCommandPalette: View {
     @State private var askThreadID: UUID?
     @State private var attachesPage = true
     @State private var selectedMacID: UUID?
-    @State private var selectedIndex = 0
+    @State private var selectedIndex: Int?
     @FocusState private var isInputFocused: Bool
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
@@ -136,22 +136,8 @@ struct OrbitMobileCommandPalette: View {
             moveSelection(delta: 1)
             return .handled
         }
-        .onKeyPress(.return) {
-            guard !isAskExpanded else { return .ignored }
-            let rows = suggestionRows
-            guard rows.indices.contains(selectedIndex) else {
-                handleSubmit()
-                return .handled
-            }
-            if !trimmedQuery.isEmpty || selectedIndex > 0 {
-                rows[selectedIndex].action()
-            } else {
-                onDismiss()
-            }
-            return .handled
-        }
-        .onChange(of: query) { _, _ in selectedIndex = 0 }
-        .onChange(of: isAskExpanded) { _, _ in selectedIndex = 0 }
+        .onChange(of: query) { _, _ in selectedIndex = nil }
+        .onChange(of: isAskExpanded) { _, _ in selectedIndex = nil }
         .onAppear {
             query = request.initialQuery
             attachesPage = pageContext != nil && OrbitMobileAskView.prefersAttachingPage
@@ -264,7 +250,13 @@ struct OrbitMobileCommandPalette: View {
             if !browser.isPrivateBrowsing {
                 Button {
                     isAskExpanded.toggle()
-                    if isAskExpanded { ohm?.activate() }
+                    if isAskExpanded {
+                        let initial = request.initialQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if request.replacesCurrentTab, !initial.isEmpty, trimmedQuery == initial {
+                            query = ""
+                        }
+                        ohm?.activate()
+                    }
                     isInputFocused = true
                 } label: {
                     HStack(spacing: 4) {
@@ -759,7 +751,7 @@ struct OrbitMobileCommandPalette: View {
             .frame(height: isCompact ? 36 : 32)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isSelected && !isCompact ? palette.activeTabFill : Color.clear)
+                    .fill(isSelected ? palette.activeTabFill : Color.clear)
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
@@ -770,8 +762,15 @@ struct OrbitMobileCommandPalette: View {
 
     private func moveSelection(delta: Int) {
         let count = suggestionRows.count
-        guard count > 0 else { return }
-        selectedIndex = (selectedIndex + delta + count) % count
+        guard count > 0 else {
+            selectedIndex = nil
+            return
+        }
+        if let current = selectedIndex {
+            selectedIndex = (current + delta + count) % count
+        } else {
+            selectedIndex = delta >= 0 ? 0 : count - 1
+        }
     }
 
     private func handleSubmit() {
@@ -779,6 +778,13 @@ struct OrbitMobileCommandPalette: View {
         if isAskExpanded {
             sendInlineAskPrompt(raw)
             return
+        }
+        if let selectedIndex {
+            let rows = suggestionRows
+            if rows.indices.contains(selectedIndex) {
+                rows[selectedIndex].action()
+                return
+            }
         }
         if raw.hasPrefix("?") {
             let prompt = String(raw.dropFirst()).trimmingCharacters(in: .whitespaces)

@@ -29,11 +29,12 @@ struct OrbitIPadShellView: View {
 
     @Namespace private var tabLayoutNamespace
     @AppStorage("orbit.ipad.splitRatio") private var splitRatio: Double = 0.5
+    @State private var liveSplitRatio: CGFloat?
     @State private var dragStartRatio: CGFloat?
     @State private var splitEqualizeCount = 0
 
     private var clampedSplitRatio: CGFloat {
-        CGFloat(min(0.72, max(0.28, splitRatio)))
+        min(0.72, max(0.28, liveSplitRatio ?? CGFloat(splitRatio)))
     }
 
     private var browser: BrowserStore { model.browser }
@@ -512,6 +513,7 @@ struct OrbitIPadShellView: View {
                     .zIndex(5)
                     .onTapGesture(count: 2) {
                         withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+                            liveSplitRatio = nil
                             splitRatio = 0.5
                         }
                         splitEqualizeCount += 1
@@ -522,9 +524,13 @@ struct OrbitIPadShellView: View {
                                 let base = dragStartRatio ?? clampedSplitRatio
                                 if dragStartRatio == nil { dragStartRatio = base }
                                 let delta = value.translation.width / totalWidth
-                                splitRatio = Double(min(0.72, max(0.28, base + delta)))
+                                liveSplitRatio = min(0.72, max(0.28, base + delta))
                             }
                             .onEnded { _ in
+                                if let finalRatio = liveSplitRatio {
+                                    splitRatio = Double(finalRatio)
+                                }
+                                liveSplitRatio = nil
                                 dragStartRatio = nil
                             }
                     )
