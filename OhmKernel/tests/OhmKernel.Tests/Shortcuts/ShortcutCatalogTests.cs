@@ -80,6 +80,8 @@ public sealed class ShortcutCatalogTests {
     [InlineData("newTab", "capturePage", "2", ShortcutChord.Command | ShortcutChord.Shift)]
     [InlineData("newTab", "openNextExtension", "e", ShortcutChord.Command)]
     [InlineData("newTab", "archiveTab", "e", ShortcutChord.Command | ShortcutChord.Shift)]
+    [InlineData("newTab", "toggleAskPanel", "a", ShortcutChord.Command | ShortcutChord.Option)]
+    [InlineData("newTab", "openAsk", "a", ShortcutChord.Command | ShortcutChord.Shift)]
     public void MacDefaultsAddedLaterYieldToAPersistedCustomChord(string owner, string displaced, string key, int modifiers) {
         var overrides = ShortcutOverrides.Restore([new(owner, Key(key, modifiers)), new("showHistory", null)]);
         var bindings = overrides.Bindings(Offered, DevicePlatform.Desktop).ToDictionary(binding => binding.Command.Name);

@@ -228,7 +228,7 @@ struct OrbitSettingsView: View {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     OrbitWindowDragArea()
-                        .frame(height: 38)
+                        .frame(height: 40)
 
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
@@ -377,7 +377,7 @@ struct OrbitSettingsView: View {
                         .padding(.leading, 16)
                         .padding(.trailing, 28)
                     }
-                    .frame(height: 44)
+                    .frame(height: 40)
 
                     Rectangle()
                         .fill(OrbitSettingsPlatform.separatorColor.opacity(0.4))
@@ -709,10 +709,10 @@ private struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
-    @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
-    @State private var showsSidebarRowCustomizer = false
     @State private var engineFailure: String?
     #if os(macOS)
+        @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
+        @State private var showsSidebarRowCustomizer = false
         @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
     #endif
 
@@ -742,46 +742,48 @@ private struct OrbitGeneralSettingsPane: View {
                     OrbitAppIconPicker()
                     Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
                     Toggle("Show favorites on blank page", isOn: $showsFavoritesOnBlankPage)
-                #endif
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        if let preset = sidebarLayoutStore.layout.matchingPreset {
-                            Text(preset.title)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text("Custom")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if !sidebarLayoutStore.layout.isDefault {
-                            Button("Reset") {
-                                sidebarLayoutStore.reset()
+                    LabeledContent {
+                        HStack(spacing: 8) {
+                            if let preset = sidebarLayoutStore.layout.matchingPreset {
+                                Text(preset.title)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("Custom")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !sidebarLayoutStore.layout.isDefault {
+                                Button("Reset") {
+                                    sidebarLayoutStore.reset()
+                                }
+                                .controlSize(.small)
+                            }
+                            Button("Customize…") {
+                                showsSidebarRowCustomizer = true
                             }
                             .controlSize(.small)
                         }
-                        Button("Customize…") {
-                            showsSidebarRowCustomizer = true
-                        }
-                        .controlSize(.small)
+                    } label: {
+                        Text("Sidebar Thread Rows")
+                        Text("Choose what Ask thread cards show, and where.")
                     }
-                } label: {
-                    Text("Sidebar Thread Rows")
-                    Text("Choose what Ask thread cards show, and where.")
-                }
-                Toggle(
-                    isOn: Binding(
-                        get: { sidebarLayoutStore.layout.workingShelfEnabled },
-                        set: { sidebarLayoutStore.layout.workingShelfEnabled = $0 }
-                    )
-                ) {
-                    Text("Working section")
-                    Text("Group background running threads into a collapsible Working shelf at the bottom.")
-                }
+                    Toggle(
+                        isOn: Binding(
+                            get: { sidebarLayoutStore.layout.workingShelfEnabled },
+                            set: { sidebarLayoutStore.layout.workingShelfEnabled = $0 }
+                        )
+                    ) {
+                        Text("Working section")
+                        Text("Group background running threads into a collapsible Working shelf at the bottom.")
+                    }
+                #endif
             }
-            .sheet(isPresented: $showsSidebarRowCustomizer) {
-                OrbitSidebarRowLayoutSheet(store: sidebarLayoutStore)
-            }
+            #if os(macOS)
+                .sheet(isPresented: $showsSidebarRowCustomizer) {
+                    OrbitSidebarRowLayoutSheet(store: sidebarLayoutStore)
+                }
+            #endif
 
             Section("Search") {
                 #if os(macOS)

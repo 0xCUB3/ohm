@@ -33,6 +33,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// The symbol each row shows, made into an image only once its menu
     /// first opens, so launch draws none for menus nobody opens.
     private var pendingSymbols: [ObjectIdentifier: String] = [:]
+    /// Hidden `⌘K` alias that toggles the command bar unless a command holds `⌘K`.
+    private var commandBarAlias: NSMenuItem?
 
     // MARK: - Initializers
 
@@ -72,6 +74,13 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let help = submenu(String(localized: "Help"), in: bar)
         applicationItem(.gettingStarted, in: help)
         NSApp.helpMenu = help
+        let alias = NSMenuItem(
+            title: String(localized: "Command Palette"), action: #selector(toggleCommandBar(_:)),
+            keyEquivalent: "k")
+        alias.target = self
+        alias.keyEquivalentModifierMask = .command
+        bar.aliases.addItem(alias)
+        commandBarAlias = alias
         NSApp.mainMenu = bar
         observeReadModel()
     }
@@ -153,6 +162,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if let action = item.representedObject as? BrowserMacApplicationAction {
             return action.isEnabled(in: shell)
         }
+        if item.action == #selector(toggleCommandBar(_:)) {
+            return shell.canToggleCommandBar
+        }
         if item.action == #selector(pasteAsPlainText(_:)) {
             return BrowserPlainTextPaste(for: focusedResponder, validating: item) != nil
         }
@@ -209,6 +221,11 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
+    /// Opens or dismisses the key browser window's command bar.
+    @objc private func toggleCommandBar(_ item: NSMenuItem) {
+        shell.toggleCommandBar()
+    }
+
     /// Pastes as plain text into the focused field or page, whichever selector
     /// that responder takes.
     @objc private func pasteAsPlainText(_ item: NSMenuItem) {
@@ -249,6 +266,11 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.keyEquivalent = modifiers.contains(.shift) ? rawKey.uppercased() : rawKey
             item.keyEquivalentModifierMask = modifiers
         }
+        let commandKClaimed = commandItems.contains {
+            $0.item.keyEquivalent.lowercased() == "k" && $0.item.keyEquivalentModifierMask == .command
+        }
+        commandBarAlias?.keyEquivalent = commandKClaimed ? "" : "k"
+        commandBarAlias?.keyEquivalentModifierMask = commandKClaimed ? [] : .command
         refreshAlternates()
     }
 

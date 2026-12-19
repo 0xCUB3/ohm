@@ -382,30 +382,20 @@ struct OrbitAskApprovalView: View {
             subtitle: subtitle,
             primaryTitle: primaryTitle,
             showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),
+            isResolving: isResolving,
+            errorMessage: errorMessage,
             accessibilityPrefix: "orbit-ask-approval",
             secondaryActions: secondaryActions,
             onPrimary: primaryAction,
             onSkip: { answer(false, nil) },
             accessory: { approvalAccessory }
         )
-        .disabled(isResolving)
     }
 
     // MARK: - Actions - Approval
 
     @ViewBuilder
     private var approvalAccessory: some View {
-        if isResolving {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Waiting for Mac…").font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
-        } else if let errorMessage {
-            Label(errorMessage, systemImage: "exclamationmark.triangle")
-                .font(.system(size: 11.5))
-                .foregroundStyle(OhmStatusTone.danger.color)
-        }
-
         if showsDetail, let detail = approval.detail, !detail.isEmpty {
             Text(verbatim: detail)
                 .font(.system(size: 11.5))

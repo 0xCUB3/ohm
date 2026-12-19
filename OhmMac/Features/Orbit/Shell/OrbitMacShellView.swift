@@ -525,20 +525,7 @@ struct OrbitMacShellView: View {
                     model.pages.select()
                 },
                 onToggleReaderFocus: { setReaderFocusMode(!isReaderFocusMode) },
-                onDismissEdgePeek: { dismissEdgePeekImmediately() },
-                onToggleCommandBar: {
-                    if paletteController.isPresented {
-                        paletteController.dismiss()
-                    } else {
-                        openCommandPalette(mode: nil, opensInNewTab: false)
-                    }
-                },
-                onOpenAskFullTab: {
-                    openUnifiedNewTab()
-                },
-                onToggleAskSidebar: {
-                    toggleAskDrawer()
-                }
+                onDismissEdgePeek: { dismissEdgePeekImmediately() }
             )
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
@@ -1492,9 +1479,6 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
     let onCommitRecent: (RecentTabItem) -> Void
     let onToggleReaderFocus: () -> Void
     let onDismissEdgePeek: () -> Void
-    let onToggleCommandBar: () -> Void
-    let onOpenAskFullTab: () -> Void
-    let onToggleAskSidebar: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -1521,9 +1505,6 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         view.onCommitRecent = onCommitRecent
         view.onToggleReaderFocus = onToggleReaderFocus
         view.onDismissEdgePeek = onDismissEdgePeek
-        view.onToggleCommandBar = onToggleCommandBar
-        view.onOpenAskFullTab = onOpenAskFullTab
-        view.onToggleAskSidebar = onToggleAskSidebar
     }
 
     @MainActor
@@ -1542,9 +1523,6 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         var onCommitRecent: ((RecentTabItem) -> Void)?
         var onToggleReaderFocus: (() -> Void)?
         var onDismissEdgePeek: (() -> Void)?
-        var onToggleCommandBar: (() -> Void)?
-        var onOpenAskFullTab: (() -> Void)?
-        var onToggleAskSidebar: (() -> Void)?
 
         private var monitors: [Any] = []
         private var observers: [NSObjectProtocol] = []
@@ -1612,31 +1590,8 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
                 return event.keyCode == Self.escapeKeyCode ? nil : event
             }
 
-            guard win.attachedSheet == nil, NSApp.modalWindow == nil, !isComposing(in: win)
+            guard win.attachedSheet == nil, NSApp.modalWindow == nil, !isComposing(in: win), !isPalettePresented
             else { return event }
-
-            // `⌘K` toggles the center Command Bar in the user's configured default mode.
-            if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "k", !event.isARepeat {
-                onToggleCommandBar?()
-                return nil
-            }
-
-            // `⇧⌘A` opens/focuses the full-screen Ask workspace tab.
-            if modifiers == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "a", !event.isARepeat
-            {
-                onOpenAskFullTab?()
-                return nil
-            }
-
-            // `⌥⌘A` toggles the right-hand Ask sidebar beside the active webpage.
-            if modifiers == [.command, .option], event.charactersIgnoringModifiers?.lowercased() == "a",
-                !event.isARepeat
-            {
-                onToggleAskSidebar?()
-                return nil
-            }
-
-            guard !isPalettePresented else { return event }
 
             if event.keyCode == Self.tabKeyCode, modifiers == .control || modifiers == [.control, .shift] {
                 guard allowsTabSwitcher, !event.isARepeat, let switcher,

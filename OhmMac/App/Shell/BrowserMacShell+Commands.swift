@@ -159,6 +159,23 @@ extension BrowserMacShell {
         windows?.activeContext?.chrome.presentCommandPalette()
     }
 
+    /// Whether the key browser window's command bar can be toggled now.
+    var canToggleCommandBar: Bool {
+        guard !isQuitting, NSApp.modalWindow == nil, NSApp.keyWindow?.attachedSheet == nil else { return false }
+        return windows?.activeContext != nil
+    }
+
+    /// Opens the key browser window's command bar in its default mode, or
+    /// dismisses it when already shown.
+    func toggleCommandBar() {
+        guard canToggleCommandBar, let chrome = windows?.activeContext?.chrome else { return }
+        if chrome.isCommandPalettePresented {
+            chrome.dismissCommandPalette()
+        } else {
+            chrome.presentCommandPalette()
+        }
+    }
+
     // MARK: - Actions - Application
 
     /// The standard About panel, crediting the engine that owns the process.

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "orbit-native-menu-bar-shortcuts",
+      "category": "improved",
+      "message": "Command Bar (⌘K), Open Ask (⇧⌘A), and Toggle Ask (⌥⌘A) now route through the native menu bar and Shortcuts settings, yielding to custom bindings and focused web pages.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "orbit-shared-approval-cards-and-settings-window",
+      "category": "improved",
+      "message": "Ask approval cards now share field diffs, action verbs, and undo indicators across Mac, iPhone, and iPad, and macOS Settings now remembers its window position and size.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
