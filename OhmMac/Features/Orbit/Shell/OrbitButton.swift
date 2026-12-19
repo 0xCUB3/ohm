@@ -1,5 +1,52 @@
 import SwiftUI
 
+/// Shared native press (and optional hover fill) button style respecting Reduce Motion.
+struct OrbitPressButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.96
+    var cornerRadius: CGFloat = OrbitTokens.controlCornerRadius
+    var showsHoverFill: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        OrbitPressButtonBody(
+            configuration: configuration,
+            pressedScale: pressedScale,
+            cornerRadius: cornerRadius,
+            showsHoverFill: showsHoverFill
+        )
+    }
+}
+
+private struct OrbitPressButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let pressedScale: CGFloat
+    let cornerRadius: CGFloat
+    let showsHoverFill: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        configuration.label
+            .background {
+                if showsHoverFill, isEnabled, isHovered || configuration.isPressed {
+                    shape.fill(OrbitTokens.hoverFill(for: colorScheme))
+                }
+            }
+            .scaleEffect(isEnabled && configuration.isPressed && !reduceMotion ? pressedScale : 1.0)
+            .contentShape(shape)
+            .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: configuration.isPressed)
+            .onHover { hovering in
+                guard showsHoverFill else { return }
+                withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
+                    isHovered = hovering
+                }
+            }
+    }
+}
+
 /// Crisp 30×30 pt icon-only Orbit chrome control with a 6 pt rounded hover fill,
 /// zero resting border, and 0.35 inactive opacity.
 struct OrbitButton: View {
@@ -13,7 +60,6 @@ struct OrbitButton: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
-    @State private var isPressed = false
 
     var body: some View {
         Button {
@@ -22,49 +68,25 @@ struct OrbitButton: View {
         } label: {
             Image(systemName: systemImage)
                 .font(.system(size: iconSize, weight: .medium))
-                .foregroundStyle(foregroundColor)
+                .foregroundStyle(
+                    isActive || (isHovered && isEnabled)
+                        ? OrbitTokens.primaryInk(for: colorScheme)
+                        : OrbitTokens.secondaryInk(for: colorScheme)
+                )
                 .frame(width: size, height: size)
                 .background {
-                    if isActive || (isHovered && isEnabled) {
+                    if isActive {
                         RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
-                            .fill(
-                                isActive
-                                    ? OrbitTokens.activeTabFill(for: colorScheme)
-                                    : OrbitTokens.hoverFill(for: colorScheme)
-                            )
+                            .fill(OrbitTokens.activeTabFill(for: colorScheme))
                     }
                 }
-                .scaleEffect(isPressed && isEnabled ? 0.94 : 1.0)
-                .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: !isActive))
+        .onHover { isHovered = $0 }
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1.0 : OrbitTokens.inactiveControlOpacity)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) {
-                isHovered = hovering
-            }
-        }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard isEnabled, !isPressed else { return }
-                    withAnimation(OrbitTokens.microSpring) { isPressed = true }
-                }
-                .onEnded { _ in
-                    guard isPressed else { return }
-                    withAnimation(OrbitTokens.microSpring) { isPressed = false }
-                }
-        )
         .accessibilityLabel(accessibilityLabel)
         .help(Text(accessibilityLabel))
-    }
-
-    private var foregroundColor: Color {
-        if isActive || (isHovered && isEnabled) {
-            return OrbitTokens.primaryInk(for: colorScheme)
-        }
-        return OrbitTokens.secondaryInk(for: colorScheme)
     }
 }
 

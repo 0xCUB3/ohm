@@ -223,7 +223,6 @@ private struct OrbitTabAudioButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     static func label(isMuted: Bool) -> LocalizedStringKey {
@@ -316,93 +315,100 @@ struct OrbitTabRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            OrbitTabFaviconView(
-                tab: tab,
-                favicons: model.browser.core.state.favicons,
-                size: 18,
-                cornerRadius: 4,
-                isLoading: isBusy
-            )
-
-            Text(verbatim: displayTitle)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(
-                    isActive || isHovered
-                        ? OrbitTokens.primaryInk(for: colorScheme)
-                        : OrbitTokens.secondaryInk(for: colorScheme)
+        Button(action: selectTab) {
+            HStack(spacing: 7) {
+                OrbitTabFaviconView(
+                    tab: tab,
+                    favicons: model.browser.core.state.favicons,
+                    size: 18,
+                    cornerRadius: 4,
+                    isLoading: isBusy
                 )
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .mask {
-                    if isHovered && audioSession == nil {
-                        HStack(spacing: 0) {
+                Text(verbatim: displayTitle)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(
+                        isActive || isHovered
+                            ? OrbitTokens.primaryInk(for: colorScheme)
+                            : OrbitTokens.secondaryInk(for: colorScheme)
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mask {
+                        if isHovered && audioSession == nil {
+                            HStack(spacing: 0) {
+                                Color.black
+                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: 14)
+                                Color.clear.frame(width: 16)
+                            }
+                        } else {
                             Color.black
-                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 14)
-                            Color.clear
-                                .frame(width: 16)
                         }
-                    } else {
-                        Color.black
+                    }
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, audioSession != nil ? (isHovered ? 48 : 28) : 8)
+            .frame(height: OrbitTokens.controlHeight)
+            .frame(
+                minWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMinWidth : nil,
+                maxWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMaxWidth : .infinity,
+                alignment: .leading
+            )
+            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
+        }
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
+        .accessibilityLabel(displayTitle)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityActions {
+            if let audioSession {
+                Button(OrbitTabAudioButton.label(isMuted: audioSession.isMuted)) { toggleMute(audioSession) }
+            }
+            Button("Close Tab", action: closeTab)
+        }
+        .overlay(alignment: .trailing) {
+            if audioSession != nil || isHovered {
+                HStack(spacing: 2) {
+                    if let audioSession {
+                        OrbitTabAudioButton(isMuted: audioSession.isMuted) { toggleMute(audioSession) }
+                    }
+                    if isHovered {
+                        Button(action: closeTab) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(
+                                    isCloseHovered
+                                        ? OrbitTokens.primaryInk(for: colorScheme)
+                                        : OrbitTokens.secondaryInk(for: colorScheme)
+                                )
+                                .frame(width: 18, height: 18)
+                                .background {
+                                    if isCloseHovered {
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(OrbitTokens.hoverFill(for: colorScheme))
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isCloseHovered = $0 }
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
+                        )
+                        .help(String(localized: "Close Tab"))
+                        .accessibilityLabel("Close Tab")
                     }
                 }
-
-            if let audioSession {
-                OrbitTabAudioButton(isMuted: audioSession.isMuted) {
-                    toggleMute(audioSession)
-                }
-            }
-        }
-        .padding(.leading, 7)
-        // While hovered, the speaker steps left of the `×` close button.
-        .padding(.trailing, isHovered && audioSession != nil ? 25 : 8)
-        .frame(height: OrbitTokens.controlHeight)
-        .frame(
-            minWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMinWidth : nil,
-            maxWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMaxWidth : .infinity,
-            alignment: .leading
-        )
-        .overlay(alignment: .trailing) {
-            if isHovered {
-                Button {
-                    closeTab()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(
-                            isCloseHovered
-                                ? OrbitTokens.primaryInk(for: colorScheme)
-                                : OrbitTokens.secondaryInk(for: colorScheme)
-                        )
-                        .frame(width: 18, height: 18)
-                        .background {
-                            if isCloseHovered {
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(OrbitTokens.hoverFill(for: colorScheme))
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
                 .padding(.trailing, 5)
-                .onHover { isCloseHovered = $0 }
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
-                )
-                .accessibilityLabel("Close Tab")
             }
         }
         .background {
             if isActive || isPartOfActiveSplit {
                 RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
                     .fill(
-                        isActive
-                            ? OrbitTokens.activeTabFill(for: colorScheme)
-                            : OrbitTokens.hoverFill(for: colorScheme)
+                        isActive ? OrbitTokens.activeTabFill(for: colorScheme) : OrbitTokens.hoverFill(for: colorScheme)
                     )
                     .overlay {
                         if isActive {
@@ -416,10 +422,6 @@ struct OrbitTabRowView: View {
             }
         }
         .orbitTabMorph(id: tab.id, in: tabsNamespace, isSource: isMorphSource)
-        .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
-        .onTapGesture {
-            selectTab()
-        }
         .onHover { hovering in
             withAnimation(OrbitTokens.microSpring) {
                 isHovered = hovering
@@ -440,23 +442,8 @@ struct OrbitTabRowView: View {
             isDropTargeted = targeted
         }
         .contextMenu {
-            OrbitTabContextMenuContent(
-                tab: tab,
-                space: space,
-                model: model,
-                onClose: closeTab
-            )
-            .labelStyle(.titleAndIcon)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(displayTitle)
-        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
-        .accessibilityActions {
-            if let audioSession {
-                Button(OrbitTabAudioButton.label(isMuted: audioSession.isMuted)) {
-                    toggleMute(audioSession)
-                }
-            }
+            OrbitTabContextMenuContent(tab: tab, space: space, model: model, onClose: closeTab)
+                .labelStyle(.titleAndIcon)
         }
     }
 
@@ -545,7 +532,6 @@ private struct OrbitSplitMemberCell: View {
     let isActive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var assignment: BrowserTabRuntimeAssignment {
@@ -557,46 +543,52 @@ private struct OrbitSplitMemberCell: View {
     }
 
     var body: some View {
-        HStack(spacing: 5) {
-            OrbitTabFaviconView(
-                tab: tab,
-                favicons: model.browser.core.state.favicons,
-                size: 16,
-                cornerRadius: 4,
-                isLoading: isLoading
-            )
-
-            Text(verbatim: tab.shownTitle(in: model.browser.core.state))
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(
-                    isActive || isHovered
-                        ? OrbitTokens.primaryInk(for: colorScheme)
-                        : OrbitTokens.secondaryInk(for: colorScheme)
+        Button {
+            model.browser.selectTab(tab.id)
+            model.pages.select()
+        } label: {
+            HStack(spacing: 5) {
+                OrbitTabFaviconView(
+                    tab: tab,
+                    favicons: model.browser.core.state.favicons,
+                    size: 16,
+                    cornerRadius: 4,
+                    isLoading: isLoading
                 )
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .mask {
-                    if isHovered {
-                        HStack(spacing: 0) {
+                Text(verbatim: tab.shownTitle(in: model.browser.core.state))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(
+                        isActive || isHovered
+                            ? OrbitTokens.primaryInk(for: colorScheme)
+                            : OrbitTokens.secondaryInk(for: colorScheme)
+                    )
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mask {
+                        if isHovered {
+                            HStack(spacing: 0) {
+                                Color.black
+                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: 12)
+                                Color.clear.frame(width: 14)
+                            }
+                        } else {
                             Color.black
-                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 12)
-                            Color.clear
-                                .frame(width: 14)
                         }
-                    } else {
-                        Color.black
                     }
-                }
+            }
+            .padding(.horizontal, 6)
+            .frame(
+                minWidth: layoutMode == .topbar ? 76 : nil,
+                maxWidth: layoutMode == .topbar ? 132 : .infinity,
+                maxHeight: .infinity,
+                alignment: .leading
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 6)
-        .frame(
-            minWidth: layoutMode == .topbar ? 76 : nil,
-            maxWidth: layoutMode == .topbar ? 132 : .infinity,
-            maxHeight: .infinity,
-            alignment: .leading
-        )
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .overlay(alignment: .trailing) {
             if isHovered {
                 Button {
@@ -610,6 +602,7 @@ private struct OrbitSplitMemberCell: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 4)
+                .help(String(localized: "Close Tab"))
                 .accessibilityLabel("Close Tab")
             }
         }
@@ -619,11 +612,6 @@ private struct OrbitSplitMemberCell: View {
             } else if isActive {
                 OrbitTokens.activeTabFill(for: colorScheme).opacity(0.55)
             }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
         }
         .onHover { hovering in
             withAnimation(OrbitTokens.microSpring) { isHovered = hovering }

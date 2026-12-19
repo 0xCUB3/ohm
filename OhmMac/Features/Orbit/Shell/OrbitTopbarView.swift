@@ -303,7 +303,7 @@ struct OrbitTopbarView: View {
                 downloads: downloads,
                 downloadCenter: model.pages.downloadCenter
             )
-            .presentationBackground(Color(nsColor: .windowBackgroundColor))
+            .orbitPopoverSurface(colorScheme: colorScheme)
         }
     }
 }
@@ -316,7 +316,6 @@ private struct OrbitFavoritesMenuButton: View {
     let model: BrowserRootModel
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
 
     var body: some View {
         Menu {
@@ -333,26 +332,12 @@ private struct OrbitFavoritesMenuButton: View {
         } label: {
             Image(systemName: "star")
                 .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .foregroundStyle(
-            isHovered
-                ? OrbitTokens.primaryInk(for: colorScheme)
-                : OrbitTokens.secondaryInk(for: colorScheme)
-        )
-        .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
-        .background {
-            if isHovered {
-                RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
-                    .fill(OrbitTokens.hoverFill(for: colorScheme))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous))
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-        }
         .accessibilityLabel("Favorites")
         .help("Favorites")
     }
@@ -410,34 +395,48 @@ private struct OrbitDownloadRow: View {
     let downloadCenter: BrowserDownloadCenter
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
+
+    private var canOpen: Bool {
+        item.phase.isComplete && item.destinationURL != nil
+    }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: item.phase.isComplete ? "doc.fill" : "arrow.down.circle")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                .frame(width: 20)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: item.filename)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                if item.phase.isLive {
-                    ProgressView(value: item.progress)
-                        .progressViewStyle(.linear)
-                        .controlSize(.mini)
-                } else {
-                    Text(verbatim: statusSummary)
-                        .font(.system(size: 11))
+        HStack(spacing: 4) {
+            Button {
+                guard let url = item.destinationURL else { return }
+                NSWorkspace.shared.open(url)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: item.phase.isComplete ? "doc.fill" : "arrow.down.circle")
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                        .lineLimit(1)
+                        .frame(width: 20)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: item.filename)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        if item.phase.isLive {
+                            ProgressView(value: item.progress)
+                                .progressViewStyle(.linear)
+                                .controlSize(.mini)
+                        } else {
+                            Text(verbatim: statusSummary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.98, showsHoverFill: true))
+            .disabled(!canOpen)
 
             if item.phase.isLive {
                 Button {
@@ -448,7 +447,7 @@ private struct OrbitDownloadRow: View {
                         .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
                 .help("Cancel Download")
             } else if let url = item.destinationURL {
                 Button {
@@ -459,25 +458,11 @@ private struct OrbitDownloadRow: View {
                         .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
                         .frame(width: 22, height: 22)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
                 .help("Show in Finder")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background {
-            if isHovered {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(OrbitTokens.hoverFill(for: colorScheme))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .onHover { isHovered = $0 }
-        .onTapGesture {
-            if item.phase.isComplete, let url = item.destinationURL {
-                NSWorkspace.shared.open(url)
-            }
-        }
+        .padding(.trailing, 4)
     }
 
     private var statusSummary: String {

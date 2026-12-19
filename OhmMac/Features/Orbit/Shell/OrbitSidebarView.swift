@@ -136,8 +136,8 @@ struct OrbitSidebarView: View {
             OrbitWindowDragArea()
 
             HStack(spacing: 2) {
-                // Reserve traffic lights slot at leading edge of the header band.
-                if !isFullScreen {
+                // Reserve traffic lights slot when they share the sidebar's top-left corner.
+                if !isFullScreen && !sidebarOnRight {
                     Color.clear
                         .frame(width: OrbitTokens.trafficLightsSpacerWidth, height: OrbitTokens.controlHeight)
                         .allowsHitTesting(false)

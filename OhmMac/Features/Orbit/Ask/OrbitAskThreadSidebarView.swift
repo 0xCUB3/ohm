@@ -435,7 +435,7 @@ private struct OrbitAskSidebarThreadCard: View {
                 .background { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(cardFill) }
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
 
             if isHovered && canQuickSettle {
                 Button(action: onQuickToggleSettle) {

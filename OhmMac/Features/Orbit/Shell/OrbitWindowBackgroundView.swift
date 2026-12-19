@@ -187,28 +187,17 @@ struct OrbitSidebarResizeHandle: View {
 
     @State private var dragStartWidth: Double?
     @State private var dragLiveWidth: Double?
-    @State private var isHovering = false
-    @State private var hasPushedCursor = false
 
     var body: some View {
         Color.clear
             .frame(width: 6)
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                isHovering = hovering
-                if hovering {
-                    pushResizeCursor()
-                } else if dragStartWidth == nil {
-                    popResizeCursor()
-                }
-            }
+            .pointerStyle(.columnResize)
             .onDisappear {
                 dragStartWidth = nil
                 dragLiveWidth = nil
                 liveWidth?.wrappedValue = nil
-                isHovering = false
-                popResizeCursor()
             }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .global)
@@ -231,9 +220,6 @@ struct OrbitSidebarResizeHandle: View {
                         dragStartWidth = nil
                         dragLiveWidth = nil
                         liveWidth?.wrappedValue = nil
-                        if !isHovering {
-                            popResizeCursor()
-                        }
                     }
             )
             .onTapGesture(count: 2) {
@@ -242,18 +228,6 @@ struct OrbitSidebarResizeHandle: View {
                 liveWidth?.wrappedValue = nil
                 width = defaultWidth
             }
-    }
-
-    private func pushResizeCursor() {
-        guard !hasPushedCursor else { return }
-        NSCursor.resizeLeftRight.push()
-        hasPushedCursor = true
-    }
-
-    private func popResizeCursor() {
-        guard hasPushedCursor else { return }
-        NSCursor.pop()
-        hasPushedCursor = false
     }
 }
 
@@ -278,6 +252,11 @@ extension View {
                         .clipShape(shape)
                 }
         }
+    }
+
+    /// Shared native popover chrome using the window background surface.
+    func orbitPopoverSurface(colorScheme _: ColorScheme) -> some View {
+        presentationBackground(Color(nsColor: .windowBackgroundColor))
     }
 
     /// Unified floating glass card surface (Command Palette, Agents popover, Approval card, Source picker):

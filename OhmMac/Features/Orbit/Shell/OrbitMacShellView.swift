@@ -377,8 +377,6 @@ struct OrbitMacShellView: View {
             // Align real native macOS traffic lights at x = 14, y = 20 inside the 40 pt header band.
             if stylesWindow {
                 OrbitTrafficLightsHost(
-                    alignToRightSidebar: showsSidebarChrome && sidebarOnRight,
-                    sidebarWidth: effectiveSidebarWidth,
                     isVisible: !isContentFullscreen,
                     onFullScreenChanged: { fullScreen in
                         if isFullScreen != fullScreen { isFullScreen = fullScreen }
@@ -392,7 +390,7 @@ struct OrbitMacShellView: View {
             // Quiet transient toast notice tucked in top-trailing of the page area.
             if let notice = model.chrome.notices.shown, !isContentFullscreen {
                 OrbitNoticeToastView(notice: notice)
-                    .padding(.top, (showsSidebarChrome ? OrbitTokens.bezel : OrbitTokens.topbarHeight) + 10)
+                    .padding(.top, webColumnTopInset + 10)
                     .padding(
                         .trailing,
                         (showsSidebarChrome && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel) + 10
@@ -456,6 +454,13 @@ struct OrbitMacShellView: View {
         ZStack(alignment: .topLeading) {
             // 1. Behind-window frosted desktop vibrancy sheet.
             OrbitWindowBackgroundView(spaceTint: activeSpaceTint)
+
+            // Reserve draggable top band above content so top-left traffic lights never overlap pages.
+            if showsSidebarChrome && sidebarOnRight && !isFullScreen {
+                OrbitWindowDragArea()
+                    .frame(height: OrbitTokens.topbarHeight)
+                    .frame(maxWidth: .infinity)
+            }
 
             // 2. Sidebar clipped in exact lockstep with the sliding WebView so ⌘S reveals & covers
             //    populated Sidebar content at 100% opacity with ZERO empty grey panel!
@@ -650,7 +655,7 @@ struct OrbitMacShellView: View {
             }
         }
         .frame(maxWidth: isReaderFocusMode ? Self.readerFocusMaxWidth : CGFloat.infinity)
-        .padding(.top, isReaderFocusMode || !showsSidebar ? OrbitTokens.topbarHeight : OrbitTokens.bezel)
+        .padding(.top, webColumnTopInset)
         .padding(.leading, webColumnLeadingInset)
         .padding(.trailing, webColumnTrailingInset)
         .padding(.bottom, isReaderFocusMode ? Self.readerFocusVerticalInset : OrbitTokens.bezel)
@@ -785,6 +790,12 @@ struct OrbitMacShellView: View {
 
     private static let readerFocusMaxWidth: CGFloat = 1120
     private static let readerFocusVerticalInset: CGFloat = 20
+
+    private var webColumnTopInset: CGFloat {
+        isReaderFocusMode || !showsSidebar || (sidebarOnRight && !isFullScreen)
+            ? OrbitTokens.topbarHeight
+            : OrbitTokens.bezel
+    }
 
     private var webColumnLeadingInset: CGFloat {
         if isReaderFocusMode { return Self.readerFocusVerticalInset }

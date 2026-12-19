@@ -305,15 +305,12 @@ private struct OrbitAskTabContent: View {
             .background {
                 if !isDrawer {
                     ZStack {
-                        if isUniversalNewTab {
-                            OrbitSpaceAtmosphere(
-                                style: .canvas,
-                                spaceTint: OrbitWindowBackgroundView.spaceTint(for: model)
-                            )
-                            .transition(.opacity)
-                        } else {
-                            Color(nsColor: .textBackgroundColor)
-                        }
+                        Color(nsColor: .textBackgroundColor)
+                        OrbitSpaceAtmosphere(
+                            style: .canvas,
+                            spaceTint: OrbitWindowBackgroundView.spaceTint(for: model)
+                        )
+                        .opacity(isUniversalNewTab ? 1 : 0)
                     }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: isUniversalNewTab)
                 }

@@ -8,8 +8,6 @@ import SwiftUI
 /// Preserves native close/minimize/zoom behavior, hover group highlight, and
 /// AppKit-owned fullscreen titlebar transitions.
 struct OrbitTrafficLightsHost: NSViewRepresentable {
-    var alignToRightSidebar: Bool = false
-    var sidebarWidth: CGFloat = OrbitTokens.sidebarWidth
     var isVisible: Bool = true
     var onFullScreenChanged: ((Bool) -> Void)? = nil
 
@@ -19,8 +17,6 @@ struct OrbitTrafficLightsHost: NSViewRepresentable {
 
     func updateNSView(_ view: OrbitTrafficLightsHostView, context: Context) {
         view.onFullScreenChanged = onFullScreenChanged
-        view.alignToRightSidebar = alignToRightSidebar
-        view.sidebarWidth = sidebarWidth
         view.controlsVisible = isVisible
         view.applyWindowStylingAndPosition()
     }
@@ -40,8 +36,6 @@ final class OrbitTrafficLightsHostView: NSView {
     /// Horizontal center-to-center spacing between 12 pt macOS traffic lights (`12 + 8 = 20 pt`).
     private static let buttonPitch: CGFloat = 20
 
-    var alignToRightSidebar = false
-    var sidebarWidth: CGFloat = OrbitTokens.sidebarWidth
     var controlsVisible = true
     var onFullScreenChanged: ((Bool) -> Void)?
 
@@ -121,10 +115,7 @@ final class OrbitTrafficLightsHostView: NSView {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
 
         let windowHeight = window.frame.height
-        let windowWidth = window.contentView?.bounds.width ?? window.frame.width
-        let baseLeadingX: CGFloat = alignToRightSidebar
-            ? max(OrbitTokens.trafficLightsLeadingX, windowWidth - sidebarWidth + OrbitTokens.trafficLightsLeadingX)
-            : OrbitTokens.trafficLightsLeadingX
+        let baseLeadingX = OrbitTokens.trafficLightsLeadingX
 
         for (index, type) in Self.buttonTypes.enumerated() {
             guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
