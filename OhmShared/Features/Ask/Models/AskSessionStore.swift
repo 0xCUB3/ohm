@@ -660,7 +660,7 @@ final class AskSessionStore {
     }
 
     func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
-        guard let context = approvalContext(for: approvalID) else { return }
+        guard !resolvingApprovalIDs.contains(approvalID), let context = approvalContext(for: approvalID) else { return }
         let hostDeviceID = context.thread.hostDeviceID
         let isWorkspaceApproval = context.approval.kind != .action
         let backend = backend(for: hostDeviceID)
@@ -706,6 +706,7 @@ final class AskSessionStore {
                 approvalID,
                 allowed: allowed,
                 chosenWorkspacePath: chosenWorkspacePath,
+                alreadyMarkedResolving: true,
                 confirming: { effectiveAllowed in
                     if isWorkspaceApproval {
                         return await backend.answerWorkspace(
@@ -748,9 +749,12 @@ final class AskSessionStore {
         _ approvalID: UUID,
         allowed: Bool,
         chosenWorkspacePath: String? = nil,
+        alreadyMarkedResolving: Bool = false,
         confirming confirm: (@MainActor (Bool) async -> Bool)?
     ) async -> Bool {
-        guard let context = approvalContext(for: approvalID) else { return false }
+        guard alreadyMarkedResolving || !resolvingApprovalIDs.contains(approvalID),
+            let context = approvalContext(for: approvalID)
+        else { return false }
         var effectiveAllowed = allowed
         let isWorkspaceApproval = context.approval.kind != .action
         if effectiveAllowed, !isWorkspaceApproval {
@@ -1011,7 +1015,10 @@ final class AskSessionStore {
         guard runsLocally else { return nil }
         if let workspacePath, !Self.isFolder(workspacePath) { return nil }
         let id: UUID
-        if let sessionID, thread(sessionID) != nil {
+        if let sessionID, let existing = thread(sessionID) {
+            if let turnID, existing.turns.contains(where: { $0.id == turnID }) {
+                return existing
+            }
             id = sessionID
         } else {
             var thread = BrowserAskThread(

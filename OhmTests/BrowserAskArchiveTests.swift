@@ -488,6 +488,20 @@ final class BrowserAskArchiveTests: XCTestCase {
             )
         )
         XCTAssertEqual(hosted.turns.last?.id, clientTurnID)
+        // Retrying the same turnID on an existing session must be idempotent and never append a duplicate.
+        let retried = try XCTUnwrap(
+            store.hostTurn(
+                sessionID: hosted.id,
+                prompt: "Hello from iPhone",
+                steer: false,
+                workspacePath: nil,
+                clearWorkspace: false,
+                page: nil,
+                turnID: clientTurnID
+            )
+        )
+        XCTAssertEqual(retried.turns.count, 1)
+        XCTAssertEqual(retried.turns.first?.id, clientTurnID)
         await backend.waitForRun()
         backend.emit(.textDelta("Hi"))
         backend.emit(.completed("Hi"))

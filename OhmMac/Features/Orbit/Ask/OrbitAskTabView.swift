@@ -2493,6 +2493,7 @@ struct OrbitAskApprovalView: View {
             onSkip: { answer(false, nil) },
             accessory: { approvalAccessory }
         )
+        .disabled(isResolving)
     }
 
     @ViewBuilder
