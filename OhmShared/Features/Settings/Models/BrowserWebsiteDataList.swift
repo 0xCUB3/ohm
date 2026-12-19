@@ -67,6 +67,12 @@ final class BrowserWebsiteDataList {
                 categories: BrowsingDataCategory.all.filter(\.clearsBySite)))
     }
 
+    /// Removes every site's data named by a core-confirmed deletion request,
+    /// then lists the sites again.
+    func removeAll(_ request: DeleteBrowsingData) async {
+        await removing(request)
+    }
+
     private func removing(_ request: some DataDeletionRequest) async {
         guard !isRemoving else { return }
         isRemoving = true

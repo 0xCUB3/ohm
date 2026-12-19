@@ -225,7 +225,12 @@ struct OrbitVaultSettingsPane: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 150)
+                        #if os(macOS)
+                            .frame(width: 150)
+                        #else
+                            .pickerStyle(.menu)
+                            .fixedSize(horizontal: true, vertical: false)
+                        #endif
                     }
                 }
             }
@@ -242,7 +247,7 @@ struct OrbitVaultSettingsPane: View {
                 ForEach(auditEntries.prefix(20)) { entry in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text("\(entry.action.rawValue) · \(entry.outcome.rawValue)")
+                            Text("\(auditActionTitle(entry.action)) · \(auditOutcomeTitle(entry.outcome))")
                                 .font(.caption.weight(.medium))
                             Spacer()
                             Text(entry.timestamp, style: .relative)
@@ -280,6 +285,25 @@ struct OrbitVaultSettingsPane: View {
             await reload()
         } catch {
             statusMessage = error.localizedDescription
+        }
+    }
+
+    private func auditActionTitle(_ action: VaultAuditEntry.Action) -> String {
+        switch action {
+        case .list: String(localized: "Listed credentials")
+        case .fillPassword: String(localized: "Filled password")
+        case .fillTOTP: String(localized: "Filled verification code")
+        case .signPasskey: String(localized: "Signed passkey")
+        case .createPasskey: String(localized: "Created passkey")
+        case .importCXF: String(localized: "Imported credentials")
+        }
+    }
+
+    private func auditOutcomeTitle(_ outcome: VaultAuditEntry.Outcome) -> String {
+        switch outcome {
+        case .allowed: String(localized: "Allowed")
+        case .denied: String(localized: "Denied")
+        case .failed: String(localized: "Failed")
         }
     }
 }

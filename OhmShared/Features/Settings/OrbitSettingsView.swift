@@ -70,98 +70,91 @@ struct OrbitSettingsView: View {
             }
         }
 
-        #if os(macOS)
-            private var searchKeywords: [String] {
-                switch self {
-                case .general:
-                    [
-                        "appearance", "theme", "dark", "light", "app icon", "sidebar", "favorites",
-                        "search", "search engine", "command bar", "browser engine", "engine", "webkit",
-                        "chromium", "shortcut", "shortcuts", "thread rows", "working",
-                    ]
-                case .adBlocker:
-                    [
-                        "ad block", "adblock", "ad blocker", "blocker", "content blocking", "filter",
-                        "filter lists", "exception", "exceptions", "tracker", "trackers",
-                    ]
-                case .spaces:
-                    [
-                        "space", "spaces", "profile", "profiles", "cookies", "isolated", "workspace",
-                        "rename", "delete",
-                    ]
+        private var searchKeywords: [String] {
+            switch self {
+            case .general:
+                [
+                    "appearance", "theme", "dark", "light", "app icon", "sidebar", "favorites",
+                    "search", "search engine", "command bar", "browser engine", "engine", "webkit",
+                    "chromium", "shortcut", "shortcuts", "thread rows", "working",
+                ]
+            case .adBlocker:
+                [
+                    "ad block", "adblock", "ad blocker", "blocker", "content blocking", "filter",
+                    "filter lists", "exception", "exceptions", "tracker", "trackers",
+                ]
+            case .spaces:
+                [
+                    "space", "spaces", "profile", "profiles", "cookies", "isolated", "workspace",
+                    "rename", "delete",
+                ]
+            #if os(macOS)
                 case .extensions:
                     [
                         "extension", "extensions", "addon", "add-on", "plugin", "mv3", "manifest",
                         "chromium",
                     ]
-                case .aiAndMemory:
-                    [
-                        "provider", "providers", "ai", "ask", "agent", "agents", "antigravity",
-                        "codex", "claude", "acp", "api key", "auth", "sign in", "login", "account",
-                        "oauth", "model", "effort", "memory", "vault", "notes", "cli", "skills",
-                        "computer use", "permissions", "gcp", "vertex", "shortcut",
-                    ]
-                case .devices:
-                    [
-                        "device", "devices", "sync", "link", "device link", "pair", "pairing", "mac",
-                        "iphone", "ipad", "handoff", "network", "nearby", "invite",
-                    ]
-                case .passwords:
-                    [
-                        "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa",
-                        "otp", "autofill", "credentials", "login", "keychain", "import", "cxf",
-                    ]
-                case .privacy:
-                    [
-                        "privacy", "security", "clear", "browsing data", "history", "cache", "cookies",
-                        "website data", "passwords", "storage", "remove",
-                    ]
-                }
-            }
-
-            struct SidebarGroup: Identifiable {
-                let id: String
-                let title: String
-                let items: [SectionID]
-            }
-
-            static var sidebarGroups: [SidebarGroup] {
+            #endif
+            case .aiAndMemory:
                 [
-                    SidebarGroup(
-                        id: "browser", title: String(localized: "Browser"),
-                        items: [
-                            .general, .spaces, .adBlocker, .extensions,
-                        ]),
-                    SidebarGroup(
-                        id: "agents", title: String(localized: "Agents"),
-                        items: [
-                            .aiAndMemory, .devices,
-                        ]),
-                    SidebarGroup(
-                        id: "privacy", title: String(localized: "Privacy"),
-                        items: [
-                            .passwords, .privacy,
-                        ]),
+                    "provider", "providers", "ai", "ask", "agent", "agents", "antigravity",
+                    "codex", "claude", "acp", "api key", "auth", "sign in", "login", "account",
+                    "oauth", "model", "effort", "memory", "vault", "notes", "cli", "skills",
+                    "computer use", "permissions", "gcp", "vertex", "shortcut",
+                ]
+            case .devices:
+                [
+                    "device", "devices", "sync", "link", "device link", "pair", "pairing", "mac",
+                    "iphone", "ipad", "handoff", "network", "nearby", "invite",
+                ]
+            case .passwords:
+                [
+                    "password", "passwords", "vault", "passkey", "passkeys", "totp", "2fa",
+                    "otp", "autofill", "credentials", "login", "keychain", "import", "cxf",
+                ]
+            case .privacy:
+                [
+                    "privacy", "security", "clear", "browsing data", "history", "cache", "cookies",
+                    "website data", "passwords", "storage", "remove",
                 ]
             }
+        }
 
-            func matchesSearch(_ normalizedQuery: String, groupTitle: String) -> Bool {
-                if normalizedQuery.isEmpty { return true }
-                if title.lowercased().contains(normalizedQuery) { return true }
-                if groupTitle.lowercased().contains(normalizedQuery) { return true }
-                return searchKeywords.contains { $0.contains(normalizedQuery) }
-            }
+        struct SidebarGroup: Identifiable {
+            let id: String
+            let title: String
+            let items: [SectionID]
+        }
 
-            static func filteredSidebarGroups(matching query: String) -> [SidebarGroup] {
-                let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if normalized.isEmpty { return sidebarGroups }
-                return sidebarGroups.compactMap { group in
-                    let matches = group.items.filter { $0.matchesSearch(normalized, groupTitle: group.title) }
-                    guard !matches.isEmpty else { return nil }
-                    return SidebarGroup(id: group.id, title: group.title, items: matches)
-                }
+        static var sidebarGroups: [SidebarGroup] {
+            #if os(macOS)
+                let browserItems: [SectionID] = [.general, .spaces, .adBlocker, .extensions]
+            #else
+                let browserItems: [SectionID] = [.general, .spaces, .adBlocker]
+            #endif
+            return [
+                SidebarGroup(id: "browser", title: String(localized: "Browser"), items: browserItems),
+                SidebarGroup(id: "agents", title: String(localized: "Agents"), items: [.aiAndMemory, .devices]),
+                SidebarGroup(id: "privacy", title: String(localized: "Privacy"), items: [.passwords, .privacy]),
+            ]
+        }
+
+        func matchesSearch(_ normalizedQuery: String, groupTitle: String) -> Bool {
+            if normalizedQuery.isEmpty { return true }
+            if title.lowercased().contains(normalizedQuery) { return true }
+            if groupTitle.lowercased().contains(normalizedQuery) { return true }
+            return searchKeywords.contains { $0.contains(normalizedQuery) }
+        }
+
+        static func filteredSidebarGroups(matching query: String) -> [SidebarGroup] {
+            let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if normalized.isEmpty { return sidebarGroups }
+            return sidebarGroups.compactMap { group in
+                let matches = group.items.filter { $0.matchesSearch(normalized, groupTitle: group.title) }
+                guard !matches.isEmpty else { return nil }
+                return SidebarGroup(id: group.id, title: group.title, items: matches)
             }
-        #endif
+        }
 
         static func from(_ destination: BrowserSettingsDestination?) -> SectionID {
             guard let destination else { return .general }
@@ -196,6 +189,7 @@ struct OrbitSettingsView: View {
         @State private var historyIndex: Int = 0
         @FocusState private var isSearchFocused: Bool
     #else
+        @State private var mobileSearchQuery = ""
         @State private var splitSelection: SectionID?
         @State private var compactPath: [SectionID]
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -421,16 +415,29 @@ struct OrbitSettingsView: View {
                 }
             }
         #else
+            let filteredGroups = SectionID.filteredSidebarGroups(matching: mobileSearchQuery)
             Group {
                 if horizontalSizeClass == .regular {
                     NavigationSplitView {
-                        List(SectionID.allCases, selection: $splitSelection) { section in
-                            HStack(spacing: 12) {
-                                OrbitSettingsIconTile(section: section)
-                                Text(section.title)
+                        List(selection: $splitSelection) {
+                            ForEach(filteredGroups) { group in
+                                Section(group.title) {
+                                    ForEach(group.items) { section in
+                                        HStack(spacing: 12) {
+                                            OrbitSettingsIconTile(section: section)
+                                            Text(section.title)
+                                        }
+                                        .tag(section)
+                                    }
+                                }
                             }
-                            .tag(section)
                         }
+                        .overlay {
+                            if filteredGroups.isEmpty {
+                                ContentUnavailableView.search(text: mobileSearchQuery)
+                            }
+                        }
+                        .searchable(text: $mobileSearchQuery, prompt: Text("Search"))
                         .navigationTitle("Settings")
                     } detail: {
                         let activeSection = splitSelection ?? .general
@@ -448,15 +455,25 @@ struct OrbitSettingsView: View {
                 } else {
                     NavigationStack(path: $compactPath) {
                         List {
-                            ForEach(SectionID.allCases) { section in
-                                NavigationLink(value: section) {
-                                    HStack(spacing: 12) {
-                                        OrbitSettingsIconTile(section: section)
-                                        Text(section.title)
+                            ForEach(filteredGroups) { group in
+                                Section(group.title) {
+                                    ForEach(group.items) { section in
+                                        NavigationLink(value: section) {
+                                            HStack(spacing: 12) {
+                                                OrbitSettingsIconTile(section: section)
+                                                Text(section.title)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                        .overlay {
+                            if filteredGroups.isEmpty {
+                                ContentUnavailableView.search(text: mobileSearchQuery)
+                            }
+                        }
+                        .searchable(text: $mobileSearchQuery, prompt: Text("Search"))
                         .navigationTitle("Settings")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
@@ -1109,6 +1126,8 @@ private struct OrbitSpacesSettingsPane: View {
                                 Image(systemName: "trash")
                             }
                             .buttonStyle(.borderless)
+                            .accessibilityLabel(String(localized: "Delete Space"))
+                            .help(String(localized: "Delete Space"))
                         }
                     }
                 }
@@ -1138,6 +1157,7 @@ private struct OrbitSpacesSettingsPane: View {
             NavigationStack {
                 Form {
                     TextField("Space Name", text: $draftName)
+                        .onSubmit { saveRenamedSpace(space) }
                 }
                 .formStyle(.grouped)
                 .navigationTitle("Rename Space")
@@ -1146,23 +1166,14 @@ private struct OrbitSpacesSettingsPane: View {
                         Button("Cancel") { renamingSpace = nil }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") {
-                            let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                browser.updateSpaceIdentity(
-                                    space.id,
-                                    name: trimmed,
-                                    symbol: space.settings.symbol,
-                                    accent: space.settings.accent
-                                )
-                            }
-                            renamingSpace = nil
-                        }
-                        .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Save") { saveRenamedSpace(space) }
+                            .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
-            .frame(minWidth: 320, minHeight: 160)
+            #if os(macOS)
+                .frame(minWidth: 320, minHeight: 160)
+            #endif
         }
         .confirmationDialog(
             "Delete “\(deletingSpace?.settings.name ?? "")”?",
@@ -1186,6 +1197,18 @@ private struct OrbitSpacesSettingsPane: View {
         } message: {
             Text("This removes the Space and clears its isolated browsing profile.")
         }
+    }
+
+    private func saveRenamedSpace(_ space: SpaceModel) {
+        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        browser.updateSpaceIdentity(
+            space.id,
+            name: trimmed,
+            symbol: space.settings.symbol,
+            accent: space.settings.accent
+        )
+        renamingSpace = nil
     }
 }
 
@@ -1869,8 +1892,6 @@ private struct OrbitDevicesSettingsPane: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .tint(deviceLink.lifecycle == .linking ? .secondary : .accentColor)
-                        .opacity(deviceLink.lifecycle == .linking ? 0.55 : 1.0)
                         .disabled(deviceLink.lifecycle == .linking)
                     }
 
@@ -1937,6 +1958,15 @@ private struct OrbitDevicesSettingsPane: View {
     private func nearbyPairingSheet(for mac: BrowserNearbyDevice) -> some View {
         let deviceLink = ohm?.intelligence?.deviceLink
         let isLinking = deviceLink?.lifecycle == .linking
+        let submit = {
+            guard let deviceLink, !isLinking, sanitizedPairingCode.count >= 6 else { return }
+            let code = sanitizedPairingCode
+            Task {
+                if await deviceLink.link(nearby: mac.id, code: code) != nil {
+                    pairingNearbyMac = nil
+                }
+            }
+        }
 
         NavigationStack {
             Form {
@@ -1948,6 +1978,7 @@ private struct OrbitDevicesSettingsPane: View {
                             .keyboardType(.numberPad)
                         #endif
                         .disabled(isLinking)
+                        .onSubmit(submit)
                 } footer: {
                     Text("Enter the 6-digit pairing code shown on \(mac.name).")
                 }
@@ -1982,20 +2013,14 @@ private struct OrbitDevicesSettingsPane: View {
                     .disabled(isLinking)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect") {
-                        guard let deviceLink else { return }
-                        let code = sanitizedPairingCode
-                        Task {
-                            if await deviceLink.link(nearby: mac.id, code: code) != nil {
-                                pairingNearbyMac = nil
-                            }
-                        }
-                    }
-                    .disabled(isLinking || sanitizedPairingCode.count < 6)
+                    Button("Connect", action: submit)
+                        .disabled(isLinking || sanitizedPairingCode.count < 6)
                 }
             }
         }
-        .frame(minWidth: 320, minHeight: 220)
+        #if os(macOS)
+            .frame(minWidth: 320, minHeight: 220)
+        #endif
     }
 
     private func copyToClipboard(_ value: String) {
@@ -2015,6 +2040,7 @@ private struct OrbitPrivacySettingsPane: View {
     @State private var isClearing = false
     @State private var clearOutcome: String?
     @State private var websiteData: BrowserWebsiteDataList?
+    @State private var pendingWebsiteDataRemoval: SettingsConfirmedCommit?
 
     private var selectedSpace: SpaceModel? {
         browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
@@ -2084,7 +2110,14 @@ private struct OrbitPrivacySettingsPane: View {
                                     }
                                 }
                                 Button("Remove All Website Data", role: .destructive) {
-                                    Task { await websiteData.removeAll() }
+                                    guard let space = selectedSpace else { return }
+                                    pendingWebsiteDataRemoval = try? browser.core.query(
+                                        WebsiteDataRemoval(
+                                            workspaceID: browser.family.workspaceID,
+                                            spaceID: space.id,
+                                            requestID: UUID()
+                                        )
+                                    )
                                 }
                                 .disabled(websiteData.isRemoving)
                             }
@@ -2096,6 +2129,34 @@ private struct OrbitPrivacySettingsPane: View {
             }
         }
         .formStyle(.grouped)
+        .confirmationDialog(
+            pendingWebsiteDataRemoval?.title ?? String(localized: "Remove All Website Data?"),
+            isPresented: Binding(
+                get: { pendingWebsiteDataRemoval != nil },
+                set: { if !$0 { pendingWebsiteDataRemoval = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let confirmation = pendingWebsiteDataRemoval {
+                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
+                    pendingWebsiteDataRemoval = nil
+                    guard let delete = confirmation.intent as? DeleteBrowsingData else { return }
+                    Task {
+                        if let list = websiteData, list.profileID == delete.profileID {
+                            await list.removeAll(delete)
+                        } else {
+                            _ = await browser.core.deleteData(delete)
+                            await websiteData?.read()
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingWebsiteDataRemoval = nil }
+        } message: {
+            if let confirmation = pendingWebsiteDataRemoval {
+                Text(confirmation.message)
+            }
+        }
         .onAppear {
             if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
         }

@@ -29,6 +29,8 @@ struct OrbitIPhoneShellView: View {
     @State private var scrollObserver = OrbitWebViewScrollObserver()
     @State private var isKeyboardVisible = false
     @State private var bottomSafeAreaInset: CGFloat = 0
+    @State private var capsuleDragOffset: CGSize = .zero
+    @State private var capsuleHapticCount = 0
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -124,6 +126,7 @@ struct OrbitIPhoneShellView: View {
             bottomSafeAreaInset = bottom
         }
         .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: isCapsuleTucked)
+        .sensoryFeedback(.selection, trigger: capsuleHapticCount)
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
         }
@@ -221,15 +224,36 @@ struct OrbitIPhoneShellView: View {
         }
         .glassEffect(.regular.interactive(), in: .capsule)
         .shadow(color: palette.paletteShadow.opacity(0.65), radius: 14, x: 0, y: 6)
+        .offset(reduceMotion ? .zero : capsuleDragOffset)
         .gesture(
             DragGesture(minimumDistance: 14)
+                .onChanged { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    if abs(dx) > abs(dy) {
+                        capsuleDragOffset = CGSize(width: max(-36, min(36, dx * 0.45)), height: 0)
+                    } else if dy < 0 {
+                        capsuleDragOffset = CGSize(width: 0, height: max(-24, dy * 0.4))
+                    } else {
+                        capsuleDragOffset = .zero
+                    }
+                }
                 .onEnded { value in
                     let dx = value.translation.width
                     let dy = value.translation.height
-                    if abs(dy) > abs(dx), dy < -24 {
+                    let pdx = value.predictedEndTranslation.width
+                    let pdy = value.predictedEndTranslation.height
+                    if abs(dy) > abs(dx), dy < -24 || pdy < -72 {
                         isTabDrawerPresented = true
-                    } else if abs(dx) > abs(dy) * 1.2, abs(dx) > 36 {
-                        switchTabBySwipe(direction: dx < 0 ? 1 : -1)
+                        capsuleHapticCount += 1
+                    } else if abs(dx) > abs(dy) * 1.2, abs(dx) > 36 || abs(pdx) > 84 {
+                        let delta = (abs(pdx) > abs(dx) ? pdx : dx) < 0 ? 1 : -1
+                        if switchTabBySwipe(direction: delta) {
+                            capsuleHapticCount += 1
+                        }
+                    }
+                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring) {
+                        capsuleDragOffset = .zero
                     }
                 }
         )
@@ -243,11 +267,14 @@ struct OrbitIPhoneShellView: View {
             }
         }
         if let url = activePageURL {
-            ShareLink(item: url) {
-                Label("Share…", systemImage: "square.and.arrow.up")
-            }
-            Button("Copy Link", systemImage: "doc.on.doc") {
-                UIPasteboard.general.url = url
+            let copied = browser.core.linkToCopy(url, title: activePage?.live.title ?? browser.shownTab?.displayTitle)
+            if let cleanURL = copied.url {
+                ShareLink(item: cleanURL) {
+                    Label("Share…", systemImage: "square.and.arrow.up")
+                }
+                Button("Copy Link", systemImage: "doc.on.doc") {
+                    BrowserPageLinkClipboard.copy(copied)
+                }
             }
         }
         if let page = activePage {
@@ -464,18 +491,21 @@ struct OrbitIPhoneShellView: View {
 
     // MARK: - Helpers & Computed Titles
 
-    private func switchTabBySwipe(direction: Int) {
-        guard let space = activeSpace, !spaceAccess.isLocked(space) else { return }
+    @discardableResult
+    private func switchTabBySwipe(direction: Int) -> Bool {
+        guard let space = activeSpace, !spaceAccess.isLocked(space) else { return false }
         let tabs = OrbitMobileTokens.orbitVisibleTabs(in: space)
-        guard tabs.count > 1 else { return }
+        guard tabs.count > 1 else { return false }
         guard let currentID = browser.shownTab?.id,
             let currentIndex = tabs.firstIndex(where: { $0.id == currentID })
         else {
-            if let first = tabs.first { model.showSwipedTab(first.id) }
-            return
+            guard let first = tabs.first else { return false }
+            model.showSwipedTab(first.id)
+            return true
         }
         let targetIndex = (currentIndex + direction + tabs.count) % tabs.count
         model.showSwipedTab(tabs[targetIndex].id)
+        return true
     }
 
     private var openTabCount: Int {
