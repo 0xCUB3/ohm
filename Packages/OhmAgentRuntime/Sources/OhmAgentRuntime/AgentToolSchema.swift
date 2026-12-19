@@ -775,6 +775,38 @@ public enum AgentToolCatalog {
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "vault_list",
+            description: "List safe metadata (id, origin/rpId, username, hasPassword, hasTOTP, hasPasskey, policy) for credentials in Ohm Vault. Never returns secret values. Blocked in Private Spaces.",
+            inputSchemaJSON: #"{"type":"object","properties":{"origin":{"type":"string","description":"Optional URL or origin to filter matching credentials."}}}"#,
+            isReadOnly: true,
+            isDestructive: false,
+            isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "vault_fill",
+            description: "Blindly inject a saved login (username and password) from Ohm Vault into a tab's login form after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns password text.",
+            inputSchemaJSON: #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"credentialID":{"type":"string","description":"Credential UUID from vault_list."}},"required":["credentialID"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "vault_totp",
+            description: "Blindly compute and inject a live TOTP verification code from Ohm Vault into a tab's OTP field after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns the code.",
+            inputSchemaJSON: #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"credentialID":{"type":"string","description":"Credential UUID from vault_list."}},"required":["credentialID"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "vault_passkey",
+            description: "Authorize an Ohm Vault WebAuthn P-256 passkey assertion for a tab's verified rpId under the credential's Agent Access Policy. Never exposes private key material.",
+            inputSchemaJSON: #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"credentialID":{"type":"string","description":"Passkey UUID from vault_list."}},"required":["credentialID"]}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
         )
     ]
 
@@ -787,6 +819,7 @@ public enum AgentToolCatalog {
         "browser_control", "browser_evaluate", "browser_console", "browser_network", "browser_network_tap", "browser_split",
         "browser_space", "browser_pick", "browser_download", "history_search",
         "browser_webmcp_list", "browser_webmcp_call", "computer",
+        "vault_list", "vault_fill", "vault_totp", "vault_passkey",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget", "memory_proposals",
         "memory_propose", "skills_list", "skills_show",
         // Scoped to the turn's own Space, so a client without one sees no threads or routines.
@@ -1913,10 +1946,11 @@ public actor AgentToolDispatcher {
                 invalidatePendingGrantsOnMutation()
             }
             scopeTaintGate.markReadUntrusted()
-            if Self.isCredentialedContent(urlString: tabURL, title: "", body: "\(presetName ?? "") \(output)") {
+            let safeOutput = SecretRedactor.redact(output)
+            if Self.isCredentialedContent(urlString: tabURL, title: "", body: "\(presetName ?? "") \(safeOutput)") {
                 scopeTaintGate.markReadCredentialed()
             }
-            payload["result"] = output
+            payload["result"] = safeOutput
             return encodeJSON(payload)
 
         case "browser_console":
@@ -2417,6 +2451,55 @@ public actor AgentToolDispatcher {
 
         case "computer":
             return try await runComputerAction(args: args, context: context)
+
+        case "vault_list":
+            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let origin = (args["origin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let items = try await bridge.vaultList(origin: (origin?.isEmpty == false) ? origin : nil)
+            return try encodeCodable(items)
+
+        case "vault_fill":
+            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            guard let rawCred = (args["credentialID"] as? String) ?? (args["credential"] as? String),
+                  let credentialID = UUID(uuidString: rawCred)
+            else {
+                throw AgentDispatchError.invalidArguments("vault_fill requires a valid `credentialID` UUID")
+            }
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let result = try await bridge.vaultFill(tabID: tabID, credentialID: credentialID)
+            scopeTaintGate.markReadCredentialed()
+            invalidatePendingGrantsOnMutation()
+            return try encodeCodable(result)
+
+        case "vault_totp":
+            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            guard let rawCred = (args["credentialID"] as? String) ?? (args["credential"] as? String),
+                  let credentialID = UUID(uuidString: rawCred)
+            else {
+                throw AgentDispatchError.invalidArguments("vault_totp requires a valid `credentialID` UUID")
+            }
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let result = try await bridge.vaultTOTP(tabID: tabID, credentialID: credentialID)
+            scopeTaintGate.markReadCredentialed()
+            invalidatePendingGrantsOnMutation()
+            return try encodeCodable(result)
+
+        case "vault_passkey":
+            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            guard let rawCred = (args["credentialID"] as? String) ?? (args["credential"] as? String),
+                  let credentialID = UUID(uuidString: rawCred)
+            else {
+                throw AgentDispatchError.invalidArguments("vault_passkey requires a valid `credentialID` UUID")
+            }
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let result = try await bridge.vaultPasskey(tabID: tabID, credentialID: credentialID)
+            scopeTaintGate.markReadCredentialed()
+            invalidatePendingGrantsOnMutation()
+            return try encodeCodable(result)
 
         default:
             throw AgentDispatchError.unknownTool(name)

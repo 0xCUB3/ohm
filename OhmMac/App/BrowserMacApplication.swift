@@ -32,6 +32,8 @@ final class BrowserMacApplication {
     let spaceAccess: BrowserSpaceAccessController
     /// The app's one passkey controller: pages refresh it and settings show it.
     let passkeyAccess: BrowserPasskeyAccessController
+    /// Ohm Vault: Keychain-backed passkeys, agent access policies, CXF import, and audit log.
+    let vault: OhmAgentVaultController
     /// Whether agents can reach Ohm now: the agent service keeps it and
     /// settings show it.
     let agentEndpoint = BrowserAgentEndpointStatus()
@@ -142,6 +144,8 @@ final class BrowserMacApplication {
         BrowserAppPreferenceStore.shared.reconcileWebKitSpellChecking()
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
         let passkeyAccess = BrowserPasskeyAccessController(core: core)
+        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        OhmAgentVaultController.active = vault
         let cloudSync =
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
@@ -275,6 +279,7 @@ final class BrowserMacApplication {
         if let layout = BrowserShortcutKeyboardLayout.current { shortcuts.adoptShiftedDigits(layout.shiftedDigits) }
         self.shortcuts = shortcuts
         self.passkeyAccess = passkeyAccess
+        self.vault = vault
         self.softwareUpdates = softwareUpdates
         self.pages = pages
         self.privatePages = privatePages
@@ -324,6 +329,7 @@ final class BrowserMacApplication {
         )
         .environment(softwareUpdates)
         .environment(passkeyAccess)
+        .environment(vault)
         .environment(agentEndpoint)
         .environment(ohm)
         .environment(browser.core)
@@ -343,6 +349,7 @@ final class BrowserMacApplication {
         )
         .environment(softwareUpdates)
         .environment(passkeyAccess)
+        .environment(vault)
         .environment(agentEndpoint)
         .environment(privateBrowser.core)
         .environment(privateBrowser.core.engines)

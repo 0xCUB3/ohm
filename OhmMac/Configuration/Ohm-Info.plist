@@ -145,6 +145,7 @@
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>NSUserActivityTypeBrowsingWeb</string>
+		<string>ASCredentialExchangeActivity</string>
 	</array>
 	<key>SUAutomaticallyUpdate</key>
 	<false/>

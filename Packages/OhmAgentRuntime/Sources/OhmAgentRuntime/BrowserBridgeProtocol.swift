@@ -864,11 +864,39 @@ public protocol OhmBrowserBridge: Sendable {
     /// target app, refuses a `pid` or `windowId` that isn't that app's, and applies `BrowserComputerAppProtection` to
     /// the app it resolved. `screenshot` returns `base64PNG` or `base64JPEG`, which the dispatcher saves as a file.
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String
+    /// Lists safe, secret-free metadata for Ohm Vault credentials (passwords, TOTP, passkeys) in the active unlocked
+    /// Space, optionally filtered to credentials matching `origin`. Never returns secret values.
+    func vaultList(origin: String?) async throws -> [VaultCredentialSummary]
+    /// Blindly injects a saved login (username + password) into `tabID` after verifying strict eTLD+1 origin match
+    /// and the credential's `VaultAgentPolicy`. Never returns password bytes.
+    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult
+    /// Blindly computes and injects a live RFC 6238 TOTP code into `tabID` after verifying strict eTLD+1 origin match
+    /// and the credential's `VaultAgentPolicy`. Never returns the TOTP code or secret.
+    func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult
+    /// Authorizes/executes an Ohm Vault WebAuthn P-256 passkey assertion for `tabID`'s verified `rpId` under the
+    /// credential's `VaultAgentPolicy`. Never returns private key bytes.
+    func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult
 }
 
 public extension OhmBrowserBridge {
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
+    }
+
+    func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
+        throw BrowserBridgeError.unsupportedAction("vault_list")
+    }
+
+    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+        throw BrowserBridgeError.unsupportedAction("vault_fill")
+    }
+
+    func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+        throw BrowserBridgeError.unsupportedAction("vault_totp")
+    }
+
+    func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
+        throw BrowserBridgeError.unsupportedAction("vault_passkey")
     }
 
     func performBrowserControl(action: String, params: [String: String]) async throws -> String {

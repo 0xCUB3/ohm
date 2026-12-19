@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 @preconcurrency import JavaScriptCore
+import OhmCore
 import Synchronization
 
 public struct JSREPLResult: Sendable, Equatable, Codable {
@@ -299,7 +300,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if self.activeEvaluationToken === token {
                         self.activeEvaluationToken = nil
                     }
-                    let message = exception.toString() ?? "Unknown JS exception"
+                    let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
                     // JSC's own termination, not a script error that merely mentions "terminated".
                     if message == Self.terminationMessage {
                         complete(.failure(token.timedOut(after: timeout)))
@@ -320,15 +321,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                         }
-                        let json = Self.serializeJSValue(resolvedValue, in: jsCtx)
-                        complete(.success(JSREPLResult(valueJSON: json, logs: token.logs)))
+                        let rawJSON = Self.serializeJSValue(resolvedValue, in: jsCtx)
+                        complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                     }
                     let onReject: @convention(block) (JSValue) -> Void = { errValue in
                         hostTimer.cancel()
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                         }
-                        complete(.failure(token.failed(errValue.toString() ?? "Promise rejected")))
+                        let errMsg = SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
+                        complete(.failure(token.failed(errMsg)))
                     }
                     rawResult.invokeMethod("then", withArguments: [
                         unsafeBitCast(onResolve, to: AnyObject.self),
@@ -339,8 +341,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if self.activeEvaluationToken === token {
                         self.activeEvaluationToken = nil
                     }
-                    let json = Self.serializeJSValue(rawResult, in: jsCtx)
-                    complete(.success(JSREPLResult(valueJSON: json, logs: token.logs)))
+                    let rawJSON = Self.serializeJSValue(rawResult, in: jsCtx)
+                    complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                 }
             }
         }
@@ -868,6 +870,22 @@ public final class OhmJSREPL: @unchecked Sendable {
 
           globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
 
+          globalThis.vault = {
+            list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
+            fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
+              credentialID: String(credentialID ?? ''),
+              ...(tabID ? { tabID: String(tabID) } : {})
+            }),
+            totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
+              credentialID: String(credentialID ?? ''),
+              ...(tabID ? { tabID: String(tabID) } : {})
+            }),
+            passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
+              credentialID: String(credentialID ?? ''),
+              ...(tabID ? { tabID: String(tabID) } : {})
+            })
+          };
+
           // Runs `fn(p)` on its own background tab once it has loaded, and closes the tab however `fn` ends. `p` always
           // means that tab, so calls never land on the tab a person is looking at.
           const ownedPage = (tabID) => {
@@ -1297,6 +1315,20 @@ public final class OhmJSREPL: @unchecked Sendable {
             return serializeJSValue(value, in: ctx)
         }
         return value.toString() ?? ""
+    }
+
+    private static func redactedResult(valueJSON: String, logs: [String]) -> JSREPLResult {
+        let safeJSON: String
+        if let data = valueJSON.data(using: .utf8),
+           let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
+           let scrubbedString = String(data: scrubbedData, encoding: .utf8)
+        {
+            safeJSON = scrubbedString
+        } else {
+            safeJSON = SecretRedactor.redact(valueJSON)
+        }
+        let safeLogs = logs.map { SecretRedactor.redact($0) }
+        return JSREPLResult(valueJSON: safeJSON, logs: safeLogs)
     }
 
     private static func encodeArgs(_ dict: [String: Any]) -> String {

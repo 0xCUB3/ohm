@@ -1,0 +1,412 @@
+import Foundation
+import OhmCore
+
+extension ProbeScript {
+    // MARK: - Actions - Read-Back Redaction
+
+    /// Wraps an arbitrary JS `expression` evaluated on a page so any live value held by
+    /// `<input type="password">`, `autocomplete="current-password"|"new-password"|"one-time-code"`,
+    /// or `[data-ohm-vault-filled]` elements is scrubbed to `[REDACTED]` before leaving the page.
+    public static func redactedEvaluateScript(_ expression: String) -> String {
+        let encodedExpr = encodeJSONLiteral(expression)
+        return """
+            (async () => {
+              const REDACTED = '[REDACTED]';
+              const collectSecretValues = () => {
+                const secrets = new Set();
+                const walk = (root) => {
+                  if (!root || typeof root.querySelectorAll !== 'function') return;
+                  const selector = [
+                    'input[type="password"]',
+                    'input[autocomplete~="current-password"]',
+                    'input[autocomplete~="new-password"]',
+                    'input[autocomplete~="one-time-code"]',
+                    '[data-ohm-vault-filled]',
+                    '[data-ohm-sensitive]'
+                  ].join(', ');
+                  for (const el of root.querySelectorAll(selector)) {
+                    const raw = typeof el.value === 'string' ? el.value : '';
+                    if (raw.length >= 3) secrets.add(raw);
+                  }
+                  for (const node of root.querySelectorAll('*')) {
+                    if (node.shadowRoot) walk(node.shadowRoot);
+                  }
+                };
+                walk(document);
+                return Array.from(secrets).sort((a, b) => b.length - a.length);
+              };
+
+              const scrubText = (text, secrets) => {
+                let out = String(text ?? '');
+                for (const s of secrets) {
+                  if (s && out.includes(s)) out = out.split(s).join(REDACTED);
+                  try {
+                    const enc = encodeURIComponent(s);
+                    if (enc && enc !== s && out.includes(enc)) out = out.split(enc).join(REDACTED);
+                  } catch (_) {}
+                }
+                return out;
+              };
+
+              const scrubValue = (val, secrets) => {
+                if (typeof val === 'string') return scrubText(val, secrets);
+                if (Array.isArray(val)) return val.map((item) => scrubValue(item, secrets));
+                if (val && typeof val === 'object') {
+                  const out = {};
+                  for (const [k, v] of Object.entries(val)) out[k] = scrubValue(v, secrets);
+                  return out;
+                }
+                return val;
+              };
+
+              const secretsBefore = collectSecretValues();
+              const expr = \(encodedExpr);
+              let result;
+              try {
+                result = await (0, eval)('(async () => { return (' + expr + '); })()');
+              } catch (firstErr) {
+                result = await (0, eval)('(async () => { ' + expr + ' })()');
+              }
+              const secretsAfter = collectSecretValues();
+              const allSecrets = Array.from(new Set([...secretsBefore, ...secretsAfter])).sort((a, b) => b.length - a.length);
+              const scrubbed = scrubValue(result, allSecrets);
+              if (typeof scrubbed === 'string') return scrubbed;
+              try {
+                return JSON.stringify(scrubbed);
+              } catch (_) {
+                return scrubText(String(scrubbed), allSecrets);
+              }
+            })()
+            """
+    }
+
+    // MARK: - Actions - Blind Vault Injection
+
+    /// Injects `username` and/or `password` natively into the page's login form, stamping filled
+    /// password fields with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`, and returns
+    /// ONLY `{ ok, filled: [...] }` with zero secret values.
+    public static func vaultFillLoginScript(username: String?, password: String?) -> String {
+        let userLiteral = encodeJSONLiteral(username)
+        let passLiteral = encodeJSONLiteral(password)
+        return """
+            (() => {
+              const USERNAME = \(userLiteral);
+              const PASSWORD = \(passLiteral);
+              const isVisible = (el) => {
+                if (!el || el.disabled || el.readOnly) return false;
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+              };
+              const setNativeValue = (el, val) => {
+                const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+                el.focus();
+                if (setter) setter.call(el, val); else el.value = val;
+                el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+              };
+              const collectInputs = (root, out = []) => {
+                if (!root || typeof root.querySelectorAll !== 'function') return out;
+                for (const el of root.querySelectorAll('input')) out.push(el);
+                for (const node of root.querySelectorAll('*')) {
+                  if (node.shadowRoot) collectInputs(node.shadowRoot, out);
+                }
+                return out;
+              };
+              const inputs = collectInputs(document).filter(isVisible);
+              const passwordInput = inputs.find((el) => {
+                const type = (el.type || '').toLowerCase();
+                const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                return type === 'password' || ac.includes('current-password');
+              }) || null;
+
+              const formScope = passwordInput?.form
+                ? inputs.filter((el) => el.form === passwordInput.form)
+                : inputs;
+
+              const usernameInput = formScope.find((el) => {
+                if (el === passwordInput) return false;
+                const type = (el.type || 'text').toLowerCase();
+                if (!['text', 'email', 'tel', 'search', ''].includes(type)) return false;
+                const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].filter(Boolean).join(' ').toLowerCase();
+                return ac.includes('username') || ac.includes('email') || type === 'email' ||
+                  /(user|email|login|account|identifier|handle)/i.test(hint);
+              }) || formScope.find((el) => {
+                if (el === passwordInput) return false;
+                const type = (el.type || 'text').toLowerCase();
+                return ['text', 'email'].includes(type);
+              }) || null;
+
+              const filled = [];
+              if (USERNAME && USERNAME.length > 0 && usernameInput) {
+                setNativeValue(usernameInput, USERNAME);
+                filled.push('username');
+              }
+              if (PASSWORD && PASSWORD.length > 0 && passwordInput) {
+                passwordInput.setAttribute('data-ohm-vault-filled', '1');
+                passwordInput.setAttribute('data-ohm-sensitive', '1');
+                setNativeValue(passwordInput, PASSWORD);
+                filled.push('password');
+              }
+              return { ok: filled.length > 0, filled };
+            })()
+            """
+    }
+
+    /// Injects a TOTP `code` natively into a single OTP input or split single-digit OTP boxes,
+    /// marking every filled field with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`,
+    /// and returns ONLY `{ ok, filled: ["totp"] }` without echoing the code.
+    public static func vaultFillTOTPScript(code: String) -> String {
+        let codeLiteral = encodeJSONLiteral(code)
+        return """
+            (() => {
+              const CODE = \(codeLiteral);
+              if (!CODE) return { ok: false, filled: [] };
+              const isVisible = (el) => {
+                if (!el || el.disabled || el.readOnly) return false;
+                const style = window.getComputedStyle(el);
+                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                const rect = el.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+              };
+              const setNativeValue = (el, val) => {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                el.setAttribute('data-ohm-vault-filled', '1');
+                el.setAttribute('data-ohm-sensitive', '1');
+                el.focus();
+                if (setter) setter.call(el, val); else el.value = val;
+                el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+              };
+              const collectInputs = (root, out = []) => {
+                if (!root || typeof root.querySelectorAll !== 'function') return out;
+                for (const el of root.querySelectorAll('input')) out.push(el);
+                for (const node of root.querySelectorAll('*')) {
+                  if (node.shadowRoot) collectInputs(node.shadowRoot, out);
+                }
+                return out;
+              };
+              const inputs = collectInputs(document).filter(isVisible);
+
+              // 1. Prefer split single-character OTP inputs if their count matches CODE.length.
+              const singleCharInputs = inputs.filter((el) => {
+                const type = (el.type || 'text').toLowerCase();
+                if (!['text', 'tel', 'number', 'password', ''].includes(type)) return false;
+                return el.maxLength === 1;
+              });
+              if (singleCharInputs.length === CODE.length) {
+                for (let i = 0; i < CODE.length; i++) {
+                  setNativeValue(singleCharInputs[i], CODE[i]);
+                }
+                return { ok: true, filled: ['totp'] };
+              }
+
+              // 2. Single OTP input matched by autocomplete, name/id/aria-label, or numeric inputmode.
+              const scoreOTP = (el) => {
+                const type = (el.type || 'text').toLowerCase();
+                if (!['text', 'tel', 'number', 'password', ''].includes(type)) return -1;
+                const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                if (ac.includes('one-time-code')) return 100;
+                const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].filter(Boolean).join(' ').toLowerCase();
+                if (/(otp|totp|2fa|mfa|passcode|verification|auth.?code|security.?code|token)/i.test(hint)) return 80;
+                if ((el.getAttribute('inputmode') || '').toLowerCase() === 'numeric') return 50;
+                if (document.activeElement === el) return 20;
+                return 0;
+              };
+              const target = inputs
+                .map((el) => ({ el, score: scoreOTP(el) }))
+                .filter((item) => item.score > 0)
+                .sort((a, b) => b.score - a.score)[0]?.el || null;
+
+              if (!target) return { ok: false, filled: [] };
+              setNativeValue(target, CODE);
+              return { ok: true, filled: ['totp'] };
+            })()
+            """
+    }
+
+    // MARK: - Actions - WebAuthn Virtual Authenticator Bridge
+
+    /// Page-world bridge script that intercepts `navigator.credentials.get` and `.create`
+    /// for `publicKey` requests, asks Ohm's native virtual passkey authenticator first, and
+    /// transparently falls back to macOS `ASAuthorization` (Apple Passkeys) when Ohm Vault
+    /// declines or has no matching credential.
+    public static func webAuthnPageBridgeScript(handlerName: String = "ohmWebAuthn") -> String {
+        let handlerLiteral = encodeJSONLiteral(handlerName)
+        return """
+            (() => {
+              if (globalThis.__ohmWebAuthnInstalled) return;
+              if (!navigator.credentials || typeof navigator.credentials.get !== 'function') return;
+              globalThis.__ohmWebAuthnInstalled = true;
+
+              const HANDLER = \(handlerLiteral);
+              const origGet = navigator.credentials.get.bind(navigator.credentials);
+              const origCreate = navigator.credentials.create.bind(navigator.credentials);
+              const pending = new Map();
+              let seq = 0;
+
+              const toBase64URL = (buf) => {
+                if (!buf) return '';
+                const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+                let bin = '';
+                for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+              };
+
+              const fromBase64URL = (str) => {
+                if (!str) return new ArrayBuffer(0);
+                let b64 = String(str).replace(/-/g, '+').replace(/_/g, '/');
+                while (b64.length % 4) b64 += '=';
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                return bytes.buffer;
+              };
+
+              const postToNative = (payload) => {
+                const wk = globalThis.webkit?.messageHandlers?.[HANDLER];
+                if (wk && typeof wk.postMessage === 'function') {
+                  wk.postMessage(payload);
+                  return true;
+                }
+                const ohmPost = globalThis.__ohmPostMessage;
+                if (typeof ohmPost === 'function') {
+                  ohmPost(HANDLER, payload);
+                  return true;
+                }
+                return false;
+              };
+
+              const askNative = (payload) => new Promise((resolve) => {
+                const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
+                const timer = setTimeout(() => {
+                  pending.delete(requestId);
+                  resolve({ fallback: true });
+                }, 30000);
+                pending.set(requestId, (response) => {
+                  clearTimeout(timer);
+                  resolve(response || { fallback: true });
+                });
+                if (!postToNative({ ...payload, requestId })) {
+                  clearTimeout(timer);
+                  pending.delete(requestId);
+                  resolve({ fallback: true });
+                }
+              });
+
+              globalThis.__ohmResolveWebAuthn = (requestId, response) => {
+                const cb = pending.get(requestId);
+                if (!cb) return;
+                pending.delete(requestId);
+                cb(response);
+              };
+
+              navigator.credentials.get = async function(options) {
+                const pk = options && options.publicKey;
+                if (!pk) return origGet(options);
+                const allowCredentials = Array.isArray(pk.allowCredentials)
+                  ? pk.allowCredentials.map((c) => toBase64URL(c.id)).filter(Boolean)
+                  : [];
+                const res = await askNative({
+                  kind: 'get',
+                  rpId: pk.rpId || location.hostname,
+                  origin: location.origin,
+                  challenge: toBase64URL(pk.challenge),
+                  allowCredentials,
+                  userVerification: pk.userVerification || 'preferred'
+                });
+                if (!res || res.fallback) return origGet(options);
+                if (res.error) throw new DOMException(res.error, 'NotAllowedError');
+                const rawId = fromBase64URL(res.credentialID);
+                const response = {
+                  clientDataJSON: fromBase64URL(res.clientDataJSON),
+                  authenticatorData: fromBase64URL(res.authenticatorData),
+                  signature: fromBase64URL(res.signature),
+                  userHandle: res.userHandle ? fromBase64URL(res.userHandle) : null
+                };
+                return {
+                  id: res.credentialID,
+                  rawId,
+                  type: 'public-key',
+                  authenticatorAttachment: 'platform',
+                  response,
+                  getClientExtensionResults: () => ({}),
+                  toJSON: () => ({
+                    id: res.credentialID,
+                    rawId: res.credentialID,
+                    type: 'public-key',
+                    authenticatorAttachment: 'platform',
+                    response: {
+                      clientDataJSON: res.clientDataJSON,
+                      authenticatorData: res.authenticatorData,
+                      signature: res.signature,
+                      userHandle: res.userHandle || null
+                    },
+                    clientExtensionResults: {}
+                  })
+                };
+              };
+
+              navigator.credentials.create = async function(options) {
+                const pk = options && options.publicKey;
+                if (!pk) return origCreate(options);
+                const res = await askNative({
+                  kind: 'create',
+                  rpId: pk.rp?.id || location.hostname,
+                  origin: location.origin,
+                  challenge: toBase64URL(pk.challenge),
+                  userHandle: toBase64URL(pk.user?.id),
+                  userName: pk.user?.name || '',
+                  userDisplayName: pk.user?.displayName || pk.user?.name || ''
+                });
+                if (!res || res.fallback) return origCreate(options);
+                if (res.error) throw new DOMException(res.error, 'NotAllowedError');
+                const rawId = fromBase64URL(res.credentialID);
+                const attestationObject = fromBase64URL(res.attestationObject);
+                const clientDataJSON = fromBase64URL(res.clientDataJSON);
+                const publicKeySPKI = res.publicKeySPKI ? fromBase64URL(res.publicKeySPKI) : null;
+                return {
+                  id: res.credentialID,
+                  rawId,
+                  type: 'public-key',
+                  authenticatorAttachment: 'platform',
+                  response: {
+                    clientDataJSON,
+                    attestationObject,
+                    getTransports: () => ['internal'],
+                    getPublicKey: () => publicKeySPKI,
+                    getPublicKeyAlgorithm: () => -7
+                  },
+                  getClientExtensionResults: () => ({}),
+                  toJSON: () => ({
+                    id: res.credentialID,
+                    rawId: res.credentialID,
+                    type: 'public-key',
+                    authenticatorAttachment: 'platform',
+                    response: {
+                      clientDataJSON: res.clientDataJSON,
+                      attestationObject: res.attestationObject,
+                      transports: ['internal']
+                    },
+                    clientExtensionResults: {}
+                  })
+                };
+              };
+            })();
+            """
+    }
+
+    private static func encodeJSONLiteral(_ string: String?) -> String {
+        guard let string else { return "null" }
+        guard let data = try? JSONSerialization.data(withJSONObject: [string], options: []),
+            let encoded = String(data: data, encoding: .utf8),
+            encoded.count >= 2
+        else {
+            return "null"
+        }
+        return String(encoded.dropFirst().dropLast())
+    }
+}

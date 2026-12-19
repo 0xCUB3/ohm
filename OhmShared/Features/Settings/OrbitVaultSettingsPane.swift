@@ -1,0 +1,298 @@
+import OhmCore
+import SwiftUI
+
+#if os(macOS)
+    import AppKit
+#endif
+
+/// Settings pane for Ohm Vault: saved logins (passwords + TOTP), Ohm Vault passkeys,
+/// per-Space and per-credential Agent Access Policy, Apple Passwords / FIDO CXF import,
+/// and the local secret-free agent audit log.
+struct OrbitVaultSettingsPane: View {
+    // MARK: - Variables
+
+    let browser: BrowserStore
+    let spaceAccess: BrowserSpaceAccessController
+
+    @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
+    @State private var selectedSpaceID: UUID?
+    @State private var summaries: [VaultCredentialSummary] = []
+    @State private var auditEntries: [VaultAuditEntry] = []
+    @State private var isLoading = false
+    @State private var statusMessage: String?
+
+    private var selectedSpace: SpaceModel? {
+        browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
+    }
+
+    var body: some View {
+        Form {
+            if browser.spaceModels.count > 1 {
+                Section("Space") {
+                    Picker("Space", selection: $selectedSpaceID) {
+                        ForEach(browser.spaceModels) { space in
+                            Text(space.settings.name).tag(Optional(space.id))
+                        }
+                    }
+                }
+            }
+
+            if let space = selectedSpace, let vault {
+                if spaceAccess.isLocked(space) {
+                    Section("Locked Space") {
+                        Text("Unlock \(space.settings.name) to view or manage Ohm Vault credentials.")
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    importSection(space: space, vault: vault)
+                    policySection(space: space, vault: vault)
+                    credentialsSection(space: space, vault: vault)
+                    auditSection()
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
+        }
+        .task(id: selectedSpace?.id) {
+            await reload()
+        }
+        .onChange(of: vault?.lastImportSummary) { _, _ in
+            Task { await reload() }
+        }
+    }
+
+    // MARK: - Actions - Sections
+
+    @ViewBuilder
+    private func importSection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
+        Section("Import from Apple Passwords") {
+            if let plan = vault.pendingCXFPlan {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Ready to import from \(plan.summary.exporterDisplayName)")
+                        .font(.headline)
+                    LabeledContent("New logins", value: "\(plan.summary.newLogins)")
+                    if plan.summary.updatedLogins > 0 {
+                        LabeledContent("Updated logins", value: "\(plan.summary.updatedLogins)")
+                    }
+                    if plan.summary.totpCount > 0 {
+                        LabeledContent("Verification codes (TOTP)", value: "\(plan.summary.totpCount)")
+                    }
+                    if plan.summary.newPasskeys > 0 {
+                        LabeledContent("New passkeys", value: "\(plan.summary.newPasskeys)")
+                    }
+                    if plan.summary.duplicateLogins + plan.summary.duplicatePasskeys > 0 {
+                        LabeledContent(
+                            "Duplicates skipped",
+                            value: "\(plan.summary.duplicateLogins + plan.summary.duplicatePasskeys)"
+                        )
+                    }
+                    HStack {
+                        Button("Cancel", role: .cancel) {
+                            vault.cancelPendingImport()
+                        }
+                        Spacer()
+                        Button("Import to \(space.settings.name)") {
+                            Task { await commitImport(space: space, vault: vault) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(plan.summary.totalNewOrUpdated == 0)
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Transfer passwords, passkeys, and verification codes securely without CSV files.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    #if os(macOS)
+                        Text("In Apple Passwords, choose File › Export Data to Another App… and pick Ohm.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Button("Open Apple Passwords…") {
+                                openApplePasswordsApp()
+                            }
+                            Spacer()
+                            if vault.isImportingCXF {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    #else
+                        Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    #endif
+                }
+                .padding(.vertical, 2)
+            }
+
+            if let summary = vault.lastImportSummary {
+                Text(
+                    "Imported \(summary.newLogins) new logins, \(summary.updatedLogins) updated, \(summary.totpCount) TOTP codes, and \(summary.newPasskeys) passkeys from \(summary.exporterDisplayName)."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            if let error = vault.importError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            if let statusMessage {
+                Text(statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func policySection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
+        let defaultBinding = Binding<VaultAgentPolicy>(
+            get: { vault.spaceDefaultPolicy(for: space.id) },
+            set: { newValue in
+                vault.setSpaceDefaultPolicy(newValue, for: space.id)
+                Task { await reload() }
+            }
+        )
+        Section("Agent Access Policy") {
+            Picker("Space Default", selection: defaultBinding) {
+                ForEach(VaultAgentPolicy.allCases, id: \.self) { policy in
+                    Text(policy.title).tag(policy)
+                }
+            }
+            Text(vault.spaceDefaultPolicy(for: space.id).summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Private Spaces are always blocked from agentic vault operations.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func credentialsSection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
+        Section("Saved Credentials & Passkeys (\(summaries.count))") {
+            if isLoading {
+                ProgressView()
+            } else if summaries.isEmpty {
+                Text("No saved logins or passkeys in \(space.settings.name).")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(summaries) { item in
+                    HStack(spacing: 10) {
+                        Image(systemName: item.hasPasskey ? "person.badge.key.fill" : "key.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.rpId ?? item.origin)
+                                .font(.body)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                if !item.username.isEmpty {
+                                    Text(item.username)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                if item.hasTOTP {
+                                    Text("TOTP")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                                if item.hasPasskey {
+                                    Text("Passkey")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Picker(
+                            "Agent Policy",
+                            selection: Binding<VaultAgentPolicy>(
+                                get: { item.policy },
+                                set: { newPolicy in
+                                    vault.setCredentialPolicy(newPolicy, for: item.id)
+                                    Task { await reload() }
+                                }
+                            )
+                        ) {
+                            ForEach(VaultAgentPolicy.allCases, id: \.self) { policy in
+                                Text(policy.title).tag(policy)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 130)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func auditSection() -> some View {
+        Section("Recent Agent Vault Activity") {
+            if auditEntries.isEmpty {
+                Text("No agent vault activity recorded yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(auditEntries.prefix(20)) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text("\(entry.action.rawValue) · \(entry.outcome.rawValue)")
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Text(entry.timestamp, style: .relative)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(entry.rpId ?? entry.origin) (\(entry.actor))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Actions - Data
+
+    private func reload() async {
+        guard let space = selectedSpace, let vault, !spaceAccess.isLocked(space) else {
+            summaries = []
+            return
+        }
+        isLoading = true
+        defer { isLoading = false }
+        summaries = (try? await vault.listSummaries(in: space.id, browser: browser)) ?? []
+        auditEntries = await vault.auditLog.recent(limit: 25)
+    }
+
+    private func commitImport(space: SpaceModel, vault: OhmAgentVaultController) async {
+        do {
+            let summary = try await vault.commitPendingImport(into: space.id, browser: browser)
+            statusMessage = String(
+                localized: "Imported \(summary.totalNewOrUpdated) items into \(space.settings.name).")
+            await reload()
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    #if os(macOS)
+        private func openApplePasswordsApp() {
+            let passwordsURL = URL(fileURLWithPath: "/System/Applications/Passwords.app")
+            if FileManager.default.fileExists(atPath: passwordsURL.path) {
+                NSWorkspace.shared.openApplication(
+                    at: passwordsURL,
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+            }
+        }
+    #endif
+}

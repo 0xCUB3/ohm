@@ -40,7 +40,11 @@ public enum ProbeScript {
 
               const isSensitiveElement = (el) => {
                 if (!isElementLike(el)) return false;
-                if (el.hasAttribute('data-ohm-sensitive') || (typeof el.closest === 'function' && el.closest('[data-ohm-sensitive]'))) {
+                if (
+                  el.hasAttribute('data-ohm-sensitive') ||
+                  el.hasAttribute('data-ohm-vault-filled') ||
+                  (typeof el.closest === 'function' && el.closest('[data-ohm-sensitive], [data-ohm-vault-filled]'))
+                ) {
                   return true;
                 }
                 if (isSensitiveHref(el.getAttribute('href')) || isSensitiveHref(el.href)) {
@@ -2740,9 +2744,9 @@ public enum ProbeScript {
         __OHM_VISIBILITY_HELPER__
           const isVisible = (el) => Boolean(el) && !el.closest(SKIP_CONTAINER) && isRenderedVisible(el);
           const containsSensitiveInput = (el) => Boolean(
-            el.matches('input, textarea, select, [data-ohm-sensitive]') ||
-            el.closest('[data-ohm-sensitive]') ||
-            el.querySelector('input[type="password"], input[autocomplete*="cc-"], input[autocomplete*="one-time"]')
+            el.matches('input, textarea, select, [data-ohm-sensitive], [data-ohm-vault-filled]') ||
+            el.closest('[data-ohm-sensitive], [data-ohm-vault-filled]') ||
+            el.querySelector('input[type="password"], input[autocomplete*="cc-"], input[autocomplete*="one-time"], [data-ohm-vault-filled]')
           );
           const isOTPAuth = (raw) => {
             const lower = String(raw || '').trim().toLowerCase();

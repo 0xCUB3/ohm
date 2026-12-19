@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agentic-vault-passkeys-and-apple-passwords-import",
+      "category": "new",
+      "message": "Ohm Vault now supports blind agentic sign-in for passwords, one-time codes, and local P-256 passkeys with per-Space and per-credential access policies, secret read-back redaction, and native Apple Passwords Credential Exchange import.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
