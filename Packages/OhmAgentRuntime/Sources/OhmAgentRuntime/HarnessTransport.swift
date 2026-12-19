@@ -346,6 +346,24 @@ public enum SubprocessLifecycle {
         reap(pid: child.pid, blocking: true)
     }
 
+    /// Merges the user's login `PATH` (when `base` isn't explicitly overridden) and attaches `OHM_MCP_NONCE`.
+    static func loginEnvironment(
+        base: [String: String]? = nil,
+        nonce: String? = nil
+    ) -> [String: String] {
+        var env = base ?? ProcessInfo.processInfo.environment
+        if base == nil {
+            let discoveryPath = HarnessDiscovery.captureLoginPATH(shell: HarnessDiscovery.resolveLoginShell())
+            if !discoveryPath.isEmpty {
+                env["PATH"] = discoveryPath.joined(separator: ":")
+            }
+        }
+        if let nonce, !nonce.isEmpty {
+            env["OHM_MCP_NONCE"] = nonce
+        }
+        return env
+    }
+
     /// `kill(pid, 0)` succeeds for zombies; `waitpid(..., WNOHANG) == 0` checks actual liveness.
     /// Records `exited` (`reapedPIDs`) as soon as a child is reaped so `terminateProcessGroup` never signals a recycled PGID.
     static func isRunning(_ pid: pid_t) -> Bool {
@@ -614,6 +632,27 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return nil
     }
 
+    /// Extracts the first non-empty string (or first element of a `urls` array) from tool arguments and scrubs URLs.
+    static func extractTarget(
+        from input: [String: Any]?,
+        keys: [String]
+    ) -> (target: String?, count: Int?) {
+        guard let input else { return (nil, nil) }
+        for key in keys {
+            if key == "urls", let urls = input["urls"] as? [String] {
+                let clean = urls.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if let first = clean.first {
+                    return (scrubURLTarget(first), clean.count > 1 ? clean.count : nil)
+                }
+            } else if let raw = (input[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !raw.isEmpty
+            {
+                return (scrubURLTarget(raw), nil)
+            }
+        }
+        return (nil, nil)
+    }
+
     /// Strips `?query`, `#fragment`, and userinfo from HTTP(S) URLs so secrets in URL targets never leak to UI labels.
     public static func scrubURLTarget(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -838,6 +877,33 @@ public struct HarnessRequest: Sendable {
             return preamble
         }
         return "\(preamble)\n\n\(sys)"
+    }
+
+    /// Static system instructions for a persistent Full Access turn with Ohm MCP attached (without `dynamicContextPrompt`).
+    var staticFullAccessBrowserInstructions: String {
+        guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
+            return Self.fullAccessAgentPreamble
+        }
+        return "\(Self.fullAccessAgentPreamble)\n\n\(sys)"
+    }
+
+    /// Unified system instructions for cold or single-shot turns across Claude, Codex, and ACP.
+    var resolvedSystemInstructions: String? {
+        if isGuardBrowserTurn { return leanBrowserInstructions }
+        if effectivePermissionMode == .fullAccess, !(mcpSocketPath ?? "").isEmpty {
+            return fullAccessBrowserInstructions
+        }
+        return combinedSystemPrompt
+    }
+
+    /// Unified static system instructions for persistent warm sessions across Claude, Codex, and ACP.
+    var staticResolvedSystemInstructions: String? {
+        if isGuardBrowserTurn { return staticLeanBrowserInstructions }
+        if effectivePermissionMode == .fullAccess, !(mcpSocketPath ?? "").isEmpty {
+            return staticFullAccessBrowserInstructions
+        }
+        return systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            ? systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
     }
 
     /// User-turn message for a pre-warmed persistent session: prepends `dynamicContextPrompt` when present.

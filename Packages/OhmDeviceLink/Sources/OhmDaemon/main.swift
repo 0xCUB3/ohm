@@ -270,6 +270,7 @@ private actor HeadlessAgentRunner {
         var messages: [RemoteChatMessage]
         var activeTurnID: UUID?
         var task: Task<Void, Never>?
+        var providerID: String?
         var transport: (any HarnessTransport)?
     }
 
@@ -384,12 +385,14 @@ private actor HeadlessAgentRunner {
             .appendingPathComponent("ohm")
             .path
         let transport: any HarnessTransport
-        if let kept = state.transport, kept.kind == selected.harnessKind {
+        if let kept = state.transport, state.providerID == selected.providerID {
             transport = kept
         } else {
+            if let old = state.transport { await old.stop() }
             transport = selected.makeTransport(ohmBinaryPath: ohmPath)
         }
         state.activeTurnID = turnID
+        state.providerID = selected.providerID
         state.transport = transport
 
         let task = Task<Void, Never> { [weak self] in

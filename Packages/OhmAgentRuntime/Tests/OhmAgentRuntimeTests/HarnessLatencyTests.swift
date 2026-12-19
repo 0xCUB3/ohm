@@ -251,6 +251,22 @@ struct ACPLatencyTests {
         let fullPrompt = ACPHarness.combinedPrompt(for: fullAccessReq)
         #expect(fullPrompt.contains("ohm-chart"))
         #expect(!fullPrompt.contains("local shell execution is blocked in Guard Mode"))
+
+        let claudeFullArgs = ClaudeCodeHarness.buildArguments(
+            executablePath: "claude", request: fullAccessReq, mcpConfigPath: "/tmp/mcp.json")
+        #expect(claudeFullArgs.contains("--append-system-prompt"))
+        #expect(claudeFullArgs.contains { $0.contains("ohm-chart") })
+
+        let codexFullPrompt = CodexHarness.combinedPrompt(for: fullAccessReq)
+        #expect(codexFullPrompt.contains("ohm-chart"))
+        #expect(!codexFullPrompt.contains("local shell execution is blocked in Guard Mode"))
+
+        let claudeFetchDetail = ClaudeCodeHarness.toolDetail(
+            name: "mcp__ohm__browser_fetch",
+            input: ["urls": ["https://www.reddit.com/?token=SECRET#frag", "https://old.reddit.com/"]])
+        #expect(claudeFetchDetail.kind == .mcp)
+        #expect(claudeFetchDetail.target == "https://www.reddit.com/")
+        #expect(claudeFetchDetail.count == 2)
     }
 
     @Test("Guard denial followed by empty end_turn surfaces a failure instead of completing blank")

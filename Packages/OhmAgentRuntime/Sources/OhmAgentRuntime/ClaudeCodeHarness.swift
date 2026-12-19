@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Synchronization
 
-/// Transport A: Claude Code (`2.1.332`) NDJSON streaming subprocess adapter.
+/// Transport A: Claude Code (`2.1.x`) NDJSON streaming subprocess adapter.
 /// Spawns `claude` in its own process group (`POSIX_SPAWN_SETPGROUP`), passes `--mcp-config`
 /// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + 60s idle hibernation.
 public actor ClaudeCodeHarness: HarnessTransport {
@@ -21,8 +21,6 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let persistSession: Bool
 
         init(request: HarnessRequest) {
-            // Ephemeral (--no-session-persistence) prewarmed sessions have zero prior state,
-            // so any fresh non-persisted turn with matching config can claim them with 0 ms spawn latency.
             self.sessionID =
                 request.persistSession
                 ? request.sessionID : UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
@@ -33,10 +31,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
             self.model = request.model
             self.reasoningEffort = request.reasoningEffort
             self.fastMode = request.fastMode
-            self.systemPrompt =
-                request.isGuardBrowserTurn
-                ? request.staticLeanBrowserInstructions
-                : (request.systemPrompt ?? "")
+            self.systemPrompt = request.staticResolvedSystemInstructions ?? ""
             self.persistSession = request.persistSession
         }
     }
@@ -49,6 +44,24 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let key: WarmKey
     }
 
+    private struct StreamState {
+        var finalText = ""
+        var toolNames: [String: String] = [:]
+        var sawThinkingDelta = false
+        var lastResolvedModel: String?
+        var sawFailure = false
+        var failureEvent: HarnessEvent?
+        var rawTail = ""
+    }
+
+    // MARK: - Static Variables
+
+    /// Claude Code reports `total_cost_usd` on a `--resume` turn as the session's running total, while its
+    /// `usage` tokens are per turn. Each resumable session's last total is kept per process.
+    private static let sessionCostTotals = Mutex<[String: Int64]>([:])
+
+    // MARK: - Variables
+
     private let executablePath: String
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
@@ -56,9 +69,6 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private var activePID: pid_t?
     private var mcpConfigTempDir: URL?
     private var streamTask: Task<Void, Never>?
-    private var prewarmTask: Task<WarmSession?, Never>?
-    private var prewarmKey: WarmKey?
-    private var prewarmGeneration = 0
     private var turnGeneration = 0
     private var warmSession: WarmSession?
     private var idleReapTask: Task<Void, Never>?
@@ -66,6 +76,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private var startedSessionIDs: Set<UUID> = []
     public private(set) var warmSessionReuseCount: Int = 0
     public private(set) var spawnCount: Int = 0
+
+    // MARK: - Initializers
 
     public init(
         executablePath: String,
@@ -79,128 +91,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
     }
 
-    private static func spawnPersistentSession(
-        execPath: String,
-        ohmPath: String,
-        baseMCPArgs: [String],
-        request: HarnessRequest,
-        key: WarmKey,
-        overrideResumeID: String? = nil
-    ) -> WarmSession? {
-        var tempDir: URL?
-        var mcpConfigPath: String?
-        if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
-            if let (dir, configFile) = try? Self.writeMCPConfig(
-                ohmBinaryPath: ohmPath,
-                ohmMCPBaseArgs: baseMCPArgs,
-                socketPath: socketPath,
-                nonce: request.mcpNonce
-            ) {
-                tempDir = dir
-                mcpConfigPath = configFile.path
-            }
-        }
-        let args = Self.buildArguments(
-            executablePath: execPath,
-            request: request,
-            mcpConfigPath: mcpConfigPath,
-            inputFormatStreamJSON: true,
-            overrideResumeID: overrideResumeID
-        )
-        let envPairs = Self.environment(for: request)
-        switch SubprocessLifecycle.spawnPersistentChild(
-            arguments: args,
-            environment: envPairs,
-            workingDirectory: request.spawnDirectory
-        ) {
-        case .success(let child):
-            return WarmSession(
-                child: child,
-                readBuffer: LineBuffer(),
-                mcpConfigTempDir: tempDir,
-                sessionID: request.sessionID,
-                key: key
-            )
-        case .failure:
-            if let tempDir { SubprocessLifecycle.removePrivateTempDir(tempDir) }
-            return nil
-        }
-    }
-
-    /// Pre-spawns a persistent `--input-format stream-json --output-format stream-json` child
-    /// while the user types in Ask, so CLI startup and `ohm mcp` handshake finish off the critical path.
-    /// Strictly no-op in Private Space.
-    public func prewarm(request: HarnessRequest) async {
-        guard !request.policyContext.isPrivateSpace else { return }
-        if streamTask != nil { return }
-        let key = WarmKey(request: request)
-        if let existing = warmSession, existing.key == key, SubprocessLifecycle.isRunning(existing.child.pid) {
-            scheduleIdleReap()
-            return
-        }
-        if prewarmTask != nil, prewarmKey == key {
-            return
-        }
-        cancelPrewarm()
-        teardownWarmSession()
-
-        prewarmGeneration &+= 1
-        let myPrewarmGen = prewarmGeneration
-        prewarmKey = key
-        let execPath = executablePath
-        let ohmPath = ohmBinaryPath
-        let baseMCPArgs = ohmMCPBaseArgs
-        let task = Task.detached(priority: .userInitiated) { () -> WarmSession? in
-            Self.spawnPersistentSession(
-                execPath: execPath,
-                ohmPath: ohmPath,
-                baseMCPArgs: baseMCPArgs,
-                request: request,
-                key: key
-            )
-        }
-        prewarmTask = task
-        let spawned = await task.value
-        if prewarmGeneration == myPrewarmGen {
-            prewarmTask = nil
-            prewarmKey = nil
-        }
-
-        guard !Task.isCancelled, prewarmGeneration == myPrewarmGen, let spawned else {
-            if let spawned {
-                Self.cleanupWarm(spawned)
-            }
-            return
-        }
-        if streamTask != nil {
-            Self.cleanupWarm(spawned)
-            return
-        }
-        warmSession = spawned
-        activePID = spawned.child.pid
-        spawnCount += 1
-        scheduleIdleReap()
-    }
-
-    private func cancelPrewarm() {
-        prewarmGeneration &+= 1
-        prewarmTask?.cancel()
-        prewarmTask = nil
-        prewarmKey = nil
-    }
-
-    /// Tears down an idle pre-warmed / parked process without touching an actively streaming turn.
-    public func teardownIdleWarmSession() {
-        idleReapTask?.cancel()
-        idleReapTask = nil
-        cancelPrewarm()
-        teardownWarmSession()
-    }
-
-    public var hasWarmSession: Bool {
-        guard let warm = warmSession else { return false }
-        return SubprocessLifecycle.isRunning(warm.child.pid)
-    }
+    // MARK: - Actions - Lifecycle
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
         idleReapTask?.cancel()
@@ -215,26 +106,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let ohmPath = ohmBinaryPath
         let baseMCPArgs = ohmMCPBaseArgs
         let idleTimeout = idleTimeoutSeconds
-
         let requestedKey = WarmKey(request: request)
-        // If an in-flight prewarm matches this exact request, inherit it instead of spawning a second CLI process.
-        if let inflight = prewarmTask, prewarmKey == requestedKey {
-            let genBefore = prewarmGeneration
-            let awaited = await inflight.value
-            if prewarmGeneration == genBefore {
-                prewarmTask = nil
-                prewarmKey = nil
-            }
-            if let awaited, warmSession == nil, SubprocessLifecycle.isRunning(awaited.child.pid) {
-                warmSession = awaited
-                activePID = awaited.child.pid
-                spawnCount += 1
-            } else if let awaited {
-                Self.cleanupWarm(awaited)
-            }
-        } else if prewarmTask != nil {
-            cancelPrewarm()
-        }
 
         let resumeMatchesWarm =
             (request.resumeSessionID ?? "").isEmpty
@@ -270,41 +142,27 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     return
                 }
 
-                // 1. Reuse a warm persistent stream-json session, or spawn one directly on cold Turn 1 when
-                //    `persistSession` is enabled so Turn 2+ have zero CLI/MCP startup latency (like T3 Code).
+                // 1. Reuse a warm persistent stream-json session, or spawn one on Turn 1 when `persistSession` is on.
                 var persistentCandidate = resumed
-                if persistentCandidate == nil && request.persistSession {
-                    if let spawned = Self.spawnPersistentSession(
-                        execPath: execPath,
-                        ohmPath: ohmPath,
-                        baseMCPArgs: baseMCPArgs,
-                        request: request,
-                        key: requestedKey,
-                        overrideResumeID: effectiveResumeID
-                    ) {
-                        await self.recordSpawn(pid: spawned.child.pid)
-                        persistentCandidate = spawned
-                    }
+                if persistentCandidate == nil, request.persistSession,
+                    let spawned = Self.spawnPersistentSession(
+                        execPath: execPath, ohmPath: ohmPath, baseMCPArgs: baseMCPArgs,
+                        request: request, key: requestedKey, overrideResumeID: effectiveResumeID)
+                {
+                    await self.recordSpawn(pid: spawned.child.pid)
+                    persistentCandidate = spawned
                 }
+
                 if var warm = persistentCandidate {
                     let userPayload: [String: Any] = [
                         "type": "user",
-                        "message": [
-                            "role": "user",
-                            "content": request.userMessageForPersistentTurn,
-                        ],
+                        "message": ["role": "user", "content": request.userMessageForPersistentTurn],
                     ]
                     if SubprocessLifecycle.writeJSONLine(userPayload, to: warm.child.inWriteFD) {
                         let warmPID = warm.child.pid
                         await self.setActivePID(warmPID)
-                        var finalText = ""
-                        var toolNames: [String: String] = [:]
-                        var sawThinkingDelta = false
-                        var lastResolvedModel: String?
-                        var sawFailure = false
-                        var failureEvent: HarnessEvent?
+                        var state = StreamState()
                         var sawResult = false
-                        var rawTail = ""
                         let lastActivity = ActivityClock()
                         let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
                             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
@@ -312,53 +170,20 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         while !Task.isCancelled,
                             let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity)
                         {
-                            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-                                let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(
-                                    in: .whitespacesAndNewlines)
-                                if !raw.isEmpty { rawTail = raw }
-                                continue
-                            }
-                            for event in Self.events(
-                                from: obj, finalText: &finalText, toolNames: &toolNames,
-                                sawThinkingDelta: &sawThinkingDelta)
-                            {
-                                switch event {
-                                case .usage(let input, let output, let sessionTotal):
-                                    let turnCost = Self.turnCostMicros(sessionTotal: sessionTotal, request: request)
-                                    continuation.yield(
-                                        .usage(inputTokens: input, outputTokens: output, costMicros: turnCost))
-                                case .modelResolved(let id):
-                                    if lastResolvedModel != id {
-                                        lastResolvedModel = id
-                                        continuation.yield(.modelResolved(id))
-                                    }
-                                case .failed:
-                                    sawFailure = true
-                                    failureEvent = event
-                                default:
-                                    continuation.yield(event)
-                                }
-                            }
-                            if sawFailure {
-                                break
-                            }
-                            if (obj["type"] as? String) == "result" {
+                            let isResult = Self.processLine(
+                                line, request: request, state: &state, deferFailure: true, continuation: continuation)
+                            if state.sawFailure { break }
+                            if isResult {
                                 sawResult = true
                                 break
                             }
                         }
                         watchdog.cancel()
 
-                        if sawResult && !sawFailure && !Task.isCancelled && request.persistSession {
-                            await self.markSessionStarted(request.sessionID)
-                        }
-                        if sawResult && !sawFailure && !Task.isCancelled && request.persistSession
-                            && SubprocessLifecycle.isRunning(warm.child.pid)
-                        {
-                            let parked = await self.parkWarmSession(warm)
-                            if !parked {
-                                Self.cleanupWarm(warm)
-                            }
+                        let canPark = sawResult && !state.sawFailure && !Task.isCancelled && request.persistSession
+                        if canPark { await self.markSessionStarted(request.sessionID) }
+                        if canPark, SubprocessLifecycle.isRunning(warm.child.pid) {
+                            if !(await self.parkWarmSession(warm)) { Self.cleanupWarm(warm) }
                         } else {
                             Self.cleanupWarm(warm)
                             await self.clearProcessState(ifPID: warm.child.pid)
@@ -366,17 +191,17 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         await self.clearStreamTask(generation: generation)
 
                         if !Task.isCancelled {
-                            if let failureEvent {
+                            if let failureEvent = state.failureEvent {
                                 continuation.yield(failureEvent)
                             } else if sawResult {
-                                continuation.yield(.completed(finalText: finalText))
+                                continuation.yield(.completed(finalText: state.finalText))
                             } else {
                                 let terminalMsg =
-                                    rawTail.isEmpty
+                                    state.rawTail.isEmpty
                                     ? warm.child.stderr.annotate("claude exited without a result")
-                                    : rawTail
-                                if request.persistSession
-                                    && terminalMsg.localizedCaseInsensitiveContains("already in use")
+                                    : state.rawTail
+                                if request.persistSession,
+                                    terminalMsg.localizedCaseInsensitiveContains("already in use")
                                 {
                                     await self.markSessionStarted(request.sessionID)
                                 }
@@ -385,42 +210,24 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         }
                         continuation.finish()
                         return
-                    } else {
-                        Self.cleanupWarm(warm)
-                        await self.clearProcessState(ifPID: warm.child.pid)
                     }
+                    Self.cleanupWarm(warm)
+                    await self.clearProcessState(ifPID: warm.child.pid)
                 }
 
                 // 2. Cold one-shot spawn path.
-                var tempConfigDir: URL?
-                var mcpConfigPath: String?
-                if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
-                    if let (dir, configFile) = try? Self.writeMCPConfig(
-                        ohmBinaryPath: ohmPath,
-                        ohmMCPBaseArgs: baseMCPArgs,
-                        socketPath: socketPath,
-                        nonce: request.mcpNonce
-                    ) {
-                        tempConfigDir = dir
-                        mcpConfigPath = configFile.path
-                    }
-                }
+                let (tempConfigDir, mcpConfigPath) = Self.makeMCPConfig(
+                    ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
                 let args = Self.buildArguments(
-                    executablePath: execPath,
-                    request: request,
-                    mcpConfigPath: mcpConfigPath,
-                    inputFormatStreamJSON: false
-                )
-
+                    executablePath: execPath, request: request,
+                    mcpConfigPath: mcpConfigPath, inputFormatStreamJSON: false)
                 await self.setTempDir(tempConfigDir)
-
-                let envPairs = Self.environment(for: request)
 
                 let childPID: pid_t
                 let handle: FileHandle
                 switch SubprocessLifecycle.spawnJSONLChild(
                     arguments: args,
-                    environment: envPairs,
+                    environment: Self.environment(for: request),
                     workingDirectory: request.spawnDirectory
                 ) {
                 case .success(let child):
@@ -434,55 +241,23 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 }
 
                 await self.recordSpawn(pid: childPID)
-                var finalText = ""
-                var toolNames: [String: String] = [:]
-                var sawThinkingDelta = false
-                var lastResolvedModel: String?
-                var sawFailure = false
-                var rawTail = ""
+                var state = StreamState()
                 let lastActivity = ActivityClock()
                 let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
-                // `result` is Claude's final event: finish the stream immediately instead of waiting
-                // for MCP teardown and process exit, then let the child exit on its own.
                 let sawResult = SubprocessLifecycle.pumpLines(from: handle, clock: lastActivity) { line in
-                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-                        // Merged stderr, e.g. "No conversation found with session ID: …" before Claude exits.
-                        let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !raw.isEmpty { rawTail = raw }
-                        return false
-                    }
-                    for event in Self.events(
-                        from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta)
-                    {
-                        switch event {
-                        case .usage(let input, let output, let sessionTotal):
-                            let turnCost = Self.turnCostMicros(sessionTotal: sessionTotal, request: request)
-                            continuation.yield(.usage(inputTokens: input, outputTokens: output, costMicros: turnCost))
-                        case .modelResolved(let id):
-                            if lastResolvedModel != id {
-                                lastResolvedModel = id
-                                continuation.yield(.modelResolved(id))
-                            }
-                        case .failed:
-                            sawFailure = true
-                            continuation.yield(event)
-                        default:
-                            continuation.yield(event)
-                        }
-                    }
-                    return (obj["type"] as? String) == "result"
+                    Self.processLine(
+                        line, request: request, state: &state, deferFailure: false, continuation: continuation)
                 }
                 watchdog.cancel()
 
-                // One terminal event: a turn that failed, or ended without Claude's `result`, must not also complete
-                // (callers resume only completed turns, and a dead `--resume` ID would otherwise stick).
-                if !Task.isCancelled, !sawFailure {
+                if !Task.isCancelled, !state.sawFailure {
                     continuation.yield(
                         sawResult
-                            ? .completed(finalText: finalText)
-                            : .failed(message: rawTail.isEmpty ? "claude exited without a result" : rawTail))
+                            ? .completed(finalText: state.finalText)
+                            : .failed(message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail)
+                    )
                 }
                 continuation.finish()
                 if sawResult && !Task.isCancelled {
@@ -501,7 +276,6 @@ public actor ClaudeCodeHarness: HarnessTransport {
     public func stop() async {
         idleReapTask?.cancel()
         idleReapTask = nil
-        cancelPrewarm()
         let priorStream = streamTask
         streamTask?.cancel()
         streamTask = nil
@@ -515,12 +289,15 @@ public actor ClaudeCodeHarness: HarnessTransport {
         cleanupTempDir()
     }
 
+    // MARK: - Mutators
+
     private func setActivePID(_ pid: pid_t) { activePID = pid }
     private func recordSpawn(pid: pid_t) {
         activePID = pid
         spawnCount += 1
     }
     private func setTempDir(_ dir: URL?) { mcpConfigTempDir = dir }
+    private func markSessionStarted(_ id: UUID) { startedSessionIDs.insert(id) }
     private func clearStreamTask(generation: Int) {
         if generation == turnGeneration { streamTask = nil }
     }
@@ -546,7 +323,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
-            await self?.teardownIdleWarmSession()
+            await self?.stop()
         }
     }
 
@@ -558,17 +335,6 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
     }
 
-    private static func cleanupWarm(_ warm: WarmSession) {
-        SubprocessLifecycle.closeAndReap(warm.child)
-        if let dir = warm.mcpConfigTempDir {
-            SubprocessLifecycle.removePrivateTempDir(dir)
-        }
-    }
-
-    private func markSessionStarted(_ id: UUID) {
-        startedSessionIDs.insert(id)
-    }
-
     private func cleanupTempDir() {
         if let dir = mcpConfigTempDir {
             SubprocessLifecycle.removePrivateTempDir(dir)
@@ -576,13 +342,91 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
     }
 
-    /// Claude Code (2.1.332) reports `total_cost_usd` on a `--resume` turn as the session's running total, while its
-    /// `usage` tokens are per turn. Each resumable session's last total is kept per process, so a resumed turn settles
-    /// only its own cost instead of re-charging every earlier turn.
-    private static let sessionCostTotals = Mutex<[String: Int64]>([:])
+    // MARK: - Actions - Spawning & Arguments
 
-    /// This turn's cost given the session total Claude reported, recording that total for the next resumed turn.
-    /// A total below the recorded one (a fresh session behind a reused ID) passes through.
+    private static func makeMCPConfig(
+        ohmPath: String,
+        baseMCPArgs: [String],
+        request: HarnessRequest
+    ) -> (URL?, String?) {
+        guard let socketPath = request.mcpSocketPath, !socketPath.isEmpty,
+            let (dir, configFile) = try? writeMCPConfig(
+                ohmBinaryPath: ohmPath, ohmMCPBaseArgs: baseMCPArgs, socketPath: socketPath, nonce: request.mcpNonce)
+        else { return (nil, nil) }
+        return (dir, configFile.path)
+    }
+
+    private static func spawnPersistentSession(
+        execPath: String,
+        ohmPath: String,
+        baseMCPArgs: [String],
+        request: HarnessRequest,
+        key: WarmKey,
+        overrideResumeID: String? = nil
+    ) -> WarmSession? {
+        let (tempDir, mcpConfigPath) = makeMCPConfig(ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
+        let args = buildArguments(
+            executablePath: execPath, request: request, mcpConfigPath: mcpConfigPath,
+            inputFormatStreamJSON: true, overrideResumeID: overrideResumeID)
+        switch SubprocessLifecycle.spawnPersistentChild(
+            arguments: args, environment: environment(for: request), workingDirectory: request.spawnDirectory
+        ) {
+        case .success(let child):
+            return WarmSession(
+                child: child, readBuffer: LineBuffer(), mcpConfigTempDir: tempDir,
+                sessionID: request.sessionID, key: key)
+        case .failure:
+            if let tempDir { SubprocessLifecycle.removePrivateTempDir(tempDir) }
+            return nil
+        }
+    }
+
+    private static func cleanupWarm(_ warm: WarmSession) {
+        SubprocessLifecycle.closeAndReap(warm.child)
+        if let dir = warm.mcpConfigTempDir {
+            SubprocessLifecycle.removePrivateTempDir(dir)
+        }
+    }
+
+    private static func processLine(
+        _ line: Data,
+        request: HarnessRequest,
+        state: inout StreamState,
+        deferFailure: Bool,
+        continuation: AsyncStream<HarnessEvent>.Continuation
+    ) -> Bool {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty { state.rawTail = raw }
+            return false
+        }
+        for event in events(
+            from: obj, finalText: &state.finalText, toolNames: &state.toolNames,
+            sawThinkingDelta: &state.sawThinkingDelta)
+        {
+            switch event {
+            case .usage(let input, let output, let sessionTotal):
+                let turnCost = turnCostMicros(sessionTotal: sessionTotal, request: request)
+                continuation.yield(.usage(inputTokens: input, outputTokens: output, costMicros: turnCost))
+            case .modelResolved(let id):
+                if state.lastResolvedModel != id {
+                    state.lastResolvedModel = id
+                    continuation.yield(.modelResolved(id))
+                }
+            case .failed:
+                state.sawFailure = true
+                if deferFailure {
+                    state.failureEvent = event
+                } else {
+                    continuation.yield(event)
+                }
+            default:
+                continuation.yield(event)
+            }
+        }
+        return (obj["type"] as? String) == "result"
+    }
+
     static func turnCostMicros(sessionTotal: Int64, request: HarnessRequest) -> Int64 {
         let resumeID = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
         guard resumeID != nil || request.persistSession else { return sessionTotal }
@@ -602,11 +446,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         inputFormatStreamJSON: Bool = false,
         overrideResumeID: String? = nil
     ) -> [String] {
-        var args: [String] = [
-            executablePath,
-            "-p",
-            "--output-format", "stream-json",
-        ]
+        var args: [String] = [executablePath, "-p", "--output-format", "stream-json"]
         if inputFormatStreamJSON {
             args.append(contentsOf: ["--input-format", "stream-json"])
         }
@@ -624,16 +464,20 @@ public actor ClaudeCodeHarness: HarnessTransport {
         if let model = request.model, !model.isEmpty {
             args.append(contentsOf: ["--model", model])
         }
-        let isLeanBrowserTurn = request.isGuardBrowserTurn && !(mcpConfigPath ?? "").isEmpty
-        if isLeanBrowserTurn {
-            // Replaces Claude Code's ~2.2k-token coding-agent prompt, which only serves its (disabled) built-in tools.
+        let hasMCP = !(mcpConfigPath ?? "").isEmpty
+        if request.isGuardBrowserTurn && hasMCP {
             let instructions =
                 inputFormatStreamJSON ? request.staticLeanBrowserInstructions : request.leanBrowserInstructions
             args.append(contentsOf: ["--system-prompt", instructions])
-        } else if let systemPrompt = (inputFormatStreamJSON ? request.systemPrompt : request.combinedSystemPrompt),
-            !systemPrompt.isEmpty
-        {
-            args.append(contentsOf: ["--append-system-prompt", systemPrompt])
+        } else {
+            let instructions =
+                hasMCP
+                ? (inputFormatStreamJSON
+                    ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions)
+                : (inputFormatStreamJSON ? request.systemPrompt : request.combinedSystemPrompt)
+            if let instructions, !instructions.isEmpty {
+                args.append(contentsOf: ["--append-system-prompt", instructions])
+            }
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
             args.append(contentsOf: ["--mcp-config", mcpConfigPath, "--strict-mcp-config"])
@@ -643,33 +487,25 @@ public actor ClaudeCodeHarness: HarnessTransport {
             if let cwd = request.workingDirectory, !cwd.path.isEmpty {
                 args.append(contentsOf: ["--add-dir", cwd.path])
             }
-        } else if let mcpConfigPath, !mcpConfigPath.isEmpty {
-            args.append(contentsOf: [
-                "--allowedTools", "mcp__ohm__*",
-                "--tools", "",
-                "--disable-slash-commands",
-            ])
+        } else if hasMCP {
+            args.append(contentsOf: ["--allowedTools", "mcp__ohm__*", "--tools", "", "--disable-slash-commands"])
         }
         if !request.persistSession && request.resumeSessionID == nil {
             args.append("--no-session-persistence")
         }
         if !inputFormatStreamJSON {
-            args.append("--")
-            args.append(request.prompt)
+            args.append(contentsOf: ["--", request.prompt])
         }
         return args
     }
 
-    /// Child environment. Guard browser turns also skip the user's coding CLAUDE.md files and Claude's
-    /// auto-memory (~1.3k tokens per model call), so no user-global memory reaches Guard or Private Space turns.
+    /// Child environment. Guard browser turns skip user CLAUDE.md and auto-memory so no user-global memory
+    /// leaks into Guard or Private Space turns.
     static func environment(
         for request: HarnessRequest,
-        base: [String: String] = ProcessInfo.processInfo.environment
+        base: [String: String]? = nil
     ) -> [String: String] {
-        var env = base
-        if let nonce = request.mcpNonce {
-            env["OHM_MCP_NONCE"] = nonce
-        }
+        var env = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
         }
@@ -678,28 +514,21 @@ public actor ClaudeCodeHarness: HarnessTransport {
             env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         }
         if request.reasoningEffort == .off {
-            // True zero-thinking mode for rapid-fire conversational turns.
             env["MAX_THINKING_TOKENS"] = "0"
         }
         return env
     }
 
-    public static func parseNDJSONLine(_ data: Data, finalText: inout String) -> HarnessEvent? {
-        parseNDJSONEvents(data, finalText: &finalText).first
-    }
+    // MARK: - Actions - Stream Parsing
 
     public static func parseNDJSONEvents(_ data: Data, finalText: inout String) -> [HarnessEvent] {
-        guard !data.isEmpty,
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
+        guard !data.isEmpty, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
         var toolNames: [String: String] = [:]
         return events(from: obj, finalText: &finalText, toolNames: &toolNames)
     }
 
-    /// `toolNames` maps tool-use IDs to names: Claude's `tool_result` blocks carry only the ID.
-    /// `finalText` holds only text written after the last tool call: narration beside a `tool_use` is not the answer.
     static func events(
         from obj: [String: Any],
         finalText: inout String,
@@ -725,29 +554,23 @@ public actor ClaudeCodeHarness: HarnessTransport {
             return [.modelResolved(modelID)]
         }
 
-        if type == "content_block_delta",
-            let delta = obj["delta"] as? [String: Any]
-        {
-            if let thinking = delta["thinking"] as? String, !thinking.isEmpty {
+        let deltaObj: [String: Any]? =
+            if type == "content_block_delta" {
+                obj["delta"] as? [String: Any]
+            } else if type == "stream_event",
+                let event = obj["event"] as? [String: Any],
+                (event["type"] as? String) == "content_block_delta"
+            {
+                event["delta"] as? [String: Any]
+            } else {
+                nil
+            }
+        if let deltaObj {
+            if let thinking = deltaObj["thinking"] as? String, !thinking.isEmpty {
                 sawThinkingDelta = true
                 return [.reasoningDelta(thinking)]
             }
-            if let text = delta["text"] as? String, !text.isEmpty {
-                finalText.append(text)
-                return [.textDelta(text)]
-            }
-        }
-
-        if type == "stream_event",
-            let event = obj["event"] as? [String: Any],
-            (event["type"] as? String) == "content_block_delta",
-            let delta = event["delta"] as? [String: Any]
-        {
-            if let thinking = delta["thinking"] as? String, !thinking.isEmpty {
-                sawThinkingDelta = true
-                return [.reasoningDelta(thinking)]
-            }
-            if let text = delta["text"] as? String, !text.isEmpty {
+            if let text = deltaObj["text"] as? String, !text.isEmpty {
                 finalText.append(text)
                 return [.textDelta(text)]
             }
@@ -770,9 +593,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     let val = (item["thinking"] as? String) ?? (item["text"] as? String)
                     return (val?.isEmpty == false) ? val : nil
                 }.joined()
-                if !thinking.isEmpty {
-                    out.append(.reasoningDelta(thinking))
-                }
+                if !thinking.isEmpty { out.append(.reasoningDelta(thinking)) }
             }
             sawThinkingDelta = false
 
@@ -785,28 +606,22 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 for call in toolUses {
                     toolNames[call.id] = call.name
                     out.append(.toolCallStarted(name: call.name, callID: call.id))
-                    let detail = Self.toolDetail(name: call.name, input: call.input)
+                    let detail = toolDetail(name: call.name, input: call.input)
                     out.append(
                         .toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))
                 }
-                if let resolvedModel, !resolvedModel.isEmpty {
-                    out.append(.modelResolved(resolvedModel))
-                }
+                if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
                 return out
             }
-            // Partial-message deltas already streamed this text; otherwise this message is its only delivery.
             let text = content.compactMap { ($0["type"] as? String) == "text" ? $0["text"] as? String : nil }.joined()
             if finalText.isEmpty, !text.isEmpty {
                 finalText = text
                 out.append(.textDelta(text))
             }
-            if let resolvedModel, !resolvedModel.isEmpty {
-                out.append(.modelResolved(resolvedModel))
-            }
+            if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
             return out
         }
 
-        // Tool results come back as `tool_result` blocks inside the next `user` message.
         if type == "user",
             let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]]
         {
@@ -822,18 +637,14 @@ public actor ClaudeCodeHarness: HarnessTransport {
         if type == "result" {
             var events: [HarnessEvent] = []
             let resultText = obj["result"] as? String ?? ""
-            // A dead `--resume` ID, an API error or a turn limit still ends in `result`, flagged `is_error`.
             let isError = (obj["is_error"] as? Bool) == true
             if !isError, !resultText.isEmpty {
-                if finalText.isEmpty {
-                    events.append(.textDelta(resultText))
-                }
+                if finalText.isEmpty { events.append(.textDelta(resultText)) }
                 finalText = resultText
             }
             if let costUSD = obj["total_cost_usd"] as? Double {
                 let micros = Int64((costUSD * 1_000_000.0).rounded())
                 let usage = obj["usage"] as? [String: Any]
-                // Count cached prompt tokens too, matching Codex's `input_tokens` (which includes cached input).
                 let inTok = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
                     .reduce(0) { $0 + ((usage?[$1] as? Int) ?? 0) }
                 let outTok = (usage?["output_tokens"] as? Int) ?? 0
@@ -850,65 +661,60 @@ public actor ClaudeCodeHarness: HarnessTransport {
         if type == "error", let msg = (obj["error"] as? [String: Any])?["message"] as? String {
             return [.failed(message: msg)]
         }
-
         return []
     }
 
     static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
     {
-        func str(_ key: String) -> String? {
-            guard let raw = (input?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !raw.isEmpty
-            else { return nil }
-            return raw
-        }
         let lower = name.lowercased()
         if lower.hasPrefix("mcp__") {
-            let target = (str("url") ?? str("file_path") ?? str("path") ?? str("query") ?? str("selector"))
-                .map(HarnessToolKind.scrubURLTarget)
-            return (.mcp, target, nil)
+            let extracted = HarnessToolKind.extractTarget(
+                from: input, keys: ["url", "urls", "file_path", "path", "query", "selector"])
+            return (.mcp, extracted.target, extracted.count)
         }
         switch lower {
         case "read", "view", "read_file", "view_file":
-            return (.read, str("file_path") ?? str("path") ?? str("target_file"), nil)
+            return (
+                .read, HarnessToolKind.extractTarget(from: input, keys: ["file_path", "path", "target_file"]).target,
+                nil
+            )
         case "edit", "write", "multiedit", "notebookedit", "edit_file", "write_file":
-            let edits = input?["edits"] as? [[String: Any]]
-            let primaryPath = str("file_path") ?? str("path") ?? str("notebook_path") ?? str("target_file")
+            let primaryPath = HarnessToolKind.extractTarget(
+                from: input, keys: ["file_path", "path", "notebook_path", "target_file"]
+            ).target
             var firstEditPath: String?
             var distinctFiles = Set<String>()
-            if let primaryPath {
-                distinctFiles.insert(primaryPath)
-            }
-            if let edits {
-                for edit in edits {
-                    if let editPath =
-                        (edit["file_path"] as? String ?? edit["path"] as? String ?? edit["target_file"] as? String)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines),
-                        !editPath.isEmpty
-                    {
-                        if firstEditPath == nil { firstEditPath = editPath }
-                        distinctFiles.insert(editPath)
-                    }
+            if let primaryPath { distinctFiles.insert(primaryPath) }
+            for edit in (input?["edits"] as? [[String: Any]]) ?? [] {
+                if let editPath = HarnessToolKind.extractTarget(
+                    from: edit, keys: ["file_path", "path", "target_file"]
+                ).target {
+                    if firstEditPath == nil { firstEditPath = editPath }
+                    distinctFiles.insert(editPath)
                 }
             }
-            let count = distinctFiles.count > 1 ? distinctFiles.count : nil
-            return (.edit, primaryPath ?? firstEditPath, count)
+            return (.edit, primaryPath ?? firstEditPath, distinctFiles.count > 1 ? distinctFiles.count : nil)
         case "bash", "execute_command", "run_command":
-            let cmd = str("command") ?? str("cmd")
-            let target = cmd.flatMap { HarnessToolKind.firstProgramToken(from: $0) }
-            return (.command, target, nil)
+            let cmd = HarnessToolKind.extractTarget(from: input, keys: ["command", "cmd"]).target
+            return (.command, cmd.flatMap(HarnessToolKind.firstProgramToken), nil)
         case "grep", "glob", "grep_search", "find_by_name":
-            return (.codeSearch, str("pattern") ?? str("glob") ?? str("query") ?? str("path"), nil)
+            return (
+                .codeSearch,
+                HarnessToolKind.extractTarget(from: input, keys: ["pattern", "glob", "query", "path"]).target, nil
+            )
         case "websearch", "web_search", "search_web":
-            return (.webSearch, str("query"), nil)
+            return (.webSearch, HarnessToolKind.extractTarget(from: input, keys: ["query"]).target, nil)
         case "webfetch", "web_fetch", "read_url_content":
-            return (.fetch, str("url").map(HarnessToolKind.scrubURLTarget), nil)
+            return (.fetch, HarnessToolKind.extractTarget(from: input, keys: ["url"]).target, nil)
         case "task", "agent", "invoke_subagent":
-            return (.agent, str("description") ?? str("subagent_type") ?? str("role"), nil)
+            return (
+                .agent,
+                HarnessToolKind.extractTarget(from: input, keys: ["description", "subagent_type", "role"]).target,
+                nil
+            )
         default:
-            let fallbackTarget = (str("file_path") ?? str("path") ?? str("url") ?? str("query"))
-                .map(HarnessToolKind.scrubURLTarget)
-            return (.other, fallbackTarget, nil)
+            let fallback = HarnessToolKind.extractTarget(from: input, keys: ["file_path", "path", "url", "query"])
+            return (.other, fallback.target, fallback.count)
         }
     }
 
@@ -919,27 +725,17 @@ public actor ClaudeCodeHarness: HarnessTransport {
         nonce: String?
     ) throws -> (URL, URL) {
         let dir = try SubprocessLifecycle.makePrivateTempDir(prefix: "ohm-claude-mcp")
-
         var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
         var env: [String: String] = [:]
         if let nonce, !nonce.isEmpty {
             env["OHM_MCP_NONCE"] = nonce
             mcpArgs.append(contentsOf: ["--nonce", nonce])
         }
-
         let payload: [String: Any] = [
-            "mcpServers": [
-                "ohm": [
-                    "command": ohmBinaryPath,
-                    "args": mcpArgs,
-                    "env": env,
-                ]
-            ]
+            "mcpServers": ["ohm": ["command": ohmBinaryPath, "args": mcpArgs, "env": env]]
         ]
         let data = try JSONSerialization.data(
-            withJSONObject: payload,
-            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        )
+            withJSONObject: payload, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let fileURL = try SubprocessLifecycle.writePrivateFile(data, named: "mcp-config.json", in: dir)
         return (dir, fileURL)
     }

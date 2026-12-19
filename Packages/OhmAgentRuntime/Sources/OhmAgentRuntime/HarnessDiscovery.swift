@@ -84,7 +84,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
         case .claudeCode:
             return ClaudeCodeHarness(executablePath: executablePath, ohmBinaryPath: ohmBinaryPath)
         case .codex:
-            return CodexHarness(executablePath: executablePath, ohmBinaryPath: ohmBinaryPath)
+            return CodexHarness(executablePath: executablePath, mode: .appServer, ohmBinaryPath: ohmBinaryPath)
         case .acp, .foundationModels, .swiftLite:
             return ACPHarness(
                 executablePath: executablePath,
