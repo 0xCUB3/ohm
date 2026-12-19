@@ -644,13 +644,10 @@ public final class ProviderAuthController {
             ) { [weak self] line in
                 guard let url = extractURL(line) else { return false }
                 await MainActor.run {
-                    guard let self, self.flowGeneration == generation, !self.didOpenAuthorizationURL else { return }
-                    self.didOpenAuthorizationURL = true
-                    self.authorizationURL = url
+                    guard let self, self.recordAuthorizationURL(url, generation: generation) else { return }
                     self.acceptsInput = true
                     self.inputKind = .code
                     self.inputPrompt = inputPrompt
-                    self.phase = .waiting
                     self.statusMessage = "Open the \(linkName) link and paste the code below."
                     self.openAuthorizationURL()
                 }
@@ -783,11 +780,8 @@ public final class ProviderAuthController {
                         $0.awaitingCompletion = true
                     }
                     await MainActor.run {
-                        guard let self, self.flowGeneration == generation, !self.didOpenAuthorizationURL else { return }
-                        self.didOpenAuthorizationURL = true
+                        guard let self, self.recordAuthorizationURL(url, generation: generation) else { return }
                         self.activeCodexLoginID = id
-                        self.authorizationURL = url
-                        self.phase = .waiting
                         self.statusMessage = "Finish signing in with ChatGPT in your browser."
                         self.openAuthorizationURL()
                     }
@@ -853,7 +847,7 @@ public final class ProviderAuthController {
 
     // MARK: - Helpers - State & Subprocess Runner
 
-    private func resetUI(phase: Phase, status: String? = nil, error: String? = nil) {
+    func resetUI(phase: Phase, status: String? = nil, error: String? = nil) {
         self.phase = phase
         authorizationURL = nil
         acceptsInput = false
@@ -1123,20 +1117,17 @@ public final class ProviderAuthController {
         return trimmed.contains(where: \.isWhitespace) ? nil : trimmed
     }
 
-    /// Exposed for unit tests to verify the post-submit URL re-open guard without spawning a CLI.
     func shouldAutoOpenAuthorizationURL() -> Bool {
         !didOpenAuthorizationURL
     }
 
-    /// Exposed for unit tests to simulate opening an authorization URL and entering verifying phase.
-    func recordAuthorizationURLOpenedForTesting(_ url: URL) {
+    @discardableResult
+    func recordAuthorizationURL(_ url: URL, generation: UInt64? = nil) -> Bool {
+        if let generation, flowGeneration != generation { return false }
+        guard !didOpenAuthorizationURL else { return false }
         didOpenAuthorizationURL = true
         authorizationURL = url
         phase = .waiting
-    }
-
-    /// Exposed for unit tests to simulate submitting a code (which clears `authorizationURL` in `.verifying`).
-    func beginVerifyingForTesting() {
-        resetUI(phase: .verifying, status: "Completing sign-in…")
+        return true
     }
 }

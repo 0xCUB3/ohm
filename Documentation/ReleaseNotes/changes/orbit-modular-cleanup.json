@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "orbit-modular-settings-ask-and-architecture-guards",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Move WebKit, platform framework, and credential vault infrastructure behind layer boundaries and remove test-only auth hooks."
+    }
+  ]
+}

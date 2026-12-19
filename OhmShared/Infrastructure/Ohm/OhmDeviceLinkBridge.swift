@@ -3,10 +3,6 @@ import OhmCore
 import OhmDeviceLink
 import Security
 
-#if !os(macOS)
-    import UIKit
-#endif
-
 /// Ohm's Device Link under Ohm: this device's signing identity, the devices
 /// it is paired with, and the links it dials to them. It owns what both a
 /// client and the Mac's host need, and makes nothing, no key, socket or
@@ -353,21 +349,7 @@ final class OhmDeviceLinkBridge {
     func identity() async -> DeviceIdentity {
         if let identityTask { return await identityTask.value }
         let service = ProductIdentity.bundleIdentifier + ".devicelink"
-        #if os(macOS)
-            let task = Task.detached(priority: .userInitiated) {
-                let name = Host.current().localizedName ?? String(localized: "Mac")
-                return DeviceLinkSharedStorage.loadOrCreateIdentity(
-                    service: service, name: name,
-                    kind: name.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop)
-            }
-        #else
-            let (name, kind) = (
-                UIDevice.current.name, UIDevice.current.userInterfaceIdiom == .pad ? DeviceKind.iPad : .iPhone
-            )
-            let task = Task.detached(priority: .userInitiated) {
-                DeviceLinkSharedStorage.loadOrCreateIdentity(service: service, name: name, kind: kind)
-            }
-        #endif
+        let task = Self.loadLocalIdentity(service: service)
         identityTask = task
         return await task.value
     }
