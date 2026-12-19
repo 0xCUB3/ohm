@@ -103,7 +103,7 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var inputPlaceholder: String {
-        activeMode == .ask ? String(localized: "Ask Ohm…") : String(localized: "Search or enter address")
+        activeMode == .ask ? String(localized: "Ask anything…") : String(localized: "Search or enter address")
     }
 
     private var leadingIconName: String {
@@ -210,7 +210,7 @@ struct OrbitCommandPaletteOverlay: View {
 
             if showsBottom {
                 Rectangle()
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+                    .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                     .frame(height: 0.5)
             }
 
@@ -221,24 +221,7 @@ struct OrbitCommandPaletteOverlay: View {
             }
         }
         .frame(width: Self.cardWidth)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-            if #available(macOS 26.0, *) {
-                shape
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.62 : 0.84))
-                    .glassEffect(.regular, in: shape)
-            } else {
-                OrbitVisualEffectRepresentable(material: .hudWindow, blendingMode: .withinWindow, state: .active)
-                    .clipShape(shape)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-                .strokeBorder(
-                    Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.45), lineWidth: 0.5)
-        }
-        .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
+        .orbitFloatCard(cornerRadius: Self.cornerRadius, colorScheme: colorScheme)
     }
 
     // MARK: - Input Row + Right-Side Mode Pill
@@ -425,45 +408,15 @@ struct OrbitCommandPaletteOverlay: View {
             Spacer(minLength: 6)
 
             if hasOnlineLinkedMac, let ask = ohm?.intelligence?.ask {
-                askHostPicker(ask: ask)
+                OrbitAskHostMenu(
+                    ask: ask,
+                    selectedHostID: controller.selectedAskHostID,
+                    onSelect: { controller.selectedAskHostID = $0 }
+                )
             }
         }
         .padding(.horizontal, 12)
         .frame(height: Self.footerHeight)
-    }
-
-    private func askHostPicker(ask: AskSessionStore) -> some View {
-        let selectedHost = ask.hosts.first { $0.id == controller.selectedAskHostID } ?? ask.hosts.first
-        return Menu {
-            ForEach(ask.hosts) { candidate in
-                Button {
-                    controller.selectedAskHostID = candidate.id
-                } label: {
-                    Text(
-                        verbatim: candidate.isLocal
-                            ? candidate.name : "\(candidate.name)\(candidate.isReachable ? "" : " (Offline)")")
-                }
-                .disabled(!candidate.isReachable && candidate.id != selectedHost?.id)
-            }
-        } label: {
-            HStack(spacing: 3.5) {
-                Image(systemName: selectedHost?.symbol ?? "desktopcomputer")
-                    .font(.system(size: 9.5))
-                Text(verbatim: selectedHost?.name ?? String(localized: "This Mac"))
-                    .font(.system(size: 11))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .frame(height: 20)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(0.05))
-            }
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
     }
 
     // MARK: - Keyboard & Dispatch

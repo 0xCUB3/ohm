@@ -219,11 +219,8 @@ struct OrbitMacShellView: View {
                 handleStatusThreadClick(threadID: threadID)
             }
         }
-        // Opening a thread in the drawer marks it read cleanly in the single Ask state machine.
+        // Remember the last drawer thread per web tab cleanly.
         .onChange(of: activeDrawerThreadID) { _, newID in
-            if let newID {
-                ohm?.intelligence?.ask.markRead(newID)
-            }
             if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
                 lastDrawerThreadByTabID[tabID] = newID
             }
@@ -231,9 +228,7 @@ struct OrbitMacShellView: View {
         // Switching to the full Ask tab closes the side drawer cleanly without settling.
         .onChange(of: model.browser.shownTab?.nativeView) { _, nativeView in
             if nativeView == .ask && showsAskDrawer {
-                withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
-                    showsAskDrawer = false
-                }
+                closeAskDrawer(settles: false)
             }
         }
         // Sync ⌘S / menu-bar toggleSidebar (`chrome.columnVisibility`) with Orbit's spring morph.
@@ -293,7 +288,7 @@ struct OrbitMacShellView: View {
         }
         .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
         .onChange(of: model.browser.shownSpace?.id) { _, _ in
-            showsAskDrawer = false
+            if showsAskDrawer { closeAskDrawer(settles: false) }
             quickSwitcher.cancel()
         }
         .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
@@ -598,9 +593,6 @@ struct OrbitMacShellView: View {
             } else {
                 drawerSelectedThreadID = nil
             }
-            if let id = drawerSelectedThreadID {
-                ask?.markRead(id)
-            }
             OrbitHaptics.alignment()
             withAnimation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring) {
                 showsAskDrawer = true
@@ -627,14 +619,9 @@ struct OrbitMacShellView: View {
     private func openAskInDrawer(threadID: UUID) {
         guard canShowAskDrawer else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
-        let ask = ohm?.activate().ask
-        ask?.markRead(threadID)
-        if let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
-            lastDrawerThreadByTabID[tabID] = threadID
-        }
+        _ = ohm?.activate()
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         OrbitHaptics.alignment()
-        paletteController.dismiss()
         model.chrome.dismissCommandPalette()
         withAnimation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring) {
             drawerSelectedThreadID = threadID
@@ -644,16 +631,18 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func closeAskDrawer() {
+    private func closeAskDrawer(settles: Bool = true) {
         if let id = drawerSelectedThreadID {
             if let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
                 lastDrawerThreadByTabID[tabID] = id
             }
-            // Idle, unpinned drawer conversations auto-settle on close so Active and top-bar status stay clean,
-            // while reopening on the same tab brings that conversation right back.
-            ohm?.intelligence?.ask.settleIfIdleFromDrawer(id)
+            if settles {
+                // Idle, unpinned drawer conversations auto-settle on close so Active and top-bar status stay clean,
+                // while reopening on the same tab brings that conversation right back.
+                ohm?.intelligence?.ask.settleIfIdleFromDrawer(id)
+            }
         }
-        OrbitHaptics.alignment()
+        if settles { OrbitHaptics.alignment() }
         withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
             showsAskDrawer = false
         }
@@ -661,10 +650,7 @@ struct OrbitMacShellView: View {
 
     private func promoteDrawerToFullTab() {
         let targetID = drawerSelectedThreadID ?? ohm?.intelligence?.ask.selectedThreadID
-        // Handing off to the full Ask tab intentionally does NOT settle the thread.
-        withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
-            showsAskDrawer = false
-        }
+        closeAskDrawer(settles: false)
         if let targetID {
             openAskInTab(threadID: targetID)
         } else {
@@ -675,14 +661,9 @@ struct OrbitMacShellView: View {
 
     private func openAskFullTab() {
         guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
-        if showsAskDrawer {
-            withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
-                showsAskDrawer = false
-            }
-        }
+        if showsAskDrawer { closeAskDrawer(settles: false) }
         _ = model.browser.openAsk()
         model.pages.select()
-        paletteController.dismiss()
         model.chrome.dismissCommandPalette()
     }
 
@@ -705,21 +686,15 @@ struct OrbitMacShellView: View {
     }
 
     private func openAskInTab(threadID: UUID) {
-        if showsAskDrawer {
-            withAnimation(reduceMotion ? nil : OrbitTokens.sidebarCloseSpring) {
-                showsAskDrawer = false
-            }
-        }
+        if showsAskDrawer { closeAskDrawer(settles: false) }
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         ohm?.activate().ask.selectThread(threadID)
         _ = model.browser.openAsk()
         model.pages.select()
-        paletteController.dismiss()
         model.chrome.dismissCommandPalette()
     }
 
     private func openSettingsDestination(_ destination: BrowserSettingsDestination?) {
-        paletteController.dismiss()
         model.chrome.dismissCommandPalette()
         guard let space = model.browser.shownSpace else { return }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)

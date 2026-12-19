@@ -142,6 +142,14 @@ private struct OrbitAskTabContent: View {
     @State private var isDropTargeted = false
     @State private var recentlySettledID: UUID?
     @State private var undoClearTask: Task<Void, Never>?
+    @State private var surfaceID = UUID()
+
+    private var isDrawer: Bool { onCloseDrawer != nil }
+
+    private var visibleThreadID: UUID? {
+        guard !isDrawer || isDrawerPresented else { return nil }
+        return activeThreadID
+    }
 
     private var showsSourcePicker: Bool {
         get { externalSourcePickerPresented?.wrappedValue ?? localShowsSourcePicker }
@@ -523,7 +531,7 @@ private struct OrbitAskTabContent: View {
                     isComposerFocused = true
                     if trimmedPrompt.isEmpty { ask.setDraft(turn.prompt, for: thread?.id) }
                 } label: {
-                    Label("Edit compared tabs", systemImage: "pencil")
+                    Label("Edit Compared Tabs", systemImage: "pencil")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
@@ -536,7 +544,7 @@ private struct OrbitAskTabContent: View {
                     ask.setDraft(turn.prompt, for: thread?.id)
                     submitOrStop()
                 } label: {
-                    Label("Refresh comparison", systemImage: "arrow.clockwise")
+                    Label("Refresh Comparison", systemImage: "arrow.clockwise")
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
@@ -600,7 +608,7 @@ private struct OrbitAskTabContent: View {
                     sourceError = false
                     showsSourcePicker = false
                 } label: {
-                    Label("Clear tabs", systemImage: "xmark")
+                    Label("Clear Tabs", systemImage: "xmark")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -740,16 +748,16 @@ private struct OrbitAskTabContent: View {
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity)
                     Rectangle()
-                        .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.08))
+                        .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                         .frame(width: 0.5)
                 }
 
                 VStack(spacing: 0) {
                     header(showsSidebarToggle: canShowSidebar)
                         .frame(maxWidth: .infinity)
-                    if onCloseDrawer == nil {
+                    if !isDrawer {
                         Rectangle()
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.06))
+                            .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                             .frame(height: 0.5)
                     }
                     if isCenteredEmpty {
@@ -776,49 +784,15 @@ private struct OrbitAskTabContent: View {
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                            if showsSourcePicker {
-                                Color.clear
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { showsSourcePicker = false }
-                                sourcePickerPopover
-                                    .orbitGlassSurface(
-                                        in: RoundedRectangle(
-                                            cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                                    )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-                                    }
-                                    .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
-                                    .padding(
-                                        .leading, max(OrbitTokens.inset, (mainWidth - width) / 2 + OrbitTokens.inset)
-                                    )
-                                    .padding(.bottom, 18)
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            }
+                            sourcePickerOverlay(
+                                leading: max(OrbitTokens.inset, (mainWidth - width) / 2 + OrbitTokens.inset),
+                                bottom: 18)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         ZStack(alignment: .bottomLeading) {
                             transcriptArea(width: width).frame(width: width).frame(maxHeight: .infinity)
-                            if showsSourcePicker {
-                                Color.clear
-                                    .contentShape(Rectangle())
-                                    .onTapGesture { showsSourcePicker = false }
-                                sourcePickerPopover
-                                    .orbitGlassSurface(
-                                        in: RoundedRectangle(
-                                            cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                                    )
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-                                    }
-                                    .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
-                                    .padding(.leading, OrbitTokens.inset)
-                                    .padding(.bottom, 6)
-                                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            }
+                            sourcePickerOverlay(leading: OrbitTokens.inset, bottom: 6)
                         }
                         .frame(width: width)
                         .frame(maxHeight: .infinity)
@@ -833,6 +807,12 @@ private struct OrbitAskTabContent: View {
                     showsSourcePicker = false
                 }
             }
+        }
+        .onChange(of: visibleThreadID, initial: true) { _, viewedID in
+            ask.setViewedThread(viewedID, forSurface: surfaceID)
+        }
+        .onDisappear {
+            ask.setViewedThread(nil, forSurface: surfaceID)
         }
         .onChange(of: thread?.hostDeviceID) {
             chosen = []
@@ -874,6 +854,20 @@ private struct OrbitAskTabContent: View {
             guard thread?.isRunning == true else { return }
             try? await Task.sleep(for: .milliseconds(350))
             showsStop = !Task.isCancelled
+        }
+    }
+
+    @ViewBuilder
+    private func sourcePickerOverlay(leading: CGFloat, bottom: CGFloat) -> some View {
+        if showsSourcePicker {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { showsSourcePicker = false }
+            sourcePickerPopover
+                .orbitFloatCard(cornerRadius: OrbitTokens.peekCornerRadius, colorScheme: colorScheme)
+                .padding(.leading, leading)
+                .padding(.bottom, bottom)
+                .transition(.orbitFluidPop(anchor: .bottomLeading))
         }
     }
 
@@ -973,7 +967,7 @@ private struct OrbitAskTabContent: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help(thread.isSettled ? "Un-settle thread" : "Settle thread")
+                .help(thread.isSettled ? "Unsettle thread" : "Settle thread")
             }
             if let thread, thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                 Button {
@@ -1056,11 +1050,7 @@ private struct OrbitAskTabContent: View {
                     Button {
                         selectThread(item.id)
                     } label: {
-                        if item.id == thread?.id {
-                            Label(item.title, systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: item.title)
-                        }
+                        Label(item.title, systemImage: item.id == thread?.id ? "checkmark" : "bubble.left")
                     }
                 }
             }
@@ -1080,18 +1070,16 @@ private struct OrbitAskTabContent: View {
                 }
             }
             if !buckets.settled.isEmpty {
-                Menu("Settled (\(buckets.settled.count))") {
+                Menu {
                     ForEach(buckets.settled.prefix(25)) { item in
                         Button {
                             selectThread(item.id)
                         } label: {
-                            if item.id == thread?.id {
-                                Label(item.title, systemImage: "checkmark")
-                            } else {
-                                Text(verbatim: item.title)
-                            }
+                            Label(item.title, systemImage: item.id == thread?.id ? "checkmark" : "checkmark.circle")
                         }
                     }
+                } label: {
+                    Label("Settled (\(buckets.settled.count))", systemImage: "checkmark.circle")
                 }
             }
 
@@ -1106,7 +1094,7 @@ private struct OrbitAskTabContent: View {
                         }
                     } label: {
                         Label(
-                            thread.isSettled ? "Un-settle" : "Settle",
+                            thread.isSettled ? "Unsettle" : "Settle",
                             systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
                         )
                     }
@@ -1155,14 +1143,18 @@ private struct OrbitAskTabContent: View {
                 ForEach(ask.providers) { p in
                     Section(p.title) {
                         if !p.isReady {
-                            Text(p.readiness.title)
+                            Label(p.readiness.title, systemImage: "exclamationmark.circle")
                         } else if p.id == "pi", p.models.count > 8 {
                             modelChoices(p.models.filter(\.isDefault), provider: p, selected: model?.id)
                             let groups = Dictionary(grouping: p.models.filter { !$0.isDefault }) {
                                 String($0.id.prefix { $0 != "/" })
                             }
                             ForEach(groups.keys.sorted(), id: \.self) { group in
-                                Menu(group) { modelChoices(groups[group] ?? [], provider: p, selected: model?.id) }
+                                Menu {
+                                    modelChoices(groups[group] ?? [], provider: p, selected: model?.id)
+                                } label: {
+                                    Label(group, systemImage: "folder")
+                                }
                             }
                         } else {
                             modelChoices(p.models, provider: p, selected: model?.id)
@@ -1170,8 +1162,18 @@ private struct OrbitAskTabContent: View {
                     }
                 }
                 Divider()
-                Button("Refresh Agents") { Task { await ask.refreshProviders() } }
-                if let onOpenSettings { Button("Ask Settings…") { onOpenSettings(.ask) } }
+                Button {
+                    Task { await ask.refreshProviders() }
+                } label: {
+                    Label("Refresh Agents", systemImage: "arrow.clockwise")
+                }
+                if let onOpenSettings {
+                    Button {
+                        onOpenSettings(.ask)
+                    } label: {
+                        Label("Providers Settings…", systemImage: "gearshape")
+                    }
+                }
             } label: {
                 HStack(spacing: 5) {
                     OrbitProviderIcon(
@@ -1201,13 +1203,15 @@ private struct OrbitAskTabContent: View {
                     }
                 )
                 Menu {
-                    Picker("Reasoning effort", selection: effortSelection) {
-                        ForEach(model.efforts) { level in
-                            Text(verbatim: level.title).tag(level.id)
+                    ForEach(model.efforts) { level in
+                        Button {
+                            effortSelection.wrappedValue = level.id
+                        } label: {
+                            Label(
+                                level.title,
+                                systemImage: level.id == effort.id ? "checkmark" : "gauge.with.dots.needle.50percent")
                         }
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
                 } label: {
                     Text(verbatim: effort.title)
                 }
@@ -1463,7 +1467,7 @@ private struct OrbitAskTabContent: View {
     }
 }
 
-// MARK: - Shared Orbit Ask Turn Components (used by both OrbitAskTabView & OrbitCommandPaletteOverlay)
+// MARK: - Ask Turn Components
 
 struct OrbitAskTurnView: View {
     let turn: BrowserAskTurn
@@ -2241,11 +2245,11 @@ struct OrbitAskHostMenu: View {
                 Button {
                     onSelect(candidate.id)
                 } label: {
-                    HStack {
-                        Text(
-                            verbatim: candidate.isLocal
-                                ? candidate.name : "\(candidate.name)\(candidate.isReachable ? "" : " (Offline)")")
-                    }
+                    Label(
+                        candidate.isLocal
+                            ? candidate.name : "\(candidate.name)\(candidate.isReachable ? "" : " (Offline)")",
+                        systemImage: candidate.id == selectedHost?.id ? "checkmark" : candidate.symbol
+                    )
                 }
                 .disabled(!candidate.isReachable && candidate.id != selectedHost?.id)
             }
@@ -2305,7 +2309,7 @@ private struct OrbitAskThreadSidebar: View {
             sidebarHeader
 
             Rectangle()
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.06))
+                .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                 .frame(height: 0.5)
 
             if showsSearch {
@@ -2326,7 +2330,7 @@ private struct OrbitAskThreadSidebar: View {
 
                     if showsBottomShelves {
                         Rectangle()
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.06))
+                            .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                             .frame(height: 0.5)
 
                         bottomShelves
@@ -2616,7 +2620,7 @@ private struct OrbitAskThreadSidebar: View {
                         }
                     } label: {
                         Label(
-                            item.isSettled ? "Un-settle" : "Settle",
+                            item.isSettled ? "Unsettle" : "Settle",
                             systemImage: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
                         )
                     }
@@ -2778,7 +2782,7 @@ private struct OrbitAskSidebarThreadCard: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 5)
-                .help(snapshot.isSettled ? "Un-settle thread" : "Settle thread")
+                .help(snapshot.isSettled ? "Unsettle thread" : "Settle thread")
                 .transition(.opacity)
             }
         }
@@ -2791,10 +2795,10 @@ private struct OrbitAskSidebarThreadCard: View {
 
     private var cardFill: Color {
         if isSelected {
-            return Color.primary.opacity(colorScheme == .dark ? 0.105 : 0.075)
+            return OrbitTokens.activeTabFill(for: colorScheme)
         }
         if isHovered {
-            return Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.04)
+            return OrbitTokens.hoverFill(for: colorScheme)
         }
         return Color.clear
     }

@@ -116,4 +116,31 @@ extension View {
                 }
         }
     }
+
+    /// Unified floating glass card surface (Command Palette, Agents popover, Approval card, Source picker):
+    /// one tint, one specular rim, one radius, and optional popover shadow.
+    func orbitFloatCard(
+        cornerRadius: CGFloat = OrbitTokens.floatCornerRadius,
+        colorScheme: ColorScheme,
+        elevated: Bool = true
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return
+            self
+            .background {
+                shape
+                    .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.58 : 0.82))
+                    .orbitGlassSurface(in: shape)
+            }
+            .clipShape(shape)
+            .overlay {
+                shape.strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+            }
+            .shadow(
+                color: elevated ? Color.black.opacity(colorScheme == .dark ? 0.42 : 0.14) : .clear,
+                radius: elevated ? 20 : 0,
+                x: 0,
+                y: elevated ? 8 : 0
+            )
+    }
 }

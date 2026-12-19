@@ -403,39 +403,128 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(spaceID, forKey: .spaceID)
         try container.encode(memoryReceipts, forKey: .memoryReceipts)
         try container.encode(actionReceipts, forKey: .actionReceipts)
+        if !attachments.isEmpty {
+            try container.encode(attachments, forKey: .attachments)
+        }
     }
 }
 
-/// Single unified lifecycle state for an Ask thread across the Ask page,
-/// side drawer, top-bar status pill, and iOS.
-enum BrowserAskLifecycleState: String, Hashable, Sendable {
-    case draft
-    case needsInput
-    case working
-    case failed
-    case unreadDone
-    case active
-    case settled
-
-    /// Whether this thread surfaces in the browser shell's compact status pill on web tabs.
-    var surfacesInShellStatus: Bool {
-        switch self {
-        case .needsInput, .working, .failed, .unreadDone: true
-        case .draft, .active, .settled: false
-        }
+/// Self-describing single source of truth for an Ask thread's lifecycle across
+/// the Ask tab, side drawer, top-bar status pill, popover, and iOS.
+struct BrowserAskLifecycleState: Hashable, Sendable {
+    enum Tone: Hashable, Sendable {
+        case neutral, working, warning, danger, positive
     }
 
+    // MARK: - Static Variables
+
+    static let needsInput = Self(
+        id: "needsInput",
+        title: String(localized: "Needs input"),
+        pluralSuffix: String(localized: "need input"),
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: true,
+        tone: .warning,
+        shellRank: 0,
+        canSettle: false,
+        isShelfWorking: false
+    )
+    static let working = Self(
+        id: "working",
+        title: String(localized: "Working"),
+        pluralSuffix: String(localized: "working"),
+        symbol: nil,
+        showsSpinner: true,
+        showsDot: false,
+        tone: .working,
+        shellRank: 1,
+        canSettle: false,
+        isShelfWorking: true
+    )
+    static let failed = Self(
+        id: "failed",
+        title: String(localized: "Failed"),
+        pluralSuffix: String(localized: "failed"),
+        symbol: "exclamationmark.triangle.fill",
+        showsSpinner: false,
+        showsDot: false,
+        tone: .danger,
+        shellRank: 2,
+        canSettle: true,
+        isShelfWorking: false
+    )
+    static let unreadDone = Self(
+        id: "unreadDone",
+        title: String(localized: "Done"),
+        pluralSuffix: String(localized: "done"),
+        symbol: "checkmark.circle.fill",
+        showsSpinner: false,
+        showsDot: false,
+        tone: .positive,
+        shellRank: 3,
+        canSettle: true,
+        isShelfWorking: false
+    )
+    static let active = Self(
+        id: "active",
+        title: "",
+        pluralSuffix: "",
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: false,
+        tone: .neutral,
+        shellRank: nil,
+        canSettle: true,
+        isShelfWorking: false
+    )
+    static let settled = Self(
+        id: "settled",
+        title: String(localized: "Settled"),
+        pluralSuffix: "",
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: false,
+        tone: .neutral,
+        shellRank: nil,
+        canSettle: false,
+        isShelfWorking: false
+    )
+    static let draft = Self(
+        id: "draft",
+        title: "",
+        pluralSuffix: "",
+        symbol: nil,
+        showsSpinner: false,
+        showsDot: false,
+        tone: .neutral,
+        shellRank: nil,
+        canSettle: false,
+        isShelfWorking: false
+    )
+
+    // MARK: - Variables
+
+    let id: String
+    let title: String
+    let pluralSuffix: String
+    let symbol: String?
+    let showsSpinner: Bool
+    let showsDot: Bool
+    let tone: Tone
+    let shellRank: Int?
+    let canSettle: Bool
+    let isShelfWorking: Bool
+
+    /// Whether this thread surfaces in the browser shell's compact status pill on web tabs.
+    var surfacesInShellStatus: Bool { shellRank != nil }
+
     /// Priority rank for sorting shell status threads (lower = more urgent).
-    var shellStatusRank: Int {
-        switch self {
-        case .needsInput: 0
-        case .working: 1
-        case .failed: 2
-        case .unreadDone: 3
-        case .active: 4
-        case .settled: 5
-        case .draft: 6
-        }
+    var shellStatusRank: Int { shellRank ?? 99 }
+
+    /// Compact summary label for 1 or N threads in this state.
+    func summaryLabel(count: Int) -> String {
+        count <= 1 ? title : "\(count) \(pluralSuffix)"
     }
 }
 
@@ -467,8 +556,6 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var settledAt: Date? = nil
     /// Whether a turn completed or failed while this thread wasn't open.
     var hasUnread = false
-    /// Whether the thread's hand reruns when its page changes.
-    var watchEnabled = false
     /// Whether the person took the page back from the thread's hand.
     var leaseHeldByUser = false
 
@@ -477,11 +564,11 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { turns.last?.approval }
     /// Actively running in the background without waiting on human input.
-    var isWorkingForShelf: Bool { isRunning && pendingApproval == nil }
+    var isWorkingForShelf: Bool { lifecycleState.isShelfWorking }
     /// Settled only when idle and not awaiting approval.
-    var isSettled: Bool { settledAt != nil && !isRunning && pendingApproval == nil }
+    var isSettled: Bool { lifecycleState == .settled }
     /// Whether the user can settle this thread right now.
-    var canSettle: Bool { !isRunning && pendingApproval == nil && !turns.isEmpty }
+    var canSettle: Bool { lifecycleState.canSettle }
     /// Whether the thread has at least one finished turn and is currently idle.
     var hasCompletedRun: Bool {
         !isRunning && turns.contains { $0.state == .done || $0.state.failureMessage != nil }
@@ -492,7 +579,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         if pendingApproval != nil { return .needsInput }
         if isRunning { return .working }
         if turns.isEmpty { return .draft }
-        if isSettled { return .settled }
+        if settledAt != nil { return .settled }
         if turns.last?.state.failureMessage != nil { return .failed }
         if hasUnread { return .unreadDone }
         return .active
@@ -611,20 +698,8 @@ extension BrowserAskThread {
         isPinned = try values.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         settledAt = try values.decodeIfPresent(Date.self, forKey: .settledAt)
         hasUnread = try values.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
-        watchEnabled = try values.decodeIfPresent(Bool.self, forKey: .watchEnabled) ?? false
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
     }
-}
-
-/// Threads that share a Mac and a project folder, as the thread list groups
-/// them.
-struct BrowserAskThreadGroup: Identifiable, Hashable, Sendable {
-    let hostDeviceID: UUID?
-    let workspacePath: String?
-    var threads: [BrowserAskThread]
-
-    var id: String { "\(hostDeviceID?.uuidString ?? "local")|\(workspacePath ?? "")" }
-    var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
 }
 
 /// The page a prompt is about: its address as Super Copy hands it out, and
@@ -720,6 +795,9 @@ struct BrowserAskTurnRequest: Sendable {
     var spaceID: UUID? = nil
     /// Files attached to the prompt, read from this Mac's disk.
     var attachments: [BrowserAskAttachment] = []
+    /// Prior finished turns of this thread (oldest first), used to construct an in-memory
+    /// handoff packet whenever a fresh harness or paired Mac takes over mid-conversation.
+    var priorTurns: [BrowserAskTurn] = []
 }
 
 /// What a backend reports while a turn runs.

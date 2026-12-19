@@ -12,7 +12,7 @@ struct OrbitProviderIcon: View {
         let lower = (providerID ?? "").lowercased()
         if lower.hasPrefix("claude") { return "claude" }
         if lower.hasPrefix("codex") || lower.contains("openai") || lower.contains("gpt") { return "codex" }
-        if lower.hasPrefix("antigravity") || lower.hasPrefix("agy") || lower.contains("gemini") || lower == "acp" {
+        if lower.hasPrefix("antigravity") || lower.hasPrefix("agy") || lower.contains("gemini") {
             return "antigravity"
         }
         if lower.hasPrefix("pi") { return "pi" }
@@ -35,12 +35,11 @@ struct OrbitProviderIcon: View {
             case "antigravity":
                 AntigravityChevronIcon(size: size, muted: muted)
             case "pi":
-                MonogramBadgeIcon(text: "π", tint: Color(red: 0.05, green: 0.65, blue: 0.91), size: size, muted: muted)
+                MonogramBadgeIcon(text: "π", tint: .primary, size: size, muted: muted)
             case "opencode":
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: size * 0.72, weight: .semibold))
-                    .foregroundStyle(
-                        muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(red: 0.39, green: 0.40, blue: 0.95)))
+                    .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             case "cursor":
                 Image(systemName: "cursorarrow.rays")
                     .font(.system(size: size * 0.85, weight: .medium))
@@ -52,18 +51,16 @@ struct OrbitProviderIcon: View {
             case "kiro":
                 Image(systemName: "diamond.fill")
                     .font(.system(size: size * 0.78, weight: .medium))
-                    .foregroundStyle(
-                        muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(red: 0.49, green: 0.23, blue: 0.93)))
+                    .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             case "muse":
                 Image(systemName: "wand.and.stars")
                     .font(.system(size: size * 0.80, weight: .medium))
-                    .foregroundStyle(
-                        muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(red: 0.93, green: 0.28, blue: 0.60)))
+                    .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
             case "fx":
-                MonogramBadgeIcon(text: "fx", tint: Color(red: 0.55, green: 0.36, blue: 0.96), size: size, muted: muted)
+                MonogramBadgeIcon(text: "fx", tint: .primary, size: size, muted: muted)
             default:
-                Image(systemName: fallbackSymbol)
-                    .font(.system(size: size * 0.85, weight: .medium))
+                Image(systemName: fallbackSymbol == "cpu" ? "terminal" : fallbackSymbol)
+                    .font(.system(size: size * 0.82, weight: .medium))
                     .foregroundStyle(.secondary)
             }
         }

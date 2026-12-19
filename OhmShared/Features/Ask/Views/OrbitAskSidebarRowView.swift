@@ -1,16 +1,64 @@
 import SwiftUI
 
+extension BrowserAskLifecycleState.Tone {
+    /// Single unified status ink across sidebar rows, topbar status pill, Agents popover, and iOS.
+    var color: Color {
+        switch self {
+        case .neutral: .secondary
+        case .working: Color.accentColor
+        case .warning: Color.orange
+        case .danger: Color.red
+        case .positive: Color.green
+        }
+    }
+}
+
+/// Single shared status glyph + optional label driven solely by `BrowserAskLifecycleState`.
+struct OrbitAskStatusMark: View {
+    let state: BrowserAskLifecycleState
+    var showsLabel: Bool = true
+    var labelOverride: String? = nil
+    var labelStyle: Color? = nil
+
+    private var toneColor: Color { state.tone.color }
+    private var displayLabel: String { labelOverride ?? state.title }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            glyph
+            if showsLabel, !displayLabel.isEmpty {
+                Text(verbatim: displayLabel)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(labelStyle ?? toneColor)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var glyph: some View {
+        if state.showsSpinner {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.55)
+                .frame(width: 10, height: 10)
+        } else if let symbol = state.symbol {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(toneColor)
+                .frame(width: 10, height: 10)
+        } else if state.showsDot {
+            Circle()
+                .fill(toneColor)
+                .frame(width: 6, height: 6)
+                .frame(width: 10, height: 10)
+        }
+    }
+}
+
 /// Lightweight display snapshot rendered by `OrbitAskSidebarRowContent` for both
 /// live Ask threads and the Settings live preview.
 struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
-    enum LiveStatus: Hashable, Sendable {
-        case working
-        case needsInput
-        case failed
-        case unreadDone
-        case idle
-    }
-
     let id: String
     let title: String
     let workspaceLabel: String?
@@ -21,7 +69,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     let providerID: String?
     let providerSymbol: String?
     let providerLabel: String?
-    let status: LiveStatus
+    let status: BrowserAskLifecycleState
     let relativeTime: String
     let isPinned: Bool
     let isSettled: Bool
@@ -34,19 +82,6 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
         let provider = ask.provider(thread.providerID)
-        let status: LiveStatus =
-            if thread.pendingApproval != nil {
-                .needsInput
-            } else if thread.isRunning {
-                .working
-            } else if thread.turns.last?.state.failureMessage != nil {
-                .failed
-            } else if thread.hasUnread {
-                .unreadDone
-            } else {
-                .idle
-            }
-
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
@@ -57,22 +92,13 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             hostSymbol: host?.symbol ?? "desktopcomputer",
             hostIsRemote: thread.hostDeviceID != nil,
             providerID: thread.providerID,
-            providerSymbol: provider?.symbol ?? providerSymbolFallback(for: thread.providerID),
+            providerSymbol: provider?.symbol,
             providerLabel: provider?.title,
-            status: status,
+            status: thread.lifecycleState,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
             isPinned: thread.isPinned,
             isSettled: thread.isSettled
         )
-    }
-
-    private static func providerSymbolFallback(for providerID: String?) -> String? {
-        switch providerID {
-        case "claude-code": "sparkle"
-        case "codex": "terminal"
-        case "acp": "cpu"
-        default: nil
-        }
     }
 
     static func previewSamples(multipleHosts: Bool) -> [OrbitAskSidebarRowSnapshot] {
@@ -120,7 +146,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
                 providerID: "antigravity",
                 providerSymbol: "atom",
                 providerLabel: "Antigravity",
-                status: .idle,
+                status: .settled,
                 relativeTime: "2h",
                 isPinned: false,
                 isSettled: true
@@ -281,47 +307,9 @@ struct OrbitAskSidebarRowContent: View {
 
     @ViewBuilder
     private var statusTimeView: some View {
-        switch snapshot.status {
-        case .working:
-            HStack(spacing: 3.5) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.52)
-                    .frame(width: 9, height: 9)
-                Text("Working")
-                    .font(.system(size: 10.5, weight: .medium))
-            }
-            .foregroundStyle(Color.blue)
-
-        case .needsInput:
-            HStack(spacing: 3) {
-                Circle()
-                    .fill(Color.orange)
-                    .frame(width: 5.5, height: 5.5)
-                Text("Needs input")
-                    .font(.system(size: 10.5, weight: .medium))
-            }
-            .foregroundStyle(Color.orange)
-
-        case .failed:
-            HStack(spacing: 3) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 9))
-                Text("Failed")
-                    .font(.system(size: 10.5, weight: .medium))
-            }
-            .foregroundStyle(Color.red)
-
-        case .unreadDone:
-            HStack(spacing: 3) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 9))
-                Text("Done")
-                    .font(.system(size: 10.5, weight: .medium))
-            }
-            .foregroundStyle(Color.green)
-
-        case .idle:
+        if snapshot.status.surfacesInShellStatus {
+            OrbitAskStatusMark(state: snapshot.status, showsLabel: true)
+        } else {
             Text(verbatim: snapshot.relativeTime)
                 .font(.system(size: 10.5))
                 .monospacedDigit()

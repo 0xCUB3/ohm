@@ -88,71 +88,41 @@ struct OrbitAgentBeadsButton: View {
         !isOnAskTab && (!statusThreads.isEmpty || controller.isCardPresented)
     }
 
-    private var summary: (state: BrowserAskLifecycleState, label: String, tone: Color) {
-        let needsInput = statusThreads.count { $0.lifecycleState == .needsInput }
-        if needsInput > 0 {
-            let text =
-                needsInput == 1
-                ? String(localized: "Needs input")
-                : String(localized: "\(needsInput) need input")
-            return (.needsInput, text, .orange)
-        }
-        let working = statusThreads.count { $0.lifecycleState == .working }
-        if working > 0 {
-            let text =
-                working == 1
-                ? String(localized: "Working")
-                : String(localized: "\(working) working")
-            return (.working, text, .blue)
-        }
-        let failed = statusThreads.count { $0.lifecycleState == .failed }
-        if failed > 0 {
-            let text =
-                failed == 1
-                ? String(localized: "Failed")
-                : String(localized: "\(failed) failed")
-            return (.failed, text, .red)
-        }
-        let done = statusThreads.count { $0.lifecycleState == .unreadDone }
-        let text =
-            done <= 1
-            ? String(localized: "Done")
-            : String(localized: "\(done) done")
-        return (.unreadDone, text, .green)
+    private var summary: (state: BrowserAskLifecycleState, label: String) {
+        let top = statusThreads.first?.lifecycleState ?? .unreadDone
+        let count = statusThreads.count { $0.lifecycleState == top }
+        return (top, top.summaryLabel(count: count))
     }
 
     var body: some View {
         Group {
             if isVisible {
                 let current = summary
+                let tone = current.state.tone.color
                 Button {
                     OrbitHaptics.alignment()
                     withAnimation(OrbitTokens.floatAppearSpring) {
                         controller.handlePillTap(threads: statusThreads)
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        statusGlyph(for: current.state, tone: current.tone)
-                        Text(verbatim: current.label)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(
-                                current.state == .needsInput || current.state == .failed
-                                    ? current.tone
-                                    : OrbitTokens.primaryInk(for: colorScheme)
-                            )
-                            .lineLimit(1)
-                    }
+                    OrbitAskStatusMark(
+                        state: current.state,
+                        showsLabel: true,
+                        labelOverride: current.label,
+                        labelStyle: current.state == .needsInput || current.state == .failed
+                            ? tone : OrbitTokens.primaryInk(for: colorScheme)
+                    )
                     .padding(.horizontal, 9)
                     .frame(height: 24)
                     .background {
                         Capsule(style: .continuous)
-                            .fill(pillFill(for: current.state, tone: current.tone))
+                            .fill(pillFill(for: current.state, tone: tone))
                     }
                     .overlay {
                         Capsule(style: .continuous)
                             .strokeBorder(
                                 current.state == .needsInput
-                                    ? Color.orange.opacity(0.28)
+                                    ? tone.opacity(0.28)
                                     : OrbitTokens.windowSpecularRim(for: colorScheme),
                                 lineWidth: 0.5
                             )
@@ -191,29 +161,6 @@ struct OrbitAgentBeadsButton: View {
         .animation(.timingCurve(0.23, 1, 0.32, 1, duration: 0.18), value: statusThreads.map(\.id))
     }
 
-    @ViewBuilder
-    private func statusGlyph(for state: BrowserAskLifecycleState, tone: Color) -> some View {
-        switch state {
-        case .needsInput:
-            Circle()
-                .fill(tone)
-                .frame(width: 6.5, height: 6.5)
-        case .working:
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.55)
-                .frame(width: 10, height: 10)
-        case .failed:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 9.5))
-                .foregroundStyle(tone)
-        default:
-            Circle()
-                .fill(tone)
-                .frame(width: 6.5, height: 6.5)
-        }
-    }
-
     private func pillFill(for state: BrowserAskLifecycleState, tone: Color) -> Color {
         if controller.isCardPresented {
             return OrbitTokens.activeTabFill(for: colorScheme)
@@ -221,7 +168,7 @@ struct OrbitAgentBeadsButton: View {
         if state == .needsInput {
             return tone.opacity(colorScheme == .dark ? 0.16 : 0.12)
         }
-        return OrbitTokens.primaryInk(for: colorScheme).opacity(colorScheme == .dark ? 0.08 : 0.06)
+        return OrbitTokens.hoverFill(for: colorScheme)
     }
 }
 
@@ -339,12 +286,6 @@ struct OrbitAgentBeadsCardOverlay: View {
                         }
                     }
                 )
-                .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-                        .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
-                }
-                .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
                 .padding(.top, topOverlayInset)
                 .padding(.bottom, showsSidebar ? 42 : 0)
                 .padding(.leading, showsSidebar && !sidebarOnRight ? 10 : 0)
@@ -595,11 +536,10 @@ struct OrbitApprovalCard<Accessory: View>: View {
     // MARK: - Body
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
             if let threadTag {
                 HStack(spacing: 6) {
-                    OrbitAgentBeadGlyph(state: .blocked, size: 7.5)
+                    OrbitAskStatusMark(state: .needsInput, showsLabel: false)
                     Text(verbatim: threadTag)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(primaryInk)
@@ -666,20 +606,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if #available(macOS 26.0, *) {
-                shape
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.58 : 0.82))
-                    .glassEffect(.regular, in: shape)
-            } else {
-                OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow, state: .active)
-                    .clipShape(shape)
-            }
-        }
-        .overlay {
-            shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5)
-        }
-        .modifier(OrbitApprovalCardElevation(isElevated: isElevated, colorScheme: colorScheme))
+        .orbitFloatCard(cornerRadius: Self.cornerRadius, colorScheme: colorScheme, elevated: isElevated)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityPrefix)
     }
@@ -760,58 +687,6 @@ extension OrbitApprovalCard where Accessory == EmptyView {
             primaryTitle: primaryTitle, showsPrimary: showsPrimary, isElevated: isElevated,
             accessibilityPrefix: accessibilityPrefix, secondaryActions: secondaryActions,
             onPrimary: onPrimary, onSkip: onSkip, accessory: { EmptyView() })
-    }
-}
-
-/// Floating approval cards (the "Needs you" popover) lift off the page; embedded ones stay flat.
-private struct OrbitApprovalCardElevation: ViewModifier {
-    let isElevated: Bool
-    let colorScheme: ColorScheme
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isElevated {
-            content.orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
-        } else {
-            content
-        }
-    }
-}
-
-/// Distinct 3-state agent glyph at compact 7.5 pt scale:
-/// - `.working`: steady amber dot
-/// - `.blocked`: coral `!` badge (needs your input)
-/// - `.done`: crisp green dot (finished cleanly, unread result ready)
-struct OrbitAgentBeadGlyph: View {
-    enum State { case working, blocked, done }
-    let state: State
-    var size: CGFloat = 7.5
-
-    private static let workingAmber = Color(red: 0.96, green: 0.72, blue: 0.18)
-    private static let blockedCoral = Color(red: 0.96, green: 0.39, blue: 0.28)
-
-    var body: some View {
-        ZStack {
-            switch state {
-            case .working:
-                Circle().fill(Self.workingAmber)
-                    .frame(width: size, height: size)
-                    .shadow(color: Self.workingAmber.opacity(0.4), radius: 2.5)
-            case .blocked:
-                ZStack {
-                    Circle()
-                        .fill(Self.blockedCoral)
-                        .frame(width: size + 2.0, height: size + 2.0)
-                    Image(systemName: "exclamationmark")
-                        .font(.system(size: max(6.0, size * 0.78), weight: .heavy))
-                        .foregroundStyle(.white)
-                }
-            case .done:
-                Circle().fill(Color(nsColor: .systemGreen))
-                    .frame(width: size, height: size)
-            }
-        }
-        .frame(width: max(size + 3.5, 11), height: max(size + 3.5, 11))
     }
 }
 
@@ -908,38 +783,20 @@ private struct OrbitAgentBeadsPopover: View {
             }
         }
         .frame(width: 356)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: OrbitTokens.floatCornerRadius, style: .continuous)
-            if #available(macOS 26.0, *) {
-                shape
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.55 : 0.80))
-                    .glassEffect(.regular, in: shape)
-            } else {
-                OrbitVisualEffectRepresentable(material: .popover, blendingMode: .withinWindow, state: .active)
-                    .clipShape(shape)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.floatCornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.floatCornerRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5)
-        }
+        .orbitFloatCard(colorScheme: colorScheme)
         .onAppear { prewarmFocusedMathThread() }
         .onChange(of: focusedThreadID) { _, _ in prewarmFocusedMathThread() }
     }
 
     private func threadRow(_ thread: BrowserAskThread) -> some View {
-        let state: OrbitAgentBeadGlyph.State =
-            thread.pendingApproval != nil
-            ? .blocked
-            : (thread.isRunning ? .working : .done)
+        let state = thread.lifecycleState
         let isFocused = focusedThreadID == thread.id
         let latestReply = OrbitAgentBeadsCardOverlay.plainPreview(thread.turns.last?.reply ?? "")
         let contextChip = thread.workspaceName ?? (thread.turns.last?.attachedPage != nil ? "Page" : nil)
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 7) {
-                OrbitAgentBeadGlyph(state: state, size: 7.5)
+                OrbitAskStatusMark(state: state, showsLabel: false)
                     .padding(.top, 2)
                 Text(verbatim: thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Agent") : thread.title)
                     .font(.system(size: 12, weight: .medium))
@@ -993,7 +850,7 @@ private struct OrbitAgentBeadsPopover: View {
                         .buttonStyle(.plain)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(secondaryInk)
-                    Button("Open") { onOpenInSplit(thread.id) }
+                    Button("Open in Ask") { onOpenInSplit(thread.id) }
                         .buttonStyle(.plain)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(primaryInk.opacity(0.85))

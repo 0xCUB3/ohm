@@ -53,8 +53,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private var harnesses: [String: DiscoveredHarness] = [:]
     private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
     private var catalog = HarnessModelCatalog()
-    /// Each thread's agent, kept so its session stays warm between turns.
-    private var transports: [UUID: (providerID: String, transport: any HarnessTransport)] = [:]
+    private struct ThreadTransport {
+        let providerID: String
+        /// Fresh per harness incarnation so switching back to Claude Code (or resuming after restart)
+        /// never collides with an existing `--session-id` file on disk.
+        let sessionID: UUID
+        let transport: any HarnessTransport
+        var handoffDelivered: Bool
+    }
+
+    /// Each thread's active agent, kept so its session stays warm between turns.
+    private var transports: [UUID: ThreadTransport] = [:]
     /// Each thread's persistent dispatcher and MCP socket host.
     private var threadHosts: [UUID: ThreadHost] = [:]
     /// In-flight host startup tasks per thread, so rapid follow-ups reuse one
@@ -225,7 +234,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ?? HarnessProviderDescriptor.builtIn.first(where: { harnesses[$0.id] != nil })?.id
             ?? harnesses.keys.sorted().first
         guard let providerID = request.providerID ?? preferredProviderID,
-            let transport = transport(for: request.threadID, providerID: providerID)
+            let active = transport(for: request.threadID, providerID: providerID)
         else {
             continuation.yield(.failed(String(localized: "Install Claude Code or Codex to use Ask on this Mac.")))
             return
@@ -263,9 +272,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
             finish(threadID: request.threadID, turnID: request.turnID)
             return
         }
-        let prompt = await Self.prompt(for: request)
+        var prompt = await Self.prompt(for: request)
+        if active.needsHandoff, !request.priorTurns.isEmpty {
+            let targetName = harnesses[providerID]?.displayName ?? providerID
+            let activeURLs = [request.page?.address].compactMap { $0 }
+            if let packet = OhmContextLayer.buildHandoffContext(
+                messages: Self.handoffTurns(from: request.priorTurns),
+                targetHarness: targetName,
+                activeURLs: activeURLs,
+                isPrivateSpace: origin.access.isPrivateSpace
+            ) {
+                prompt = packet.wrapping(prompt)
+            }
+        }
         let harnessRequest = HarnessRequest(
-            sessionID: request.threadID, prompt: prompt,
+            sessionID: active.sessionID, prompt: prompt,
             dynamicContextPrompt: OhmContextLayer.turnContext(
                 pageTitle: request.page?.title, pageAddress: request.page?.address, memory: bundle,
                 isPrivateSpace: origin.access.isPrivateSpace),
@@ -275,7 +296,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             policyContext: policy, permissionMode: request.fullAccess ? .fullAccess : .guardMode,
             mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce,
             persistSession: true)
-        for await event in await transport.start(request: harnessRequest) {
+        for await event in await active.transport.start(request: harnessRequest) {
             guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
             switch event {
             case .textDelta(let text): continuation.yield(.textDelta(text))
@@ -291,6 +312,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .completed(let text):
                 if turnTasks[request.threadID]?.turnID == request.turnID {
                     turnTasks[request.threadID]?.sawTerminal = true
+                }
+                if transports[request.threadID]?.sessionID == active.sessionID {
+                    transports[request.threadID]?.handoffDelivered = true
                 }
                 continuation.yield(.completed(text))
             case .failed(let message):
@@ -384,13 +408,47 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     // MARK: - Actions - Agents
 
-    private func transport(for threadID: UUID, providerID: String) -> (any HarnessTransport)? {
-        if let kept = transports[threadID], kept.providerID == providerID { return kept.transport }
+    private func transport(
+        for threadID: UUID, providerID: String
+    ) -> (transport: any HarnessTransport, sessionID: UUID, needsHandoff: Bool)? {
+        if let kept = transports[threadID], kept.providerID == providerID {
+            return (kept.transport, kept.sessionID, !kept.handoffDelivered)
+        }
         guard let harness = harnesses[providerID] else { return nil }
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
         if let replaced = transports[threadID]?.transport { Task { await replaced.stop() } }
-        transports[threadID] = (providerID, transport)
-        return transport
+        let entry = ThreadTransport(
+            providerID: providerID, sessionID: UUID(), transport: transport, handoffDelivered: false)
+        transports[threadID] = entry
+        return (entry.transport, entry.sessionID, true)
+    }
+
+    private static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
+        var out: [HarnessHandoffTurn] = []
+        for turn in priorTurns {
+            let cleanPrompt: String =
+                if let range = turn.prompt.range(of: "\n\n<!--orbit-context-->") {
+                    String(turn.prompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    turn.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            if !cleanPrompt.isEmpty {
+                out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: cleanPrompt))
+            }
+            let reply = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !reply.isEmpty || turn.state.failureMessage != nil {
+                out.append(
+                    HarnessHandoffTurn(
+                        id: UUID(),
+                        role: .assistant,
+                        text: reply.isEmpty ? (turn.state.failureMessage ?? "Failed") : reply,
+                        provider: turn.modelTitle,
+                        failed: turn.state.failureMessage != nil,
+                        steps: turn.steps.map(\.toolName)
+                    ))
+            }
+        }
+        return out
     }
 
     /// Returns this thread's persistent dispatcher and MCP socket, opening it

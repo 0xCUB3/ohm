@@ -309,11 +309,7 @@ private struct OrbitFavoritesMenuButton: View {
                     model.pages.select()
                 } label: {
                     let title = tab.shownTitle(in: model.browser.core.state)
-                    if tab.id == selectedTabID {
-                        Label(title, systemImage: "checkmark")
-                    } else {
-                        Text(verbatim: title)
-                    }
+                    Label(title, systemImage: tab.id == selectedTabID ? "checkmark" : "star")
                 }
             }
         } label: {

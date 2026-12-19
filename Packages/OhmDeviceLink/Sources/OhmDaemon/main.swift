@@ -385,11 +385,32 @@ private actor HeadlessAgentRunner {
             .appendingPathComponent("ohm")
             .path
         let transport: any HarnessTransport
+        let switchedProvider = state.transport != nil && state.providerID != selected.providerID
         if let kept = state.transport, state.providerID == selected.providerID {
             transport = kept
         } else {
             if let old = state.transport { await old.stop() }
             transport = selected.makeTransport(ohmBinaryPath: ohmPath)
+        }
+        var effectivePrompt = request.prompt
+        if switchedProvider {
+            let priorMessages = state.messages.dropLast(2).map { msg in
+                HarnessHandoffTurn(
+                    id: msg.id,
+                    role: msg.role == "user" ? .user : .assistant,
+                    text: msg.text,
+                    provider: msg.routeLabel,
+                    failed: msg.errorMessage != nil
+                )
+            }
+            if let packet = OhmContextLayer.buildHandoffContext(
+                messages: priorMessages,
+                targetHarness: selected.displayName,
+                activeURLs: [request.activeTabURL].compactMap { $0 },
+                isPrivateSpace: false
+            ) {
+                effectivePrompt = packet.wrapping(request.prompt)
+            }
         }
         state.activeTurnID = turnID
         state.providerID = selected.providerID
@@ -401,7 +422,7 @@ private actor HeadlessAgentRunner {
                 sessionID: sessionID,
                 turnID: turnID,
                 assistantMessageID: assistantMessageID,
-                prompt: request.prompt,
+                prompt: effectivePrompt,
                 workspacePath: validatedWorkspace,
                 transport: transport
             )

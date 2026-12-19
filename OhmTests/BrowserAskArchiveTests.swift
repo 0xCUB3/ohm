@@ -206,6 +206,20 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(decoded.titleWraps)
         XCTAssertTrue(decoded.uniformHeight)
     }
+
+    func testTurnAttachmentsPersistAcrossReload() throws {
+        let attachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/spec.pdf"))
+        let turn = BrowserAskTurn(
+            id: UUID(),
+            prompt: "Summarize this PDF",
+            reply: "Summary",
+            state: .done,
+            attachments: [attachment]
+        )
+        let data = try JSONEncoder().encode(turn)
+        let decoded = try JSONDecoder().decode(BrowserAskTurn.self, from: data)
+        XCTAssertEqual(decoded.attachments, [attachment])
+    }
 }
 
 @MainActor

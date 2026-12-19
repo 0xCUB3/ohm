@@ -67,33 +67,7 @@ final class AskSessionStore {
             }
     }
 
-    /// Threads grouped by the Mac that runs them and their project folder,
-    /// each group's threads most recent first, groups by their latest thread.
-    var groups: [BrowserAskThreadGroup] {
-        var order: [String] = []
-        var byID: [String: BrowserAskThreadGroup] = [:]
-        for thread in threads {
-            let group = BrowserAskThreadGroup(
-                hostDeviceID: thread.hostDeviceID, workspacePath: thread.workspacePath, threads: [])
-            if byID[group.id] == nil {
-                order.append(group.id)
-                byID[group.id] = group
-            }
-            byID[group.id]?.threads.append(thread)
-        }
-        return order.compactMap { byID[$0] }
-    }
-
     var selectedThread: BrowserAskThread? { selectedThreadID.flatMap { thread($0) } }
-
-    var archivedThreads: [BrowserAskThread] { threads.filter(\.isArchived) }
-
-    /// Active tasks awaiting review across all non-archived threads.
-    var pendingApprovalThreads: [BrowserAskThread] {
-        threads.filter { !$0.isArchived && $0.pendingApproval != nil }.sorted { $0.updatedAt > $1.updatedAt }
-    }
-
-    var pendingApprovalCount: Int { pendingApprovalThreads.count }
 
     @ObservationIgnored private let local: (any BrowserAskBackend)?
     @ObservationIgnored private let remote: any BrowserAskBackend
@@ -106,6 +80,9 @@ final class AskSessionStore {
     @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
     /// Who holds the page each thread's hand works on, by thread ID.
     @ObservationIgnored private var leaseGates: [UUID: OhmHandLeaseGate] = [:]
+    /// Threads currently visible on screen per Ask surface (full tab, drawer), so
+    /// completions mark unread iff no surface is showing the thread.
+    @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
 
     // MARK: - Initializers
 
@@ -382,12 +359,9 @@ final class AskSessionStore {
     /// Moves an idle thread into the calm Settled shelf. Returns true if settled.
     @discardableResult
     func settleThread(_ id: UUID) -> Bool {
-        guard let thread = thread(id), thread.canSettle, !thread.isSettled else { return false }
-        update(id, touch: false) {
-            $0.settledAt = Date()
-            $0.hasUnread = false
-            $0.isPinned = false
-        }
+        guard let index = threads.firstIndex(where: { $0.id == id }), threads[index].canSettle else { return false }
+        settle(at: index, now: Date())
+        save()
         return true
     }
 
@@ -395,7 +369,7 @@ final class AskSessionStore {
     /// (keeping running, needs-input, or pinned threads active).
     @discardableResult
     func settleIfIdleFromDrawer(_ id: UUID) -> Bool {
-        guard let thread = thread(id), thread.canSettle, !thread.isPinned, !thread.isSettled else { return false }
+        guard let thread = thread(id), !thread.isPinned else { return false }
         return settleThread(id)
     }
 
@@ -405,14 +379,38 @@ final class AskSessionStore {
         let now = Date()
         for index in threads.indices {
             let thread = threads[index]
-            guard !thread.isArchived, !thread.isPinned, thread.canSettle, !thread.isSettled else { continue }
+            guard !thread.isArchived, !thread.isPinned, thread.canSettle else { continue }
             guard spaceID == nil || thread.spaceID == nil || thread.spaceID == spaceID else { continue }
             guard thread.lifecycleState == .unreadDone || thread.lifecycleState == .failed else { continue }
-            threads[index].settledAt = now
-            threads[index].hasUnread = false
+            settle(at: index, now: now)
             changed = true
         }
         if changed { save() }
+    }
+
+    /// Single-point settle mutation: marks settled, clears unread, and unpins consistently.
+    private func settle(at index: Int, now: Date) {
+        threads[index].settledAt = now
+        threads[index].hasUnread = false
+        threads[index].isPinned = false
+    }
+
+    /// Registers which thread an Ask surface (full tab or drawer) currently displays on screen,
+    /// marking it read immediately so active viewers never see spurious unread badges.
+    func setViewedThread(_ threadID: UUID?, forSurface surfaceID: UUID) {
+        if let threadID {
+            viewedThreadBySurface[surfaceID] = threadID
+            markRead(threadID)
+        } else {
+            viewedThreadBySurface.removeValue(forKey: surfaceID)
+        }
+    }
+
+    private func isViewedOnScreen(_ id: UUID) -> Bool {
+        if !viewedThreadBySurface.isEmpty {
+            return viewedThreadBySurface.values.contains(id)
+        }
+        return id == selectedThreadID
     }
 
     /// Threads that should surface in the browser shell's compact status pill
@@ -546,6 +544,7 @@ final class AskSessionStore {
                 $0.approval = nil
             }
         }
+        let priorTurns = thread.turns.filter { !$0.state.isRunning }
         let turn = BrowserAskTurn(id: UUID(), prompt: prompt, attachedPage: page, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         update(id) {
@@ -564,7 +563,7 @@ final class AskSessionStore {
             modelID: thread.modelID, effortID: thread.effortID, workspacePath: thread.workspacePath,
             clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
             remoteSessionID: thread.remoteSessionID, page: page, boundTabID: thread.boundTabID,
-            spaceID: thread.spaceID, attachments: attachments)
+            spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns)
         let backend = backend(for: thread.hostDeviceID)
         if let replaced, thread.hostDeviceID == nil {
             // A local agent takes one turn at a time; the remote host steers.
@@ -769,35 +768,6 @@ final class AskSessionStore {
         threads.first { $0.boundTabID == tabID }
     }
 
-    /// Brings archived thread `id` back and selects it.
-    func resumeSession(_ id: UUID) {
-        guard thread(id) != nil else { return }
-        update(id) { $0.isArchived = false }
-        selectedThreadID = id
-    }
-
-    func archiveThread(_ id: UUID) {
-        guard mayArchive(id) else { return }
-        update(id, touch: false) { $0.isArchived = true }
-    }
-
-    /// Settles every unpinned thread that is idle, waits on nothing, and
-    /// last moved before `interval` ago (unifying legacy stale archival into Settled).
-    func archiveStaleThreads(olderThan interval: TimeInterval = 86_400, now: Date = Date()) {
-        let cutoff = now.addingTimeInterval(-interval)
-        var changed = false
-        for index in threads.indices {
-            let thread = threads[index]
-            guard !thread.isArchived, !thread.isSettled, !thread.isPinned, thread.canSettle,
-                thread.updatedAt < cutoff, mayArchive(thread.id)
-            else { continue }
-            threads[index].settledAt = now
-            threads[index].hasUnread = false
-            changed = true
-        }
-        if changed { save() }
-    }
-
     /// The person takes the page back from thread `id`'s hand: its running
     /// turn stops and nothing it asked to do stays allowed, as
     /// `OhmHandLeaseGate.userTakeOver()` proves, and the backend revokes
@@ -808,10 +778,7 @@ final class AskSessionStore {
         let backend = backend(for: thread.hostDeviceID)
         Task { await backend.revokeLease(threadID: id, tabID: thread.boundTabID) }
         stop(id)
-        update(id) {
-            $0.leaseHeldByUser = true
-            if let last = $0.turns.indices.last { $0.turns[last].approval = nil }
-        }
+        update(id) { $0.leaseHeldByUser = true }
     }
 
     /// The person hands the page back to thread `id`'s hand.
@@ -821,15 +788,6 @@ final class AskSessionStore {
         update(id) { $0.leaseHeldByUser = false }
         let backend = backend(for: thread.hostDeviceID)
         Task { await backend.restoreLease(threadID: id, tabID: thread.boundTabID) }
-    }
-
-    /// The lease gate of thread `id`, once a turn or hand back started it.
-    func leaseGate(for id: UUID) -> OhmHandLeaseGate? {
-        leaseGates[id]
-    }
-
-    func toggleWatch(_ id: UUID) {
-        update(id, touch: false) { $0.watchEnabled.toggle() }
     }
 
     func togglePin(_ id: UUID) {
@@ -956,24 +914,14 @@ final class AskSessionStore {
                 $0.finishedAt = Date()
                 $0.approval = nil
             }
-            if id != selectedThreadID {
-                update(id, touch: false) {
-                    $0.hasUnread = true
-                    $0.settledAt = nil
-                }
-            }
+            markUnreadIfUnseen(id)
         case .failed(let message):
             setTurn(turnID, in: id) {
                 $0.state = .failed(message)
                 $0.finishedAt = Date()
                 $0.approval = nil
             }
-            if id != selectedThreadID {
-                update(id, touch: false) {
-                    $0.hasUnread = true
-                    $0.settledAt = nil
-                }
-            }
+            markUnreadIfUnseen(id)
         case .stopped:
             setTurn(turnID, in: id) {
                 $0.state = .stopped
@@ -995,14 +943,20 @@ final class AskSessionStore {
             turn.approval = nil
             completedImplicitly = true
         }
-        if completedImplicitly && id != selectedThreadID {
-            update(id, touch: false) {
-                $0.hasUnread = true
-                $0.settledAt = nil
-            }
+        if completedImplicitly, markUnreadIfUnseen(id) {
             return
         }
         save()
+    }
+
+    @discardableResult
+    private func markUnreadIfUnseen(_ id: UUID) -> Bool {
+        guard !isViewedOnScreen(id) else { return false }
+        update(id, touch: false) {
+            $0.hasUnread = true
+            $0.settledAt = nil
+        }
+        return true
     }
 
     // MARK: - Actions - State
@@ -1017,11 +971,6 @@ final class AskSessionStore {
         gate.beginRun(isPrivateSpace: false, targetResolved: true)
         gate.acquireLease()
         leaseGates[id] = gate
-    }
-
-    /// Whether thread `id` may archive, which a Private Space's never does.
-    private func mayArchive(_ id: UUID) -> Bool {
-        leaseGates[id]?.archiveSession() ?? true
     }
 
     /// Changes thread `id` and saves. A touching change also makes the
