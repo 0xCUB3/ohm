@@ -2140,7 +2140,15 @@ private struct OrbitPrivacySettingsPane: View {
             if let confirmation = pendingWebsiteDataRemoval {
                 Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
                     pendingWebsiteDataRemoval = nil
-                    Task { await websiteData?.removeAll() }
+                    guard let delete = confirmation.intent as? DeleteBrowsingData else { return }
+                    Task {
+                        if let list = websiteData, list.profileID == delete.profileID {
+                            await list.removeAll(delete)
+                        } else {
+                            _ = await browser.core.deleteData(delete)
+                            await websiteData?.read()
+                        }
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { pendingWebsiteDataRemoval = nil }
