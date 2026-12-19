@@ -38,7 +38,7 @@ struct OrbitMacShellView: View {
     private var canShowAskDrawer: Bool {
         !model.browser.isPrivateBrowsing
             && !model.selectedSpaceIsLocked
-            && model.browser.shownTab?.nativeView != .ask
+            && !model.isShowingAskSurface
             && ohm != nil
     }
 
@@ -147,7 +147,7 @@ struct OrbitMacShellView: View {
                     activeDrawerThreadID: activeDrawerThreadID,
                     currentSpaceID: model.browser.shownSpace?.id,
                     isAskDrawerVisible: showsAskDrawerCard,
-                    isOnAskTab: model.browser.shownTab?.nativeView == .ask,
+                    isOnAskTab: model.isShowingAskSurface,
                     isPalettePresented: paletteController.isPresented,
                     onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) },
                     onOpenInTab: { threadID in openAskInTab(threadID: threadID) }
@@ -225,9 +225,9 @@ struct OrbitMacShellView: View {
                 lastDrawerThreadByTabID[tabID] = newID
             }
         }
-        // Switching to the full Ask tab closes the side drawer cleanly without settling.
-        .onChange(of: model.browser.shownTab?.nativeView) { _, nativeView in
-            if nativeView == .ask && showsAskDrawer {
+        // Switching to the unified New Tab / Ask surface closes the side drawer cleanly without settling.
+        .onChange(of: model.isShowingAskSurface) { _, showingAsk in
+            if showingAsk && showsAskDrawer {
                 closeAskDrawer(settles: false)
             }
         }
@@ -319,7 +319,7 @@ struct OrbitMacShellView: View {
                     isFullScreen: isFullScreen,
                     sidebarOnRight: sidebarOnRight,
                     onToggleSidebar: toggleSidebarLayout,
-                    onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
+                    onOpenCommandPalette: { openUnifiedNewTab() },
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
@@ -415,7 +415,7 @@ struct OrbitMacShellView: View {
                     }
                 },
                 onOpenAskFullTab: {
-                    openAskFullTab()
+                    openUnifiedNewTab()
                 },
                 onToggleAskSidebar: {
                     toggleAskDrawer()
@@ -445,8 +445,7 @@ struct OrbitMacShellView: View {
                     tabsNamespace: orbitTabsNamespace,
                     isFullScreen: isFullScreen,
                     onToggleSidebar: toggleSidebarLayout,
-                    onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
-                    onOpenAskTab: { openAskFullTab() },
+                    onNewTab: { openUnifiedNewTab() },
                     onToggleAskDrawer: { toggleAskDrawer() },
                     isAskDrawerVisible: showsAskDrawerCard,
                     agentBeads: agentBeads,
@@ -601,9 +600,18 @@ struct OrbitMacShellView: View {
         }
     }
 
+    private func openUnifiedNewTab() {
+        if !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked, ohm != nil {
+            ohm?.activate().ask.selectThread(nil)
+            model.openNewTab()
+        } else {
+            openCommandPalette(mode: .search, opensInNewTab: true)
+        }
+    }
+
     private func handleStatusThreadClick(threadID: UUID) {
         guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
-        if model.browser.shownTab?.nativeView == .ask {
+        if model.isShowingAskSurface {
             ohm?.activate().ask.selectThread(threadID)
             agentBeads.closeCard()
             agentBeads.dismissUrgentPopover()
@@ -654,43 +662,37 @@ struct OrbitMacShellView: View {
         if let targetID {
             openAskInTab(threadID: targetID)
         } else {
-            _ = model.browser.openAsk()
-            model.pages.select()
+            openUnifiedNewTab()
         }
-    }
-
-    private func openAskFullTab() {
-        guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
-        if showsAskDrawer { closeAskDrawer(settles: false) }
-        _ = model.browser.openAsk()
-        model.pages.select()
-        model.chrome.dismissCommandPalette()
     }
 
     private func dockAskTabToSidebar(threadID: UUID) {
         guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
-        if let space = model.browser.shownSpace {
-            let webTab =
-                space.tabs.models
-                .filter { $0.nativeView != .ask && !$0.isStartPage }
+        if let space = model.browser.shownSpace,
+            let webTab = space.tabs.models
+                .filter({ $0.nativeView != .ask && !$0.isStartPage })
                 .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
-            if let webTab {
-                model.browser.selectTab(webTab.id)
-                model.pages.select()
-            } else if let newTabID = model.browser.openNewTab() {
-                model.browser.selectTab(newTabID)
-                model.pages.select()
-            }
+        {
+            model.browser.selectTab(webTab.id)
+            model.pages.select()
+            openAskInDrawer(threadID: threadID)
         }
-        openAskInDrawer(threadID: threadID)
     }
 
     private func openAskInTab(threadID: UUID) {
         if showsAskDrawer { closeAskDrawer(settles: false) }
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         ohm?.activate().ask.selectThread(threadID)
-        _ = model.browser.openAsk()
-        model.pages.select()
+        if !model.isShowingAskSurface {
+            if let existing = model.browser.shownSpace?.tabs.models.first(where: {
+                $0.isStartPage || $0.nativeView == .ask
+            }) {
+                model.browser.selectTab(existing.id)
+            } else {
+                _ = model.browser.openNewTab()
+            }
+            model.pages.select()
+        }
         model.chrome.dismissCommandPalette()
     }
 

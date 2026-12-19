@@ -242,7 +242,7 @@ struct OrbitSidebarView: View {
     // MARK: - Ultra-Quiet Bottom Footer (Dedicated to Agent Activity — 0 pt when idle)
 
     private var isOnAskTab: Bool {
-        model.browser.shownTab?.nativeView == .ask
+        model.isShowingAskSurface
     }
 
     /// Mirrors `OrbitAgentBeadsButton`'s visibility so the footer takes no space when idle or on Ask tab.
@@ -356,7 +356,7 @@ private struct OrbitSidebarRowList: View {
                     depth: depth
                 )
             } else if row.kind == .split {
-                let members = row.members.compactMap { space.shownTab($0) }.filter { !$0.isStartPage }
+                let members = row.members.compactMap { space.shownTab($0) }
                 if !members.isEmpty {
                     OrbitInlineSplitTabRowView(
                         members: members,
@@ -368,7 +368,7 @@ private struct OrbitSidebarRowList: View {
                     )
                     .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
                 }
-            } else if let tab = space.shownTab(row.id), !tab.isStartPage {
+            } else if let tab = space.shownTab(row.id) {
                 OrbitTabRowView(
                     tab: tab,
                     space: space,

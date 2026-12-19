@@ -21,7 +21,12 @@ struct OrbitWebContentSurface: View {
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @State private var splitFractions: [CGFloat] = []
+
+    private var usesUnifiedNewTabHome: Bool {
+        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+    }
     @State private var dragStartFractions: [CGFloat]?
 
     private var activeSpace: SpaceModel? {
@@ -88,7 +93,15 @@ struct OrbitWebContentSurface: View {
             }
             .orbitWebCardStyle(colorScheme: colorScheme)
         } else if shownCards.isEmpty || (shownCards.count == 1 && shownCards[0].isStartPage) {
-            OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
+            if usesUnifiedNewTabHome {
+                OrbitAskTabView(
+                    onOpenSettings: onOpenSettings,
+                    onDockToSidebar: onDockAskToSidebar
+                )
+                .orbitWebCardStyle(colorScheme: colorScheme)
+            } else {
+                OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
+            }
         } else if let space = activeSpace {
             if shownCards.count == 1 {
                 paneCard(tab: shownCards[0], space: space, isFocused: true, isSplit: false)
@@ -247,13 +260,13 @@ struct OrbitWebContentSurface: View {
     @ViewBuilder
     private func paneCard(tab: TabStateModel, space: SpaceModel, isFocused: Bool, isSplit: Bool) -> some View {
         ZStack(alignment: .topTrailing) {
-            if tab.isStartPage || !tab.surface.showsPage && tab.nativeView != .ask {
-                OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
-            } else if tab.nativeView == .ask {
+            if tab.nativeView == .ask || (tab.isStartPage && usesUnifiedNewTabHome) {
                 OrbitAskTabView(
                     onOpenSettings: onOpenSettings,
                     onDockToSidebar: onDockAskToSidebar
                 )
+            } else if tab.isStartPage || !tab.surface.showsPage {
+                OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
             } else if let page = model.pages.surfacePage(for: tab.id, in: space, accessController: model.spaceAccess) {
                 let isActiveCommandPage = (model.pages.commandPage === page)
                 OrbitLiveWebPane(

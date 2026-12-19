@@ -708,9 +708,65 @@ private struct OrbitAskTabContent: View {
         )
     }
 
+    private var isUniversalNewTab: Bool {
+        !isDrawer && (thread?.turns.isEmpty ?? true)
+    }
+
+    private var favoriteTabs: [TabStateModel] {
+        guard isUniversalNewTab, let model, !model.selectedSpaceIsLocked else { return [] }
+        return Array((model.browser.shownSpace?.shownPins ?? []).prefix(6))
+    }
+
+    private var detectedDirectAddress: String? {
+        guard isUniversalNewTab, attachments.isEmpty, chosen.isEmpty,
+            ask.attachedPage(for: thread?.id) == nil,
+            Self.looksLikeAddress(trimmedPrompt)
+        else { return nil }
+        return trimmedPrompt
+    }
+
     private var canSend: Bool {
-        (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
+        if detectedDirectAddress != nil { return true }
+        return (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
             && ask.sendBlocker(in: thread) == nil
+    }
+
+    private static func looksLikeAddress(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return false }
+        let lower = text.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://")
+            || lower == "localhost" || lower.hasPrefix("localhost:") || lower.hasPrefix("localhost/")
+            || lower.hasPrefix("127.0.0.1")
+        {
+            return true
+        }
+        guard text.contains("."), !text.hasPrefix("."), !text.hasSuffix("."), !text.contains("..") else {
+            return false
+        }
+        let hostPart = text.split(separator: "/", maxSplits: 1).first.map(String.init) ?? text
+        let tld = hostPart.split(separator: ".").last.map(String.init) ?? ""
+        return tld.count >= 2 && tld.allSatisfy(\.isLetter)
+    }
+
+    private func navigateInCurrentTab(_ input: String) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let model else { return }
+        ask.setDraft("", for: thread?.id)
+        if model.browser.shownTab == nil {
+            _ = model.browser.openNewTab()
+        }
+        if model.browser.navigateSelectedTab(to: trimmed) {
+            model.pages.select()
+        } else if let resolved = try? model.browser.core.query(
+            ResolveAddress(
+                workspaceID: model.browser.family.workspaceID,
+                spaceID: model.browser.shownSpace?.id,
+                input: trimmed
+            )
+        ), let urlString = resolved.url, let url = URL(string: urlString) {
+            _ = model.browser.openNewTab(url: url)
+            model.pages.select()
+        }
     }
 
     var body: some View {
@@ -779,6 +835,10 @@ private struct OrbitAskTabContent: View {
                                     }
                                 }
                                 composerBar.frame(width: width)
+                                if !favoriteTabs.isEmpty, let model {
+                                    favoritesStrip(tabs: favoriteTabs, model: model)
+                                        .frame(maxWidth: width)
+                                }
                                 Spacer(minLength: 0)
                                 Spacer(minLength: 0)
                             }
@@ -810,6 +870,12 @@ private struct OrbitAskTabContent: View {
         }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)
+        }
+        .onChange(of: model?.chrome.startPageFocusRequest) { _, _ in
+            guard !isDrawer else { return }
+            selectThread(nil)
+            showsSourcePicker = false
+            isComposerFocused = true
         }
         .onDisappear {
             ask.setViewedThread(nil, forSurface: surfaceID)
@@ -854,6 +920,41 @@ private struct OrbitAskTabContent: View {
             guard thread?.isRunning == true else { return }
             try? await Task.sleep(for: .milliseconds(350))
             showsStop = !Task.isCancelled
+        }
+    }
+
+    @ViewBuilder
+    private func favoritesStrip(tabs: [TabStateModel], model: BrowserRootModel) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(tabs) { tab in
+                    Button {
+                        model.browser.selectTab(tab.id)
+                        model.pages.select()
+                    } label: {
+                        HStack(spacing: 5) {
+                            OrbitTabFaviconView(
+                                tab: tab, favicons: model.browser.core.state.favicons, size: 13, cornerRadius: 3
+                            )
+                            Text(verbatim: tab.shownTitle(in: model.browser.core.state))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: 120)
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 26)
+                        .background {
+                            Capsule(style: .continuous)
+                                .fill(OrbitTokens.hoverFill(for: colorScheme))
+                        }
+                        .contentShape(Capsule(style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(tab.shownTitle(in: model.browser.core.state))
+                }
+            }
+            .padding(.horizontal, 12)
         }
     }
 
@@ -1324,7 +1425,9 @@ private struct OrbitAskTabContent: View {
             if !attachments.isEmpty { attachmentStrip }
             VStack(alignment: .leading, spacing: 12) {
                 TextField(
-                    (thread?.turns.isEmpty ?? true) ? "Ask anything…" : "Follow up…",
+                    isUniversalNewTab
+                        ? "Ask anything or enter a URL…"
+                        : ((thread?.turns.isEmpty ?? true) ? "Ask anything…" : "Follow up…"),
                     text: draftBinding,
                     axis: .vertical
                 )
@@ -1341,11 +1444,35 @@ private struct OrbitAskTabContent: View {
                         addContextMenu
                     }
                     Spacer(minLength: 4)
-                    if host?.isLocal != false { modelControls }
+                    if let address = detectedDirectAddress {
+                        Text(verbatim: "Open \(address)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 180, alignment: .trailing)
+                    } else {
+                        if isUniversalNewTab, !trimmedPrompt.isEmpty {
+                            Button {
+                                navigateInCurrentTab(trimmedPrompt)
+                            } label: {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, height: 24)
+                                    .background(OrbitTokens.hoverFill(for: colorScheme), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Search web in this tab")
+                            .accessibilityLabel("Search Web")
+                        }
+                        if host?.isLocal != false { modelControls }
+                    }
                     Button(action: submitOrStop) {
                         let isStop = thread?.isRunning == true && trimmedPrompt.isEmpty && chosen.isEmpty && showsStop
-                        Image(systemName: isStop ? "stop.fill" : "arrow.up")
-                            .accessibilityLabel(isStop ? "Stop" : "Send")
+                        let isOpenURL = detectedDirectAddress != nil
+                        Image(systemName: isStop ? "stop.fill" : (isOpenURL ? "arrow.up.right" : "arrow.up"))
+                            .accessibilityLabel(isStop ? "Stop" : (isOpenURL ? "Open URL" : "Send"))
                             .font(.system(size: isStop ? 9 : 11.5, weight: .semibold))
                             .foregroundStyle(
                                 isStop || canSend ? (colorScheme == .dark ? Color.black : Color.white) : .secondary
@@ -1421,6 +1548,10 @@ private struct OrbitAskTabContent: View {
             if let thread, let turn = thread.runningTurn {
                 ask.stop(thread.id, turn: turn.id)
             }
+            return
+        }
+        if let address = detectedDirectAddress {
+            navigateInCurrentTab(address)
             return
         }
         guard canSend else { return }

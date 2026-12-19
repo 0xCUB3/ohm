@@ -13,8 +13,7 @@ struct OrbitTopbarView: View {
     let tabsNamespace: Namespace.ID
     let isFullScreen: Bool
     let onToggleSidebar: () -> Void
-    let onOpenCommandPalette: () -> Void
-    let onOpenAskTab: () -> Void
+    let onNewTab: () -> Void
     let onToggleAskDrawer: () -> Void
     let isAskDrawerVisible: Bool
     let agentBeads: OrbitAgentBeadsController
@@ -47,17 +46,22 @@ struct OrbitTopbarView: View {
         var ordered: [TabStateModel] = []
         var seen: Set<UUID> = []
 
+        let showStartTabs = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
         func appendRows(_ rows: [SidebarRow]) {
             for row in rows {
                 if row.kind == .folder {
                     appendRows(space.sidebar.inside(row.id).rows)
                 } else if row.kind == .split {
                     for memberID in row.members {
-                        if let tab = space.shownTab(memberID), !tab.isStartPage, seen.insert(tab.id).inserted {
+                        if let tab = space.shownTab(memberID), showStartTabs || !tab.isStartPage,
+                            seen.insert(tab.id).inserted
+                        {
                             ordered.append(tab)
                         }
                     }
-                } else if let tab = space.shownTab(row.id), !tab.isStartPage, seen.insert(tab.id).inserted {
+                } else if let tab = space.shownTab(row.id), showStartTabs || !tab.isStartPage,
+                    seen.insert(tab.id).inserted
+                {
                     ordered.append(tab)
                 }
             }
@@ -66,7 +70,7 @@ struct OrbitTopbarView: View {
         appendRows(space.sidebar.section(.current).rows)
         // Include any active saved tabs (including active split members) so they remain visible in Topbar mode too.
         for shown in model.browser.shownCards.reversed()
-        where !shown.isStartPage && seen.insert(shown.id).inserted {
+        where (showStartTabs || !shown.isStartPage) && seen.insert(shown.id).inserted {
             ordered.insert(shown, at: 0)
         }
         return ordered
@@ -85,8 +89,8 @@ struct OrbitTopbarView: View {
     }
 
     var body: some View {
-        let hasOpenAskTab = horizontalTabs.contains { $0.nativeView == .ask }
         let showsAskControls = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        let isOnAskSurface = model.isShowingAskSurface
 
         return ZStack {
             // Empty regions of the Topbar smoothly drag the borderless window.
@@ -124,14 +128,7 @@ struct OrbitTopbarView: View {
                     )
                 }
 
-                // 5. Always-available quiet pinned Ask entry at the leading edge of the tab strip
-                //    when no Ask tab is currently open (when open, the Ask tab itself sits here).
-                if showsAskControls && !hasOpenAskTab {
-                    OrbitPinnedAskTopbarButton(action: onOpenAskTab)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                // 6. Left-aligned horizontal tabs with matched-geometry morph to Sidebar.
+                // 5. Left-aligned horizontal tabs with matched-geometry morph to Sidebar.
                 if let space = activeSpace, !horizontalTabs.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
@@ -167,10 +164,10 @@ struct OrbitTopbarView: View {
                             controller: agentBeads,
                             activeDrawerThreadID: activeDrawerThreadID,
                             currentSpaceID: activeSpace?.id,
-                            isOnAskTab: model.browser.shownTab?.nativeView == .ask
+                            isOnAskTab: isOnAskSurface
                         )
 
-                        if model.browser.shownTab?.nativeView != .ask {
+                        if !isOnAskSurface {
                             OrbitButton(
                                 systemImage: "sidebar.right",
                                 accessibilityLabel: "Toggle Ask Sidebar",
@@ -184,7 +181,7 @@ struct OrbitTopbarView: View {
                     OrbitButton(
                         systemImage: "plus",
                         accessibilityLabel: "New Tab",
-                        action: onOpenCommandPalette
+                        action: onNewTab
                     )
 
                     if showsDownloadsButton {
@@ -247,47 +244,6 @@ struct OrbitTopbarView: View {
                 downloadCenter: model.pages.downloadCenter
             )
         }
-    }
-}
-
-// MARK: - Quiet Pinned Ask Tab Pill
-
-private struct OrbitPinnedAskTopbarButton: View {
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: "sparkle")
-                    .font(.system(size: 11.5, weight: .medium))
-                Text("Ask")
-                    .font(.system(size: 12.5, weight: .medium))
-            }
-            .foregroundStyle(
-                isHovered
-                    ? OrbitTokens.primaryInk(for: colorScheme)
-                    : OrbitTokens.secondaryInk(for: colorScheme)
-            )
-            .padding(.horizontal, 9)
-            .frame(height: OrbitTokens.controlHeight)
-            .background {
-                if isHovered {
-                    RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                        .fill(OrbitTokens.hoverFill(for: colorScheme))
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-        }
-        .help("Open Ask Workspace (⇧⌘A)")
-        .accessibilityLabel("Ask")
-        .accessibilityIdentifier("orbit-topbar-ask-button")
     }
 }
 
