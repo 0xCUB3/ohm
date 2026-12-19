@@ -25,10 +25,13 @@ struct OrbitEmptyWebView: View {
 
     var body: some View {
         ZStack {
-            OrbitSpaceAtmosphere(style: .canvas, spaceTint: model?.activeSpaceTint)
-                .contentShape(Rectangle())
-                .onTapGesture { onOpenCommandPalette() }
-                .accessibilityHidden(true)
+            Button(action: onOpenCommandPalette) {
+                OrbitSpaceAtmosphere(style: .canvas, spaceTint: model?.activeSpaceTint)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 1.0))
+            .accessibilityLabel("Open Command Bar")
+            .accessibilityHint("Press Command-K to open the Command Bar")
 
             let shownFavorites = self.favorites
             if let model, !shownFavorites.isEmpty {

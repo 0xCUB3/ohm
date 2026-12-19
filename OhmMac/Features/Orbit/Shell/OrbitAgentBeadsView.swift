@@ -191,8 +191,6 @@ struct OrbitAgentBeadsCardOverlay: View {
     let onOpenInSplit: (UUID) -> Void
     let onOpenInTab: (UUID) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
     private var statusThreads: [BrowserAskThread] {
         guard !isOnAskTab else { return [] }
@@ -443,7 +441,8 @@ private struct OrbitNeedsYouPopover: View {
             isElevated: true,
             accessibilityPrefix: "orbit-needs-you",
             onPrimary: onAllow,
-            onSkip: onSkip
+            onSkip: onSkip,
+            onDismiss: onDismiss
         )
         .frame(width: maxWidth)
     }
@@ -485,6 +484,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
     var secondaryActions: [SecondaryAction] = []
     let onPrimary: () -> Void
     let onSkip: () -> Void
+    var onDismiss: (() -> Void)? = nil
     @ViewBuilder var accessory: () -> Accessory
 
     @Environment(\.colorScheme) private var colorScheme
@@ -519,6 +519,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
         secondaryActions: [SecondaryAction] = [],
         onPrimary: @escaping () -> Void,
         onSkip: @escaping () -> Void,
+        onDismiss: (() -> Void)? = nil,
         @ViewBuilder accessory: @escaping () -> Accessory
     ) {
         self.approval = approval
@@ -532,6 +533,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
         self.secondaryActions = secondaryActions
         self.onPrimary = onPrimary
         self.onSkip = onSkip
+        self.onDismiss = onDismiss
         self.accessory = accessory
     }
 
@@ -539,15 +541,27 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let threadTag {
+            if threadTag != nil || onDismiss != nil {
                 HStack(spacing: 6) {
-                    OrbitAskStatusMark(state: .needsInput, showsLabel: false)
-                    Text(verbatim: threadTag)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(primaryInk)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if let threadTag {
+                        OrbitAskStatusMark(state: .needsInput, showsLabel: false)
+                        Text(verbatim: threadTag)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(primaryInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     Spacer(minLength: 4)
+                    if let onDismiss {
+                        OrbitButton(
+                            systemImage: "xmark",
+                            accessibilityLabel: "Dismiss",
+                            size: 20,
+                            iconSize: 10,
+                            action: onDismiss
+                        )
+                        .accessibilityIdentifier("\(accessibilityPrefix)-dismiss")
+                    }
                 }
             }
 
@@ -682,13 +696,14 @@ extension OrbitApprovalCard where Accessory == EmptyView {
         accessibilityPrefix: String = "orbit-approval",
         secondaryActions: [SecondaryAction] = [],
         onPrimary: @escaping () -> Void,
-        onSkip: @escaping () -> Void
+        onSkip: @escaping () -> Void,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.init(
             approval: approval, threadTag: threadTag, prompt: prompt, subtitle: subtitle,
             primaryTitle: primaryTitle, showsPrimary: showsPrimary, isElevated: isElevated,
             accessibilityPrefix: accessibilityPrefix, secondaryActions: secondaryActions,
-            onPrimary: onPrimary, onSkip: onSkip, accessory: { EmptyView() })
+            onPrimary: onPrimary, onSkip: onSkip, onDismiss: onDismiss, accessory: { EmptyView() })
     }
 }
 
@@ -798,23 +813,31 @@ private struct OrbitAgentBeadsPopover: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 7) {
-                OrbitAskStatusMark(state: state, showsLabel: false)
-                    .padding(.top, 2)
-                Text(verbatim: thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Agent") : thread.title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(primaryInk)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if let chip = contextChip {
-                    Text(verbatim: chip)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(secondaryInk)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background { Capsule().fill(primaryInk.opacity(0.07)) }
-                        .fixedSize()
+                Button {
+                    onFocusThread(thread.id)
+                } label: {
+                    HStack(alignment: .top, spacing: 7) {
+                        OrbitAskStatusMark(state: state, showsLabel: false).padding(.top, 2)
+                        Text(verbatim: thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Agent") : thread.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(primaryInk)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        if let chip = contextChip {
+                            Text(verbatim: chip)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(secondaryInk)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background { Capsule().fill(primaryInk.opacity(0.07)) }
+                                .fixedSize()
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
                 if thread.canSettle {
                     Button {
                         onSettleThread(thread.id)
@@ -858,12 +881,20 @@ private struct OrbitAgentBeadsPopover: View {
                         .foregroundStyle(primaryInk.opacity(0.85))
                 }
             } else if !latestReply.isEmpty {
-                Text(verbatim: latestReply)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(primaryInk.opacity(0.82))
-                    .lineSpacing(2)
-                    .lineLimit(isFocused ? 4 : 2)
-                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    onFocusThread(thread.id)
+                } label: {
+                    Text(verbatim: latestReply)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(primaryInk.opacity(0.82))
+                        .lineSpacing(2)
+                        .lineLimit(isFocused ? 4 : 2)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
 
                 HStack(spacing: 8) {
                     Button("Open in Ask") { onOpenInSplit(thread.id) }
@@ -889,9 +920,5 @@ private struct OrbitAgentBeadsPopover: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background { isFocused ? primaryInk.opacity(0.055) : Color.clear }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onFocusThread(thread.id)
-        }
     }
 }

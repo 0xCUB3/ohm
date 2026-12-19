@@ -454,47 +454,48 @@ private struct OrbitSplitPaneCard<Content: View>: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focusedAction: OrbitSplitPaneAction?
     @State private var isTopStripHovered = false
     @State private var isPillHovered = false
 
+    private var assignment: BrowserSpaceRuntimeAssignment { BrowserSpaceRuntimeAssignment(space: space) }
+    private var canMoveLeft: Bool { model.browser.canMoveSplitMember(tab.id, by: -1, matching: assignment) }
+    private var canMoveRight: Bool { model.browser.canMoveSplitMember(tab.id, by: 1, matching: assignment) }
+
     private var showsActionPill: Bool {
-        isSplit && !isFindPresented && (isTopStripHovered || isPillHovered)
+        isSplit && !isFindPresented && (isTopStripHovered || isPillHovered || focusedAction != nil)
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            content
-
-            if showsActionPill {
-                OrbitSplitPaneActionPill(
-                    tab: tab,
-                    space: space,
-                    model: model,
-                    onHoverChanged: { isPillHovered = $0 }
-                )
-                .padding(8)
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .orbitFluidPop(
-                            anchor: .topTrailing,
-                            appearScale: CGFloat(DesignMotion.entranceScale),
-                            dismissScale: CGFloat(DesignMotion.entranceScale),
-                            appearBlur: 3,
-                            dismissBlur: 4
-                        )
-                )
-                .zIndex(15)
+        splitAccessibleBody {
+            ZStack(alignment: .topTrailing) {
+                content
+                if isSplit && !isFindPresented {
+                    OrbitSplitPaneActionPill(
+                        canMoveLeft: canMoveLeft,
+                        canMoveRight: canMoveRight,
+                        focusedAction: $focusedAction,
+                        onAction: perform,
+                        onHoverChanged: { isPillHovered = $0 }
+                    )
+                    .padding(8)
+                    .opacity(showsActionPill ? 1 : 0)
+                    .scaleEffect(
+                        showsActionPill || reduceMotion ? 1 : CGFloat(DesignMotion.entranceScale),
+                        anchor: .topTrailing
+                    )
+                    .blur(radius: showsActionPill || reduceMotion ? 0 : 3)
+                    .allowsHitTesting(showsActionPill)
+                    .zIndex(15)
+                }
             }
         }
         .onContinuousHover(coordinateSpace: .local) { phase in
             guard isSplit else { return }
             let hoveringTopStrip: Bool
             switch phase {
-            case .active(let location):
-                hoveringTopStrip = location.y <= 52
-            case .ended:
-                hoveringTopStrip = false
+            case .active(let location): hoveringTopStrip = location.y <= 52
+            case .ended: hoveringTopStrip = false
             }
             if hoveringTopStrip != isTopStripHovered {
                 withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
@@ -503,93 +504,68 @@ private struct OrbitSplitPaneCard<Content: View>: View {
             }
         }
         .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: showsActionPill)
-        .orbitWebCardStyle(
-            colorScheme: colorScheme,
-            showsFocusRim: isSplit && isFocused
-        )
+        .orbitWebCardStyle(colorScheme: colorScheme, showsFocusRim: isSplit && isFocused)
+    }
+
+    private func splitAccessibleBody<V: View>(@ViewBuilder _ view: () -> V) -> some View {
+        view()
+            .accessibilityActions {
+                if isSplit {
+                    if canMoveLeft {
+                        Button("Move Left") { perform(.moveLeft) }
+                    }
+                    if canMoveRight {
+                        Button("Move Right") { perform(.moveRight) }
+                    }
+                    Button("Remove from Split") { perform(.removeFromSplit) }
+                    Button("Close Pane") { perform(.close) }
+                }
+            }
+    }
+
+    private func perform(_ action: OrbitSplitPaneAction) {
+        switch action {
+        case .moveLeft: _ = model.browser.moveSplitMember(tab.id, by: -1, matching: assignment)
+        case .moveRight: _ = model.browser.moveSplitMember(tab.id, by: 1, matching: assignment)
+        case .removeFromSplit:
+            if model.browser.removeTabFromSplit(tab.id, matching: assignment) { model.pages.select() }
+        case .close: OrbitTabActions.close(tab: tab, in: space, model: model)
+        }
     }
 }
 
+private enum OrbitSplitPaneAction: Hashable {
+    case moveLeft, moveRight, removeFromSplit, close
+}
+
 private struct OrbitSplitPaneActionPill: View {
-    let tab: TabStateModel
-    let space: SpaceModel
-    let model: BrowserRootModel
+    let canMoveLeft: Bool
+    let canMoveRight: Bool
+    let focusedAction: FocusState<OrbitSplitPaneAction?>.Binding
+    let onAction: (OrbitSplitPaneAction) -> Void
     let onHoverChanged: (Bool) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var spaceAssignment: BrowserSpaceRuntimeAssignment {
-        BrowserSpaceRuntimeAssignment(space: space)
-    }
-
-    private var canMoveLeft: Bool {
-        model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment)
-    }
-
-    private var canMoveRight: Bool {
-        model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment)
-    }
-
     var body: some View {
         HStack(spacing: 2) {
-            if canMoveLeft {
-                OrbitButton(
-                    systemImage: "arrow.left",
-                    accessibilityLabel: "Move Left",
-                    size: 22,
-                    iconSize: 11,
-                    action: {
-                        _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
-                    }
-                )
-                .help("Move Left")
-            }
-
-            if canMoveRight {
-                OrbitButton(
-                    systemImage: "arrow.right",
-                    accessibilityLabel: "Move Right",
-                    size: 22,
-                    iconSize: 11,
-                    action: {
-                        _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
-                    }
-                )
-                .help("Move Right")
-            }
-
-            OrbitButton(
-                systemImage: "rectangle.split.2x1.slash",
-                accessibilityLabel: "Remove from Split",
-                size: 22,
-                iconSize: 11,
-                action: {
-                    if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) {
-                        model.pages.select()
-                    }
-                }
-            )
-            .help("Remove from Split")
-
-            OrbitButton(
-                systemImage: "xmark",
-                accessibilityLabel: "Close Pane",
-                size: 22,
-                iconSize: 11,
-                action: {
-                    OrbitTabActions.close(tab: tab, in: space, model: model)
-                }
-            )
-            .help("Close Pane")
+            if canMoveLeft { pillButton(.moveLeft, "arrow.left", "Move Left") }
+            if canMoveRight { pillButton(.moveRight, "arrow.right", "Move Right") }
+            pillButton(.removeFromSplit, "rectangle.split.2x1.slash", "Remove from Split")
+            pillButton(.close, "xmark", "Close Pane")
         }
         .padding(3)
         .orbitFloatCard(cornerRadius: 8, colorScheme: colorScheme, elevated: false)
-        .onHover { hovering in
-            onHoverChanged(hovering)
+        .onHover(perform: onHoverChanged)
+        .onDisappear { onHoverChanged(false) }
+    }
+
+    private func pillButton(_ action: OrbitSplitPaneAction, _ symbol: String, _ label: LocalizedStringKey) -> some View
+    {
+        OrbitButton(systemImage: symbol, accessibilityLabel: label, size: 22, iconSize: 11) {
+            onAction(action)
         }
-        .onDisappear {
-            onHoverChanged(false)
-        }
+        .focused(focusedAction, equals: action)
     }
 }
 
@@ -1173,14 +1149,6 @@ private struct OrbitSplitDividerHandle: View {
     @State private var isHovered = false
     @State private var isDragging = false
 
-    private func syncCursor() {
-        if isHovered || isDragging {
-            NSCursor.resizeLeftRight.set()
-        } else {
-            NSCursor.arrow.set()
-        }
-    }
-
     var body: some View {
         ZStack {
             Color.clear
@@ -1194,41 +1162,24 @@ private struct OrbitSplitDividerHandle: View {
         .frame(width: 14)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
+        .pointerStyle(.columnResize)
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) {
-                isHovered = hovering
-            }
-            syncCursor()
+            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
         }
-        .onTapGesture(count: 2) {
-            onDoubleClick()
-        }
+        .onTapGesture(count: 2) { onDoubleClick() }
         .gesture(
             DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     if !isDragging {
-                        withAnimation(OrbitTokens.microSpring) {
-                            isDragging = true
-                        }
-                        syncCursor()
+                        withAnimation(OrbitTokens.microSpring) { isDragging = true }
                     }
                     onDragChanged(value.translation.width)
                 }
                 .onEnded { _ in
-                    withAnimation(OrbitTokens.microSpring) {
-                        isDragging = false
-                    }
-                    syncCursor()
+                    withAnimation(OrbitTokens.microSpring) { isDragging = false }
                     onDragEnded()
                 }
         )
-        .onDisappear {
-            if isHovered || isDragging {
-                isHovered = false
-                isDragging = false
-                NSCursor.arrow.set()
-            }
-        }
         .accessibilityIdentifier("orbit-split-seam-handle")
     }
 }

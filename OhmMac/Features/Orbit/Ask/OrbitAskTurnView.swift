@@ -525,6 +525,7 @@ struct OrbitAskMemoryFootnote: View {
 
     @State private var isPresented = false
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.colorScheme) private var colorScheme
 
     private var label: String {
         let count = turn.memoryReceipts.count
@@ -593,7 +594,7 @@ struct OrbitAskMemoryFootnote: View {
             }
             .frame(width: 280)
             .frame(maxHeight: 280)
-            .presentationBackground(Color(nsColor: .windowBackgroundColor))
+            .orbitPopoverSurface(colorScheme: colorScheme)
         }
     }
 }

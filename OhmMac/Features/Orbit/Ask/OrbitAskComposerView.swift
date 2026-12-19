@@ -85,6 +85,7 @@ struct OrbitAskComposerView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var reading = false
+    @State private var pendingImportCount = 0
     @State private var showsStop = false
     @State private var isDropTargeted = false
     @State private var changedSources: [String] = []
@@ -236,7 +237,9 @@ struct OrbitAskComposerView: View {
             )
             .background {
                 if isComposerFocused.wrappedValue && thread?.hostDeviceID == nil {
-                    Button("Paste", action: paste).keyboardShortcut("v", modifiers: .command).hidden()
+                    Button("Paste", action: paste)
+                        .keyboardShortcut("v", modifiers: .command)
+                        .hidden()
                 }
                 if thread?.isRunning == true {
                     Button("Stop") {
@@ -580,34 +583,48 @@ struct OrbitAskComposerView: View {
         guard !reading, thread?.hostDeviceID == nil else { return false }
         let originThreadID = thread?.id
         let originHostDeviceID = thread?.hostDeviceID
+        let originLastTurnID = thread?.turns.last?.id
         var handled = false
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 handled = true
+                pendingImportCount += 1
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                     let url: URL? =
                         (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
                         ?? (item as? URL)
-                    guard let url, url.isFileURL else { return }
                     Task { @MainActor in
+                        defer { pendingImportCount = max(0, pendingImportCount - 1) }
+                        guard let url, url.isFileURL else { return }
                         let liveID = currentThreadID()
-                        let liveHostID = liveID.flatMap { ask.thread($0)?.hostDeviceID }
-                        guard liveID == originThreadID, liveHostID == originHostDeviceID else { return }
+                        let liveThread = liveID.flatMap { ask.thread($0) }
+                        guard liveID == originThreadID, liveThread?.hostDeviceID == originHostDeviceID,
+                            liveThread?.turns.last?.id == originLastTurnID
+                        else { return }
                         attach([url])
                     }
                 }
             } else if provider.canLoadObject(ofClass: NSImage.self) {
                 handled = true
+                pendingImportCount += 1
                 provider.loadObject(ofClass: NSImage.self) { object, _ in
-                    guard let image = object as? NSImage,
+                    let file: URL?
+                    if let image = object as? NSImage,
                         let tiff = image.tiffRepresentation,
-                        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
-                        let file = Self.writeTempAttachmentPNG(png, named: "Dropped Image.png")
-                    else { return }
+                        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+                    {
+                        file = Self.writeTempAttachmentPNG(png, named: "Dropped Image.png")
+                    } else {
+                        file = nil
+                    }
                     Task { @MainActor in
+                        defer { pendingImportCount = max(0, pendingImportCount - 1) }
+                        guard let file else { return }
                         let liveID = currentThreadID()
-                        let liveHostID = liveID.flatMap { ask.thread($0)?.hostDeviceID }
-                        guard liveID == originThreadID, liveHostID == originHostDeviceID else { return }
+                        let liveThread = liveID.flatMap { ask.thread($0) }
+                        guard liveID == originThreadID, liveThread?.hostDeviceID == originHostDeviceID,
+                            liveThread?.turns.last?.id == originLastTurnID
+                        else { return }
                         attach([file])
                     }
                 }
@@ -616,7 +633,8 @@ struct OrbitAskComposerView: View {
         return handled
     }
 
-    /// Pastes into the composer: copied files and images become attachments; text pastes as text.
+    /// Pastes into the composer: copied Finder files and clipboard images become attachments;
+    /// plain text falls through to AppKit's native `NSText.paste(_:)`.
     private func paste() {
         let board = NSPasteboard.general
         if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
@@ -1007,7 +1025,7 @@ struct OrbitAskComposerView: View {
     private func submitAsk() {
         guard
             (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
-                && ask.sendBlocker(in: thread) == nil
+                && pendingImportCount == 0 && ask.sendBlocker(in: thread) == nil
         else { return }
         let pendingID = thread?.id
         let typedPrompt = trimmedPrompt

@@ -31,7 +31,7 @@ struct OrbitSpacePickerView: View {
         } label: {
             triggerLabel
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.97))
         .onHover { hovering in
             withAnimation(OrbitTokens.microSpring) {
                 isHovered = hovering
@@ -39,6 +39,7 @@ struct OrbitSpacePickerView: View {
         }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             popoverContent
+                .orbitPopoverSurface(colorScheme: colorScheme)
         }
         .accessibilityLabel(activeSpace?.settings.name ?? String(localized: "Space"))
         .accessibilityHint("Switch Space")
@@ -140,7 +141,6 @@ private struct OrbitSpacePickerRow: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
@@ -176,15 +176,7 @@ private struct OrbitSpacePickerRow: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 32)
-            .background {
-                if isHovered {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(OrbitTokens.hoverFill(for: colorScheme))
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(OrbitPressButtonStyle(showsHoverFill: true))
     }
 }
