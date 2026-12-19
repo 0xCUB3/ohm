@@ -166,12 +166,11 @@ struct OrbitMacShellView: View {
                     .zIndex(110)
             }
 
-            // Unified Command Palette + inline Ask sheet (Orbit's ONLY address bar).
+            // Minimal two-mode center Command Bar (`Search` | `Ask`).
             OrbitCommandPaletteOverlay(
                 model: model,
                 controller: paletteController,
                 onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) },
-                onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
                 onToggleSidebar: { toggleSidebarLayout() },
                 onOpenSettings: { destination in openSettingsDestination(destination) }
             )
@@ -185,7 +184,7 @@ struct OrbitMacShellView: View {
             if paletteController.isPresented {
                 paletteController.dismiss()
             } else {
-                openCommandPalette(askMode: true)
+                openCommandPalette(mode: .ask)
             }
         }
         .onChange(of: model.chrome.askDrawerToggleRequest) { _, _ in
@@ -245,19 +244,41 @@ struct OrbitMacShellView: View {
                 showsSidebar = targetShowsSidebar
             }
         }
-        // Sync ⌘L / ⌘T / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
+        // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
         .onChange(of: model.chrome.commandPaletteMode) { _, mode in
+            let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
             if let mode {
-                let wantsNewTab: Bool
-                if case .newTab = mode { wantsNewTab = true } else { wantsNewTab = false }
-                paletteController.open(
-                    askMode: mode.startsInAskMode,
-                    opensInNewTab: wantsNewTab,
-                    initialQuery: mode.initialQuery
-                )
+                switch mode {
+                case .newTab:
+                    paletteController.open(
+                        mode: nil,
+                        canUseAsk: canUseAsk,
+                        opensInNewTab: true
+                    )
+                case .editLocation(let text):
+                    paletteController.open(
+                        mode: .search,
+                        canUseAsk: canUseAsk,
+                        opensInNewTab: false,
+                        initialQuery: text
+                    )
+                case .ask(let attachingPage):
+                    paletteController.open(
+                        mode: .ask,
+                        canUseAsk: canUseAsk,
+                        opensInNewTab: false,
+                        attachPage: attachingPage
+                    )
+                }
             } else if paletteController.isPresented {
                 paletteController.dismiss()
             }
+        }
+        .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
+            guard let request, paletteController.isPresented else { return }
+            let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+            paletteController.attachesActivePage = request.attachPage
+            paletteController.setMode(request.isAsk ? .ask : .search, canUseAsk: canUseAsk)
         }
         // Sync `paletteController` dismissal back to `chrome.dismissCommandPalette()`.
         .onChange(of: paletteController.isPresented) { _, isPresented in
@@ -302,7 +323,7 @@ struct OrbitMacShellView: View {
                     isFullScreen: isFullScreen,
                     sidebarOnRight: sidebarOnRight,
                     onToggleSidebar: toggleSidebarLayout,
-                    onOpenCommandPalette: { openCommandPalette(askMode: false, opensInNewTab: true) },
+                    onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
@@ -325,7 +346,7 @@ struct OrbitMacShellView: View {
                     OrbitWebContentSurface(
                         model: model,
                         transientBrowsing: transientBrowsing,
-                        onOpenCommandPalette: { openCommandPalette(askMode: false, opensInNewTab: true) },
+                        onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
                         onOpenSettings: { destination in openSettingsDestination(destination) }
                     )
                     .environment(\.browserPagePresentationWindowID, model.pages.windowID)
@@ -388,7 +409,14 @@ struct OrbitMacShellView: View {
                     guard model.browser.showRecentTab(item) else { return }
                     model.pages.select()
                 },
-                onToggleReaderFocus: { setReaderFocusMode(!isReaderFocusMode) }
+                onToggleReaderFocus: { setReaderFocusMode(!isReaderFocusMode) },
+                onToggleCommandBar: {
+                    if paletteController.isPresented {
+                        paletteController.dismiss()
+                    } else {
+                        openCommandPalette(mode: nil, opensInNewTab: false)
+                    }
+                }
             )
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
@@ -414,7 +442,7 @@ struct OrbitMacShellView: View {
                     tabsNamespace: orbitTabsNamespace,
                     isFullScreen: isFullScreen,
                     onToggleSidebar: toggleSidebarLayout,
-                    onOpenCommandPalette: { openCommandPalette(askMode: false, opensInNewTab: true) },
+                    onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
@@ -524,13 +552,20 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func openCommandPalette(askMode: Bool, opensInNewTab: Bool = false) {
-        if askMode {
+    private func openCommandPalette(mode: OrbitCommandBarMode?, opensInNewTab: Bool = false) {
+        let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        let resolved = mode ?? BrowserDeviceAppearanceStore.shared.defaultCommandBarMode
+        if resolved == .ask && canUseAsk {
             model.chrome.openAsk(attachingPage: model.pages.activePage != nil)
         } else {
             model.chrome.presentCommandPalette()
         }
-        paletteController.open(askMode: askMode, opensInNewTab: opensInNewTab)
+        paletteController.open(
+            mode: mode,
+            canUseAsk: canUseAsk,
+            opensInNewTab: opensInNewTab,
+            attachPage: model.pages.activePage != nil
+        )
     }
 
     private func toggleAskDrawer() {
@@ -1095,6 +1130,7 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
     let recentItems: () -> [RecentTabItem]
     let onCommitRecent: (RecentTabItem) -> Void
     let onToggleReaderFocus: () -> Void
+    let onToggleCommandBar: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -1119,6 +1155,7 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         view.recentItems = recentItems
         view.onCommitRecent = onCommitRecent
         view.onToggleReaderFocus = onToggleReaderFocus
+        view.onToggleCommandBar = onToggleCommandBar
     }
 
     @MainActor
@@ -1135,6 +1172,7 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         var recentItems: (() -> [RecentTabItem])?
         var onCommitRecent: ((RecentTabItem) -> Void)?
         var onToggleReaderFocus: (() -> Void)?
+        var onToggleCommandBar: (() -> Void)?
 
         private var monitors: [Any] = []
         private var observers: [NSObjectProtocol] = []
@@ -1202,8 +1240,16 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
                 return event.keyCode == Self.escapeKeyCode ? nil : event
             }
 
-            guard !isPalettePresented, win.attachedSheet == nil, NSApp.modalWindow == nil, !isComposing(in: win)
+            guard win.attachedSheet == nil, NSApp.modalWindow == nil, !isComposing(in: win)
             else { return event }
+
+            // `⌘K` toggles the center Command Bar in the user's configured default mode.
+            if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "k", !event.isARepeat {
+                onToggleCommandBar?()
+                return nil
+            }
+
+            guard !isPalettePresented else { return event }
 
             if event.keyCode == Self.tabKeyCode, modifiers == .control || modifiers == [.control, .shift] {
                 guard allowsTabSwitcher, !event.isARepeat, let switcher,

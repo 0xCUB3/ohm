@@ -389,6 +389,14 @@ private struct OrbitGeneralSettingsPane: View {
             }
 
             Section("Search") {
+                #if os(macOS)
+                    Picker("Default Command Bar Mode", selection: $appearance.defaultCommandBarMode) {
+                        ForEach(OrbitCommandBarMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                #endif
                 if !searchCatalog.defaultChoices.isEmpty {
                     Picker(
                         "Search Engine",
