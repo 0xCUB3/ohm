@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OhmCore
 
 /// Ohm's Ask: its threads and their turns, the agents and models it can ask,
 /// and the Macs that run it. A thread runs on this Mac's agents or, over
@@ -152,6 +153,86 @@ final class AskSessionStore {
             defaultProviderID = provider?.id
             defaultModelID = provider?.defaultModel?.id
             defaultEffortID = provider?.defaultModel?.defaultEffortID
+        }
+    }
+
+    /// Reads the CLI provider status/configuration snapshot for `scope` (This Mac, a linked Mac, or All Macs).
+    func fetchProviderSettings(
+        scope: ProviderSettingsScope = .thisMac,
+        forceRefresh: Bool = false
+    ) async -> (snapshot: RemoteProviderSettingsSnapshot?, warning: String?) {
+        switch scope {
+        case .thisMac, .allMacs:
+            guard let local else { return (nil, nil) }
+            let snapshot = await local.providerSettingsSnapshot(forceRefresh: forceRefresh)
+            if forceRefresh {
+                await refreshProviders()
+            }
+            if scope == .allMacs {
+                let offlineNames = deviceLink.pairedMacs.filter { !$0.isReachable }.map(\.name).sorted()
+                let warning =
+                    offlineNames.isEmpty
+                    ? nil
+                    : "\(offlineNames.joined(separator: ", ")) offline — changes apply to reachable Macs"
+                return (snapshot, warning)
+            }
+            return (snapshot, nil)
+
+        case .linkedMac(let macID):
+            let name = deviceLink.pairedMacs.first(where: { $0.id == macID })?.name ?? "Linked Mac"
+            do {
+                let snapshot = try await deviceLink.bridge.providerSettings(on: macID, forceRefresh: forceRefresh)
+                return (snapshot, nil)
+            } catch {
+                return (nil, "\(name) is offline or unreachable.")
+            }
+        }
+    }
+
+    /// Applies a provider settings patch to This Mac, a linked Mac, or fans out to All Macs.
+    func applyProviderSettings(
+        _ patch: RemoteProviderSettingsPatch,
+        scope: ProviderSettingsScope
+    ) async -> ProviderSettingsApplyOutcome {
+        let linkedMacs = deviceLink.pairedMacs.map { (id: $0.id, name: $0.name) }
+        let outcome = await ProviderSettingsCoordinator.apply(
+            patch,
+            scope: scope,
+            linkedMacs: linkedMacs,
+            applyLocal: { patch in
+                guard let local = self.local else { return nil }
+                return await local.applyProviderSettingsPatch(patch)
+            },
+            applyRemote: { [weak self] macID, patch in
+                guard let self else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
+                return try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+            }
+        )
+        if scope == .thisMac || scope == .allMacs {
+            await refreshProviders()
+            if let snapshot = outcome.primarySnapshot {
+                syncDefaults(from: snapshot)
+            }
+        }
+        return outcome
+    }
+
+    private func syncDefaults(from snapshot: RemoteProviderSettingsSnapshot) {
+        if let chosenID = snapshot.defaultProviderID,
+            let provider = providers.first(where: { $0.id == chosenID })
+        {
+            defaultProviderID = provider.id
+            let status = snapshot.providers.first(where: { $0.id == chosenID })
+            let model = provider.models.first(where: { $0.id == status?.defaultModelID }) ?? provider.defaultModel
+            defaultModelID = model?.id
+            defaultEffortID = status?.defaultEffortID ?? model?.defaultEffortID
+        } else if let currentID = defaultProviderID,
+            let provider = providers.first(where: { $0.id == currentID }),
+            let status = snapshot.providers.first(where: { $0.id == currentID })
+        {
+            let model = provider.models.first(where: { $0.id == status.defaultModelID }) ?? provider.defaultModel
+            defaultModelID = model?.id
+            defaultEffortID = status.defaultEffortID ?? model?.defaultEffortID
         }
     }
 

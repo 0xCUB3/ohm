@@ -173,6 +173,16 @@ final class OhmDeviceLinkBridge {
         try await call(id) { try await $0.sendTab(urlString: address, title: title) }
     }
 
+    func providerSettings(on id: UUID, forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {
+        try await call(id) { try await $0.fetchProviderSettings(forceRefresh: forceRefresh) }
+    }
+
+    func updateProviderSettings(on id: UUID, patch: RemoteProviderSettingsPatch) async throws
+        -> RemoteProviderSettingsSnapshot
+    {
+        try await call(id) { try await $0.updateProviderSettings(patch) }
+    }
+
     /// Runs `body` against device `id`'s link, dialing it first when needed
     /// and once more when a kept link turns out to be dead.
     func call<T: Sendable>(_ id: UUID, _ body: @escaping @Sendable (DeviceLinkClient) async throws -> T)

@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 extension EnvironmentValues {
@@ -862,44 +863,76 @@ private struct OrbitAIMemorySettingsPane: View {
 
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
-    #if !os(macOS)
+    #if os(macOS)
+        private enum ProviderFieldFocus: Hashable {
+            case displayName
+            case customPath
+            case customArgs
+        }
+
+        @State private var settingsScope: ProviderSettingsScope = .thisMac
+        @State private var providerSnapshot: RemoteProviderSettingsSnapshot?
+        @State private var selectedProviderID: String = "codex"
+        @State private var isCheckingProviders = false
+        @State private var scopeNotice: String?
+        @State private var displayNameDraft = ""
+        @State private var customPathDraft = ""
+        @State private var customArgsDraft = ""
+        @State private var showsCustomACPSheet = false
+        @State private var customACPName = ""
+        @State private var customACPBinary = ""
+        @State private var customACPArgs = ""
+        @FocusState private var focusedField: ProviderFieldFocus?
+    #else
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
     #endif
 
     var body: some View {
-        Form {
+        VStack(spacing: 0) {
             #if os(macOS)
-                if let ask = ohm?.intelligence?.ask {
-                    askSections(ask)
-                    trustSection(ask)
-                    OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
-                } else {
-                    Section("Ask") {
-                        ProgressView("Starting Ohm intelligence…")
-                    }
-                }
-            #else
-                if let deviceLink = ohm?.intelligence?.deviceLink {
-                    mobileAskSection(deviceLink)
-                } else {
-                    Section("Ask") {
-                        ProgressView("Starting Ohm intelligence…")
-                    }
+                if let ask = ohm?.intelligence?.ask,
+                    let deviceLink = ohm?.intelligence?.deviceLink,
+                    ProviderSettingsScope.showsScopeBar(linkedMacCount: deviceLink.pairedMacs.count)
+                {
+                    machineScopeBar(ask: ask, deviceLink: deviceLink)
                 }
             #endif
 
-            if let memory = ohm?.intelligence?.memory {
-                memorySections(memory)
+            Form {
+                #if os(macOS)
+                    if let ask = ohm?.intelligence?.ask {
+                        providersSection(ask)
+                        permissionsSection(ask)
+                        OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
+                    } else {
+                        Section("Providers") {
+                            ProgressView("Starting Ohm intelligence…")
+                        }
+                    }
+                #else
+                    if let deviceLink = ohm?.intelligence?.deviceLink {
+                        mobileAskSection(deviceLink)
+                    } else {
+                        Section("Ask") {
+                            ProgressView("Starting Ohm intelligence…")
+                        }
+                    }
+                #endif
+
+                if let memory = ohm?.intelligence?.memory {
+                    memorySections(memory)
+                }
             }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
         .task {
             guard let intel = ohm?.activate() else { return }
             #if os(macOS)
                 if intel.ask.providers.isEmpty {
                     await intel.ask.refreshProviders()
                 }
+                await loadProviderSettings(ask: intel.ask, forceRefresh: false)
             #endif
             intel.memory.access = BrowserMemoryAccess(
                 spaceID: browser.selectedSpaceID,
@@ -911,90 +944,751 @@ private struct OrbitAIMemorySettingsPane: View {
     }
 
     #if os(macOS)
-        @ViewBuilder
-        private func askSections(_ ask: AskSessionStore) -> some View {
-            let provider = ask.provider(ask.defaultProviderID)
-            let model = provider?.models.first { $0.id == ask.defaultModelID } ?? provider?.defaultModel
-
-            Section("Ask Agent") {
-                if ask.providers.isEmpty {
-                    Text("No local coding agents detected yet.")
+        private func machineScopeBar(ask: AskSessionStore, deviceLink: DeviceLinkSessionStore) -> some View {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text("Applying settings on")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                } else {
-                    Picker(
-                        "Default Agent",
-                        selection: Binding(
-                            get: { ask.defaultProviderID },
-                            set: { id in
-                                let nextModel = ask.provider(id)?.defaultModel
-                                ask.defaultProviderID = id
-                                ask.defaultModelID = nextModel?.id
-                                ask.defaultEffortID = nextModel?.defaultEffortID
-                            }
-                        )
-                    ) {
-                        ForEach(ask.providers) { p in
-                            Text(p.title).tag(Optional(p.id))
-                        }
-                    }
 
-                    if let provider, !provider.models.isEmpty {
-                        Picker(
-                            "Default Model",
-                            selection: Binding(
-                                get: { model?.id },
-                                set: { id in
-                                    let nextModel = provider.models.first { $0.id == id }
-                                    ask.defaultModelID = id
-                                    ask.defaultEffortID = nextModel?.defaultEffortID
-                                }
-                            )
-                        ) {
-                            ForEach(provider.models) { m in
-                                Text(m.title).tag(Optional(m.id))
-                            }
+                    Menu {
+                        Button {
+                            selectScope(.thisMac, ask: ask)
+                        } label: {
+                            Label("This Mac", systemImage: "laptopcomputer")
                         }
-                    }
 
-                    if let model, model.efforts.count > 1 {
-                        Picker(
-                            "Reasoning Effort",
-                            selection: Binding(
-                                get: { ask.defaultEffortID },
-                                set: { ask.defaultEffortID = $0 }
-                            )
-                        ) {
-                            ForEach(model.efforts) { e in
-                                Text(e.title).tag(Optional(e.id))
+                        ForEach(deviceLink.pairedMacs) { mac in
+                            Button {
+                                selectScope(.linkedMac(mac.id), ask: ask)
+                            } label: {
+                                Label(
+                                    mac.isReachable ? mac.name : "\(mac.name) (Offline)",
+                                    systemImage: mac.symbol
+                                )
                             }
                         }
+
+                        Divider()
+
+                        Button {
+                            selectScope(.allMacs, ask: ask)
+                        } label: {
+                            Label("All Macs", systemImage: "laptopcomputer.and.ipad")
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: scopeSymbol(deviceLink: deviceLink))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(scopeTitle(deviceLink: deviceLink))
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.primary.opacity(0.05))
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                        }
                     }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+
+                    Spacer(minLength: 0)
                 }
 
-                Toggle(
-                    "Allow agents to edit files and run commands",
-                    isOn: Binding(
-                        get: { ask.grantsFullAccess },
-                        set: { ask.grantsFullAccess = $0 }
-                    )
-                )
-
-                HStack {
-                    Spacer()
-                    if ask.isRefreshingProviders {
-                        ProgressView().controlSize(.small)
-                    }
-                    Button("Refresh Agents") {
-                        Task { await ask.refreshProviders() }
-                    }
-                    .disabled(ask.isRefreshingProviders)
+                if let scopeNotice {
+                    Text(scopeNotice)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+            .onChange(of: deviceLink.pairedMacs.map(\.id)) { _, ids in
+                if case .linkedMac(let id) = settingsScope, !ids.contains(id) {
+                    selectScope(.thisMac, ask: ask)
+                } else if ids.isEmpty && settingsScope != .thisMac {
+                    selectScope(.thisMac, ask: ask)
                 }
             }
         }
 
+        private func scopeTitle(deviceLink: DeviceLinkSessionStore) -> String {
+            switch settingsScope {
+            case .thisMac:
+                return String(localized: "This Mac")
+            case .linkedMac(let id):
+                return deviceLink.pairedMacs.first(where: { $0.id == id })?.name ?? String(localized: "Linked Mac")
+            case .allMacs:
+                return String(localized: "All Macs")
+            }
+        }
+
+        private func scopeSymbol(deviceLink: DeviceLinkSessionStore) -> String {
+            switch settingsScope {
+            case .thisMac:
+                return "laptopcomputer"
+            case .linkedMac(let id):
+                return deviceLink.pairedMacs.first(where: { $0.id == id })?.symbol ?? "desktopcomputer"
+            case .allMacs:
+                return "laptopcomputer.and.ipad"
+            }
+        }
+
+        private func selectScope(_ next: ProviderSettingsScope, ask: AskSessionStore) {
+            guard settingsScope != next else { return }
+            settingsScope = next
+            scopeNotice = nil
+            Task { await loadProviderSettings(ask: ask, forceRefresh: false) }
+        }
+
         @ViewBuilder
-        private func trustSection(_ ask: AskSessionStore) -> some View {
+        private func providersSection(_ ask: AskSessionStore) -> some View {
+            let providers = providerSnapshot?.providers ?? []
+            let catalog = providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries
+            let selected = providers.first(where: { $0.id == selectedProviderID }) ?? providers.first
+
             Section {
+                VStack(spacing: 0) {
+                    if providers.isEmpty {
+                        HStack(spacing: 8) {
+                            if isCheckingProviders {
+                                ProgressView().controlSize(.small)
+                                Text("Checking providers…")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(scopeNotice ?? String(localized: "No local providers detected."))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    } else {
+                        ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
+                            if index > 0 {
+                                Divider().opacity(0.45)
+                            }
+                            providerRow(provider, isSelected: selected?.id == provider.id, ask: ask)
+                        }
+                    }
+
+                    Divider().opacity(0.45)
+
+                    addProviderRow(catalog: catalog, ask: ask)
+
+                    if let selected {
+                        Divider().opacity(0.7)
+                        providerDetailCard(selected, ask: ask)
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            } header: {
+                HStack(spacing: 6) {
+                    Text("Providers")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+
+                    Menu {
+                        addProviderMenuItems(catalog: catalog, ask: ask)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Add provider")
+
+                    Spacer()
+
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        Button {
+                            Task { await loadProviderSettings(ask: ask, forceRefresh: true) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isCheckingProviders {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                }
+                                Text(checkedCaption(now: context.date))
+                                    .font(.system(size: 11.5))
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isCheckingProviders)
+                    }
+                }
+                .textCase(nil)
+            }
+            .sheet(isPresented: $showsCustomACPSheet) {
+                customACPProviderSheet(ask: ask)
+            }
+        }
+
+        @ViewBuilder
+        private func addProviderMenuItems(
+            catalog: [RemoteProviderCatalogEntry],
+            ask: AskSessionStore
+        ) -> some View {
+            ForEach(catalog) { entry in
+                Button {
+                    Task {
+                        let beforeIDs = Set(providerSnapshot?.providers.map(\.id) ?? [])
+                        await applyPatch(
+                            RemoteProviderSettingsPatch(addProviderKindID: entry.id),
+                            ask: ask
+                        )
+                        if let added = providerSnapshot?.providers.first(where: { !beforeIDs.contains($0.id) }) {
+                            selectProvider(added)
+                        } else if let existing = providerSnapshot?.providers.first(where: { $0.id == entry.id }) {
+                            selectProvider(existing)
+                        }
+                    }
+                } label: {
+                    Label(entry.title, systemImage: entry.symbol)
+                }
+            }
+
+            Divider()
+
+            Button {
+                customACPName = ""
+                customACPBinary = ""
+                customACPArgs = ""
+                showsCustomACPSheet = true
+            } label: {
+                Label("Custom ACP…", systemImage: "terminal")
+            }
+        }
+
+        private func addProviderRow(
+            catalog: [RemoteProviderCatalogEntry],
+            ask: AskSessionStore
+        ) -> some View {
+            HStack(spacing: 8) {
+                Menu {
+                    addProviderMenuItems(catalog: catalog, ask: ask)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22)
+                        Text("Add provider")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+        }
+
+        private func customACPProviderSheet(ask: AskSessionStore) -> some View {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Add Custom ACP Provider")
+                    .font(.system(size: 14, weight: .semibold))
+
+                Form {
+                    TextField("Display name", text: $customACPName, prompt: Text("My ACP Agent"))
+                    TextField("CLI binary path", text: $customACPBinary, prompt: Text("/usr/local/bin/my-agent"))
+                        .font(.system(size: 12, design: .monospaced))
+                    TextField("Arguments (optional)", text: $customACPArgs, prompt: Text("acp"))
+                        .font(.system(size: 12, design: .monospaced))
+                }
+                .formStyle(.grouped)
+
+                HStack {
+                    Spacer()
+                    Button("Cancel") {
+                        showsCustomACPSheet = false
+                    }
+                    .keyboardShortcut(.cancelAction)
+
+                    Button("Add") {
+                        let name = customACPName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let binary = customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let args = Self.parseArguments(customACPArgs)
+                        showsCustomACPSheet = false
+                        Task {
+                            let beforeIDs = Set(providerSnapshot?.providers.map(\.id) ?? [])
+                            await applyPatch(
+                                RemoteProviderSettingsPatch(
+                                    isEnabled: true,
+                                    displayNameOverride: name.isEmpty ? nil : name,
+                                    customBinaryPath: binary,
+                                    customArguments: args,
+                                    addProviderKindID: "custom"
+                                ),
+                                ask: ask
+                            )
+                            if let added = providerSnapshot?.providers.first(where: { !beforeIDs.contains($0.id) }) {
+                                selectProvider(added)
+                            }
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(16)
+            .frame(width: 400)
+        }
+
+        private func selectProvider(_ provider: RemoteProviderStatus) {
+            selectedProviderID = provider.id
+            displayNameDraft = provider.displayNameOverride ?? provider.title
+            customPathDraft = provider.customBinaryPath ?? ""
+            customArgsDraft = (provider.customArguments ?? []).joined(separator: " ")
+        }
+
+        private static func parseArguments(_ raw: String) -> [String] {
+            raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        }
+
+        private func providerRow(
+            _ provider: RemoteProviderStatus,
+            isSelected: Bool,
+            ask: AskSessionStore
+        ) -> some View {
+            HStack(spacing: 10) {
+                Image(systemName: provider.symbol)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(provider.isEnabled && provider.isInstalled ? Color.primary : Color.secondary)
+                    .frame(width: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(provider.title)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(
+                                provider.isEnabled && provider.isInstalled ? Color.primary : Color.secondary)
+
+                        if let version = provider.version {
+                            Text(version)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
+                    Text(provider.compactStatusLine)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { provider.isEnabled && provider.isInstalled },
+                        set: { enabled in
+                            Task {
+                                await applyPatch(
+                                    RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: enabled),
+                                    ask: ask
+                                )
+                            }
+                        }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background {
+                if isSelected {
+                    Rectangle().fill(Color.primary.opacity(0.055))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                selectProvider(provider)
+            }
+        }
+
+        private func providerDetailCard(
+            _ provider: RemoteProviderStatus,
+            ask: AskSessionStore
+        ) -> some View {
+            let activeModel =
+                provider.models.first(where: { $0.id == provider.defaultModelID })
+                ?? provider.models.first(where: \.isDefault)
+                ?? provider.models.first
+            let hasOverrides =
+                provider.displayNameOverride != nil || provider.defaultModelID != nil
+                || provider.defaultEffortID != nil || (provider.customBinaryPath?.isEmpty == false)
+                || (provider.customArguments?.isEmpty == false)
+
+            return VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: provider.symbol)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 20)
+                    Text(provider.title)
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    if let version = provider.version {
+                        Text(version)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if hasOverrides {
+                        Button {
+                            Task {
+                                await applyPatch(
+                                    RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true),
+                                    ask: ask
+                                )
+                            }
+                        } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Reset overrides for \(provider.title)")
+                    }
+                    if provider.isRemovable {
+                        Button {
+                            Task {
+                                await applyPatch(
+                                    RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true),
+                                    ask: ask
+                                )
+                            }
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(provider.title)")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                Divider().opacity(0.45)
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Status")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text(detailStatusCaption(for: provider))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Recheck") {
+                        Task { await loadProviderSettings(ask: ask, forceRefresh: true) }
+                    }
+                    .controlSize(.small)
+                    .disabled(isCheckingProviders)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                Divider().opacity(0.45)
+
+                HStack(spacing: 8) {
+                    Text("Display name")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer(minLength: 8)
+                    TextField(provider.title, text: $displayNameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .frame(maxWidth: 210)
+                        .focused($focusedField, equals: .displayName)
+                        .onSubmit {
+                            commitDisplayName(for: provider, ask: ask)
+                        }
+                        .onChange(of: focusedField) { previous, next in
+                            if previous == .displayName && next != .displayName {
+                                commitDisplayName(for: provider, ask: ask)
+                            } else if previous == .customPath && next != .customPath {
+                                commitCustomPath(for: provider, ask: ask)
+                            } else if previous == .customArgs && next != .customArgs {
+                                commitCustomArgs(for: provider, ask: ask)
+                            }
+                        }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+
+                if !provider.models.isEmpty {
+                    Divider().opacity(0.45)
+
+                    HStack(spacing: 12) {
+                        Text("Default model")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer(minLength: 8)
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { activeModel?.id ?? "" },
+                                set: { nextID in
+                                    let chosen = provider.models.first(where: { $0.id == nextID })
+                                    Task {
+                                        await applyPatch(
+                                            RemoteProviderSettingsPatch(
+                                                providerID: provider.id,
+                                                defaultModelID: nextID,
+                                                defaultEffortID: chosen?.defaultEffortID
+                                            ),
+                                            ask: ask
+                                        )
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(provider.models) { model in
+                                Text(model.title).tag(model.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 210)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                }
+
+                if let activeModel, activeModel.efforts.count > 1 {
+                    Divider().opacity(0.45)
+
+                    HStack(spacing: 12) {
+                        Text("Effort")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer(minLength: 8)
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { provider.defaultEffortID ?? activeModel.defaultEffortID ?? "" },
+                                set: { nextEffort in
+                                    Task {
+                                        await applyPatch(
+                                            RemoteProviderSettingsPatch(
+                                                providerID: provider.id,
+                                                defaultEffortID: nextEffort
+                                            ),
+                                            ask: ask
+                                        )
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(activeModel.efforts) { effort in
+                                Text(effort.title).tag(effort.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 160)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                }
+
+                Divider().opacity(0.45)
+
+                HStack(spacing: 8) {
+                    Text("CLI path")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer(minLength: 8)
+                    TextField(
+                        provider.detectedBinaryPath ?? "Auto-detected from PATH",
+                        text: $customPathDraft
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .frame(maxWidth: 230)
+                    .focused($focusedField, equals: .customPath)
+                    .onSubmit {
+                        commitCustomPath(for: provider, ask: ask)
+                    }
+
+                    if !customPathDraft.isEmpty || provider.customBinaryPath != nil {
+                        Button {
+                            customPathDraft = ""
+                            Task {
+                                await applyPatch(
+                                    RemoteProviderSettingsPatch(providerID: provider.id, customBinaryPath: ""),
+                                    ask: ask
+                                )
+                            }
+                        } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Use auto-detected CLI path")
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+
+                if provider.supportsCustomArguments {
+                    Divider().opacity(0.45)
+
+                    HStack(spacing: 8) {
+                        Text("Arguments")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer(minLength: 8)
+                        TextField(
+                            provider.defaultArguments.isEmpty
+                                ? "None"
+                                : provider.defaultArguments.joined(separator: " "),
+                            text: $customArgsDraft
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(maxWidth: 230)
+                        .focused($focusedField, equals: .customArgs)
+                        .onSubmit {
+                            commitCustomArgs(for: provider, ask: ask)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                }
+            }
+        }
+
+        private func detailStatusCaption(for provider: RemoteProviderStatus) -> String {
+            if !provider.isInstalled {
+                if let hint = provider.signInHint {
+                    return "Not installed · \(hint)"
+                }
+                return "Not installed"
+            }
+            if !provider.isEnabled {
+                return "Disabled"
+            }
+            switch provider.authStatus {
+            case "authenticated":
+                if let detail = provider.authDetail, !detail.isEmpty {
+                    return "Authenticated · \(detail)"
+                }
+                return "Authenticated"
+            case "unauthenticated":
+                if let hint = provider.signInHint {
+                    return "Not signed in · Run \(hint)"
+                }
+                return "Not signed in"
+            default:
+                return "Installed"
+            }
+        }
+
+        private func checkedCaption(now: Date) -> String {
+            if isCheckingProviders { return String(localized: "Checking…") }
+            guard let checkedAt = providerSnapshot?.checkedAt else {
+                return String(localized: "Refresh")
+            }
+            let seconds = max(0, Int(now.timeIntervalSince(checkedAt)))
+            if seconds < 60 { return String(localized: "Checked just now") }
+            let minutes = seconds / 60
+            if minutes < 60 { return String(localized: "Checked \(minutes)m ago") }
+            return String(localized: "Checked \(minutes / 60)h ago")
+        }
+
+        private func commitDisplayName(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            let trimmed = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let current = provider.displayNameOverride ?? provider.title
+            guard trimmed != current else { return }
+            let nextOverride = (trimmed.isEmpty || trimmed == provider.title) ? "" : trimmed
+            Task {
+                await applyPatch(
+                    RemoteProviderSettingsPatch(providerID: provider.id, displayNameOverride: nextOverride),
+                    ask: ask
+                )
+            }
+        }
+
+        private func commitCustomPath(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            let trimmed = customPathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed != (provider.customBinaryPath ?? "") else { return }
+            Task {
+                await applyPatch(
+                    RemoteProviderSettingsPatch(providerID: provider.id, customBinaryPath: trimmed),
+                    ask: ask
+                )
+            }
+        }
+
+        private func commitCustomArgs(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            let parsed = Self.parseArguments(customArgsDraft)
+            guard parsed != (provider.customArguments ?? []) else { return }
+            Task {
+                await applyPatch(
+                    RemoteProviderSettingsPatch(providerID: provider.id, customArguments: parsed),
+                    ask: ask
+                )
+            }
+        }
+
+        private func loadProviderSettings(ask: AskSessionStore, forceRefresh: Bool) async {
+            isCheckingProviders = true
+            let result = await ask.fetchProviderSettings(scope: settingsScope, forceRefresh: forceRefresh)
+            isCheckingProviders = false
+            providerSnapshot = result.snapshot
+            scopeNotice = result.warning
+            if let snapshot = result.snapshot {
+                if !snapshot.providers.contains(where: { $0.id == selectedProviderID }) {
+                    if let first = snapshot.providers.first(where: \.isInstalled) ?? snapshot.providers.first {
+                        selectProvider(first)
+                    }
+                } else if let active = snapshot.providers.first(where: { $0.id == selectedProviderID }) {
+                    selectProvider(active)
+                }
+            }
+        }
+
+        private func applyPatch(_ patch: RemoteProviderSettingsPatch, ask: AskSessionStore) async {
+            isCheckingProviders = true
+            let outcome = await ask.applyProviderSettings(patch, scope: settingsScope)
+            isCheckingProviders = false
+            if let snapshot = outcome.primarySnapshot {
+                providerSnapshot = snapshot
+                if let active = snapshot.providers.first(where: { $0.id == selectedProviderID }) {
+                    selectProvider(active)
+                } else if let first = snapshot.providers.first {
+                    selectProvider(first)
+                }
+            }
+            scopeNotice = outcome.warningMessage
+        }
+
+        @ViewBuilder
+        private func permissionsSection(_ ask: AskSessionStore) -> some View {
+            Section("Permissions") {
                 Picker(
                     "Agents May",
                     selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })
@@ -1003,6 +1697,13 @@ private struct OrbitAIMemorySettingsPane: View {
                         Text(mode.title).tag(mode)
                     }
                 }
+                Toggle(
+                    "Edit files and run commands in project folder",
+                    isOn: Binding(
+                        get: { ask.grantsFullAccess },
+                        set: { ask.grantsFullAccess = $0 }
+                    )
+                )
                 ForEach(ask.trust.trustedSites, id: \.self) { site in
                     LabeledContent(site) {
                         Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
@@ -1010,12 +1711,6 @@ private struct OrbitAIMemorySettingsPane: View {
                             .buttonStyle(.borderless)
                     }
                 }
-            } header: {
-                Text("Agent Permissions")
-            } footer: {
-                Text(
-                    "\(ask.trust.dial.subtitle) On sites you always allow, agents act without asking. Sending, submitting, paying and anything that can’t be undone always asks first."
-                )
             }
         }
     #else

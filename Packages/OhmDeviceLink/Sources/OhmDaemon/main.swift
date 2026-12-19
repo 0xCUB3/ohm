@@ -72,7 +72,8 @@ struct OhmDaemonMain {
             onPeerPaired: { device in await state.remember(device) }
         )
 
-        let runner = HeadlessAgentRunner(server: server)
+        let providerSettings = LocalProviderSettingsService()
+        let runner = HeadlessAgentRunner(server: server, providerSettings: providerSettings)
 
         await server.register(
             TabsLinkCapability(
@@ -91,6 +92,16 @@ struct OhmDaemonMain {
                 onFetchChatSession: { id in await runner.fetchSession(id) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, _ in await runner.stop(id) },
+                onFetchProviderSettings: { forceRefresh in
+                    await Task.detached(priority: .userInitiated) {
+                        providerSettings.snapshot(forceRefresh: forceRefresh)
+                    }.value
+                },
+                onUpdateProviderSettings: { patch, _ in
+                    await Task.detached(priority: .userInitiated) {
+                        providerSettings.apply(patch)
+                    }.value
+                },
                 onRunRemoteAsk: { request, _ in await runner.runOneShot(request) }
             )
         )
@@ -263,10 +274,15 @@ private actor HeadlessAgentRunner {
     }
 
     private let server: DeviceLinkHostServer
+    private let providerSettings: LocalProviderSettingsService
     private var sessions: [UUID: SessionState] = [:]
 
-    init(server: DeviceLinkHostServer) {
+    init(
+        server: DeviceLinkHostServer,
+        providerSettings: LocalProviderSettingsService = LocalProviderSettingsService()
+    ) {
         self.server = server
+        self.providerSettings = providerSettings
     }
 
     func listSessions() -> [RemoteChatSessionSummary] {
@@ -295,8 +311,14 @@ private actor HeadlessAgentRunner {
     }
 
     func send(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
-        let report = HarnessDiscovery.scan(checkAuth: false)
-        guard let selected = pickHarness(from: report) else { return nil }
+        let config = providerSettings.loadConfig()
+        let customPaths = config.providers.compactMapValues { cfg -> String? in
+            let trimmed = cfg.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (trimmed?.isEmpty == false) ? trimmed : nil
+        }
+        let report = HarnessDiscovery.scan(customBinaryPaths: customPaths, checkAuth: false)
+        let enabled = report.harnesses.filter { config.providers[$0.providerID]?.isEnabled ?? true }
+        guard let selected = pickHarness(from: enabled, defaultProviderID: config.defaultProviderID) else { return nil }
 
         let validatedWorkspace: String?
         if request.clearWorkspace {
@@ -535,9 +557,14 @@ private actor HeadlessAgentRunner {
         return canonical
     }
 
-    private func pickHarness(from report: HarnessDiscoveryReport) -> DiscoveredHarness? {
+    private func pickHarness(from harnesses: [DiscoveredHarness], defaultProviderID: String?) -> DiscoveredHarness? {
+        if let defaultProviderID,
+            let preferred = harnesses.first(where: { $0.providerID == defaultProviderID })
+        {
+            return preferred
+        }
         for kind in [HarnessKind.claudeCode, .codex, .acp] {
-            if let hit = report.harnesses.first(where: { $0.harnessKind == kind }) { return hit }
+            if let hit = harnesses.first(where: { $0.harnessKind == kind }) { return hit }
         }
         return nil
     }

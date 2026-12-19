@@ -50,6 +50,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onFetchChatSession: @Sendable (UUID) async -> RemoteChatSessionDetail?
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
     private let onStopChatSession: @Sendable (UUID, PeerContext) async -> Bool
+    private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
+    private let onUpdateProviderSettings:
+        @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot?
 
     public init(
         onListChatSessions: @escaping @Sendable () async -> [RemoteChatSessionSummary] = { [] },
@@ -57,6 +60,11 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
             { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
+        onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
+        onUpdateProviderSettings:
+            @escaping @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot? = {
+                _, _ in nil
+            },
         onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     ) {
         self.onRunRemoteAsk = onRunRemoteAsk
@@ -64,12 +72,14 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onFetchChatSession = onFetchChatSession
         self.onSendChatMessage = onSendChatMessage
         self.onStopChatSession = onStopChatSession
+        self.onFetchProviderSettings = onFetchProviderSettings
+        self.onUpdateProviderSettings = onUpdateProviderSettings
     }
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
-        case "list", "sessions", "session": return .tabsOnly
-        case "send", "stop": return .approve
+        case "list", "sessions", "session", "settings": return .tabsOnly
+        case "send", "stop", "updateSettings": return .approve
         default: return .fullControl
         }
     }
@@ -95,6 +105,20 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             return LinkReply(
                 callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
+        case "settings":
+            let req =
+                (try? JSONDecoder().decode(RemoteProviderSettingsRequest.self, from: call.payload))
+                ?? RemoteProviderSettingsRequest()
+            guard let snapshot = await onFetchProviderSettings(req.forceRefresh) else {
+                return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot))
+        case "updateSettings":
+            let patch = try JSONDecoder().decode(RemoteProviderSettingsPatch.self, from: call.payload)
+            guard let snapshot = await onUpdateProviderSettings(patch, peer) else {
+                return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot))
         default:
             return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
         }

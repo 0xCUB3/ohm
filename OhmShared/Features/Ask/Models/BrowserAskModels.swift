@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -776,6 +777,10 @@ protocol BrowserAskBackend: AnyObject {
     func revokeLease(threadID: UUID, tabID: UUID?) async
     /// Hands the page on tab `tabID` back to thread `threadID`'s hand.
     func restoreLease(threadID: UUID, tabID: UUID?) async
+    /// Reads the Mac's CLI provider status and persisted config snapshot.
+    func providerSettingsSnapshot(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot?
+    /// Persists a provider settings patch locally and returns the updated snapshot.
+    func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
 }
 
 extension BrowserAskBackend {
@@ -785,4 +790,97 @@ extension BrowserAskBackend {
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
     func revokeLease(threadID: UUID, tabID: UUID?) async {}
     func restoreLease(threadID: UUID, tabID: UUID?) async {}
+    func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
+    func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }
+}
+
+/// Which Mac(s) the Providers settings pane currently targets.
+enum ProviderSettingsScope: Hashable, Sendable {
+    case thisMac
+    case linkedMac(UUID)
+    case allMacs
+
+    /// The machine scope bar appears only when at least one remote Mac is linked.
+    static func showsScopeBar(linkedMacCount: Int) -> Bool {
+        linkedMacCount >= 1
+    }
+}
+
+/// Result of applying a provider settings patch across one or all Macs.
+struct ProviderSettingsApplyOutcome: Sendable, Equatable {
+    let primarySnapshot: RemoteProviderSettingsSnapshot?
+    let updatedRemoteIDs: [UUID]
+    let failedRemoteNames: [String]
+
+    /// Quiet inline status summary when one or more remote Macs could not be reached.
+    var warningMessage: String? {
+        guard !failedRemoteNames.isEmpty else { return nil }
+        let names = failedRemoteNames.joined(separator: ", ")
+        return "\(names) offline — applied to reachable Macs"
+    }
+}
+
+/// Coordinates provider settings reads and patches across This Mac, a linked Mac, or All Macs.
+enum ProviderSettingsCoordinator {
+    typealias LocalApply = @MainActor (RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
+    typealias RemoteApply =
+        @MainActor (UUID, RemoteProviderSettingsPatch) async throws ->
+        RemoteProviderSettingsSnapshot
+
+    @MainActor
+    static func apply(
+        _ patch: RemoteProviderSettingsPatch,
+        scope: ProviderSettingsScope,
+        linkedMacs: [(id: UUID, name: String)],
+        applyLocal: LocalApply,
+        applyRemote: @escaping RemoteApply
+    ) async -> ProviderSettingsApplyOutcome {
+        switch scope {
+        case .thisMac:
+            let snapshot = await applyLocal(patch)
+            return ProviderSettingsApplyOutcome(primarySnapshot: snapshot, updatedRemoteIDs: [], failedRemoteNames: [])
+
+        case .linkedMac(let macID):
+            let name = linkedMacs.first(where: { $0.id == macID })?.name ?? "Linked Mac"
+            do {
+                let snapshot = try await applyRemote(macID, patch)
+                return ProviderSettingsApplyOutcome(
+                    primarySnapshot: snapshot, updatedRemoteIDs: [macID], failedRemoteNames: [])
+            } catch {
+                return ProviderSettingsApplyOutcome(
+                    primarySnapshot: nil, updatedRemoteIDs: [], failedRemoteNames: [name])
+            }
+
+        case .allMacs:
+            let tasks = linkedMacs.map { mac in
+                (
+                    mac.id,
+                    mac.name,
+                    Task { @MainActor in
+                        do {
+                            _ = try await applyRemote(mac.id, patch)
+                            return true
+                        } catch {
+                            return false
+                        }
+                    }
+                )
+            }
+            let localSnapshot = await applyLocal(patch)
+            var updatedIDs: [UUID] = []
+            var failedNames: [String] = []
+            for (id, name, task) in tasks {
+                if await task.value {
+                    updatedIDs.append(id)
+                } else {
+                    failedNames.append(name)
+                }
+            }
+            return ProviderSettingsApplyOutcome(
+                primarySnapshot: localSnapshot,
+                updatedRemoteIDs: updatedIDs,
+                failedRemoteNames: failedNames.sorted()
+            )
+        }
+    }
 }

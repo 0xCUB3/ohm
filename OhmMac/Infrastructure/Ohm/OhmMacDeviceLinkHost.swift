@@ -1,4 +1,5 @@
 import AppKit
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -90,12 +91,29 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             TabsLinkCapability(
                 fetchShareableTabs: { [weak self] in await self?.shareableTabs() ?? [] },
                 onReceiveSharedTab: { [weak self] request, _ in await self?.open(request.urlString) ?? false }))
+        let providerSettings = LocalProviderSettingsService()
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: { [weak self] in await self?.sessions() ?? [] },
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, _ in await self?.stop(id) ?? false },
+                onFetchProviderSettings: { forceRefresh in
+                    await Task.detached(priority: .userInitiated) {
+                        providerSettings.snapshot(forceRefresh: forceRefresh)
+                    }.value
+                },
+                onUpdateProviderSettings: { [weak self] patch, _ in
+                    let updated = await Task.detached(priority: .userInitiated) {
+                        providerSettings.apply(patch)
+                    }.value
+                    await MainActor.run {
+                        if let store = self?.ask() {
+                            Task { await store.refreshProviders() }
+                        }
+                    }
+                    return updated
+                },
                 onRunRemoteAsk: { [weak self] request, _ in
                     await self?.run(request)
                         ?? RemoteAskResponse(accepted: false, threadLabel: "", summary: "Ask is unavailable")

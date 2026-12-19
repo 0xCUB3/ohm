@@ -1,4 +1,5 @@
 import Foundation
+import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
 import OhmDeviceLinkHost
@@ -280,6 +281,129 @@ struct RemoteChatRelayTests {
             try await host.emit(event: try RemoteAgentStreamEvent.textDelta("after").toLinkEvent(sessionID: sessionID))
         }
         await clientSession.close()
+    }
+
+    @Test("Provider settings RPC enforces scope and persists enable/disable, model, and CLI path over SecureChannel")
+    func providerSettingsRPCRoundTripAndScope() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-prov-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let service = LocalProviderSettingsService(
+            storageURL: tempDir.appendingPathComponent("providers.json"),
+            scanOverride: { customPaths, _ in
+                let codexPath = customPaths["codex"] ?? "/usr/local/bin/codex"
+                return HarnessDiscoveryReport(
+                    loginShell: "/bin/zsh",
+                    discoveryPATH: ["/usr/local/bin"],
+                    harnesses: [
+                        DiscoveredHarness(
+                            name: "codex",
+                            executablePath: codexPath,
+                            authStatus: .authenticated,
+                            providerID: "codex",
+                            version: "v0.179.0",
+                            authDetail: "ChatGPT"
+                        ),
+                        DiscoveredHarness(
+                            name: "claude",
+                            executablePath: "/usr/local/bin/claude",
+                            authStatus: .authenticated,
+                            providerID: "claude",
+                            version: "v2.1.353",
+                            authDetail: "Claude Max"
+                        ),
+                    ]
+                )
+            }
+        )
+
+        let relay = AgentRelayCapability(
+            onFetchProviderSettings: { forceRefresh in service.snapshot(forceRefresh: forceRefresh) },
+            onUpdateProviderSettings: { patch, _ in service.apply(patch) },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // `.tabsOnly` peers can inspect provider status, but cannot mutate settings.
+        // Only installed providers appear by default (not a wall of uninstalled catalog rows).
+        let initial = try await client.fetchProviderSettings()
+        #expect(initial.providers.map(\.id) == ["codex", "claude"])
+        #expect(initial.catalog.map(\.id) == LocalProviderSettingsService.catalogProviderIDs)
+        let codexInitial = try #require(initial.providers.first(where: { $0.id == "codex" }))
+        #expect(codexInitial.isInstalled && codexInitial.isEnabled)
+        #expect(codexInitial.version == "v0.179.0")
+        #expect(codexInitial.compactStatusLine == "Authenticated · ChatGPT")
+
+        await #expect(throws: (any Error).self) {
+            try await client.updateProviderSettings(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        }
+
+        // `.approve` peers can toggle providers, add catalog/custom ACP instances, rename, and remove them.
+        await host.updateScope(.approve, hostTrustDial: .ask)
+        let disabled = try await client.updateProviderSettings(
+            RemoteProviderSettingsPatch(
+                providerID: "codex",
+                isEnabled: false,
+                displayNameOverride: "Codex Work",
+                customBinaryPath: "/opt/custom/codex"
+            )
+        )
+        let codexDisabled = try #require(disabled.providers.first(where: { $0.id == "codex" }))
+        #expect(!codexDisabled.isEnabled)
+        #expect(codexDisabled.title == "Codex Work")
+        #expect(codexDisabled.compactStatusLine == "Disabled")
+        #expect(codexDisabled.customBinaryPath == "/opt/custom/codex")
+        #expect(service.enabledHarnesses().map(\.providerID) == ["claude"])
+
+        // Adding a catalog provider (Pi) surfaces it cleanly in the visible list as Not installed until configured.
+        let withPi = try await client.updateProviderSettings(
+            RemoteProviderSettingsPatch(addProviderKindID: "pi")
+        )
+        let pi = try #require(withPi.providers.first(where: { $0.id == "pi" }))
+        #expect(!pi.isInstalled)
+        #expect(pi.isRemovable)
+        #expect(pi.compactStatusLine == "Not installed")
+
+        // Adding a Custom ACP provider persists display name, binary path, and args, and can be removed cleanly.
+        let withCustom = try await client.updateProviderSettings(
+            RemoteProviderSettingsPatch(
+                displayNameOverride: "My Local ACP",
+                customBinaryPath: "/bin/sh",
+                customArguments: ["acp", "--stdio"],
+                addProviderKindID: "custom"
+            )
+        )
+        let custom = try #require(withCustom.providers.first(where: { $0.baseKindID == "custom" }))
+        #expect(custom.title == "My Local ACP")
+        #expect(custom.isInstalled)
+        #expect(custom.customArguments == ["acp", "--stdio"])
+        #expect(custom.isRemovable)
+
+        let afterRemove = try await client.updateProviderSettings(
+            RemoteProviderSettingsPatch(providerID: custom.id, removeProvider: true)
+        )
+        #expect(!afterRemove.providers.contains(where: { $0.id == custom.id }))
+
+        // Re-reading from a fresh service instance confirms persistence on disk.
+        let reloaded = LocalProviderSettingsService(storageURL: tempDir.appendingPathComponent("providers.json"))
+        #expect(reloaded.loadConfig().providers["codex"]?.isEnabled == false)
+        #expect(reloaded.loadConfig().providers["codex"]?.displayNameOverride == "Codex Work")
+        #expect(reloaded.loadConfig().providers["codex"]?.customBinaryPath == "/opt/custom/codex")
+
+        // Reset clears display name, custom binary path, and model overrides.
+        let reset = try await client.updateProviderSettings(
+            RemoteProviderSettingsPatch(providerID: "codex", isEnabled: true, resetProvider: true)
+        )
+        let codexReset = try #require(reset.providers.first(where: { $0.id == "codex" }))
+        #expect(codexReset.isEnabled)
+        #expect(codexReset.title == "Codex")
+        #expect(codexReset.customBinaryPath == nil)
+
+        await clientSession.close()
+        await host.close()
     }
 }
 

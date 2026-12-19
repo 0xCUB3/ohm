@@ -625,6 +625,24 @@ public struct DeviceLinkClient: Sendable {
         return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true
     }
 
+    public func fetchProviderSettings(forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {
+        let data = try JSONEncoder().encode(RemoteProviderSettingsRequest(forceRefresh: forceRefresh))
+        let reply = try await session.invoke(capability: "agents", method: "settings", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.settings failed") }
+        return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
+    }
+
+    public func updateProviderSettings(_ patch: RemoteProviderSettingsPatch) async throws
+        -> RemoteProviderSettingsSnapshot
+    {
+        let data = try JSONEncoder().encode(patch)
+        let reply = try await session.invoke(capability: "agents", method: "updateSettings", payload: data)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.updateSettings failed")
+        }
+        return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
+    }
+
     public func respondApproval(approvalID: UUID, approved: Bool, chosenWorkspacePath: String? = nil) async throws {
         let data = try JSONEncoder().encode(
             RemoteApprovalDecisionRequest(

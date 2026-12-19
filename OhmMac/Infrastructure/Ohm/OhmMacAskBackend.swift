@@ -49,6 +49,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private let browser: OhmOhmBrowserBridge
     private let memory: OhmLocalMemoryBackend
+    private let providerSettings = LocalProviderSettingsService()
     private var harnesses: [String: DiscoveredHarness] = [:]
     private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
     private var catalog = HarnessModelCatalog()
@@ -94,33 +95,75 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if let inFlightProvidersScan {
             return await inFlightProvidersScan.value
         }
+        let settingsService = providerSettings
         let scan = Task<[BrowserAskProvider], Never> { @MainActor in
-            let report = await Task.detached(priority: .userInitiated) {
-                HarnessDiscovery.scan(checkAuth: true)
+            let enabled = await Task.detached(priority: .userInitiated) {
+                settingsService.enabledHarnesses(forceRefresh: false)
             }.value
+            let config = settingsService.loadConfig()
             harnesses = Dictionary(
-                report.harnesses.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
-            return report.harnesses.compactMap { harness in
-                guard let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == harness.providerID }),
-                    [.claudeCode, .codex, .acp].contains(descriptor.harnessKind)
-                else { return nil }
-                let models = catalog.models(for: descriptor.harnessKind, agentName: descriptor.id).map { model in
-                    BrowserAskModel(
-                        id: model.id, title: model.name,
-                        efforts: model.efforts.map { BrowserAskEffort(id: $0.rawValue, title: $0.title) },
-                        defaultEffortID: model.defaultEffort.rawValue, isDefault: model.isDefault)
+                enabled.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
+            return enabled.compactMap { harness in
+                let userConfig = config.providers[harness.providerID]
+                let baseKindID = userConfig?.baseKindID ?? harness.providerID
+                let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == baseKindID })
+                if let descriptor, ![.claudeCode, .codex, .acp].contains(descriptor.harnessKind) {
+                    return nil
+                }
+                let models: [BrowserAskModel]
+                if let descriptor {
+                    models = catalog.models(for: descriptor.harnessKind, agentName: descriptor.id).map { model in
+                        let isDefault =
+                            userConfig?.defaultModelID != nil
+                            ? (model.id == userConfig?.defaultModelID)
+                            : model.isDefault
+                        let effortID =
+                            (isDefault ? userConfig?.defaultEffortID : nil) ?? model.defaultEffort.rawValue
+                        return BrowserAskModel(
+                            id: model.id, title: model.name,
+                            efforts: model.efforts.map { BrowserAskEffort(id: $0.rawValue, title: $0.title) },
+                            defaultEffortID: effortID,
+                            isDefault: isDefault)
+                    }
+                } else {
+                    models = []
                 }
                 let isReady = harness.authStatus == .authenticated || harness.authStatus == .unknown
+                let title = harness.displayNameOverride ?? descriptor?.displayName ?? harness.name
                 return BrowserAskProvider(
-                    id: descriptor.id, title: harness.displayNameOverride ?? descriptor.displayName,
-                    symbol: descriptor.symbolName, models: models, isReady: isReady,
-                    status: isReady ? nil : descriptor.signInHint.map { String(localized: "Sign in with \($0)") })
+                    id: harness.providerID, title: title,
+                    symbol: descriptor?.symbolName ?? "terminal", models: models, isReady: isReady,
+                    status: isReady ? nil : descriptor?.signInHint.map { String(localized: "Sign in with \($0)") })
             }
         }
         inFlightProvidersScan = scan
         let result = await scan.value
         if inFlightProvidersScan == scan { inFlightProvidersScan = nil }
         return result
+    }
+
+    func providerSettingsSnapshot(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot? {
+        let settingsService = providerSettings
+        return await Task.detached(priority: .userInitiated) {
+            settingsService.snapshot(forceRefresh: forceRefresh)
+        }.value
+    }
+
+    func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? {
+        let settingsService = providerSettings
+        let updated = await Task.detached(priority: .userInitiated) {
+            settingsService.apply(patch)
+        }.value
+        // Drop cached transports if a provider binary path or enablement changed so the next turn picks it up.
+        if let providerID = patch.providerID,
+            patch.customBinaryPath != nil || patch.resetProvider == true || patch.isEnabled == false
+        {
+            for (threadID, entry) in transports where entry.providerID == providerID {
+                await entry.transport.stop()
+                transports.removeValue(forKey: threadID)
+            }
+        }
+        return updated
     }
 
     // MARK: - Actions - Turns

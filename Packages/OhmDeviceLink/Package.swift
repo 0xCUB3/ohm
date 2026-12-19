@@ -46,6 +46,7 @@ let package = Package(
                 "OhmDeviceLink",
                 "OhmDeviceLinkHost",
                 .product(name: "OhmCore", package: "OhmCore"),
+                .product(name: "OhmAgentRuntime", package: "OhmAgentRuntime"),
             ]
         ),
     ]
