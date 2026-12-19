@@ -23,6 +23,8 @@ struct OrbitMacShellView: View {
 
     private static let sidebarWidthRange: ClosedRange<Double> = 200...420
     private static let askDrawerWidthRange: ClosedRange<Double> = 300...640
+    private static let askThreadSidebarMinWidth: CGFloat = 190
+    private static let minContentWidth: CGFloat = 360
     private static let edgePeekGraceDelay: Duration = .milliseconds(180)
 
     @Namespace private var orbitTabsNamespace
@@ -31,6 +33,11 @@ struct OrbitMacShellView: View {
     @AppStorage("orbit.shell.sidebarWidth") private var storedSidebarWidth: Double = Double(OrbitTokens.sidebarWidth)
     @AppStorage("orbit.shell.askDrawerWidth") private var storedAskDrawerWidth: Double = Double(
         OrbitTokens.askDrawerWidth)
+    @AppStorage("orbit.ask.showsThreadSidebar") private var askShowsThreadSidebar = true
+    @AppStorage("orbit.ask.threadSidebarWidth") private var askStoredThreadSidebarWidth: Double = 248
+    @State private var shellWidth: CGFloat = 0
+    @State private var liveSidebarWidth: Double?
+    @State private var liveAskDrawerWidth: Double?
     @State private var showsAskDrawer = false
     @State private var isEdgePeekVisible = false
     @State private var isEdgePeekHovered = false
@@ -70,13 +77,88 @@ struct OrbitMacShellView: View {
         return isAskDrawerVisible ? OrbitTokens.sidebarOpenSpring : OrbitTokens.sidebarCloseSpring
     }
 
+    private var preferredSidebarWidth: CGFloat {
+        let raw = liveSidebarWidth ?? storedSidebarWidth
+        return CGFloat(min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, raw)))
+    }
+
+    private var preferredAskDrawerWidth: CGFloat {
+        let raw = liveAskDrawerWidth ?? storedAskDrawerWidth
+        return CGFloat(min(Self.askDrawerWidthRange.upperBound, max(Self.askDrawerWidthRange.lowerBound, raw)))
+    }
+
+    /// Cooperating widths derived from `shellWidth` so the Browser Sidebar, Companion Ask Drawer,
+    /// and Ask Thread Sidebar never starve main page content while keeping preferred widths intact.
+    private var constrainedSidebarWidths: (sidebar: CGFloat, askDrawer: CGFloat) {
+        let prefSidebar = preferredSidebarWidth
+        let prefDrawer = preferredAskDrawerWidth
+        guard shellWidth > 0 else { return (prefSidebar, prefDrawer) }
+
+        let sidebarMin = CGFloat(Self.sidebarWidthRange.lowerBound)
+        let drawerMin = CGFloat(Self.askDrawerWidthRange.lowerBound)
+        let split = model.browser.shownCards.count > 1
+
+        if showsSidebarChrome && showsAskDrawerCard {
+            let gaps = OrbitTokens.bezel + (split ? 16 : OrbitTokens.bezel)
+            let budget = max(0, shellWidth - Self.minContentWidth - gaps)
+            let totalPreferred = prefSidebar + prefDrawer
+            guard totalPreferred > budget else { return (prefSidebar, prefDrawer) }
+
+            let excess = totalPreferred - budget
+            let sidebarSlack = max(0, prefSidebar - sidebarMin)
+            let drawerSlack = max(0, prefDrawer - drawerMin)
+            let totalSlack = sidebarSlack + drawerSlack
+
+            if totalSlack > 0 {
+                let reduction = min(excess, totalSlack)
+                let nextSidebar = prefSidebar - reduction * (sidebarSlack / totalSlack)
+                let nextDrawer = prefDrawer - reduction * (drawerSlack / totalSlack)
+                return (nextSidebar, nextDrawer)
+            }
+            let scale = budget / max(1, sidebarMin + drawerMin)
+            return (sidebarMin * scale, drawerMin * scale)
+        }
+
+        if showsSidebarChrome {
+            let reservedForAskSidebar: CGFloat =
+                (model.isShowingAskSurface && askShowsThreadSidebar)
+                ? max(Self.askThreadSidebarMinWidth, min(CGFloat(askStoredThreadSidebarWidth), 248))
+                : 0
+            let budget = max(0, shellWidth - Self.minContentWidth - OrbitTokens.bezel - reservedForAskSidebar)
+            if prefSidebar > budget {
+                return (max(min(sidebarMin, budget), budget), prefDrawer)
+            }
+            return (prefSidebar, prefDrawer)
+        }
+
+        if showsAskDrawerCard {
+            let gaps = OrbitTokens.bezel * 2 + (split ? 16 : OrbitTokens.bezel)
+            let budget = max(0, shellWidth - Self.minContentWidth - gaps)
+            if prefDrawer > budget {
+                return (prefSidebar, max(min(drawerMin, budget), budget))
+            }
+            return (prefSidebar, prefDrawer)
+        }
+
+        return (prefSidebar, prefDrawer)
+    }
+
     private var effectiveSidebarWidth: CGFloat {
-        CGFloat(min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, storedSidebarWidth)))
+        constrainedSidebarWidths.sidebar
     }
 
     private var effectiveAskDrawerWidth: CGFloat {
-        CGFloat(
-            min(Self.askDrawerWidthRange.upperBound, max(Self.askDrawerWidthRange.lowerBound, storedAskDrawerWidth)))
+        constrainedSidebarWidths.askDrawer
+    }
+
+    private var eligibleDockWebTab: TabStateModel? {
+        guard !model.browser.isPrivateBrowsing,
+            !model.selectedSpaceIsLocked,
+            let space = model.browser.shownSpace
+        else { return nil }
+        return space.tabs.models
+            .filter { $0.nativeView != .ask && !$0.isStartPage }
+            .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
     }
 
     private var sidebarOnRight: Bool {
@@ -107,7 +189,7 @@ struct OrbitMacShellView: View {
     }
 
     private var activeSpaceTint: Color? {
-        OrbitWindowBackgroundView.spaceTint(for: model)
+        model.activeSpaceTint
     }
 
     private var allowsEdgePeek: Bool {
@@ -181,9 +263,23 @@ struct OrbitMacShellView: View {
                 model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
             }
             .onChange(of: allowsEdgePeek) { _, allowed in
-                if !allowed && isEdgePeekVisible {
-                    dismissEdgePeekImmediately()
+                if !allowed {
+                    resetEdgePeekState()
                 }
+            }
+            .onChange(of: sidebarOnRight) { _, _ in
+                resetEdgePeekState()
+            }
+            .onChange(of: isFullScreen) { _, _ in
+                resetEdgePeekState()
+            }
+            .onChange(of: OrbitTabDragTracker.shared.isDragging) { _, isDragging in
+                if !isDragging && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
+                    scheduleEdgePeekDismiss()
+                }
+            }
+            .onDisappear {
+                resetEdgePeekState()
             }
     }
 
@@ -389,7 +485,8 @@ struct OrbitMacShellView: View {
                             width: $storedSidebarWidth,
                             range: Self.sidebarWidthRange,
                             defaultWidth: Double(OrbitTokens.sidebarWidth),
-                            invertDelta: sidebarOnRight
+                            invertDelta: sidebarOnRight,
+                            liveWidth: $liveSidebarWidth
                         )
                     }
                 }
@@ -477,6 +574,11 @@ struct OrbitMacShellView: View {
                 edgePeekSidebarOverlay
             }
         }
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            shellWidth = $0
+        }
         .animation(morphAnimation, value: showsSidebar)
         .animation(morphAnimation, value: sidebarOnRight)
         .animation(readerFocusAnimation, value: isReaderFocusMode)
@@ -493,11 +595,13 @@ struct OrbitMacShellView: View {
                     transientBrowsing: transientBrowsing,
                     onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
                     onOpenSettings: { destination in openSettingsDestination(destination) },
-                    onDockAskToSidebar: { threadID in dockAskTabToSidebar(threadID: threadID) }
+                    onDockAskToSidebar: eligibleDockWebTab != nil
+                        ? { threadID in dockAskTabToSidebar(threadID: threadID) }
+                        : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
 
-                // Quiet Aside-simple selection dot + bare caret card inside page bounds (0 bezel dependency).
+                // Quiet selection dot + bare caret card inside page bounds (0 bezel dependency).
                 if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
                     OrbitSelectionDotOverlay(
                         controller: selectionDot,
@@ -528,7 +632,8 @@ struct OrbitMacShellView: View {
                             width: $storedAskDrawerWidth,
                             range: Self.askDrawerWidthRange,
                             defaultWidth: Double(OrbitTokens.askDrawerWidth),
-                            invertDelta: true
+                            invertDelta: true,
+                            liveWidth: $liveAskDrawerWidth
                         )
                     }
                 }
@@ -648,22 +753,32 @@ struct OrbitMacShellView: View {
         edgePeekDismissTask?.cancel()
         edgePeekDismissTask = Task { @MainActor in
             try? await Task.sleep(for: Self.edgePeekGraceDelay)
-            guard !Task.isCancelled, !isEdgeTriggerHovered, !isEdgePeekHovered else { return }
+            guard !Task.isCancelled,
+                !isEdgeTriggerHovered,
+                !isEdgePeekHovered,
+                !OrbitTabDragTracker.shared.isDragging
+            else { return }
             withAnimation(edgePeekAnimation) {
                 isEdgePeekVisible = false
             }
         }
     }
 
-    private func dismissEdgePeekImmediately() {
+    private func dismissEdgePeekImmediately(clearTriggerHover: Bool = false) {
         edgePeekDismissTask?.cancel()
         edgePeekDismissTask = nil
-        isEdgeTriggerHovered = false
+        if clearTriggerHover {
+            isEdgeTriggerHovered = false
+        }
         isEdgePeekHovered = false
         guard isEdgePeekVisible else { return }
         withAnimation(edgePeekAnimation) {
             isEdgePeekVisible = false
         }
+    }
+
+    private func resetEdgePeekState() {
+        dismissEdgePeekImmediately(clearTriggerHover: true)
     }
 
     // MARK: - Reader Focus Layout
@@ -874,16 +989,10 @@ struct OrbitMacShellView: View {
     }
 
     private func dockAskTabToSidebar(threadID: UUID) {
-        guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
-        if let space = model.browser.shownSpace,
-            let webTab = space.tabs.models
-                .filter({ $0.nativeView != .ask && !$0.isStartPage })
-                .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
-        {
-            model.browser.selectTab(webTab.id)
-            model.pages.select()
-            openAskInDrawer(threadID: threadID)
-        }
+        guard let webTab = eligibleDockWebTab else { return }
+        model.browser.selectTab(webTab.id)
+        model.pages.select()
+        openAskInDrawer(threadID: threadID)
     }
 
     private func openAskInTab(threadID: UUID) {

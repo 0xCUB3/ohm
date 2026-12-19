@@ -13,8 +13,6 @@ struct OrbitEmptyWebView: View {
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(OrbitEmptyWebView.showsFavoritesKey) private var showsFavorites = false
 
     private static let maxFavorites = 8
@@ -26,28 +24,11 @@ struct OrbitEmptyWebView: View {
     }
 
     var body: some View {
-        let isDark = (colorScheme == .dark)
-        let spaceTint = OrbitWindowBackgroundView.spaceTint(for: model)
-        let washColor =
-            spaceTint?.opacity(isDark ? 0.11 : 0.08)
-            ?? OrbitTokens.emptyCanvasTint(for: colorScheme)
         ZStack {
-            ZStack {
-                Color(nsColor: .windowBackgroundColor)
-                    .opacity(reduceTransparency ? 1 : (isDark ? 0.72 : 0.86))
-                if !reduceTransparency {
-                    RadialGradient(
-                        colors: [washColor, .clear],
-                        center: .top,
-                        startRadius: 20,
-                        endRadius: 520
-                    )
-                }
-            }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTint)
-            .contentShape(Rectangle())
-            .onTapGesture { onOpenCommandPalette() }
-            .accessibilityHidden(true)
+            OrbitSpaceAtmosphere(style: .canvas, spaceTint: model?.activeSpaceTint)
+                .contentShape(Rectangle())
+                .onTapGesture { onOpenCommandPalette() }
+                .accessibilityHidden(true)
 
             let shownFavorites = self.favorites
             if let model, !shownFavorites.isEmpty {

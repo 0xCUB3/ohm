@@ -262,6 +262,8 @@ struct ACPAuthAndEnvironmentTests {
     func claudeAuthURLValidation() {
         #expect(ProviderAuthController.extractClaudeAuthURL(from: "Docs: https://docs.anthropic.com/en/docs") == nil)
         #expect(ProviderAuthController.extractClaudeAuthURL(from: "https://evil.example/oauth/authorize?x=1") == nil)
+        #expect(
+            ProviderAuthController.extractClaudeAuthURL(from: "https://user:pass@claude.ai/oauth/authorize?x=1") == nil)
         let oauthLine = "Read https://docs.anthropic.com then visit https://claude.ai/oauth/authorize?code=true)."
         #expect(
             ProviderAuthController.extractClaudeAuthURL(from: oauthLine)?.absoluteString
@@ -269,6 +271,116 @@ struct ACPAuthAndEnvironmentTests {
         #expect(
             ProviderAuthController.extractClaudeAuthURL(from: "https://console.anthropic.com/login?next=/")?
                 .absoluteString == "https://console.anthropic.com/login?next=/")
+    }
+
+    @Test("extractCodexAuthURL enforces HTTPS, no userinfo, and allowlisted OpenAI hosts")
+    func codexAuthURLValidation() {
+        #expect(
+            ProviderAuthController.extractCodexAuthURL(from: "https://auth.openai.com/oauth/authorize?state=abc")?
+                .host == "auth.openai.com")
+        #expect(
+            ProviderAuthController.extractCodexAuthURL(from: "https://chatgpt.com/auth/login?next=/")?
+                .host == "chatgpt.com")
+        #expect(ProviderAuthController.extractCodexAuthURL(from: "http://auth.openai.com/oauth/authorize") == nil)
+        #expect(ProviderAuthController.extractCodexAuthURL(from: "https://evil.example/oauth/authorize") == nil)
+        #expect(
+            ProviderAuthController.extractCodexAuthURL(from: "https://user:pass@auth.openai.com/oauth/authorize") == nil
+        )
+        #expect(ProviderAuthController.extractCodexAuthURL(from: "https://openai.com/blog/news") == nil)
+    }
+
+    @Test("ProviderAuthController does not re-open auth URL after entering verifying phase")
+    @MainActor
+    func authURLNotReopenedAfterSubmit() throws {
+        let controller = ProviderAuthController()
+        let url = try #require(URL(string: "https://claude.ai/oauth/authorize?code=true"))
+        #expect(controller.shouldAutoOpenAuthorizationURL())
+        controller.recordAuthorizationURLOpenedForTesting(url)
+        #expect(!controller.shouldAutoOpenAuthorizationURL())
+        controller.beginVerifyingForTesting()
+        #expect(controller.authorizationURL == nil)
+        #expect(!controller.shouldAutoOpenAuthorizationURL())
+        controller.cancel()
+        #expect(controller.shouldAutoOpenAuthorizationURL())
+    }
+
+    @Test("LocalProviderSettingsService keeps API keys out of JSON, migrates legacy keys, and throws on write failure")
+    func providerSecretStoreAndErrorPropagation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-secret-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storageURL = root.appendingPathComponent("providers.json")
+        let secretStore = InMemoryProviderSecretStore()
+        let service = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        let secret = "sk-test-key-never-on-disk-98765"
+
+        _ = try service.applyOrThrow(
+            RemoteProviderSettingsPatch(
+                providerID: "antigravity",
+                authMethod: "gemini-api-key",
+                apiKey: secret
+            )
+        )
+        let rawJSON = try String(contentsOf: storageURL, encoding: .utf8)
+        #expect(!rawJSON.contains(secret))
+        #expect(secretStore.read(for: "antigravity") == secret)
+
+        // Reload with shared secret store still resolves the API key.
+        let reloaded = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
+
+        // Legacy plaintext key on disk is migrated into secretStore and scrubbed from JSON on load.
+        let legacySecret = "sk-legacy-plaintext-11111"
+        let legacyJSON = """
+            {"addedOrder":[],"providers":{"antigravity":{"apiKey":"\(legacySecret)","authMethod":"gemini-api-key","isEnabled":true}}}
+            """
+        try Data(legacyJSON.utf8).write(to: storageURL)
+        let freshStore = InMemoryProviderSecretStore()
+        let migrated = LocalProviderSettingsService(storageURL: storageURL, secretStore: freshStore)
+        #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
+        #expect(freshStore.read(for: "antigravity") == legacySecret)
+        let scrubbedJSON = try String(contentsOf: storageURL, encoding: .utf8)
+        #expect(!scrubbedJSON.contains(legacySecret))
+
+        // Deleting/resetting removes the secret from secretStore.
+        _ = try migrated.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true))
+        #expect(freshStore.read(for: "antigravity") == nil)
+
+        // Unwritable path (directory exists as a regular file) throws instead of swallowing errors.
+        let fileAsDir = root.appendingPathComponent("not-a-dir")
+        try Data("block".utf8).write(to: fileAsDir)
+        let failing = LocalProviderSettingsService(
+            storageURL: fileAsDir.appendingPathComponent("providers.json"),
+            secretStore: InMemoryProviderSecretStore()
+        )
+        #expect(throws: (any Error).self) {
+            try failing.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        }
+        #expect(failing.lastPersistenceError != nil)
+    }
+
+    @Test("DiscoveredHarness runtimeFingerprint reflects credential epoch and environment changes")
+    func runtimeFingerprintChangesOnEpochAndEnv() {
+        let base = DiscoveredHarness(
+            name: "agy",
+            executablePath: "/usr/local/bin/agy",
+            authStatus: .authenticated,
+            providerID: "antigravity",
+            hasAPIKey: true,
+            extraEnvironment: ["GEMINI_API_KEY": "key-1"]
+        )
+        let rotated = DiscoveredHarness(
+            name: "agy",
+            executablePath: "/usr/local/bin/agy",
+            authStatus: .authenticated,
+            providerID: "antigravity",
+            hasAPIKey: true,
+            extraEnvironment: ["GEMINI_API_KEY": "key-2"]
+        )
+        #expect(base.runtimeFingerprint(credentialEpoch: 0) != base.runtimeFingerprint(credentialEpoch: 1))
+        #expect(base.runtimeFingerprint(credentialEpoch: 0) != rotated.runtimeFingerprint(credentialEpoch: 0))
     }
 
     @Test("Antigravity probeAuth is read-only and respects global token and signed-out marker")

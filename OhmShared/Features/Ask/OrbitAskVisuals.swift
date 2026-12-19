@@ -1,11 +1,6 @@
 import Charts
 import Foundation
 import SwiftUI
-import WebKit
-
-#if os(macOS)
-    import AppKit
-#endif
 
 // MARK: - Rich Block Models & Parser
 
@@ -300,11 +295,7 @@ struct OrbitAskChartCard: View {
     }
 
     private var cardBackground: Color {
-        #if os(macOS)
-            Color(nsColor: .controlBackgroundColor)
-        #else
-            Color(.secondarySystemBackground)
-        #endif
+        OrbitAskMarkdownView.cardBackground
     }
 
     private var headerRow: some View {
@@ -331,7 +322,13 @@ struct OrbitAskChartCard: View {
 
             #if os(macOS)
                 Button {
-                    exportPNG()
+                    if Self.savePNG(spec: spec, chart: chartBody, colorScheme: colorScheme) {
+                        exported = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.8))
+                            exported = false
+                        }
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: exported ? "checkmark" : "square.and.arrow.up")
@@ -350,8 +347,7 @@ struct OrbitAskChartCard: View {
                 .help("Export chart as PNG")
 
                 Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(rawJSON, forType: .string)
+                    OrbitAskMarkdownView.copyString(rawJSON)
                     copied = true
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
@@ -463,52 +459,6 @@ struct OrbitAskChartCard: View {
         }
         return base
     }
-
-    #if os(macOS)
-        @MainActor
-        private func exportPNG() {
-            let renderTarget = VStack(alignment: .leading, spacing: 10) {
-                if let title = spec.title {
-                    Text(verbatim: title)
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                if let subtitle = spec.subtitle {
-                    Text(verbatim: subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-                chartBody
-                    .frame(width: 600, height: 280)
-            }
-            .padding(20)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, colorScheme)
-
-            let renderer = ImageRenderer(content: renderTarget)
-            renderer.scale = 2.0
-            guard let image = renderer.nsImage,
-                let tiff = image.tiffRepresentation,
-                let rep = NSBitmapImageRep(data: tiff),
-                let pngData = rep.representation(using: .png, properties: [:])
-            else { return }
-
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.png]
-            let slug = (spec.title ?? "ohm-chart")
-                .lowercased()
-                .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-            panel.nameFieldStringValue = "\(slug.isEmpty ? "ohm-chart" : slug).png"
-            if panel.runModal() == .OK, let url = panel.url {
-                try? pngData.write(to: url, options: .atomic)
-                exported = true
-                Task {
-                    try? await Task.sleep(for: .seconds(1.8))
-                    exported = false
-                }
-            }
-        }
-    #endif
 }
 
 // MARK: - Sandboxed Zero-Network Inline Visual Card (HTML / SVG / Mermaid)
@@ -546,8 +496,7 @@ struct OrbitAskVisualCard: View {
 
                 #if os(macOS)
                     Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(source, forType: .string)
+                        OrbitAskMarkdownView.copyString(source)
                         copied = true
                         Task {
                             try? await Task.sleep(for: .seconds(1.5))
@@ -586,11 +535,7 @@ struct OrbitAskVisualCard: View {
     }
 
     private var cardBackground: Color {
-        #if os(macOS)
-            Color(nsColor: .controlBackgroundColor)
-        #else
-            Color(.secondarySystemBackground)
-        #endif
+        OrbitAskMarkdownView.cardBackground
     }
 
     private var expandedSheet: some View {
@@ -703,149 +648,3 @@ struct OrbitAskVisualCard: View {
             """
     }
 }
-
-#if os(macOS)
-    private struct OrbitSandboxedVisualWebView: NSViewRepresentable {
-        let html: String
-        @Binding var contentHeight: CGFloat
-
-        func makeCoordinator() -> Coordinator {
-            Coordinator(contentHeight: $contentHeight)
-        }
-
-        func makeNSView(context: Context) -> WKWebView {
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
-            config.userContentController.add(context.coordinator, name: "ohmVisualHeight")
-            let webView = WKWebView(frame: .zero, configuration: config)
-            webView.navigationDelegate = context.coordinator
-            webView.setValue(false, forKey: "drawsBackground")
-            context.coordinator.lastHTML = html
-            webView.loadHTMLString(html, baseURL: nil)
-            return webView
-        }
-
-        func updateNSView(_ webView: WKWebView, context: Context) {
-            if context.coordinator.lastHTML != html {
-                context.coordinator.lastHTML = html
-                webView.loadHTMLString(html, baseURL: nil)
-            }
-        }
-
-        static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: "ohmVisualHeight")
-            webView.navigationDelegate = nil
-        }
-
-        @MainActor
-        final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-            @Binding var contentHeight: CGFloat
-            var lastHTML: String = ""
-
-            init(contentHeight: Binding<CGFloat>) {
-                _contentHeight = contentHeight
-            }
-
-            func webView(
-                _ webView: WKWebView,
-                decidePolicyFor navigationAction: WKNavigationAction,
-                decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
-            ) {
-                if navigationAction.navigationType == .other,
-                    navigationAction.request.url?.absoluteString == "about:blank"
-                {
-                    decisionHandler(.allow)
-                } else {
-                    decisionHandler(.cancel)
-                }
-            }
-
-            func userContentController(
-                _ userContentController: WKUserContentController,
-                didReceive message: WKScriptMessage
-            ) {
-                guard message.name == "ohmVisualHeight" else { return }
-                if let height = message.body as? CGFloat, height > 0 {
-                    if abs(contentHeight - height) > 2 {
-                        contentHeight = height
-                    }
-                } else if let num = message.body as? NSNumber, num.doubleValue > 0 {
-                    let h = CGFloat(num.doubleValue)
-                    if abs(contentHeight - h) > 2 {
-                        contentHeight = h
-                    }
-                }
-            }
-        }
-    }
-#else
-    private struct OrbitSandboxedVisualWebView: UIViewRepresentable {
-        let html: String
-        @Binding var contentHeight: CGFloat
-
-        func makeCoordinator() -> Coordinator {
-            Coordinator(contentHeight: $contentHeight)
-        }
-
-        func makeUIView(context: Context) -> WKWebView {
-            let config = WKWebViewConfiguration()
-            config.websiteDataStore = .nonPersistent()
-            config.userContentController.add(context.coordinator, name: "ohmVisualHeight")
-            let webView = WKWebView(frame: .zero, configuration: config)
-            webView.navigationDelegate = context.coordinator
-            webView.isOpaque = false
-            webView.backgroundColor = .clear
-            webView.scrollView.isScrollEnabled = false
-            context.coordinator.lastHTML = html
-            webView.loadHTMLString(html, baseURL: nil)
-            return webView
-        }
-
-        func updateUIView(_ webView: WKWebView, context: Context) {
-            if context.coordinator.lastHTML != html {
-                context.coordinator.lastHTML = html
-                webView.loadHTMLString(html, baseURL: nil)
-            }
-        }
-
-        static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: "ohmVisualHeight")
-            webView.navigationDelegate = nil
-        }
-
-        @MainActor
-        final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-            @Binding var contentHeight: CGFloat
-            var lastHTML: String = ""
-
-            init(contentHeight: Binding<CGFloat>) {
-                _contentHeight = contentHeight
-            }
-
-            func webView(
-                _ webView: WKWebView,
-                decidePolicyFor navigationAction: WKNavigationAction,
-                decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
-            ) {
-                if navigationAction.navigationType == .other,
-                    navigationAction.request.url?.absoluteString == "about:blank"
-                {
-                    decisionHandler(.allow)
-                } else {
-                    decisionHandler(.cancel)
-                }
-            }
-
-            func userContentController(
-                _ userContentController: WKUserContentController,
-                didReceive message: WKScriptMessage
-            ) {
-                guard message.name == "ohmVisualHeight", let num = message.body as? NSNumber else { return }
-                let h = CGFloat(num.doubleValue)
-                if h > 0, abs(contentHeight - h) > 2 {
-                    contentHeight = h
-                }
-            }
-        }
-    }
-#endif

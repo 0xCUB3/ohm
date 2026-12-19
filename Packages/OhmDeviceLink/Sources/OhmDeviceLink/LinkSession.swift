@@ -452,6 +452,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let activeTabTitle: String?
     public let workspacePath: String?
     public let clearWorkspace: Bool
+    /// Optional client-assigned turn identifier echoed on live streaming frames.
+    public let turnID: String?
 
     public init(
         sessionID: UUID? = nil,
@@ -460,7 +462,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabURL: String? = nil,
         activeTabTitle: String? = nil,
         workspacePath: String? = nil,
-        clearWorkspace: Bool = false
+        clearWorkspace: Bool = false,
+        turnID: String? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -469,6 +472,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.activeTabTitle = activeTabTitle
         self.workspacePath = workspacePath
         self.clearWorkspace = clearWorkspace
+        self.turnID = turnID
     }
 
     public init(from decoder: Decoder) throws {
@@ -480,6 +484,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabTitle = try c.decodeIfPresent(String.self, forKey: .activeTabTitle)
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
         clearWorkspace = try c.decodeIfPresent(Bool.self, forKey: .clearWorkspace) ?? false
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
     }
 }
 
@@ -517,6 +522,55 @@ public struct RemoteVitalsSnapshot: Codable, Sendable, Equatable {
     }
 }
 
+/// Live streaming event frame with optional turn ownership and sequence metadata.
+public struct RemoteAgentStreamFrame: Sendable, Equatable {
+    public let sessionID: UUID
+    public let turnID: String?
+    public let sequence: Int?
+    public let event: RemoteAgentStreamEvent
+
+    public init(
+        sessionID: UUID,
+        turnID: String? = nil,
+        sequence: Int? = nil,
+        event: RemoteAgentStreamEvent
+    ) {
+        self.sessionID = sessionID
+        self.turnID = turnID
+        self.sequence = sequence
+        self.event = event
+    }
+}
+
+/// Filters live chat streaming frames so delayed or out-of-order frames from an earlier turn
+/// never mutate or terminate the active turn after steering.
+public struct AgentStreamTurnFilter: Sendable {
+    public var activeTurnID: String?
+    private var lastSequenceByTurn: [String: Int] = [:]
+
+    public init(activeTurnID: String? = nil) {
+        self.activeTurnID = activeTurnID
+    }
+
+    public mutating func accepts(_ frame: RemoteAgentStreamFrame) -> Bool {
+        if let activeTurnID, let frameTurnID = frame.turnID, frameTurnID != activeTurnID {
+            return false
+        }
+        if let frameTurnID = frame.turnID, let sequence = frame.sequence {
+            if let last = lastSequenceByTurn[frameTurnID], sequence <= last {
+                return false
+            }
+            lastSequenceByTurn[frameTurnID] = sequence
+        }
+        return true
+    }
+
+    public mutating func reset(to turnID: String?) {
+        activeTurnID = turnID
+        lastSequenceByTurn.removeAll(keepingCapacity: true)
+    }
+}
+
 /// Live streaming agent event pushed over an encrypted `SecureChannel` during a remote turn.
 public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     case textDelta(String)
@@ -533,18 +587,34 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     public static let capabilityID = "agents"
     public static let wireKind = "agent.stream"
 
-    public func toLinkEvent(sessionID: UUID) throws -> LinkStreamEvent {
+    public func toLinkEvent(
+        sessionID: UUID,
+        turnID: String? = nil,
+        sequence: Int? = nil
+    ) throws -> LinkStreamEvent {
         LinkStreamEvent(
             capability: Self.capabilityID,
             sessionID: sessionID,
             kind: Self.wireKind,
-            payload: try JSONEncoder().encode(self)
+            payload: try JSONEncoder().encode(self),
+            turnID: turnID,
+            sequence: sequence
         )
     }
 
     public static func decode(from event: LinkStreamEvent) -> RemoteAgentStreamEvent? {
         guard event.capability == Self.capabilityID, event.kind == Self.wireKind else { return nil }
         return try? JSONDecoder().decode(RemoteAgentStreamEvent.self, from: event.payload)
+    }
+
+    public static func decodeFrame(from event: LinkStreamEvent) -> RemoteAgentStreamFrame? {
+        guard let decoded = decode(from: event) else { return nil }
+        return RemoteAgentStreamFrame(
+            sessionID: event.sessionID,
+            turnID: event.turnID,
+            sequence: event.sequence,
+            event: decoded
+        )
     }
 }
 
@@ -560,18 +630,33 @@ public struct DeviceLinkClient: Sendable {
         await session.close()
     }
 
-    /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).
-    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<
-        (sessionID: UUID, event: RemoteAgentStreamEvent)
-    > {
+    /// Streams live `RemoteAgentStreamFrame` payloads (including optional `turnID` and `sequence`)
+    /// pushed from the host for `sessionID` (or all sessions if nil).
+    public func subscribeAgentFrames(sessionID: UUID? = nil) async -> AsyncStream<RemoteAgentStreamFrame> {
         let rawStream = await session.subscribeEvents(
             capability: RemoteAgentStreamEvent.capabilityID, sessionID: sessionID)
         return AsyncStream { continuation in
             let task = Task {
                 for await frame in rawStream {
-                    if let decoded = RemoteAgentStreamEvent.decode(from: frame) {
-                        continuation.yield((frame.sessionID, decoded))
+                    if let decoded = RemoteAgentStreamEvent.decodeFrame(from: frame) {
+                        continuation.yield(decoded)
                     }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Streams live `RemoteAgentStreamEvent` frames pushed from the host for `sessionID` (or all sessions if nil).
+    public func subscribeAgentEvents(sessionID: UUID? = nil) async -> AsyncStream<
+        (sessionID: UUID, event: RemoteAgentStreamEvent)
+    > {
+        let frameStream = await subscribeAgentFrames(sessionID: sessionID)
+        return AsyncStream { continuation in
+            let task = Task {
+                for await frame in frameStream {
+                    continuation.yield((frame.sessionID, frame.event))
                 }
                 continuation.finish()
             }

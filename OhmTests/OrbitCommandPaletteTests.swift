@@ -148,59 +148,120 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("github.com"))
         XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("localhost:3000"))
         XCTAssertTrue(OrbitNewTabOmniboxRouter.looksLikeAddress("https://news.ycombinator.com"))
-        XCTAssertFalse(OrbitNewTabOmniboxRouter.looksLikeAddress("weather hamden"))
+        XCTAssertFalse(OrbitNewTabOmniboxRouter.looksLikeAddress("weather boston"))
 
         XCTAssertFalse(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "github.com", topKind: .openAddress, hasAskContext: false, override: nil
+                prompt: "github.com", hasAskContext: false, override: nil
             )
         )
         // Calculations, open tabs, and single-token history hits prefer navigation/action.
         XCTAssertFalse(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "2+2", topKind: .calculation, hasAskContext: false, override: nil
+                prompt: "2+2", hasAskContext: false, override: nil
             )
         )
         XCTAssertFalse(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "reddit", topKind: .history, hasAskContext: false, override: nil
+                prompt: "reddit", hasAskContext: false, override: nil
             )
         )
         XCTAssertFalse(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "weather hamden", topKind: .search, hasAskContext: false, override: nil
+                prompt: "weather boston", hasAskContext: false, override: nil
             )
         )
-        // Natural-language questions, imperatives, and long prompts prefer Ask.
+        // Natural-language questions, imperatives, multiline prompts, and long prompts prefer Ask.
         XCTAssertTrue(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "what is rust ownership?", topKind: .tab, hasAskContext: false, override: nil
-            )
-        )
-        XCTAssertTrue(
-            OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "what's on the front page of reddit rn", topKind: .search, hasAskContext: false, override: nil
+                prompt: "what is rust ownership?", hasAskContext: false, override: nil
             )
         )
         XCTAssertTrue(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "explain swift actors", topKind: .search, hasAskContext: false, override: nil
+                prompt: "what's on the front page of reddit rn", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "explain swift actors", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "fix this\nbug", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: String(repeating: "a", count: 81), hasAskContext: false, override: nil
             )
         )
         // Attached context always prefers Ask; Tab override flips either way.
         XCTAssertTrue(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "github.com", topKind: .openAddress, hasAskContext: true, override: nil
+                prompt: "github.com", hasAskContext: true, override: nil
             )
         )
         XCTAssertTrue(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "weather hamden", topKind: .search, hasAskContext: false, override: true
+                prompt: "weather boston", hasAskContext: false, override: true
             )
         )
         XCTAssertFalse(
             OrbitNewTabOmniboxRouter.prefersAskByDefault(
-                prompt: "explain swift actors", topKind: .search, hasAskContext: false, override: false
+                prompt: "explain swift actors", hasAskContext: false, override: false
+            )
+        )
+    }
+
+    func testHybridOmniboxRemoteSuggestionPrivacy() {
+        // Ambiguous default-mode prefixes never leave the device.
+        for draft in ["my", "my boss", "my boss is", "weather boston"] {
+            XCTAssertFalse(
+                OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                    prompt: draft, hasAskContext: false, override: nil, isPrivateSpace: false
+                ),
+                "Expected default-mode draft '\(draft)' to suppress remote suggestions"
+            )
+        }
+
+        // Explicit Search mode allows remote suggestions only when safe.
+        XCTAssertTrue(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+        // Suppressed in private Spaces, with attachments/context, multiline, explicit Ask, or core opt-out.
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: false, isPrivateSpace: true
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: true, override: false, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "fix this\nbug", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: true, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "weather boston", hasAskContext: false, override: false, isPrivateSpace: false,
+                coreAllowsSuggestions: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "github.com", hasAskContext: false, override: false, isPrivateSpace: false
             )
         )
     }

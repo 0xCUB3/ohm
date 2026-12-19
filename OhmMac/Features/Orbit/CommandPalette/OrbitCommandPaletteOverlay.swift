@@ -361,7 +361,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     @ViewBuilder
     private func rowIcon(for item: OrbitPaletteItem) -> some View {
-        if let data = item.faviconData, let nsImage = NSImage(data: data) {
+        if let data = item.faviconData, let nsImage = OrbitPaletteNavigationItem.faviconImage(for: data) {
             Image(nsImage: nsImage)
                 .resizable()
                 .interpolation(.high)
@@ -485,100 +485,17 @@ struct OrbitCommandPaletteOverlay: View {
         case .command(let run):
             controller.dismiss()
             run()
-
-        case .copyText(let text):
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
-            model.chrome.showNotice(BrowserNotice(message: "Copied \(text)", systemImage: "doc.on.doc"))
-            controller.dismiss()
-
-        case .switchToTab(let tabID):
-            model.browser.selectTab(tabID)
-            model.pages.select()
-            model.paletteDidCommit()
-            controller.dismiss()
-
-        case .switchToSpace(let spaceID, let commit):
-            model.browser.selectSpace(spaceID)
-            _ = try? model.browser.core.send(commit)
-            model.pages.selectSpace(accessController: model.spaceAccess)
-            model.paletteDidCommit()
-            controller.dismiss()
-
-        case .commitDirect(let commit):
-            _ = try? model.browser.core.send(commit)
-            model.pages.select()
-            model.paletteDidCommit()
-            controller.dismiss()
-
-        case .commitPick(let commit, let fallbackInput):
-            let effectiveCommit =
-                openInNewTab
-                ? CommitPalettePick(
-                    origin: commit.origin,
-                    text: commit.text,
-                    target: commit.target,
-                    opening: .newTab,
-                    remember: commit.remember
-                )
-                : commit
-            if openInNewTab || model.browser.shownTab != nil,
-                (try? model.browser.core.send(effectiveCommit)) != nil
-            {
-                model.pages.select()
-                model.paletteDidCommit()
+        case .navigation(let action):
+            if action.execute(in: model, openInNewTab: openInNewTab) {
                 controller.dismiss()
-            } else {
-                navigateDirect(fallbackInput, openInNewTab: openInNewTab)
             }
-
-        case .openAddress(let input):
-            navigateDirect(input, openInNewTab: openInNewTab)
         }
     }
 
     private func navigateDirect(_ input: String, openInNewTab: Bool) {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
-        let resolved = try? model.browser.core.query(
-            ResolveAddress(
-                workspaceID: model.browser.family.workspaceID,
-                spaceID: model.browser.shownSpace?.id,
-                input: trimmed
-            )
-        )
-        let resolvedURL = resolved?.url.flatMap(URL.init(string:))
-
-        if openInNewTab || model.browser.shownTab == nil {
-            if let url = resolvedURL {
-                _ = model.browser.openNewTab(url: url)
-                model.pages.select()
-                model.paletteDidCommit()
-            } else if model.browser.openNewTab() != nil {
-                _ = model.browser.navigateSelectedTab(to: trimmed)
-                model.pages.select()
-                model.paletteDidCommit()
-            }
+        if OrbitPaletteNavigationAction.openAddress(input).execute(in: model, openInNewTab: openInNewTab) {
             controller.dismiss()
-            return
         }
-
-        if model.browser.shownTab?.surface.showsPage == false {
-            if model.browser.navigateSelectedTab(to: trimmed) {
-                model.pages.select()
-                model.paletteDidCommit()
-            } else if let url = resolvedURL {
-                _ = model.browser.openNewTab(url: url)
-                model.pages.select()
-                model.paletteDidCommit()
-            }
-        } else {
-            model.pages.select()
-            _ = model.pages.navigate(to: trimmed)
-            model.paletteDidCommit()
-        }
-        controller.dismiss()
     }
 
     // MARK: - Search Ranking & Browser Commands
@@ -620,10 +537,10 @@ struct OrbitCommandPaletteOverlay: View {
         let favicons = model.browser.core.state.favicons
 
         for ranked in searchEngine.rankedRows {
-            let row = ranked.row
-            guard Self.isNavigationRow(row.kind), let mapped = mapCoreRow(ranked, favicons: favicons) else { continue }
+            guard let mapped = OrbitPaletteNavigationItem.map(ranked, favicons: favicons, includeFolders: true)
+            else { continue }
             if !items.contains(where: { $0.id == mapped.id }) {
-                items.append(mapped)
+                items.append(OrbitPaletteItem(navigation: mapped))
             }
             if items.count >= Self.maxRows { break }
         }
@@ -633,7 +550,8 @@ struct OrbitCommandPaletteOverlay: View {
             let completedDisplay = completion.typed + completion.suffix
             let topOpensCompleted: Bool = {
                 guard let first = items.first else { return false }
-                switch first.action {
+                guard case .navigation(let action) = first.action else { return false }
+                switch action {
                 case .openAddress(let addr):
                     return addr.lowercased().contains(completedDisplay.lowercased())
                 case .commitPick(_, let fallback):
@@ -652,7 +570,7 @@ struct OrbitCommandPaletteOverlay: View {
                         subtitle: String(localized: "Go to site"),
                         symbol: "globe",
                         faviconData: nil,
-                        action: .openAddress(completion.accepted)
+                        action: .navigation(.openAddress(completion.accepted))
                     ),
                     at: 0
                 )
@@ -673,7 +591,7 @@ struct OrbitCommandPaletteOverlay: View {
                 guard let parsedURL = URL(string: entry.url), parsedURL.webScheme != nil else { continue }
                 let key = OrbitPaletteCompletionHelper.dedupKey(for: entry.url)
                 guard seenKeys.insert(key).inserted else { continue }
-                let host = parsedURL.host().map(Self.stripWWW)
+                let host = parsedURL.host().map(OrbitPaletteNavigationItem.stripWWW)
                 let title = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
                 items.append(
                     OrbitPaletteItem(
@@ -682,7 +600,7 @@ struct OrbitCommandPaletteOverlay: View {
                         subtitle: host,
                         symbol: "clock",
                         faviconData: nil,
-                        action: .openAddress(entry.url)
+                        action: .navigation(.openAddress(entry.url))
                     )
                 )
                 if items.count >= Self.maxRows { break }
@@ -697,7 +615,7 @@ struct OrbitCommandPaletteOverlay: View {
                     title: looksURL ? raw : "Search for “\(raw)”",
                     symbol: looksURL ? "globe" : "magnifyingglass",
                     faviconData: nil,
-                    action: .openAddress(raw)
+                    action: .navigation(.openAddress(raw))
                 )
             )
         }
@@ -709,108 +627,6 @@ struct OrbitCommandPaletteOverlay: View {
         }
 
         return Array(items.prefix(Self.maxRows))
-    }
-
-    private func mapCoreRow(_ ranked: PaletteRankedRow, favicons: FaviconAssets) -> OrbitPaletteItem? {
-        let row = ranked.row
-        let faviconData =
-            row.tabID.flatMap { favicons.icon(of: $0)?.data }
-            ?? row.iconTabIDs.lazy.compactMap { favicons.icon(of: $0)?.data }.first
-        let host = row.address.flatMap { URL(string: $0)?.host() }.map(Self.stripWWW)
-
-        switch row.kind {
-        case .calculation:
-            if case .paletteCopyMove(let copy) = ranked.primary.move {
-                return OrbitPaletteItem(
-                    id: ranked.id,
-                    title: row.title,
-                    subtitle: String(localized: "Copy"),
-                    symbol: "equal",
-                    faviconData: nil,
-                    action: .copyText(copy.text)
-                )
-            }
-            return nil
-
-        case .space:
-            if case .paletteSpaceMove(let spaceMove) = ranked.primary.move {
-                return OrbitPaletteItem(
-                    id: ranked.id,
-                    title: row.title,
-                    subtitle: String(localized: "Space"),
-                    symbol: "square.stack",
-                    faviconData: nil,
-                    action: .switchToSpace(spaceMove.spaceID, spaceMove.commit)
-                )
-            }
-            return nil
-
-        case .tab, .pinnedTab, .savedTab:
-            guard let tabID = row.tabID else { return nil }
-            return OrbitPaletteItem(
-                id: ranked.id,
-                title: row.title.isEmpty ? (host ?? "Tab") : row.title,
-                subtitle: host,
-                symbol: "globe",
-                faviconData: faviconData,
-                action: .switchToTab(tabID)
-            )
-
-        case .folder:
-            guard let tabID = row.tabID else { return nil }
-            return OrbitPaletteItem(
-                id: ranked.id,
-                title: row.title,
-                subtitle: row.subtitle.isEmpty ? String(localized: "Folder") : row.subtitle,
-                symbol: row.symbol ?? "folder",
-                faviconData: nil,
-                action: .switchToTab(tabID)
-            )
-
-        case .archivedTab:
-            if case .paletteCommitMove(let commitMove) = ranked.primary.move {
-                return OrbitPaletteItem(
-                    id: ranked.id,
-                    title: row.title,
-                    subtitle: host ?? (row.subtitle.isEmpty ? nil : row.subtitle),
-                    symbol: "archivebox",
-                    faviconData: faviconData,
-                    action: .commitDirect(commitMove.commit)
-                )
-            }
-            return nil
-
-        case .openAddress, .search, .searchSuggestion, .history:
-            let fallbackInput = row.address ?? row.title
-            let symbol: String =
-                switch row.kind {
-                case .openAddress: "globe"
-                case .history: "clock"
-                default: "magnifyingglass"
-                }
-            let subtitle: String? = (row.kind == .history) ? host : nil
-            if case .paletteCommitMove(let commitMove) = ranked.primary.move {
-                return OrbitPaletteItem(
-                    id: ranked.id,
-                    title: row.title,
-                    subtitle: subtitle,
-                    symbol: symbol,
-                    faviconData: faviconData,
-                    action: .commitPick(commitMove.commit, fallbackInput: fallbackInput)
-                )
-            }
-            return OrbitPaletteItem(
-                id: ranked.id,
-                title: row.title,
-                subtitle: subtitle,
-                symbol: symbol,
-                faviconData: faviconData,
-                action: .openAddress(fallbackInput)
-            )
-
-        default:
-            return nil
-        }
     }
 
     private func matchedBrowserCommands(matching filter: String, allowAllWhenEmpty: Bool) -> [OrbitPaletteItem] {
@@ -1045,13 +861,6 @@ struct OrbitCommandPaletteOverlay: View {
         model.pages.select()
     }
 
-    private static func isNavigationRow(_ kind: PaletteRowKind) -> Bool {
-        kind == .openAddress || kind == .search || kind == .searchSuggestion
-            || kind == .tab || kind == .pinnedTab || kind == .savedTab
-            || kind == .history || kind == .archivedTab || kind == .folder
-            || kind == .space || kind == .calculation
-    }
-
     private static func looksLikeURL(_ text: String) -> Bool {
         guard !text.contains(" ") else { return false }
         let lower = text.lowercased()
@@ -1060,9 +869,253 @@ struct OrbitCommandPaletteOverlay: View {
         }
         return text.contains(".") && !text.hasPrefix(".") && !text.hasSuffix(".")
     }
+}
 
-    private static func stripWWW(_ host: String) -> String {
+// MARK: - Shared Navigation Row Mapping & Dispatch
+
+/// Shared action type executed by both the Command Palette and the universal New Tab omnibox.
+enum OrbitPaletteNavigationAction {
+    case copyText(String)
+    case switchToTab(UUID)
+    case switchToSpace(UUID, CommitPalettePick)
+    case commitDirect(CommitPalettePick)
+    case commitPick(CommitPalettePick, fallbackInput: String)
+    case openAddress(String)
+
+    @MainActor
+    @discardableResult
+    func execute(in model: BrowserRootModel, openInNewTab: Bool) -> Bool {
+        switch self {
+        case .copyText(let text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            model.chrome.showNotice(
+                BrowserNotice(message: String(localized: "Copied \(text)"), systemImage: "doc.on.doc")
+            )
+            return true
+
+        case .switchToTab(let tabID):
+            model.browser.selectTab(tabID)
+            model.pages.select()
+            model.paletteDidCommit()
+            return true
+
+        case .switchToSpace(let spaceID, let commit):
+            do {
+                _ = try model.browser.core.send(commit)
+            } catch {
+                guard model.browser.spaceModel(spaceID) != nil else {
+                    model.chrome.showNotice(.failure(String(localized: "Couldn’t switch to that Space.")))
+                    return false
+                }
+                model.browser.selectSpace(spaceID)
+            }
+            model.pages.selectSpace(accessController: model.spaceAccess)
+            model.paletteDidCommit()
+            return true
+
+        case .commitDirect(let commit):
+            do {
+                _ = try model.browser.core.send(commit)
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
+            } catch {
+                model.chrome.showNotice(.failure(String(localized: "Couldn’t open that item.")))
+                return false
+            }
+
+        case .commitPick(let commit, let fallbackInput):
+            let effectiveCommit =
+                openInNewTab
+                ? CommitPalettePick(
+                    origin: commit.origin,
+                    text: commit.text,
+                    target: commit.target,
+                    opening: .newTab,
+                    remember: commit.remember
+                )
+                : commit
+            if openInNewTab || model.browser.shownTab != nil {
+                do {
+                    _ = try model.browser.core.send(effectiveCommit)
+                    model.pages.select()
+                    model.paletteDidCommit()
+                    return true
+                } catch {
+                    return Self.navigateDirect(fallbackInput, in: model, openInNewTab: openInNewTab)
+                }
+            }
+            return Self.navigateDirect(fallbackInput, in: model, openInNewTab: openInNewTab)
+
+        case .openAddress(let input):
+            return Self.navigateDirect(input, in: model, openInNewTab: openInNewTab)
+        }
+    }
+
+    @MainActor
+    private static func navigateDirect(_ input: String, in model: BrowserRootModel, openInNewTab: Bool) -> Bool {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let resolved = try? model.browser.core.query(
+            ResolveAddress(
+                workspaceID: model.browser.family.workspaceID,
+                spaceID: model.browser.shownSpace?.id,
+                input: trimmed
+            )
+        )
+        let resolvedURL = resolved?.url.flatMap(URL.init(string:))
+
+        if openInNewTab || model.browser.shownTab == nil {
+            if let url = resolvedURL {
+                _ = model.browser.openNewTab(url: url)
+            } else if model.browser.openNewTab() != nil {
+                _ = model.browser.navigateSelectedTab(to: trimmed)
+            } else {
+                return false
+            }
+            model.pages.select()
+            model.paletteDidCommit()
+            return true
+        }
+
+        if model.browser.shownTab?.surface.showsPage == false {
+            if model.browser.navigateSelectedTab(to: trimmed) {
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
+            }
+            if let url = resolvedURL {
+                _ = model.browser.openNewTab(url: url)
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
+            }
+            return false
+        }
+
+        model.pages.select()
+        _ = model.pages.navigate(to: trimmed)
+        model.paletteDidCommit()
+        return true
+    }
+}
+
+/// Shared ranked-row presentation model and bounded favicon decoder cache.
+struct OrbitPaletteNavigationItem: Identifiable {
+    // MARK: - Static Variables
+
+    @MainActor private static var faviconCache: [Data: NSImage] = [:]
+    @MainActor private static var faviconOrder: [Data] = []
+    private static let maxCachedFavicons = 96
+
+    // MARK: - Variables
+
+    let id: String
+    let title: String
+    let subtitle: String?
+    let symbol: String
+    let faviconData: Data?
+    let kind: PaletteRowKind
+    let action: OrbitPaletteNavigationAction
+
+    // MARK: - Actions
+
+    @MainActor
+    static func faviconImage(for data: Data) -> NSImage? {
+        if let cached = faviconCache[data] { return cached }
+        guard let image = NSImage(data: data) else { return nil }
+        faviconCache[data] = image
+        faviconOrder.append(data)
+        if faviconOrder.count > maxCachedFavicons {
+            let evicted = faviconOrder.removeFirst()
+            faviconCache.removeValue(forKey: evicted)
+        }
+        return image
+    }
+
+    static func stripWWW(_ host: String) -> String {
         host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
+    @MainActor
+    static func map(
+        _ ranked: PaletteRankedRow,
+        favicons: FaviconAssets,
+        includeFolders: Bool
+    ) -> OrbitPaletteNavigationItem? {
+        let row = ranked.row
+        let faviconData =
+            row.tabID.flatMap { favicons.icon(of: $0)?.data }
+            ?? row.iconTabIDs.lazy.compactMap { favicons.icon(of: $0)?.data }.first
+        let host = row.address.flatMap { URL(string: $0)?.host() }.map(stripWWW)
+
+        switch row.kind {
+        case .calculation:
+            guard case .paletteCopyMove(let copy) = ranked.primary.move else { return nil }
+            return Self(
+                id: ranked.id, title: row.title, subtitle: String(localized: "Copy"),
+                symbol: "equal", faviconData: nil, kind: row.kind, action: .copyText(copy.text)
+            )
+
+        case .space:
+            guard case .paletteSpaceMove(let spaceMove) = ranked.primary.move else { return nil }
+            return Self(
+                id: ranked.id, title: row.title, subtitle: String(localized: "Space"),
+                symbol: "square.stack", faviconData: nil, kind: row.kind,
+                action: .switchToSpace(spaceMove.spaceID, spaceMove.commit)
+            )
+
+        case .tab, .pinnedTab, .savedTab:
+            guard let tabID = row.tabID else { return nil }
+            return Self(
+                id: ranked.id, title: row.title.isEmpty ? (host ?? "Tab") : row.title,
+                subtitle: host, symbol: "globe", faviconData: faviconData,
+                kind: row.kind, action: .switchToTab(tabID)
+            )
+
+        case .folder:
+            guard includeFolders, let tabID = row.tabID else { return nil }
+            return Self(
+                id: ranked.id, title: row.title,
+                subtitle: row.subtitle.isEmpty ? String(localized: "Folder") : row.subtitle,
+                symbol: row.symbol ?? "folder", faviconData: nil,
+                kind: row.kind, action: .switchToTab(tabID)
+            )
+
+        case .archivedTab:
+            guard case .paletteCommitMove(let commitMove) = ranked.primary.move else { return nil }
+            return Self(
+                id: ranked.id, title: row.title,
+                subtitle: host ?? (row.subtitle.isEmpty ? nil : row.subtitle),
+                symbol: "archivebox", faviconData: faviconData,
+                kind: row.kind, action: .commitDirect(commitMove.commit)
+            )
+
+        case .openAddress, .search, .searchSuggestion, .history:
+            let fallbackInput = row.address ?? row.title
+            let symbol: String =
+                switch row.kind {
+                case .openAddress: "globe"
+                case .history: "clock"
+                default: "magnifyingglass"
+                }
+            let subtitle: String? = (row.kind == .history) ? host : nil
+            let action: OrbitPaletteNavigationAction =
+                if case .paletteCommitMove(let commitMove) = ranked.primary.move {
+                    .commitPick(commitMove.commit, fallbackInput: fallbackInput)
+                } else {
+                    .openAddress(fallbackInput)
+                }
+            return Self(
+                id: ranked.id, title: row.title, subtitle: subtitle,
+                symbol: symbol, faviconData: faviconData, kind: row.kind, action: action
+            )
+
+        default:
+            return nil
+        }
     }
 }
 
@@ -1071,12 +1124,7 @@ struct OrbitCommandPaletteOverlay: View {
 private struct OrbitPaletteItem: Identifiable {
     enum Action {
         case command(() -> Void)
-        case copyText(String)
-        case switchToTab(UUID)
-        case switchToSpace(UUID, CommitPalettePick)
-        case commitDirect(CommitPalettePick)
-        case commitPick(CommitPalettePick, fallbackInput: String)
-        case openAddress(String)
+        case navigation(OrbitPaletteNavigationAction)
     }
 
     let id: String
@@ -1085,6 +1133,24 @@ private struct OrbitPaletteItem: Identifiable {
     let symbol: String
     let faviconData: Data?
     let action: Action
+
+    init(id: String, title: String, subtitle: String? = nil, symbol: String, faviconData: Data?, action: Action) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.faviconData = faviconData
+        self.action = action
+    }
+
+    init(navigation item: OrbitPaletteNavigationItem) {
+        self.id = item.id
+        self.title = item.title
+        self.subtitle = item.subtitle
+        self.symbol = item.symbol
+        self.faviconData = item.faviconData
+        self.action = .navigation(item.action)
+    }
 }
 
 // MARK: - Inline URL Autocompletion Helper

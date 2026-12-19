@@ -1,5 +1,86 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Active Tab Drag Tracker
+
+/// Decodes typed `BrowserTabDragItem` payloads from `NSPasteboard` and tracks whether
+/// a tab drag session is currently in flight so edge-peek stays open and edge drop
+/// overlays only intercept pointer events during a real tab drag.
+@MainActor
+@Observable
+final class OrbitTabDragTracker {
+    static let shared = OrbitTabDragTracker()
+
+    private(set) var activeItem: BrowserTabDragItem?
+    @ObservationIgnored private var baselineChangeCount = 0
+    @ObservationIgnored private var checkedChangeCount: Int?
+    @ObservationIgnored private var monitor: Any?
+
+    var isDragging: Bool { activeItem != nil }
+
+    private init() {
+        baselineChangeCount = NSPasteboard(name: .drag).changeCount
+        startMonitoringIfNeeded()
+    }
+
+    static func decodeItem(from pasteboard: NSPasteboard) -> BrowserTabDragItem? {
+        let jsonType = UTType.json.identifier
+        guard pasteboard.canReadItem(withDataConformingToTypes: [jsonType]) else { return nil }
+        if let data = pasteboard.data(forType: NSPasteboard.PasteboardType(jsonType)),
+            let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
+        {
+            return item
+        }
+        for pasteboardItem in pasteboard.pasteboardItems ?? [] {
+            for type in pasteboardItem.types {
+                guard let utType = UTType(type.rawValue), utType.conforms(to: .json),
+                    let data = pasteboardItem.data(forType: type),
+                    let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
+                else { continue }
+                return item
+            }
+        }
+        return nil
+    }
+
+    func endDrag() {
+        activeItem = nil
+        checkedChangeCount = nil
+        baselineChangeCount = NSPasteboard(name: .drag).changeCount
+    }
+
+    private func startMonitoringIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handle(event)
+            }
+            return event
+        }
+    }
+
+    private func handle(_ event: NSEvent) {
+        let pasteboard = NSPasteboard(name: .drag)
+        switch event.type {
+        case .leftMouseDown:
+            activeItem = nil
+            checkedChangeCount = nil
+            baselineChangeCount = pasteboard.changeCount
+        case .leftMouseDragged:
+            let count = pasteboard.changeCount
+            guard count != baselineChangeCount, count != checkedChangeCount else { return }
+            checkedChangeCount = count
+            activeItem = Self.decodeItem(from: pasteboard)
+        case .leftMouseUp:
+            endDrag()
+        default:
+            break
+        }
+    }
+}
 
 // MARK: - Self-Contained Favicon Cache & Renderer
 
@@ -142,6 +223,7 @@ private struct OrbitTabAudioButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     static func label(isMuted: Bool) -> LocalizedStringKey {
@@ -199,6 +281,7 @@ struct OrbitTabRowView: View {
     var isMorphSource: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isCloseHovered = false
     @State private var isDropTargeted = false
@@ -305,7 +388,11 @@ struct OrbitTabRowView: View {
                 .buttonStyle(.plain)
                 .padding(.trailing, 5)
                 .onHover { isCloseHovered = $0 }
-                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
+                )
                 .accessibilityLabel("Close Tab")
             }
         }
@@ -339,18 +426,15 @@ struct OrbitTabRowView: View {
                 if !hovering { isCloseHovered = false }
             }
         }
-        .draggable(tab.id.uuidString)
-        .dropDestination(for: String.self) { items, _ in
-            guard let raw = items.first,
-                let draggedID = UUID(uuidString: raw),
-                draggedID != tab.id
-            else { return false }
+        .draggable(BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+        .dropDestination(for: BrowserTabDragItem.self) { items, _ in
+            guard let item = items.first, item.tabID != tab.id else { return false }
             return model.browser.moveTab(
-                draggedID,
-                matching: spaceAssignment,
+                item,
                 to: tab.placement,
                 folderID: tab.folderID,
-                before: tab.id
+                before: tab.id,
+                matching: spaceAssignment
             )
         } isTargeted: { targeted in
             isDropTargeted = targeted
@@ -362,6 +446,7 @@ struct OrbitTabRowView: View {
                 model: model,
                 onClose: closeTab
             )
+            .labelStyle(.titleAndIcon)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(displayTitle)
@@ -460,6 +545,7 @@ private struct OrbitSplitMemberCell: View {
     let isActive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var assignment: BrowserTabRuntimeAssignment {
@@ -542,7 +628,7 @@ private struct OrbitSplitMemberCell: View {
         .onHover { hovering in
             withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
         }
-        .draggable(tab.id.uuidString)
+        .draggable(BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
         .contextMenu {
             OrbitTabContextMenuContent(
                 tab: tab,
@@ -550,6 +636,7 @@ private struct OrbitSplitMemberCell: View {
                 model: model,
                 onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
             )
+            .labelStyle(.titleAndIcon)
         }
     }
 }
@@ -608,6 +695,20 @@ struct OrbitTabContextMenuContent: View {
                 Label("Open in Split", systemImage: "rectangle.split.2x1")
             }
         } else if tab.splitGroupID != nil {
+            if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) {
+                Button {
+                    _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
+                } label: {
+                    Label("Move Left", systemImage: "arrow.left")
+                }
+            }
+            if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) {
+                Button {
+                    _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
+                } label: {
+                    Label("Move Right", systemImage: "arrow.right")
+                }
+            }
             Button {
                 if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) {
                     model.pages.select()

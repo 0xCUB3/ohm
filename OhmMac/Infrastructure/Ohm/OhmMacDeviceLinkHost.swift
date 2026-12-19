@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
@@ -11,12 +12,17 @@ import OhmDeviceLinkHost
 /// never a private window.
 @MainActor
 final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
+    // MARK: - Static Variables
+
+    nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLinkHost")
+
     // MARK: - Variables
 
     private unowned let application: BrowserMacApplication
     private let bridge: OhmDeviceLinkBridge
     private let ask: @MainActor () -> AskSessionStore?
     private var server: DeviceLinkHostServer?
+    private var streamSequenceByTurn: [UUID: Int] = [:]
     private(set) var isHosting = false
 
     // MARK: - Initializers
@@ -104,9 +110,24 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     }.value
                 },
                 onUpdateProviderSettings: { [weak self] patch, _ in
-                    let updated = await Task.detached(priority: .userInitiated) {
-                        providerSettings.apply(patch)
-                    }.value
+                    let updated: RemoteProviderSettingsSnapshot
+                    do {
+                        updated = try await Task.detached(priority: .userInitiated) {
+                            try providerSettings.applyOrThrow(patch)
+                        }.value
+                    } catch {
+                        Self.logger.error(
+                            "Failed to persist remote provider settings patch: \(error.localizedDescription, privacy: .public)"
+                        )
+                        return nil
+                    }
+                    if let providerID = patch.providerID,
+                        patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
+                            || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil
+                            || patch.gcpLocation != nil || patch.resetProvider == true || patch.isEnabled == false
+                    {
+                        ProviderAuthController.recordCredentialChange(for: providerID)
+                    }
                     await MainActor.run {
                         if let store = self?.ask() {
                             Task { await store.refreshProviders() }
@@ -135,11 +156,17 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             .filter { !application.spaceAccess.isLocked($0) }
             .flatMap { space in
                 space.tabs.models.compactMap { tab -> OhmCore.ShareableTab? in
-                    guard tab.nativeView == nil, let address = tab.url, URL(string: address)?.webScheme != nil else {
+                    guard tab.nativeView == nil,
+                        let address = tab.url,
+                        let rawURL = URL(string: address),
+                        rawURL.webScheme != nil,
+                        let copiedURL = browser.core.linkToCopy(rawURL, title: tab.displayTitle).url
+                    else {
                         return nil
                     }
                     return OhmCore.ShareableTab(
-                        id: tab.id, spaceName: space.settings.name, title: tab.displayTitle, urlString: address,
+                        id: tab.id, spaceName: space.settings.name, title: tab.displayTitle,
+                        urlString: copiedURL.absoluteString,
                         isActive: tab.id == shown, lastActiveAt: tab.lastActivatedAt)
                 }
             }
@@ -169,14 +196,28 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func installEventForwarderIfNeeded() {
         guard let store = ask(), store.onTurnEvent == nil else { return }
-        store.onTurnEvent = { [weak self] threadID, _, event in
+        store.onTurnEvent = { [weak self] threadID, turnID, event in
             guard let self, let server = self.server,
                 let thread = self.ask()?.thread(threadID),
                 self.isShareableThread(thread),
                 let wire = Self.streamEvent(from: event)
             else { return }
-            Task { await server.broadcastAgentEvent(wire, sessionID: threadID) }
+            let sequence = self.nextSequence(for: turnID, event: wire)
+            guard let frame = try? wire.toLinkEvent(sessionID: threadID, turnID: turnID.uuidString, sequence: sequence)
+            else { return }
+            Task { await server.broadcastEvent(frame, requiredScope: .approve) }
         }
+    }
+
+    private func nextSequence(for turnID: UUID, event: RemoteAgentStreamEvent) -> Int {
+        let next = streamSequenceByTurn[turnID, default: 0] + 1
+        switch event {
+        case .completed, .failed, .stopped:
+            streamSequenceByTurn.removeValue(forKey: turnID)
+        default:
+            streamSequenceByTurn[turnID] = next
+        }
+        return next
     }
 
     private static func streamEvent(from event: BrowserAskEvent) -> RemoteAgentStreamEvent? {

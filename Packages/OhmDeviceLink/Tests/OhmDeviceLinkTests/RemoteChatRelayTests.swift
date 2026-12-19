@@ -405,6 +405,119 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await host.close()
     }
+
+    @Test("LinkStreamEvent carries optional turnID and sequence with backwards-compatible Codable")
+    func streamEventTurnIDAndBackwardsCompatibility() throws {
+        let sessionID = UUID()
+        let event = RemoteAgentStreamEvent.textDelta("hi")
+        let framed = try event.toLinkEvent(sessionID: sessionID, turnID: "turn-2", sequence: 3)
+        let encoded = try JSONEncoder().encode(framed)
+        let decoded = try JSONDecoder().decode(LinkStreamEvent.self, from: encoded)
+        #expect(decoded.turnID == "turn-2")
+        #expect(decoded.sequence == 3)
+        #expect(RemoteAgentStreamEvent.decodeFrame(from: decoded)?.turnID == "turn-2")
+        #expect(RemoteAgentStreamEvent.decodeFrame(from: decoded)?.sequence == 3)
+
+        // Legacy payload without turnID/sequence still decodes cleanly.
+        let legacyJSON = try JSONEncoder().encode(
+            [
+                "eventID": framed.eventID.uuidString,
+                "capability": framed.capability,
+                "sessionID": framed.sessionID.uuidString,
+                "kind": framed.kind,
+                "payload": framed.payload.base64EncodedString(),
+            ]
+        )
+        let decoder = JSONDecoder()
+        // Provide a timestamp matching Foundation's default JSONEncoder date format (deferred to reference date).
+        var dict = try #require(JSONSerialization.jsonObject(with: legacyJSON) as? [String: Any])
+        dict["timestamp"] = 0
+        let legacyData = try JSONSerialization.data(withJSONObject: dict)
+        let legacyDecoded = try decoder.decode(LinkStreamEvent.self, from: legacyData)
+        #expect(legacyDecoded.turnID == nil)
+        #expect(legacyDecoded.sequence == nil)
+    }
+
+    @Test("AgentStreamTurnFilter ignores delayed old-turn completions and duplicate sequences after steer")
+    func turnFilterIgnoresDelayedCompletionAfterSteer() {
+        let sessionID = UUID()
+        var filter = AgentStreamTurnFilter(activeTurnID: "turn-1")
+
+        let accepted1 = filter.accepts(
+            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("a")))
+        #expect(accepted1)
+        let acceptedDup = filter.accepts(
+            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-1", sequence: 1, event: .textDelta("dup")))
+        #expect(!acceptedDup)
+
+        // Steer to turn-2.
+        filter.reset(to: "turn-2")
+        let acceptedStale = filter.accepts(
+            RemoteAgentStreamFrame(
+                sessionID: sessionID, turnID: "turn-1", sequence: 99, event: .completed(finalText: "stale")))
+        #expect(!acceptedStale)
+        let acceptedNew1 = filter.accepts(
+            RemoteAgentStreamFrame(sessionID: sessionID, turnID: "turn-2", sequence: 1, event: .textDelta("new")))
+        #expect(acceptedNew1)
+        let acceptedNew2 = filter.accepts(
+            RemoteAgentStreamFrame(
+                sessionID: sessionID, turnID: "turn-2", sequence: 2, event: .completed(finalText: "done")))
+        #expect(acceptedNew2)
+    }
+
+    @Test("subscribeAgentFrames preserves turnID/sequence and ApprovalsLinkCapability surfaces stale approval errors")
+    func streamFramesAndApprovalsCapability() async throws {
+        let approvalID = UUID()
+        let received = LockedBox<[RemoteApprovalDecisionRequest]>([])
+        let relay = AgentRelayCapability(
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { decision, _ in
+            received.mutate { $0.append(decision) }
+            return decision.approvalID == approvalID
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+        let sessionID = UUID()
+        let frameStream = await client.subscribeAgentFrames(sessionID: sessionID)
+
+        let collector = Task<[RemoteAgentStreamFrame], Never> {
+            var out: [RemoteAgentStreamFrame] = []
+            for await frame in frameStream {
+                out.append(frame)
+                if case .completed = frame.event { break }
+            }
+            return out
+        }
+
+        try await host.emit(
+            event: try RemoteAgentStreamEvent.textDelta("chunk").toLinkEvent(
+                sessionID: sessionID, turnID: "t-42", sequence: 1),
+            requiredScope: .approve
+        )
+        try await host.emit(
+            event: try RemoteAgentStreamEvent.completed(finalText: "chunk").toLinkEvent(
+                sessionID: sessionID, turnID: "t-42", sequence: 2),
+            requiredScope: .approve
+        )
+
+        let frames = await collector.value
+        #expect(frames.count == 2)
+        #expect(frames[0].turnID == "t-42" && frames[0].sequence == 1)
+        #expect(frames[1].turnID == "t-42" && frames[1].sequence == 2)
+
+        try await client.respondApproval(approvalID: approvalID, approved: true)
+        #expect(received.value.last?.approvalID == approvalID)
+        #expect(received.value.last?.approved == true)
+
+        await #expect(throws: (any Error).self) {
+            try await client.respondApproval(approvalID: UUID(), approved: true)
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
 }
 
 /// Minimal lock-guarded box so `@Sendable` handlers can record calls for assertions.

@@ -58,20 +58,22 @@ struct OrbitSettingsView: View {
             }
         }
 
-        #if os(macOS)
-            var tileColor: Color {
-                switch self {
-                case .general: .accentColor
-                case .spaces: Color(red: 0.27, green: 0.52, blue: 0.90)
-                case .adBlocker: Color(red: 0.18, green: 0.64, blue: 0.44)
+        var tileColor: Color {
+            switch self {
+            case .general: .accentColor
+            case .spaces: Color(red: 0.27, green: 0.52, blue: 0.90)
+            case .adBlocker: Color(red: 0.18, green: 0.64, blue: 0.44)
+            #if os(macOS)
                 case .extensions: Color(red: 0.88, green: 0.52, blue: 0.18)
-                case .aiAndMemory: Color(red: 0.44, green: 0.36, blue: 0.88)
-                case .devices: Color(red: 0.14, green: 0.62, blue: 0.68)
-                case .passwords: Color(red: 0.84, green: 0.60, blue: 0.16)
-                case .privacy: Color(red: 0.20, green: 0.66, blue: 0.40)
-                }
+            #endif
+            case .aiAndMemory: Color(red: 0.44, green: 0.36, blue: 0.88)
+            case .devices: Color(red: 0.14, green: 0.62, blue: 0.68)
+            case .passwords: Color(red: 0.84, green: 0.60, blue: 0.16)
+            case .privacy: Color(red: 0.20, green: 0.66, blue: 0.40)
             }
+        }
 
+        #if os(macOS)
             private var searchKeywords: [String] {
                 switch self {
                 case .general:
@@ -195,6 +197,7 @@ struct OrbitSettingsView: View {
         @State private var searchQuery = ""
         @State private var history: [SectionID]
         @State private var historyIndex: Int = 0
+        @FocusState private var isSearchFocused: Bool
     #else
         @State private var splitSelection: SectionID?
         @State private var compactPath: [SectionID]
@@ -233,9 +236,8 @@ struct OrbitSettingsView: View {
 
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    Color.clear
+                    OrbitWindowDragArea()
                         .frame(height: 38)
-                        .allowsHitTesting(false)
 
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
@@ -244,6 +246,12 @@ struct OrbitSettingsView: View {
                         TextField("Search", text: $searchQuery)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
+                            .focused($isSearchFocused)
+                            .onSubmit {
+                                if let topMatch = filteredGroups.first?.items.first {
+                                    navigate(to: topMatch)
+                                }
+                            }
                         if !searchQuery.isEmpty {
                             Button {
                                 searchQuery = ""
@@ -317,63 +325,67 @@ struct OrbitSettingsView: View {
                     .frame(width: 0.5)
 
                 VStack(spacing: 0) {
-                    HStack(spacing: 12) {
-                        HStack(spacing: 0) {
-                            Button(action: goBack) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(canGoBack ? Color.primary : Color.primary.opacity(0.28))
-                                    .frame(width: 24, height: 22)
-                                    .contentShape(Rectangle())
+                    ZStack {
+                        OrbitWindowDragArea()
+                        HStack(spacing: 12) {
+                            HStack(spacing: 0) {
+                                Button(action: goBack) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(canGoBack ? Color.primary : Color.primary.opacity(0.28))
+                                        .frame(width: 24, height: 22)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canGoBack)
+                                .help("Back")
+                                .accessibilityLabel("Back")
+
+                                Rectangle()
+                                    .fill(Color.primary.opacity(0.08))
+                                    .frame(width: 0.5, height: 12)
+
+                                Button(action: goForward) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(canGoForward ? Color.primary : Color.primary.opacity(0.28))
+                                        .frame(width: 24, height: 22)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!canGoForward)
+                                .help("Forward")
+                                .accessibilityLabel("Forward")
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!canGoBack)
-                            .help("Back")
-                            .accessibilityLabel("Back")
-
-                            Rectangle()
-                                .fill(Color.primary.opacity(0.08))
-                                .frame(width: 0.5, height: 12)
-
-                            Button(action: goForward) {
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(canGoForward ? Color.primary : Color.primary.opacity(0.28))
-                                    .frame(width: 24, height: 22)
-                                    .contentShape(Rectangle())
+                            .padding(.horizontal, 2)
+                            .frame(height: 26)
+                            .background {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.primary.opacity(0.045))
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!canGoForward)
-                            .help("Forward")
-                            .accessibilityLabel("Forward")
-                        }
-                        .padding(.horizontal, 2)
-                        .frame(height: 26)
-                        .background {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.primary.opacity(0.045))
-                        }
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
-                        }
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                            }
 
-                        HStack(spacing: 6) {
-                            Text("Settings")
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.secondary)
-                            Text("/")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.quaternary)
-                            Text(selection.title)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(.primary)
-                        }
+                            HStack(spacing: 6) {
+                                Text("Settings")
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                                Text("/")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.quaternary)
+                                Text(selection.title)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.primary)
+                            }
+                            .allowsHitTesting(false)
 
-                        Spacer(minLength: 0)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, 16)
+                        .padding(.trailing, 28)
                     }
-                    .padding(.leading, 16)
-                    .padding(.trailing, 28)
                     .frame(height: 44)
 
                     Rectangle()
@@ -386,17 +398,41 @@ struct OrbitSettingsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor))
             }
+            .background {
+                ZStack {
+                    Button("") { isSearchFocused = true }
+                        .keyboardShortcut("f", modifiers: .command)
+                    Button("") { goBack() }
+                        .keyboardShortcut("[", modifiers: .command)
+                        .disabled(!canGoBack)
+                    Button("") { goForward() }
+                        .keyboardShortcut("]", modifiers: .command)
+                        .disabled(!canGoForward)
+                }
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
             .ignoresSafeArea(.container, edges: .top)
             .onChange(of: initialSection) { _, newValue in
                 navigate(to: newValue)
+            }
+            .onChange(of: searchQuery) { _, query in
+                let matches = SectionID.filteredSidebarGroups(matching: query).flatMap(\.items)
+                if !matches.isEmpty, !matches.contains(selection), let first = matches.first {
+                    navigate(to: first)
+                }
             }
         #else
             Group {
                 if horizontalSizeClass == .regular {
                     NavigationSplitView {
                         List(SectionID.allCases, selection: $splitSelection) { section in
-                            Label(section.title, systemImage: section.symbol)
-                                .tag(section)
+                            HStack(spacing: 12) {
+                                OrbitSettingsIconTile(section: section)
+                                Text(section.title)
+                            }
+                            .tag(section)
                         }
                         .navigationTitle("Settings")
                     } detail: {
@@ -417,7 +453,10 @@ struct OrbitSettingsView: View {
                         List {
                             ForEach(SectionID.allCases) { section in
                                 NavigationLink(value: section) {
-                                    Label(section.title, systemImage: section.symbol)
+                                    HStack(spacing: 12) {
+                                        OrbitSettingsIconTile(section: section)
+                                        Text(section.title)
+                                    }
                                 }
                             }
                         }
@@ -504,6 +543,43 @@ struct OrbitSettingsView: View {
     #endif
 }
 
+/// Shared semantic tinted icon badge used by Settings rows on macOS (`20×20`) and iOS (`28×28`).
+private struct OrbitSettingsIconTile: View {
+    let section: OrbitSettingsView.SectionID
+
+    #if os(macOS)
+        private let size: CGFloat = 20
+        private let cornerRadius: CGFloat = 5
+        private let symbolSize: CGFloat = 11
+    #else
+        private let size: CGFloat = 28
+        private let cornerRadius: CGFloat = 7
+        private let symbolSize: CGFloat = 14
+    #endif
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: [section.tileColor.opacity(0.9), section.tileColor],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+            }
+            .frame(width: size, height: size)
+            .overlay {
+                Image(systemName: section.symbol)
+                    .font(.system(size: symbolSize, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 #if os(macOS)
     private struct OrbitSettingsSidebarRow: View {
         let section: OrbitSettingsView.SectionID
@@ -511,28 +587,12 @@ struct OrbitSettingsView: View {
         let action: () -> Void
 
         @State private var isHovered = false
+        @State private var isPressed = false
 
         var body: some View {
             Button(action: action) {
                 HStack(spacing: 9) {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [section.tileColor.opacity(0.9), section.tileColor],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
-                        }
-                        .frame(width: 20, height: 20)
-                        .overlay {
-                            Image(systemName: section.symbol)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
+                    OrbitSettingsIconTile(section: section)
 
                     Text(section.title)
                         .font(.system(size: 13, weight: isSelected ? .medium : .regular))
@@ -546,10 +606,10 @@ struct OrbitSettingsView: View {
                 .background {
                     if isSelected {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.primary.opacity(0.09))
-                    } else if isHovered {
+                            .fill(Color.primary.opacity(isPressed ? 0.12 : 0.09))
+                    } else if isHovered || isPressed {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.primary.opacity(0.045))
+                            .fill(Color.primary.opacity(isPressed ? 0.08 : 0.045))
                     }
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -558,7 +618,13 @@ struct OrbitSettingsView: View {
             .onHover { hovering in
                 isHovered = hovering
             }
+            .onLongPressGesture(minimumDuration: 0, maximumDistance: .infinity) {
+                // Handled by Button action.
+            } onPressingChanged: { pressing in
+                isPressed = pressing
+            }
             .animation(.easeOut(duration: 0.12), value: isHovered)
+            .animation(.easeOut(duration: 0.08), value: isPressed)
         }
     }
 #endif
@@ -1198,7 +1264,19 @@ private struct OrbitAIMemorySettingsPane: View {
             case apiKey
         }
 
+        private enum ProviderAuthState: String {
+            case authenticated
+            case unauthenticated
+            case unknown
+
+            init(_ raw: String) {
+                self = ProviderAuthState(rawValue: raw) ?? .unknown
+            }
+        }
+
         @State private var settingsScope: ProviderSettingsScope = .thisMac
+        @State private var scopeRevision: UInt64 = 0
+        @State private var snapshotScope: ProviderSettingsScope?
         @State private var providerSnapshot: RemoteProviderSettingsSnapshot?
         @State private var selectedProviderID: String = "codex"
         @State private var isCheckingProviders = false
@@ -1313,30 +1391,33 @@ private struct OrbitAIMemorySettingsPane: View {
                         .foregroundStyle(.secondary)
 
                     Menu {
-                        Button {
-                            selectScope(.thisMac, ask: ask)
-                        } label: {
-                            Label("This Mac", systemImage: "laptopcomputer")
-                        }
-
-                        ForEach(deviceLink.pairedMacs) { mac in
+                        Group {
                             Button {
-                                selectScope(.linkedMac(mac.id), ask: ask)
+                                selectScope(.thisMac, ask: ask)
                             } label: {
-                                Label(
-                                    mac.isReachable ? mac.name : "\(mac.name) (Offline)",
-                                    systemImage: mac.symbol
-                                )
+                                Label("This Mac", systemImage: "laptopcomputer")
+                            }
+
+                            ForEach(deviceLink.pairedMacs) { mac in
+                                Button {
+                                    selectScope(.linkedMac(mac.id), ask: ask)
+                                } label: {
+                                    Label(
+                                        mac.isReachable ? mac.name : "\(mac.name) (Offline)",
+                                        systemImage: mac.symbol
+                                    )
+                                }
+                            }
+
+                            Divider()
+
+                            Button {
+                                selectScope(.allMacs, ask: ask)
+                            } label: {
+                                Label("All Macs", systemImage: "laptopcomputer.and.ipad")
                             }
                         }
-
-                        Divider()
-
-                        Button {
-                            selectScope(.allMacs, ask: ask)
-                        } label: {
-                            Label("All Macs", systemImage: "laptopcomputer.and.ipad")
-                        }
+                        .labelStyle(.titleAndIcon)
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: scopeSymbol(deviceLink: deviceLink))
@@ -1406,8 +1487,27 @@ private struct OrbitAIMemorySettingsPane: View {
         private func selectScope(_ next: ProviderSettingsScope, ask: AskSessionStore) {
             guard settingsScope != next else { return }
             settingsScope = next
+            scopeRevision &+= 1
+            snapshotScope = nil
+            providerSnapshot = nil
             scopeNotice = nil
-            Task { await loadProviderSettings(ask: ask, forceRefresh: false) }
+            focusedField = nil
+            clearProviderDrafts()
+            authController.cancel()
+            isCheckingProviders = true
+            let revision = scopeRevision
+            Task { await loadProviderSettings(scope: next, revision: revision, ask: ask, forceRefresh: false) }
+        }
+
+        private func clearProviderDrafts() {
+            displayNameDraft = ""
+            customPathDraft = ""
+            customArgsDraft = ""
+            homePathDraft = ""
+            gcpProjectDraft = ""
+            gcpLocationDraft = ""
+            apiKeyDraft = ""
+            authCodeDraft = ""
         }
 
         @ViewBuilder
@@ -1424,6 +1524,7 @@ private struct OrbitAIMemorySettingsPane: View {
 
                     Menu {
                         addProviderMenuItems(catalog: catalog, ask: ask)
+                            .labelStyle(.titleAndIcon)
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -1539,35 +1640,41 @@ private struct OrbitAIMemorySettingsPane: View {
             catalog: [RemoteProviderCatalogEntry],
             ask: AskSessionStore
         ) -> some View {
-            ForEach(catalog) { entry in
-                Button {
-                    Task {
-                        let beforeIDs = Set(providerSnapshot?.providers.map(\.id) ?? [])
-                        await applyPatch(
-                            RemoteProviderSettingsPatch(addProviderKindID: entry.id),
-                            ask: ask
-                        )
-                        if let added = providerSnapshot?.providers.first(where: { !beforeIDs.contains($0.id) }) {
-                            selectProvider(added)
-                        } else if let existing = providerSnapshot?.providers.first(where: { $0.id == entry.id }) {
-                            selectProvider(existing)
+            Group {
+                ForEach(catalog) { entry in
+                    Button {
+                        let requestedScope = snapshotScope ?? settingsScope
+                        Task {
+                            let beforeIDs = Set(providerSnapshot?.providers.map(\.id) ?? [])
+                            await applyPatch(
+                                RemoteProviderSettingsPatch(addProviderKindID: entry.id),
+                                scope: requestedScope,
+                                ask: ask
+                            )
+                            guard settingsScope == requestedScope else { return }
+                            if let added = providerSnapshot?.providers.first(where: { !beforeIDs.contains($0.id) }) {
+                                selectProvider(added)
+                            } else if let existing = providerSnapshot?.providers.first(where: { $0.id == entry.id }) {
+                                selectProvider(existing)
+                            }
                         }
+                    } label: {
+                        Label(entry.title, systemImage: entry.symbol)
                     }
+                }
+
+                Divider()
+
+                Button {
+                    customACPName = ""
+                    customACPBinary = ""
+                    customACPArgs = ""
+                    showsCustomACPSheet = true
                 } label: {
-                    Label(entry.title, systemImage: entry.symbol)
+                    Label("Custom ACP…", systemImage: "terminal")
                 }
             }
-
-            Divider()
-
-            Button {
-                customACPName = ""
-                customACPBinary = ""
-                customACPArgs = ""
-                showsCustomACPSheet = true
-            } label: {
-                Label("Custom ACP…", systemImage: "terminal")
-            }
+            .labelStyle(.titleAndIcon)
         }
 
         private func settingsDivider(_ opacity: Double = 0.5) -> some View {
@@ -1602,6 +1709,7 @@ private struct OrbitAIMemorySettingsPane: View {
             settingsRow(spacing: 0, verticalPadding: 11) {
                 Menu {
                     addProviderMenuItems(catalog: catalog, ask: ask)
+                        .labelStyle(.titleAndIcon)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "plus")
@@ -1694,10 +1802,10 @@ private struct OrbitAIMemorySettingsPane: View {
         private func providerStatusDotColor(for provider: RemoteProviderStatus) -> Color {
             if !provider.isInstalled { return OhmStatusTone.danger.color.opacity(0.85) }
             if !provider.isEnabled { return .secondary.opacity(0.55) }
-            switch provider.authStatus {
-            case "authenticated": return OhmStatusTone.success.color
-            case "unauthenticated": return OhmStatusTone.warning.color
-            default: return .secondary.opacity(0.65)
+            switch ProviderAuthState(provider.authStatus) {
+            case .authenticated: return OhmStatusTone.success.color
+            case .unauthenticated: return OhmStatusTone.warning.color
+            case .unknown: return .secondary.opacity(0.65)
             }
         }
 
@@ -2008,7 +2116,7 @@ private struct OrbitAIMemorySettingsPane: View {
             let isActiveHere = authController.activeProviderID == provider.id
             let isBusyHere = isActiveHere && authController.isBusy
             let isAnyAuthBusy = authController.isBusy || isPreparingAuth
-            let isSignedIn = provider.authStatus == "authenticated"
+            let isSignedIn = ProviderAuthState(provider.authStatus) == .authenticated
             let agyMethod =
                 AntigravityAuthMethod(rawValue: antigravityMethodDraft) ?? .oauthPersonal
 
@@ -2037,6 +2145,7 @@ private struct OrbitAIMemorySettingsPane: View {
                             ForEach(AntigravityAuthMethod.allCases) { method in
                                 Label(method.title, systemImage: method.symbol).tag(method.rawValue)
                             }
+                            .labelStyle(.titleAndIcon)
                         }
                         .labelsHidden()
                         .frame(width: 220, alignment: .trailing)
@@ -2366,18 +2475,18 @@ private struct OrbitAIMemorySettingsPane: View {
             if !provider.isEnabled {
                 return "Disabled"
             }
-            switch provider.authStatus {
-            case "authenticated":
+            switch ProviderAuthState(provider.authStatus) {
+            case .authenticated:
                 if let detail = provider.authDetail, !detail.isEmpty {
                     return "Authenticated · \(detail)"
                 }
                 return "Authenticated"
-            case "unauthenticated":
+            case .unauthenticated:
                 if let hint = provider.signInHint {
                     return "Not signed in · \(hint)"
                 }
                 return "Not signed in"
-            default:
+            case .unknown:
                 if provider.baseKindID == "antigravity" {
                     return "Installed · Sign-in not checked"
                 }
@@ -2400,6 +2509,10 @@ private struct OrbitAIMemorySettingsPane: View {
         private func commitFocusedField(
             _ field: ProviderFieldFocus, for provider: RemoteProviderStatus, ask: AskSessionStore
         ) {
+            guard let activeScope = snapshotScope,
+                activeScope == settingsScope,
+                providerSnapshot?.providers.contains(where: { $0.id == provider.id }) == true
+            else { return }
             var patch: RemoteProviderSettingsPatch?
             switch field {
             case .displayName:
@@ -2430,23 +2543,46 @@ private struct OrbitAIMemorySettingsPane: View {
             case .apiKey:
                 return
             }
-            if let patch { Task { await applyPatch(patch, ask: ask) } }
+            if let patch { Task { await applyPatch(patch, scope: activeScope, ask: ask) } }
         }
 
         private func commitAPIKey(for provider: RemoteProviderStatus, ask: AskSessionStore) {
+            guard let activeScope = snapshotScope,
+                activeScope == settingsScope,
+                providerSnapshot?.providers.contains(where: { $0.id == provider.id }) == true
+            else { return }
             let trimmed = apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             apiKeyDraft = ""
             Task {
-                await applyPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: trimmed), ask: ask)
+                await applyPatch(
+                    RemoteProviderSettingsPatch(providerID: provider.id, apiKey: trimmed),
+                    scope: activeScope,
+                    ask: ask
+                )
                 await ask.refreshProviders()
             }
         }
 
-        private func loadProviderSettings(ask: AskSessionStore, forceRefresh: Bool) async {
+        private func loadProviderSettings(
+            scope: ProviderSettingsScope? = nil,
+            revision: UInt64? = nil,
+            ask: AskSessionStore,
+            forceRefresh: Bool
+        ) async {
+            let requestedScope = scope ?? settingsScope
+            let requestRevision: UInt64
+            if let revision {
+                requestRevision = revision
+            } else {
+                scopeRevision &+= 1
+                requestRevision = scopeRevision
+            }
             isCheckingProviders = true
-            let result = await ask.fetchProviderSettings(scope: settingsScope, forceRefresh: forceRefresh)
+            let result = await ask.fetchProviderSettings(scope: requestedScope, forceRefresh: forceRefresh)
+            guard settingsScope == requestedScope, scopeRevision == requestRevision else { return }
             isCheckingProviders = false
+            snapshotScope = requestedScope
             providerSnapshot = result.snapshot
             scopeNotice = result.warning
             if let snapshot = result.snapshot {
@@ -2460,11 +2596,21 @@ private struct OrbitAIMemorySettingsPane: View {
             }
         }
 
-        private func applyPatch(_ patch: RemoteProviderSettingsPatch, ask: AskSessionStore) async {
+        private func applyPatch(
+            _ patch: RemoteProviderSettingsPatch,
+            scope: ProviderSettingsScope? = nil,
+            ask: AskSessionStore
+        ) async {
+            let requestedScope = scope ?? snapshotScope ?? settingsScope
+            guard requestedScope == settingsScope else { return }
+            scopeRevision &+= 1
+            let requestRevision = scopeRevision
             isCheckingProviders = true
-            let outcome = await ask.applyProviderSettings(patch, scope: settingsScope)
+            let outcome = await ask.applyProviderSettings(patch, scope: requestedScope)
+            guard settingsScope == requestedScope, scopeRevision == requestRevision else { return }
             isCheckingProviders = false
             if let snapshot = outcome.primarySnapshot {
+                snapshotScope = requestedScope
                 providerSnapshot = snapshot
                 if let active = snapshot.providers.first(where: { $0.id == selectedProviderID }) {
                     selectProvider(active)
@@ -3023,6 +3169,10 @@ private struct OrbitDevicesSettingsPane: View {
                             else { return }
                             Task { _ = await deviceLink.link(using: raw) }
                         }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(deviceLink.lifecycle == .linking ? .secondary : .accentColor)
+                        .opacity(deviceLink.lifecycle == .linking ? 0.55 : 1.0)
                         .disabled(deviceLink.lifecycle == .linking)
                     }
 

@@ -949,7 +949,7 @@ public struct HarnessRequest: Sendable {
     }
 }
 
-public protocol HarnessTransport: Sendable {
+public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
     func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
     func stop() async

@@ -22,9 +22,11 @@ struct OrbitWebContentSurface: View {
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @State private var splitFractions: [CGFloat] = []
     @State private var activeSplitDropEdge: HorizontalEdge?
+    @State private var activeSplitDropContext: OrbitSplitDropTargetContext?
     @State private var surfaceWidth: CGFloat = 0
 
     private var usesUnifiedNewTabHome: Bool {
@@ -44,6 +46,19 @@ struct OrbitWebContentSurface: View {
     private var shownCards: [TabStateModel] {
         guard let space = activeSpace, !isSpaceLocked else { return [] }
         return model.browser.cards(in: space)
+    }
+
+    private var currentSplitDropContext: OrbitSplitDropTargetContext? {
+        guard let space = activeSpace, !isSpaceLocked,
+            let selectedTabID = model.browser.selectedTabID(in: space.id)
+        else { return nil }
+        return OrbitSplitDropTargetContext(
+            spaceID: space.id,
+            profileID: space.profileID,
+            selectedTabID: selectedTabID,
+            groupID: model.browser.shownSplitGroupID(in: space),
+            memberTabIDs: shownCards.map(\.id)
+        )
     }
 
     private var activePeekRequest: BrowserPeekRequest? {
@@ -66,6 +81,22 @@ struct OrbitWebContentSurface: View {
         ZStack {
             mainContent
 
+            if canAcceptSplitDrop {
+                OrbitSplitEdgeDropOverlay(
+                    isEnabled: canAcceptSplitDrop,
+                    activeEdge: $activeSplitDropEdge,
+                    captureContext: { currentSplitDropContext },
+                    activeContext: $activeSplitDropContext,
+                    canJoin: { item in
+                        canJoinDroppedTab(item)
+                    },
+                    onDropTab: { item, context, edge in
+                        joinDroppedTab(item, target: context, at: edge)
+                    }
+                )
+                .zIndex(25)
+            }
+
             if let edge = activeSplitDropEdge, canAcceptSplitDrop {
                 OrbitSplitDropPreviewOverlay(edge: edge)
                     .zIndex(30)
@@ -79,13 +110,15 @@ struct OrbitWebContentSurface: View {
                 )
                 .id(peekRequest.id)
                 .transition(
-                    .orbitFluidPop(
-                        anchor: .center,
-                        appearScale: 0.93,
-                        dismissScale: 0.95,
-                        appearBlur: 4,
-                        dismissBlur: 5
-                    )
+                    reduceMotion
+                        ? .opacity
+                        : .orbitFluidPop(
+                            anchor: .center,
+                            appearScale: 0.93,
+                            dismissScale: 0.95,
+                            appearBlur: 4,
+                            dismissBlur: 5
+                        )
                 )
                 .zIndex(40)
             }
@@ -96,34 +129,37 @@ struct OrbitWebContentSurface: View {
             surfaceWidth = $0
         }
         .onDrop(
-            of: [.utf8PlainText, .plainText],
+            of: [.json],
             delegate: OrbitSplitDropDelegate(
                 isEnabled: canAcceptSplitDrop,
                 surfaceWidth: surfaceWidth,
                 activeEdge: $activeSplitDropEdge,
-                canJoin: { tabID in
-                    guard let space = activeSpace else { return false }
-                    return model.browser.canSplitTabWithSelectedTab(
-                        tabID,
-                        matching: BrowserSpaceRuntimeAssignment(space: space)
-                    )
+                activeContext: $activeSplitDropContext,
+                captureContext: { currentSplitDropContext },
+                canJoin: { item in
+                    canJoinDroppedTab(item)
                 },
-                onDropTab: { tabID, edge in
-                    joinDroppedTab(tabID, at: edge)
+                onDropTab: { item, context, edge in
+                    joinDroppedTab(item, target: context, at: edge)
                 }
             )
         )
-        .animation(OrbitTokens.microSpring, value: activeSplitDropEdge)
+        .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: activeSplitDropEdge)
         .animation(
-            activePeekRequest != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring,
+            reduceMotion
+                ? nil
+                : (activePeekRequest != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring),
             value: activePeekRequest?.id
         )
-        .animation(OrbitTokens.sidebarOpenSpring, value: shownCards.map(\.id))
+        .animation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.map(\.id))
         .onChange(of: shownCards.map(\.id), initial: true) { _, ids in
             reconcileSplitFractions(count: ids.count)
         }
         .onChange(of: canAcceptSplitDrop) { _, allowed in
-            if !allowed { activeSplitDropEdge = nil }
+            if !allowed {
+                activeSplitDropEdge = nil
+                activeSplitDropContext = nil
+            }
         }
     }
 
@@ -309,20 +345,53 @@ struct OrbitWebContentSurface: View {
         commitSplitDrag()
     }
 
-    private func joinDroppedTab(_ droppedID: UUID, at edge: HorizontalEdge) {
-        guard let space = activeSpace else { return }
+    private func canJoinDroppedTab(_ item: BrowserTabDragItem) -> Bool {
+        guard canAcceptSplitDrop,
+            let space = activeSpace,
+            !model.spaceAccess.isLocked(space),
+            item.spaceID == space.id,
+            item.profileID == space.profileID,
+            space.shownTab(item.tabID) != nil
+        else { return false }
+        return model.browser.canSplitTabWithSelectedTab(
+            item.tabID,
+            matching: BrowserSpaceRuntimeAssignment(space: space)
+        )
+    }
+
+    private func joinDroppedTab(
+        _ item: BrowserTabDragItem,
+        target: OrbitSplitDropTargetContext?,
+        at edge: HorizontalEdge
+    ) {
+        guard let space = activeSpace,
+            !model.spaceAccess.isLocked(space),
+            item.spaceID == space.id,
+            item.profileID == space.profileID,
+            space.shownTab(item.tabID) != nil
+        else { return }
+        let cards = model.browser.cards(in: space)
+        guard cards.count >= 1, cards.count < SplitGroupState.maximumMembers,
+            !(cards.count == 1 && cards[0].isStartPage)
+        else { return }
+        let currentGroupID = model.browser.shownSplitGroupID(in: space)
+        let currentSelectedID = model.browser.selectedTabID(in: space.id)
+        if let target {
+            guard target.spaceID == space.id,
+                target.profileID == space.profileID,
+                target.selectedTabID == currentSelectedID,
+                target.groupID == currentGroupID,
+                target.memberTabIDs == cards.map(\.id)
+            else { return }
+        }
         let spaceAssignment = BrowserSpaceRuntimeAssignment(space: space)
-        guard model.browser.canSplitTabWithSelectedTab(droppedID, matching: spaceAssignment) else { return }
+        guard model.browser.canSplitTabWithSelectedTab(item.tabID, matching: spaceAssignment) else { return }
 
         let joined: Bool
-        if edge == .leading, let selectedTabID = model.browser.selectedTabID(in: space.id) {
-            joined = model.browser.addTabToSplit(
-                BrowserTabDragItem(tabID: droppedID, spaceID: space.id, profileID: space.profileID),
-                joining: selectedTabID,
-                at: 0
-            )
+        if edge == .leading, let selectedTabID = currentSelectedID {
+            joined = model.browser.addTabToSplit(item, joining: selectedTabID, at: 0)
         } else {
-            joined = model.browser.splitTabWithSelectedTab(droppedID, matching: spaceAssignment)
+            joined = model.browser.splitTabWithSelectedTab(item.tabID, matching: spaceAssignment)
         }
 
         if joined {
@@ -384,6 +453,7 @@ private struct OrbitSplitPaneCard<Content: View>: View {
     @ViewBuilder let content: Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isTopStripHovered = false
     @State private var isPillHovered = false
 
@@ -404,13 +474,15 @@ private struct OrbitSplitPaneCard<Content: View>: View {
                 )
                 .padding(8)
                 .transition(
-                    .orbitFluidPop(
-                        anchor: .topTrailing,
-                        appearScale: 0.85,
-                        dismissScale: 0.85,
-                        appearBlur: 3,
-                        dismissBlur: 4
-                    )
+                    reduceMotion
+                        ? .opacity
+                        : .orbitFluidPop(
+                            anchor: .topTrailing,
+                            appearScale: CGFloat(DesignMotion.entranceScale),
+                            dismissScale: CGFloat(DesignMotion.entranceScale),
+                            appearBlur: 3,
+                            dismissBlur: 4
+                        )
                 )
                 .zIndex(15)
             }
@@ -425,12 +497,12 @@ private struct OrbitSplitPaneCard<Content: View>: View {
                 hoveringTopStrip = false
             }
             if hoveringTopStrip != isTopStripHovered {
-                withAnimation(OrbitTokens.microSpring) {
+                withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
                     isTopStripHovered = hoveringTopStrip
                 }
             }
         }
-        .animation(OrbitTokens.microSpring, value: showsActionPill)
+        .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: showsActionPill)
         .orbitWebCardStyle(
             colorScheme: colorScheme,
             showsFocusRim: isSplit && isFocused
@@ -450,25 +522,40 @@ private struct OrbitSplitPaneActionPill: View {
         BrowserSpaceRuntimeAssignment(space: space)
     }
 
-    private var swapOffset: Int? {
-        if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) { return 1 }
-        if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) { return -1 }
-        return nil
+    private var canMoveLeft: Bool {
+        model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment)
+    }
+
+    private var canMoveRight: Bool {
+        model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment)
     }
 
     var body: some View {
         HStack(spacing: 2) {
-            if let swapOffset {
+            if canMoveLeft {
                 OrbitButton(
-                    systemImage: "arrow.left.arrow.right",
-                    accessibilityLabel: "Swap Split Pane",
+                    systemImage: "arrow.left",
+                    accessibilityLabel: "Move Left",
                     size: 22,
                     iconSize: 11,
                     action: {
-                        _ = model.browser.moveSplitMember(tab.id, by: swapOffset, matching: spaceAssignment)
+                        _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
                     }
                 )
-                .help("Swap Split Pane")
+                .help("Move Left")
+            }
+
+            if canMoveRight {
+                OrbitButton(
+                    systemImage: "arrow.right",
+                    accessibilityLabel: "Move Right",
+                    size: 22,
+                    iconSize: 11,
+                    action: {
+                        _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
+                    }
+                )
+                .help("Move Right")
             }
 
             OrbitButton(
@@ -506,11 +593,20 @@ private struct OrbitSplitPaneActionPill: View {
     }
 }
 
-// MARK: - Split Drop Zone Preview & Delegate
+// MARK: - Split Drop Zone Preview, Edge Strips & Delegate
+
+private struct OrbitSplitDropTargetContext: Equatable {
+    let spaceID: UUID
+    let profileID: UUID
+    let selectedTabID: UUID
+    let groupID: UUID?
+    let memberTabIDs: [UUID]
+}
 
 private struct OrbitSplitDropPreviewOverlay: View {
     let edge: HorizontalEdge
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
@@ -536,13 +632,15 @@ private struct OrbitSplitDropPreviewOverlay: View {
             .frame(maxHeight: .infinity)
             .padding(8)
             .transition(
-                .orbitFluidPop(
-                    anchor: edge == .leading ? .leading : .trailing,
-                    appearScale: 0.94,
-                    dismissScale: 0.94,
-                    appearBlur: 3,
-                    dismissBlur: 4
-                )
+                reduceMotion
+                    ? .opacity
+                    : .orbitFluidPop(
+                        anchor: edge == .leading ? .leading : .trailing,
+                        appearScale: CGFloat(DesignMotion.entranceScale),
+                        dismissScale: CGFloat(DesignMotion.entranceScale),
+                        appearBlur: 3,
+                        dismissBlur: 4
+                    )
             )
 
             if edge == .leading { Spacer(minLength: 0) }
@@ -552,12 +650,167 @@ private struct OrbitSplitDropPreviewOverlay: View {
     }
 }
 
+/// Thin AppKit `NSView` edge drop strips (`48 pt` leading/trailing) registered for
+/// `BrowserTabDragItem`'s JSON `UTType`. Returns `nil` from `hitTest` whenever no tab
+/// drag is active so normal clicks, hovers, and scrolls pass straight to `WKWebView`/Chromium.
+private struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
+    let isEnabled: Bool
+    @Binding var activeEdge: HorizontalEdge?
+    let captureContext: @MainActor () -> OrbitSplitDropTargetContext?
+    @Binding var activeContext: OrbitSplitDropTargetContext?
+    let canJoin: @MainActor (BrowserTabDragItem) -> Bool
+    let onDropTab: @MainActor (BrowserTabDragItem, OrbitSplitDropTargetContext?, HorizontalEdge) -> Void
+
+    func makeNSView(context: Context) -> EdgeDropHostView {
+        let view = EdgeDropHostView()
+        update(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: EdgeDropHostView, context: Context) {
+        update(nsView)
+    }
+
+    private func update(_ view: EdgeDropHostView) {
+        let wasEnabled = view.isEnabled
+        view.isEnabled = isEnabled
+        view.captureContext = captureContext
+        view.canJoin = canJoin
+        view.onHoverEdgeChanged = { edge, capturedContext in
+            if activeEdge != edge {
+                activeEdge = edge
+                if edge != nil { OrbitHaptics.tick() }
+            }
+            activeContext = edge != nil ? capturedContext : nil
+        }
+        view.onDropTab = { item, capturedContext, edge in
+            activeEdge = nil
+            activeContext = nil
+            onDropTab(item, capturedContext, edge)
+        }
+        if wasEnabled && !isEnabled {
+            view.clearHoverState()
+        }
+    }
+
+    @MainActor
+    final class EdgeDropHostView: NSView {
+        private static let stripWidth: CGFloat = 48
+
+        var isEnabled = false
+        var captureContext: (() -> OrbitSplitDropTargetContext?)?
+        var canJoin: ((BrowserTabDragItem) -> Bool)?
+        var onHoverEdgeChanged: ((HorizontalEdge?, OrbitSplitDropTargetContext?) -> Void)?
+        var onDropTab: ((BrowserTabDragItem, OrbitSplitDropTargetContext?, HorizontalEdge) -> Void)?
+
+        private var capturedItem: BrowserTabDragItem?
+        private var capturedContext: OrbitSplitDropTargetContext?
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            registerForDraggedTypes([NSPasteboard.PasteboardType(UTType.json.identifier)])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        private func edge(forWindowPoint point: NSPoint) -> HorizontalEdge? {
+            let local = convert(point, from: nil)
+            guard bounds.contains(local) else { return nil }
+            if local.x <= Self.stripWidth { return .leading }
+            if local.x >= bounds.width - Self.stripWidth { return .trailing }
+            return nil
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard isEnabled,
+                let activeItem = OrbitTabDragTracker.shared.activeItem,
+                canJoin?(activeItem) == true
+            else { return nil }
+            let local = convert(point, from: superview)
+            guard bounds.contains(local) else { return nil }
+            if local.x <= Self.stripWidth || local.x >= bounds.width - Self.stripWidth {
+                return self
+            }
+            return nil
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            guard isEnabled,
+                let item = OrbitTabDragTracker.decodeItem(from: sender.draggingPasteboard),
+                canJoin?(item) == true,
+                let targetEdge = edge(forWindowPoint: sender.draggingLocation)
+            else {
+                resetHover()
+                return []
+            }
+            capturedItem = item
+            capturedContext = captureContext?()
+            onHoverEdgeChanged?(targetEdge, capturedContext)
+            return .move
+        }
+
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            guard isEnabled,
+                let item = capturedItem ?? OrbitTabDragTracker.decodeItem(from: sender.draggingPasteboard),
+                canJoin?(item) == true,
+                let targetEdge = edge(forWindowPoint: sender.draggingLocation)
+            else {
+                resetHover()
+                return []
+            }
+            if capturedItem == nil {
+                capturedItem = item
+                capturedContext = captureContext?()
+            }
+            onHoverEdgeChanged?(targetEdge, capturedContext)
+            return .move
+        }
+
+        override func draggingExited(_ sender: NSDraggingInfo?) {
+            resetHover()
+        }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            defer {
+                resetHover()
+                OrbitTabDragTracker.shared.endDrag()
+            }
+            guard isEnabled,
+                let item = OrbitTabDragTracker.decodeItem(from: sender.draggingPasteboard) ?? capturedItem,
+                canJoin?(item) == true,
+                let targetEdge = edge(forWindowPoint: sender.draggingLocation)
+            else { return false }
+            let targetContext = capturedContext ?? captureContext?()
+            onDropTab?(item, targetContext, targetEdge)
+            return true
+        }
+
+        override func draggingEnded(_ sender: NSDraggingInfo) {
+            resetHover()
+            OrbitTabDragTracker.shared.endDrag()
+        }
+
+        func clearHoverState() {
+            resetHover()
+        }
+
+        private func resetHover() {
+            capturedItem = nil
+            capturedContext = nil
+            onHoverEdgeChanged?(nil, nil)
+        }
+    }
+}
+
 private struct OrbitSplitDropDelegate: DropDelegate {
     let isEnabled: Bool
     let surfaceWidth: CGFloat
     @Binding var activeEdge: HorizontalEdge?
-    let canJoin: @MainActor (UUID) -> Bool
-    let onDropTab: @MainActor (UUID, HorizontalEdge) -> Void
+    @Binding var activeContext: OrbitSplitDropTargetContext?
+    let captureContext: @MainActor () -> OrbitSplitDropTargetContext?
+    let canJoin: @MainActor (BrowserTabDragItem) -> Bool
+    let onDropTab: @MainActor (BrowserTabDragItem, OrbitSplitDropTargetContext?, HorizontalEdge) -> Void
 
     private func edge(for location: CGPoint) -> HorizontalEdge? {
         guard isEnabled, surfaceWidth > 0 else { return nil }
@@ -568,24 +821,23 @@ private struct OrbitSplitDropDelegate: DropDelegate {
     }
 
     @MainActor
-    private func dragPasteboardAllowsSplit() -> Bool {
-        guard
-            let raw = NSPasteboard(name: .drag).string(forType: .string)?.trimmingCharacters(
-                in: .whitespacesAndNewlines)
-        else { return true }
-        guard let tabID = UUID(uuidString: raw) else { return false }
-        return canJoin(tabID)
+    private func validatedDragItem() -> BrowserTabDragItem? {
+        guard let item = OrbitTabDragTracker.decodeItem(from: NSPasteboard(name: .drag)),
+            canJoin(item)
+        else { return nil }
+        return item
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        guard isEnabled, info.hasItemsConforming(to: [.utf8PlainText, .plainText]) else { return false }
-        return MainActor.assumeIsolated { dragPasteboardAllowsSplit() }
+        guard isEnabled, info.hasItemsConforming(to: [.json]) else { return false }
+        return MainActor.assumeIsolated { validatedDragItem() != nil }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         let nextEdge = edge(for: info.location)
         if nextEdge != activeEdge {
             activeEdge = nextEdge
+            activeContext = nextEdge != nil ? MainActor.assumeIsolated { captureContext() } : nil
             if nextEdge != nil {
                 MainActor.assumeIsolated { OrbitHaptics.tick() }
             }
@@ -595,22 +847,26 @@ private struct OrbitSplitDropDelegate: DropDelegate {
 
     func dropExited(info: DropInfo) {
         activeEdge = nil
+        activeContext = nil
     }
 
     func performDrop(info: DropInfo) -> Bool {
         let targetEdge = edge(for: info.location) ?? activeEdge
+        let capturedContext = activeContext ?? MainActor.assumeIsolated { captureContext() }
         activeEdge = nil
+        activeContext = nil
         guard let targetEdge,
-            let provider = info.itemProviders(for: [.utf8PlainText, .plainText]).first
+            let provider = info.itemProviders(for: [.json]).first
         else { return false }
 
         let onDropTab = self.onDropTab
-        provider.loadObject(ofClass: NSString.self) { item, _ in
-            guard let raw = (item as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                let tabID = UUID(uuidString: raw)
+        let _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
+            guard let data,
+                let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
             else { return }
             Task { @MainActor in
-                onDropTab(tabID, targetEdge)
+                onDropTab(item, capturedContext, targetEdge)
+                OrbitTabDragTracker.shared.endDrag()
             }
         }
         return true

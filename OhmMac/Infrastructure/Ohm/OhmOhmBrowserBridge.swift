@@ -937,7 +937,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
-        poisonSkillTraces(tabID)
         let wrapped = ProbeScript.redactedEvaluateScript(expression)
         let raw = try await probe(page(tabID), world: inPageWorld ? .page : .agent).evaluate(wrapped)
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)

@@ -56,7 +56,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         settingsWindow.titlebarSeparatorStyle = .none
         settingsWindow.isOpaque = false
         settingsWindow.backgroundColor = .clear
-        settingsWindow.isMovableByWindowBackground = true
+        settingsWindow.isMovableByWindowBackground = false
         settingsWindow.isReleasedWhenClosed = false
         settingsWindow.tabbingMode = .disallowed
         settingsWindow.delegate = self

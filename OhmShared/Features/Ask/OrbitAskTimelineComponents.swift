@@ -10,8 +10,15 @@ struct OrbitAskHandoffEndpoint: Equatable, Sendable {
 
 // MARK: - Context Handoff Row
 
-/// T3 Code-matching inline context handoff divider (`⇄ Context handoff [Icon] Model → [Icon] Model`).
+/// Inline context handoff divider (`⇄ Context handoff [Icon] Model → [Icon] Model`).
 struct OrbitAskHandoffRow: View {
+    // MARK: - Static Variables
+
+    private static let vendorPrefixRegex = try? NSRegularExpression(
+        pattern: #"^(?:anthropic|openai|google)[\s/]+"#,
+        options: [.caseInsensitive]
+    )
+
     // MARK: - Variables
 
     let from: OrbitAskHandoffEndpoint
@@ -62,19 +69,17 @@ struct OrbitAskHandoffRow: View {
         fallbackProviderID: String?,
         ask: AskSessionStore
     ) -> (from: OrbitAskHandoffEndpoint, to: OrbitAskHandoffEndpoint)? {
-        let prevPID = prevTurn.providerID
-        let nextPID = nextTurn.providerID
-        let providerChanged =
-            prevPID != nil && nextPID != nil
-            && OrbitProviderIcon.canonicalID(for: prevPID) != OrbitProviderIcon.canonicalID(for: nextPID)
+        let prevPID = normalizedID(prevTurn.providerID)
+        let nextPID = normalizedID(nextTurn.providerID)
+        let providerChanged = prevPID != nil && nextPID != nil && prevPID != nextPID
 
         let prevMID = normalizedID(prevTurn.modelID)
         let nextMID = normalizedID(nextTurn.modelID)
         let modelChanged = prevMID != nil && nextMID != nil && prevMID != nextMID
         guard providerChanged || modelChanged else { return nil }
 
-        let resolvedPrevPID = prevPID ?? fallbackProviderID
-        let resolvedNextPID = nextPID ?? fallbackProviderID
+        let resolvedPrevPID = prevTurn.providerID ?? fallbackProviderID
+        let resolvedNextPID = nextTurn.providerID ?? fallbackProviderID
         return (
             from: endpoint(providerID: resolvedPrevPID, modelID: prevMID, modelTitle: prevTurn.modelTitle, ask: ask),
             to: endpoint(providerID: resolvedNextPID, modelID: nextMID, modelTitle: nextTurn.modelTitle, ask: ask)
@@ -87,19 +92,18 @@ struct OrbitAskHandoffRow: View {
         ask: AskSessionStore
     ) -> (from: OrbitAskHandoffEndpoint, to: OrbitAskHandoffEndpoint)? {
         guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
-        let selectedPID = thread.providerID ?? ask.defaultProviderID
-        let lastPID = lastTurn.providerID
-        let providerChanged =
-            selectedPID != nil && lastPID != nil
-            && OrbitProviderIcon.canonicalID(for: selectedPID) != OrbitProviderIcon.canonicalID(for: lastPID)
+        let rawSelectedPID = thread.providerID ?? ask.defaultProviderID
+        let selectedPID = normalizedID(rawSelectedPID)
+        let lastPID = normalizedID(lastTurn.providerID)
+        let providerChanged = selectedPID != nil && lastPID != nil && selectedPID != lastPID
 
         let selectedMID = normalizedID(thread.modelID ?? ask.defaultModelID)
         let lastMID = normalizedID(lastTurn.modelID)
         let modelChanged = selectedMID != nil && lastMID != nil && selectedMID != lastMID
         guard providerChanged || modelChanged else { return nil }
 
-        let resolvedPrevPID = lastPID ?? selectedPID
-        let resolvedNextPID = selectedPID ?? lastPID
+        let resolvedPrevPID = lastTurn.providerID ?? rawSelectedPID
+        let resolvedNextPID = rawSelectedPID ?? lastTurn.providerID
         let selectedProvider = ask.provider(resolvedNextPID)
         let selectedModelTitle =
             selectedProvider?.models.first(where: { normalizedID($0.id) == selectedMID })?.title
@@ -133,29 +137,15 @@ struct OrbitAskHandoffRow: View {
         )
     }
 
+    /// Strips only redundant vendor prefixes (`OpenAI `, `Google `, `Anthropic `)
+    /// while preserving full family and version names (e.g. `GPT-5.2`, `Gemini 3 Pro`, `Claude Opus 5.5`).
     static func conciseModelLabel(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return raw }
-        var text = trimmed
-        let isGemini = text.lowercased().hasPrefix("gemini ")
-        for prefix in ["anthropic ", "openai ", "google ", "claude ", "gemini ", "gpt-", "gpt "] {
-            if text.lowercased().hasPrefix(prefix) {
-                let candidate = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                if !candidate.isEmpty {
-                    text = candidate
-                    break
-                }
-            }
-        }
-        if isGemini, let regex = try? NSRegularExpression(pattern: #"^[0-9]+(?:\.[0-9]+)?\s+(?=[A-Za-z])"#) {
-            let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            let stripped = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
-                .trimmingCharacters(in: .whitespaces)
-            if !stripped.isEmpty {
-                text = stripped
-            }
-        }
-        return text
+        guard !trimmed.isEmpty, let regex = vendorPrefixRegex else { return trimmed }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        let stripped = regex.stringByReplacingMatches(in: trimmed, options: [], range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? trimmed : stripped
     }
 
     private static func normalizedID(_ raw: String?) -> String? {
@@ -172,21 +162,27 @@ struct OrbitAskHandoffRow: View {
             OrbitProviderIcon(providerID: endpoint.providerID, size: 14)
             Text(verbatim: endpoint.label)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(providerTint(endpoint.providerID))
+                .foregroundStyle(Color.primary.opacity(0.88))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
     }
+}
 
-    private func providerTint(_ providerID: String?) -> Color {
-        switch OrbitProviderIcon.canonicalID(for: providerID) {
-        case "claude":
-            Color(red: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0)
-        case "antigravity":
-            Color(red: 0x5B / 255.0, green: 0x87 / 255.0, blue: 0xBF / 255.0)
-        default:
-            Color.primary.opacity(0.85)
+// MARK: - Steer Eyebrow
+
+/// Quiet right-aligned indicator shown above user bubbles that steered an active turn.
+struct OrbitAskSteerEyebrow: View {
+    var color: Color = .secondary
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 10, weight: .medium))
+            Text("Steer")
+                .font(.system(size: 11, weight: .medium))
         }
+        .foregroundStyle(color)
     }
 }
 
@@ -252,18 +248,36 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .read: "eye"
             case .search: "magnifyingglass"
             case .browser: "globe"
-            case .other: "wrench"
+            case .other: "wrench.and.screwdriver"
             }
         }
 
         func clause(count: Int) -> String {
             switch self {
-            case .command: count == 1 ? "ran 1 command" : "ran \(count) commands"
-            case .edit: count == 1 ? "edited 1 file" : "edited \(count) files"
-            case .read: count == 1 ? "read 1 file" : "read \(count) files"
-            case .search: count == 1 ? "searched the web" : "ran \(count) web searches"
-            case .browser: count == 1 ? "ran 1 browser action" : "ran \(count) browser actions"
-            case .other: count == 1 ? "performed 1 other action" : "performed \(count) other actions"
+            case .command:
+                count == 1
+                    ? String(localized: "ran 1 command")
+                    : String(localized: "ran \(count) commands")
+            case .edit:
+                count == 1
+                    ? String(localized: "edited 1 file")
+                    : String(localized: "edited \(count) files")
+            case .read:
+                count == 1
+                    ? String(localized: "read 1 file")
+                    : String(localized: "read \(count) files")
+            case .search:
+                count == 1
+                    ? String(localized: "searched the web")
+                    : String(localized: "ran \(count) web searches")
+            case .browser:
+                count == 1
+                    ? String(localized: "used browser once")
+                    : String(localized: "used browser \(count) times")
+            case .other:
+                count == 1
+                    ? String(localized: "performed 1 other action")
+                    : String(localized: "performed \(count) other actions")
             }
         }
     }
@@ -278,6 +292,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 
     let text: String
     let symbol: String
+    var failedCount: Int = 0
 
     // MARK: - Actions - Classification
 
@@ -318,7 +333,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         {
             return nil
         }
-        // Hide internal agent scratch/output paths (e.g. Antigravity `.system_generated` dumps).
+        // Hide internal agent scratch/output paths.
         if ["/.system_generated/", "/antigravity-acp/brain/", "/antigravity-cli/brain/", "/ohm-codex-"]
             .contains(where: { lowerDetail.contains($0) })
         {
@@ -327,11 +342,19 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         return raw
     }
 
+    /// Summarizes tool steps while keeping failed/interrupted steps strictly separate
+    /// from completed work counts.
     static func describe(steps: [BrowserAskStep]) -> OrbitAskWorkSummary? {
         guard !steps.isEmpty else { return nil }
         var counts: [Category: Int] = [:]
+        var failedCount = 0
+
         for step in steps {
-            counts[category(for: step.toolName), default: 0] += 1
+            if step.isError {
+                failedCount += 1
+            } else {
+                counts[category(for: step.toolName), default: 0] += 1
+            }
         }
 
         let explicitOther = counts[.other] ?? 0
@@ -347,36 +370,62 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         let overflowCount = sortedPrimary.dropFirst(2).reduce(0) { $0 + (counts[$1] ?? 0) }
         let otherCount = explicitOther + overflowCount
 
-        guard !leading.isEmpty else {
-            let text = otherCount == 1 ? "Performed 1 action" : "Performed \(otherCount) actions"
-            return OrbitAskWorkSummary(text: text, symbol: "wrench")
+        if leading.isEmpty && otherCount == 0 {
+            let text =
+                failedCount == 1
+                ? String(localized: "1 failed action")
+                : String(localized: "\(failedCount) failed actions")
+            return OrbitAskWorkSummary(text: text, symbol: "exclamationmark.triangle", failedCount: failedCount)
         }
 
-        var clauses = leading.map { $0.clause(count: counts[$0] ?? 0) }
-        if otherCount > 0 {
-            clauses.append(Category.other.clause(count: otherCount))
+        var clauses: [String] = []
+        if leading.isEmpty {
+            clauses.append(
+                otherCount == 1
+                    ? String(localized: "performed 1 action")
+                    : String(localized: "performed \(otherCount) actions")
+            )
+        } else {
+            clauses.append(contentsOf: leading.map { $0.clause(count: counts[$0] ?? 0) })
+            if otherCount > 0 {
+                clauses.append(Category.other.clause(count: otherCount))
+            }
+        }
+
+        if failedCount > 0 {
+            clauses.append(
+                failedCount == 1
+                    ? String(localized: "1 failed")
+                    : String(localized: "\(failedCount) failed")
+            )
         }
 
         let joined: String
         switch clauses.count {
         case 1: joined = clauses[0]
-        case 2: joined = "\(clauses[0]) and \(clauses[1])"
-        default: joined = clauses.dropLast().joined(separator: ", ") + ", and " + clauses[clauses.count - 1]
+        case 2: joined = String(localized: "\(clauses[0]) and \(clauses[1])")
+        default:
+            let head = clauses.dropLast().joined(separator: ", ")
+            joined = String(localized: "\(head), and \(clauses[clauses.count - 1])")
         }
+
         let summarySymbol =
-            (leading.count > 1 || otherCount > 0)
-            ? "hammer"
-            : (leading[0] == .search ? "globe" : leading[0].symbol)
-        return OrbitAskWorkSummary(text: joined.prefix(1).uppercased() + joined.dropFirst(), symbol: summarySymbol)
+            (leading.count > 1 || otherCount > 0 || failedCount > 0)
+            ? "wrench.and.screwdriver"
+            : (leading.first.map { $0 == .search ? "globe" : $0.symbol } ?? "wrench.and.screwdriver")
+        let capitalized = joined.prefix(1).uppercased() + joined.dropFirst()
+        return OrbitAskWorkSummary(text: capitalized, symbol: summarySymbol, failedCount: failedCount)
     }
 
-    static func liveThoughtLine(from reasoning: String) -> String {
-        let blocks = reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func thoughtBlocks(from reasoning: String) -> [String] {
+        reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
             .components(separatedBy: "\n\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        // Show the most recent thought block/heading rather than staying stuck on the first sentence.
-        guard let latest = blocks.last else { return "" }
+    }
+
+    static func liveThoughtLine(from reasoning: String) -> String {
+        guard let latest = thoughtBlocks(from: reasoning).last else { return "" }
         let line: String
         if let regex = thoughtHeadingRegex,
             let match = regex.firstMatch(
@@ -455,9 +504,357 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
     }
 }
 
+// MARK: - Shared Work Timeline
+
+/// Ultra-simple shared Ask work timeline rendered identically on macOS and iOS.
+/// Collapsed finished turns show one borderless header row (`Worked for 5m 50s ›`
+/// or `Continued for 39s ›`, muted timestamp on the right, and a single `0.5pt` hairline).
+/// Expanding interleaves clean plain thought blocks with compact collapsible tool-burst rows.
+struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
+    // MARK: - Types
+
+    private struct ToolBurst: Identifiable {
+        let id: String
+        let steps: [BrowserAskStep]
+        let summary: OrbitAskWorkSummary
+        let timestamp: Date?
+    }
+
+    // MARK: - Variables
+
+    let turn: BrowserAskTurn
+    var isSteered: Bool = false
+    var primaryTextColor: Color = .primary
+    var secondaryTextColor: Color = .secondary
+    var tertiaryTextColor: Color = Color.secondary.opacity(0.7)
+    var hairlineColor: Color = Color.primary.opacity(0.10)
+    var errorColor: Color = .red
+    var reduceMotion: Bool = false
+    @ViewBuilder var detailTrailing: (String) -> DetailTrailing
+
+    @State private var isExpanded = false
+    @State private var expandedBurstIDs: Set<String> = []
+
+    private var hasDetails: Bool { !turn.steps.isEmpty || !turn.reasoning.isEmpty }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: turn.state.isRunning ? 1 : 3600)) { context in
+            if turn.state.isRunning {
+                liveTimeline(now: context.date)
+            } else {
+                finishedTimeline
+            }
+        }
+    }
+
+    // MARK: - Actions - Labels
+
+    static func durationLabel(from start: Date, to end: Date) -> String {
+        let total = max(1, Int(end.timeIntervalSince(start).rounded()))
+        if total < 60 { return "\(total)s" }
+        let mins = total / 60
+        let secs = total % 60
+        return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
+    }
+
+    static func headerLabel(for turn: BrowserAskTurn, isSteered: Bool, now: Date = .now) -> String {
+        if turn.state.isRunning {
+            let elapsed = durationLabel(from: turn.startedAt, to: now)
+            return isSteered
+                ? String(localized: "Continuing for \(elapsed)")
+                : String(localized: "Working for \(elapsed)")
+        }
+        if turn.state.endedEarly {
+            if let end = turn.finishedAt {
+                let duration = durationLabel(from: turn.startedAt, to: end)
+                return String(localized: "You stopped after \(duration)")
+            }
+            return String(localized: "You stopped")
+        }
+        if let end = turn.finishedAt {
+            let duration = durationLabel(from: turn.startedAt, to: end)
+            return isSteered
+                ? String(localized: "Continued for \(duration)")
+                : String(localized: "Worked for \(duration)")
+        }
+        let count = turn.steps.count
+        if count == 0 { return String(localized: "Thought") }
+        return count == 1 ? String(localized: "1 step") : String(localized: "\(count) steps")
+    }
+
+    // MARK: - Actions - Rendering
+
+    private func liveTimeline(now: Date) -> some View {
+        let header = Self.headerLabel(for: turn, isSteered: isSteered, now: now)
+        let thought = OrbitAskWorkSummary.liveThoughtLine(from: turn.reasoning)
+        let completedSteps = turn.steps.filter(\.isFinished)
+        let activeStep = turn.steps.last(where: { !$0.isFinished })
+        let completedSummary = OrbitAskWorkSummary.describe(steps: completedSteps)
+        let showsThinking = turn.reply.isEmpty && turn.approval == nil && activeStep == nil
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text(verbatim: header)
+                    .font(.system(size: 12))
+                    .foregroundStyle(secondaryTextColor)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.vertical, 2)
+
+            if let completedSummary {
+                toolBurstSection(
+                    ToolBurst(id: "live-completed", steps: completedSteps, summary: completedSummary, timestamp: nil)
+                )
+            }
+
+            if !thought.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(secondaryTextColor)
+                        .frame(width: 20, height: 18, alignment: .center)
+                    Text(verbatim: thought)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(secondaryTextColor)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if let activeStep {
+                stepRow(activeStep)
+            } else if showsThinking {
+                OrbitAskThinkingPulseRow(reduceMotion: reduceMotion)
+            }
+
+            Rectangle()
+                .fill(hairlineColor)
+                .frame(height: 0.5)
+                .padding(.top, 2)
+        }
+    }
+
+    private var finishedTimeline: some View {
+        let thoughts = OrbitAskWorkSummary.thoughtBlocks(from: turn.reasoning)
+        let burst = OrbitAskWorkSummary.describe(steps: turn.steps).map {
+            ToolBurst(id: "finished-all", steps: turn.steps, summary: $0, timestamp: turn.finishedAt)
+        }
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard hasDetails else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: Self.headerLabel(for: turn, isSteered: isSteered))
+                        .font(.system(size: 12))
+                        .foregroundStyle(secondaryTextColor)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    if hasDetails {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(tertiaryTextColor)
+                    }
+                    Spacer(minLength: 8)
+                    Text(
+                        verbatim: (turn.finishedAt ?? turn.startedAt).formatted(date: .omitted, time: .shortened)
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(tertiaryTextColor)
+                    .monospacedDigit()
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded, hasDetails {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let firstThought = thoughts.first {
+                        thoughtRow(firstThought)
+                    }
+
+                    if let burst {
+                        toolBurstSection(burst)
+                    }
+
+                    if thoughts.count > 1 {
+                        ForEach(Array(thoughts.dropFirst().enumerated()), id: \.offset) { _, block in
+                            thoughtRow(block)
+                        }
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+
+            Rectangle()
+                .fill(hairlineColor)
+                .frame(height: 0.5)
+        }
+    }
+
+    private func thoughtRow(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "brain")
+                .font(.system(size: 12))
+                .foregroundStyle(tertiaryTextColor)
+                .frame(width: 20, height: 17, alignment: .center)
+            Text(verbatim: text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(secondaryTextColor)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func toolBurstSection(_ burst: ToolBurst) -> some View {
+        let isBurstExpanded = expandedBurstIDs.contains(burst.id)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    if isBurstExpanded {
+                        expandedBurstIDs.remove(burst.id)
+                    } else {
+                        expandedBurstIDs.insert(burst.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(
+                        systemName: burst.summary.failedCount > 0
+                            ? "exclamationmark.triangle" : "wrench.and.screwdriver"
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(
+                        burst.summary.failedCount > 0 ? errorColor.opacity(0.85) : secondaryTextColor
+                    )
+                    .frame(width: 20, alignment: .center)
+                    Text(verbatim: burst.summary.text)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(secondaryTextColor)
+                        .lineLimit(1)
+                    Image(systemName: isBurstExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(tertiaryTextColor)
+                    Spacer(minLength: 8)
+                    if let timestamp = burst.timestamp {
+                        Text(verbatim: timestamp.formatted(date: .omitted, time: .shortened))
+                            .font(.system(size: 11))
+                            .foregroundStyle(tertiaryTextColor)
+                            .monospacedDigit()
+                    }
+                }
+                .frame(minHeight: 22)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isBurstExpanded {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(burst.steps) { step in
+                        stepRow(step)
+                    }
+                }
+                .padding(.leading, 18)
+            }
+        }
+    }
+
+    private func stepRow(_ step: BrowserAskStep) -> some View {
+        let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)
+        let isActive = !step.isFinished && !step.isError
+        let label =
+            isActive
+            ? OrbitAskWorkSummary.activeActionLabel(for: step.toolName)
+            : OrbitAskWorkSummary.actionLabel(for: step.toolName)
+
+        return HStack(spacing: 6) {
+            Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName))
+                .font(.system(size: 11.5))
+                .foregroundStyle(secondaryTextColor)
+                .frame(width: 20, alignment: .center)
+
+            if isActive {
+                OrbitActivityShimmer(active: true, reduceMotion: reduceMotion) {
+                    HStack(spacing: 5) {
+                        Text(verbatim: label)
+                            .font(.system(size: 12.5))
+                            .lineLimit(1)
+                        if let detail {
+                            Text(verbatim: detail)
+                                .font(.system(size: 12.5, design: detail.hasPrefix("/") ? .monospaced : .default))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            } else {
+                Text(verbatim: label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(primaryTextColor.opacity(0.86))
+                    .lineLimit(1)
+                if let detail {
+                    Text(verbatim: detail)
+                        .font(.system(size: 12, design: detail.hasPrefix("/") ? .monospaced : .default))
+                        .foregroundStyle(secondaryTextColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    detailTrailing(detail)
+                }
+            }
+
+            Spacer(minLength: 4)
+            if step.isError {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(errorColor.opacity(0.85))
+                    .frame(width: 14, height: 14)
+            } else if step.isFinished {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(tertiaryTextColor)
+                    .frame(width: 14, height: 14)
+            }
+        }
+        .frame(minHeight: 22)
+    }
+}
+
+extension OrbitAskWorkTimelineView where DetailTrailing == EmptyView {
+    init(
+        turn: BrowserAskTurn,
+        isSteered: Bool = false,
+        primaryTextColor: Color = .primary,
+        secondaryTextColor: Color = .secondary,
+        tertiaryTextColor: Color = Color.secondary.opacity(0.7),
+        hairlineColor: Color = Color.primary.opacity(0.10),
+        errorColor: Color = .red,
+        reduceMotion: Bool = false
+    ) {
+        self.init(
+            turn: turn,
+            isSteered: isSteered,
+            primaryTextColor: primaryTextColor,
+            secondaryTextColor: secondaryTextColor,
+            tertiaryTextColor: tertiaryTextColor,
+            hairlineColor: hairlineColor,
+            errorColor: errorColor,
+            reduceMotion: reduceMotion,
+            detailTrailing: { _ in EmptyView() }
+        )
+    }
+}
+
 // MARK: - Activity Shimmer & Thinking Pulse
 
-/// Left-to-right foreground highlight shimmer matching T3 Code's active thinking & tool rows.
+/// Left-to-right foreground highlight shimmer for active thinking and tool rows.
 struct OrbitActivityShimmer<Content: View>: View {
     // MARK: - Variables
 
@@ -485,6 +882,7 @@ struct OrbitActivityShimmer<Content: View>: View {
                                 .offset(x: phase * (geo.size.width + band) - band * 0.5)
                             }
                         }
+                        .accessibilityHidden(true)
                 }
                 .onAppear {
                     phase = -0.45

@@ -3,9 +3,7 @@ import OhmCore
 import OhmDeviceLink
 import Security
 
-#if os(macOS)
-    import AppKit
-#else
+#if !os(macOS)
     import UIKit
 #endif
 
@@ -208,19 +206,25 @@ final class OhmDeviceLinkBridge {
 
     /// Subscribes to live `RemoteAgentStreamEvent` frames pushed by `id` for `sessionID`.
     func subscribeAgentEvents(_ id: UUID, sessionID: UUID) async -> AsyncStream<RemoteAgentStreamEvent>? {
-        guard let device = devices.first(where: { $0.id == id }),
-            let link = try? await connect(device)
-        else { return nil }
-        let raw = await DeviceLinkClient(session: link.session).subscribeAgentEvents(sessionID: sessionID)
+        guard let frames = await subscribeAgentFrames(id, sessionID: sessionID) else { return nil }
         return AsyncStream { continuation in
             let task = Task {
-                for await item in raw {
-                    continuation.yield(item.event)
+                for await frame in frames {
+                    continuation.yield(frame.event)
                 }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Subscribes to live `RemoteAgentStreamFrame` payloads (including `turnID` and `sequence`)
+    /// pushed by `id` for `sessionID`.
+    func subscribeAgentFrames(_ id: UUID, sessionID: UUID) async -> AsyncStream<RemoteAgentStreamFrame>? {
+        guard let device = devices.first(where: { $0.id == id }),
+            let link = try? await connect(device)
+        else { return nil }
+        return await DeviceLinkClient(session: link.session).subscribeAgentFrames(sessionID: sessionID)
     }
 
     /// Closes every link, as the app quits.

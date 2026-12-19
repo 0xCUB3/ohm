@@ -1,14 +1,6 @@
 import SwiftUI
 @_spi(Textual) import SwiftUIMath
 
-#if os(macOS)
-    import AppKit
-    private typealias PlatformMathImage = NSImage
-#else
-    import UIKit
-    private typealias PlatformMathImage = UIImage
-#endif
-
 /// Parses Markdown text into blocks including display math (`$$...$$`, `\[...\]`)
 /// and splits inline paragraphs into Markdown spans and inline LaTeX spans (`$...$`, `\(...\)`),
 /// ignoring code fences and inline code spans and avoiding false positives on currency (`$5`).
@@ -646,11 +638,7 @@ struct BrowserAskRichParagraph: View {
                         colorScheme: colorScheme,
                         scale: displayScale
                     ) {
-                        #if os(macOS)
-                            partial + Text(Image(nsImage: rendered.image)).baselineOffset(-rendered.descent)
-                        #else
-                            partial + Text(Image(uiImage: rendered.image)).baselineOffset(-rendered.descent)
-                        #endif
+                        partial + Text(rendered.image).baselineOffset(-rendered.descent)
                     } else {
                         partial + Text(verbatim: raw)
                     }
@@ -785,8 +773,7 @@ private struct OrbitAskCodeBlockView: View {
                 Spacer(minLength: 8)
                 #if os(macOS)
                     Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(code, forType: .string)
+                        OrbitAskMarkdownView.copyString(code)
                         copied = true
                         Task {
                             try? await Task.sleep(for: .seconds(1.5))
@@ -836,14 +823,14 @@ private struct OrbitAskCodeBlockView: View {
 }
 
 @MainActor
-private final class BrowserAskInlineMathCache {
+final class BrowserAskInlineMathCache {
     static let shared = BrowserAskInlineMathCache()
 
     final class Entry {
-        let image: PlatformMathImage
+        let image: Image
         let descent: CGFloat
 
-        init(image: PlatformMathImage, descent: CGFloat) {
+        init(image: Image, descent: CGFloat) {
             self.image = image
             self.descent = descent
         }
@@ -878,11 +865,7 @@ private final class BrowserAskInlineMathCache {
 
         let renderer = ImageRenderer(content: view)
         renderer.scale = max(2.0, scale)
-        #if os(macOS)
-            guard let image = renderer.nsImage else { return nil }
-        #else
-            guard let image = renderer.uiImage else { return nil }
-        #endif
+        guard let image = Self.renderImage(from: renderer) else { return nil }
         let entry = Entry(image: image, descent: bounds.descent)
         cache.setObject(entry, forKey: key)
         return entry

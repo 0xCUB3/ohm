@@ -290,6 +290,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var memoryReceipts: [BrowserAskMemoryReceipt] = []
     /// Factual receipts for resolved approvals and workspace bindings in this turn.
     var actionReceipts: [BrowserAskActionReceipt] = []
+    /// Whether the prompt steered a running turn rather than starting a fresh one.
+    var isSteered: Bool = false
     /// The files the person attached to the prompt, which Retry sends again.
     var attachments: [BrowserAskAttachment] = []
 
@@ -318,6 +320,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         remoteMessageID: UUID? = nil,
         attachedPage: BrowserAskPageContext? = nil, spaceID: UUID? = nil,
         memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = [],
+        isSteered: Bool = false,
         attachments: [BrowserAskAttachment] = []
     ) {
         self.id = id
@@ -341,6 +344,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.spaceID = spaceID
         self.memoryReceipts = memoryReceipts
         self.actionReceipts = actionReceipts
+        self.isSteered = isSteered
         self.attachments = attachments
     }
 
@@ -360,7 +364,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     enum CodingKeys: String, CodingKey {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
             startedAt
-        case finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, attachments
+        case finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered, attachments
     }
 }
 
@@ -391,6 +395,7 @@ extension BrowserAskTurn {
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
         memoryReceipts = try values.decodeIfPresent([BrowserAskMemoryReceipt].self, forKey: .memoryReceipts) ?? []
         actionReceipts = try values.decodeIfPresent([BrowserAskActionReceipt].self, forKey: .actionReceipts) ?? []
+        isSteered = try values.decodeIfPresent(Bool.self, forKey: .isSteered) ?? false
         attachments = try values.decodeIfPresent([BrowserAskAttachment].self, forKey: .attachments) ?? []
     }
 
@@ -414,6 +419,9 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(spaceID, forKey: .spaceID)
         try container.encode(memoryReceipts, forKey: .memoryReceipts)
         try container.encode(actionReceipts, forKey: .actionReceipts)
+        if isSteered {
+            try container.encode(isSteered, forKey: .isSteered)
+        }
         if !attachments.isEmpty {
             try container.encode(attachments, forKey: .attachments)
         }
@@ -600,7 +608,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         !isArchived && lifecycleState.surfacesInShellStatus
     }
 
-    /// Compact relative timestamp matching T3 Code's quiet sidebar cadence ("now", "2m", "3h", "4d").
+    /// Compact relative timestamp matching the sidebar cadence ("now", "2m", "3h", "4d").
     func shortRelativeTime(relativeTo now: Date = Date()) -> String {
         let elapsed = max(0, Int(now.timeIntervalSince(updatedAt)))
         if elapsed < 60 { return String(localized: "now") }

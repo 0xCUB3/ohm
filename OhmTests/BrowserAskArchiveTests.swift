@@ -280,56 +280,21 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(turn.modelTitle, "GPT-6.3 Astra")
     }
 
-    func testWorkSummaryGroupsToolsAndScrubsOhmPrefix() {
+    func testWorkSummaryExcludesFailedStepsFromCompletedCounts() {
         XCTAssertNil(OrbitAskWorkSummary.describe(steps: []))
 
-        let mixedSteps: [BrowserAskStep] = [
-            BrowserAskStep(id: "1", toolName: "bash"),
-            BrowserAskStep(id: "2", toolName: "shell"),
-            BrowserAskStep(id: "3", toolName: "run"),
-            BrowserAskStep(id: "4", toolName: "exec"),
-            BrowserAskStep(id: "5", toolName: "terminal"),
-            BrowserAskStep(id: "6", toolName: "workspace_read"),
-            BrowserAskStep(id: "7", toolName: "read"),
-            BrowserAskStep(id: "8", toolName: "custom_tool"),
-        ]
-        let mixed = OrbitAskWorkSummary.describe(steps: mixedSteps)
-        XCTAssertEqual(mixed?.text, "Ran 5 commands, read 2 files, and performed 1 other action")
-        XCTAssertEqual(mixed?.symbol, "hammer")
+        let failedOnly = OrbitAskWorkSummary.describe(steps: [
+            BrowserAskStep(id: "1", toolName: "workspace_write", isFinished: true, isError: true)
+        ])
+        XCTAssertEqual(failedOnly?.failedCount, 1)
 
-        XCTAssertEqual(
-            OrbitAskWorkSummary.describe(steps: [BrowserAskStep(id: "1", toolName: "bash")]),
-            OrbitAskWorkSummary(text: "Ran 1 command", symbol: "terminal")
-        )
-        XCTAssertEqual(
-            OrbitAskWorkSummary.describe(steps: [
-                BrowserAskStep(id: "1", toolName: "workspace_read"),
-                BrowserAskStep(id: "2", toolName: "read"),
-            ]),
-            OrbitAskWorkSummary(text: "Read 2 files", symbol: "eye")
-        )
-        XCTAssertEqual(
-            OrbitAskWorkSummary.describe(steps: [BrowserAskStep(id: "1", toolName: "workspace_write")]),
-            OrbitAskWorkSummary(text: "Edited 1 file", symbol: "square.and.pencil")
-        )
-        XCTAssertEqual(
-            OrbitAskWorkSummary.describe(steps: [
-                BrowserAskStep(id: "1", toolName: "browser_focus"),
-                BrowserAskStep(id: "2", toolName: "browser_fetch"),
-            ]),
-            OrbitAskWorkSummary(text: "Ran 2 browser actions", symbol: "globe")
-        )
-        XCTAssertEqual(
-            OrbitAskWorkSummary.describe(steps: [BrowserAskStep(id: "1", toolName: "custom_thing")]),
-            OrbitAskWorkSummary(text: "Performed 1 action", symbol: "wrench")
-        )
+        let mixedWithFailure = OrbitAskWorkSummary.describe(steps: [
+            BrowserAskStep(id: "1", toolName: "workspace_write", isFinished: true, isError: true),
+            BrowserAskStep(id: "2", toolName: "workspace_read", isFinished: true, isError: false),
+        ])
+        XCTAssertEqual(mixedWithFailure?.failedCount, 1)
+        XCTAssertFalse(mixedWithFailure?.text.lowercased().contains("edited") == true)
 
-        XCTAssertEqual(OrbitAskWorkSummary.actionLabel(for: "ohm/browser_focus"), "Focused tab")
-        XCTAssertEqual(OrbitAskWorkSummary.actionLabel(for: "browser_fetch"), "Fetched page")
-        XCTAssertEqual(OrbitAskWorkSummary.actionLabel(for: "some_custom_op"), "Some custom op")
-        XCTAssertNotEqual(OrbitAskWorkSummary.category(for: "thread"), .read)
-        XCTAssertNotEqual(OrbitAskWorkSummary.category(for: "extract"), .browser)
-        XCTAssertNotEqual(OrbitAskWorkSummary.category(for: "truncate"), .command)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "thread"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "extract"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "truncate"), .other)
@@ -345,6 +310,189 @@ final class BrowserAskArchiveTests: XCTestCase {
             "Tab 2"
         )
     }
+
+    @MainActor
+    func testHandoffComparesRawProviderIDsAndPreservesModelFamilyNames() {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AskSessionStore(
+            local: nil, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let first = BrowserAskTurn(
+            id: UUID(), prompt: "One", reply: "A", state: .done, providerID: "codex", modelID: "gpt-5.2",
+            modelTitle: "GPT-5.2")
+        let second = BrowserAskTurn(
+            id: UUID(), prompt: "Two", reply: "B", state: .done, providerID: "codex-2", modelID: "gpt-5.2",
+            modelTitle: "GPT-5.2")
+        let sameProvider = BrowserAskTurn(
+            id: UUID(), prompt: "Three", reply: "C", state: .done, providerID: "codex", modelID: "gpt-5.2",
+            modelTitle: "GPT-5.2")
+
+        XCTAssertNotNil(
+            OrbitAskHandoffRow.transition(from: first, to: second, fallbackProviderID: nil, ask: store)
+        )
+        XCTAssertNil(
+            OrbitAskHandoffRow.transition(from: first, to: sameProvider, fallbackProviderID: nil, ask: store)
+        )
+
+        let thread = BrowserAskThread(
+            id: UUID(), title: "Switch", providerID: "codex-2", modelID: "gpt-5.2", turns: [first]
+        )
+        XCTAssertNotNil(OrbitAskHandoffRow.pendingTransition(for: thread, ask: store))
+
+        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("GPT-5.2"), "GPT-5.2")
+        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("OpenAI GPT-5.2"), "GPT-5.2")
+        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Gemini 3 Pro"), "Gemini 3 Pro")
+        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Google Gemini 3 Pro"), "Gemini 3 Pro")
+        XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Anthropic Claude Opus 5.5"), "Claude Opus 5.5")
+    }
+
+    @MainActor
+    func testStepStartedIsIdempotentAndTerminalEventsSettleUnfinishedSteps() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let thread = store.startThread()
+        store.send("Run work", in: thread.id)
+        let firstTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-1", toolName: "workspace_read"))
+        backend.emit(.stepDetail(id: "call-1", detail: "README.md"))
+        backend.emit(.stepStarted(id: "call-1", toolName: "read"))
+        backend.emit(.completed("Done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == firstTurnID }?.state == .done }
+
+        let settledDone = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == firstTurnID })
+        XCTAssertEqual(settledDone.steps.count, 1)
+        XCTAssertEqual(settledDone.steps[0].detail, "README.md")
+        XCTAssertTrue(settledDone.steps[0].isFinished)
+        XCTAssertFalse(settledDone.steps[0].isError)
+
+        // Failed turn settles unfinished steps as errors.
+        store.send("Fail work", in: thread.id)
+        let failTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-fail", toolName: "workspace_write"))
+        backend.emit(.failed("boom"))
+        backend.finishStream()
+        await waitUntil {
+            if case .failed = store.thread(thread.id)?.turns.first(where: { $0.id == failTurnID })?.state {
+                return true
+            }
+            return false
+        }
+
+        let settledFail = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == failTurnID })
+        XCTAssertEqual(settledFail.steps.count, 1)
+        XCTAssertTrue(settledFail.steps[0].isFinished)
+        XCTAssertTrue(settledFail.steps[0].isError)
+
+        // Steered send marks continuation and settles redirected turn's unfinished step as error.
+        store.send("Long run", in: thread.id)
+        let originalTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-run", toolName: "bash"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == originalTurnID }?.steps.count == 1 }
+        store.send("Redirect now", in: thread.id)
+        let steeredTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        XCTAssertTrue(store.isSteered(steeredTurnID))
+        XCTAssertFalse(store.isSteered(originalTurnID))
+        let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == originalTurnID })
+        XCTAssertEqual(redirectedTurn.steps.count, 1)
+        XCTAssertTrue(redirectedTurn.steps[0].isFinished)
+        XCTAssertTrue(redirectedTurn.steps[0].isError)
+        await backend.waitForRun()
+        backend.finishStream()
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<200 {
+            if condition() { return }
+            await Task.yield()
+        }
+    }
+
+    @MainActor
+    func testResolveApprovalRollsBackOnRemoteFailure() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let approval = BrowserAskApproval(
+            id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
+        )
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let thread = store.startThread()
+        store.send("Submit", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.approval(approval))
+        await waitUntil { store.thread(thread.id)?.turns.last?.pendingApprovals == [approval] }
+
+        let failed = await store.resolveApproval(approval.id, allowed: true) { false }
+        XCTAssertFalse(failed)
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.pendingApprovals, [approval])
+        XCTAssertFalse(store.resolvingApprovalIDs.contains(approval.id))
+
+        let confirmed = await store.resolveApproval(approval.id, allowed: true) { true }
+        XCTAssertTrue(confirmed)
+        XCTAssertTrue(store.thread(thread.id)?.turns.last?.pendingApprovals.isEmpty == true)
+        backend.finishStream()
+    }
+}
+
+@MainActor
+private final class StubEventStreamBackend: BrowserAskBackend {
+    private var continuation: AsyncStream<BrowserAskEvent>.Continuation?
+    private var runCount = 0
+    private var consumedRuns = 0
+    private var runWaiter: CheckedContinuation<Void, Never>?
+
+    func providers() async -> [BrowserAskProvider] { [] }
+    func run(_ _: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
+        AsyncStream { continuation in
+            self.continuation = continuation
+            self.runCount += 1
+            if let waiter = self.runWaiter {
+                self.runWaiter = nil
+                self.consumedRuns = self.runCount
+                waiter.resume()
+            }
+        }
+    }
+    func waitForRun() async {
+        if runCount > consumedRuns {
+            consumedRuns = runCount
+            return
+        }
+        await withCheckedContinuation { runWaiter = $0 }
+    }
+    func emit(_ event: BrowserAskEvent) {
+        continuation?.yield(event)
+    }
+    func finishStream() {
+        continuation?.finish()
+        continuation = nil
+    }
+    func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async {}
+    func shutdown() async {}
 }
 
 @MainActor

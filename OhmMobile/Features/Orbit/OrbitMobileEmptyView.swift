@@ -40,8 +40,14 @@ struct OrbitMobileEmptyView: View {
         return space.pinnedTabs.filter(OrbitMobileTokens.isVisibleMobileTab)
     }
 
+    private var activeSpaceTint: Color? {
+        guard let space, !isSpaceLocked else { return nil }
+        let color = space.settings.look.primaryColor
+        return Color(red: color.red, green: color.green, blue: color.blue)
+    }
+
     private var spaceTintKey: String? {
-        guard let space else { return nil }
+        guard let space, !isSpaceLocked else { return nil }
         let color = space.settings.look.primaryColor
         return "\(space.id.uuidString):\(color.red),\(color.green),\(color.blue)"
     }
@@ -50,7 +56,7 @@ struct OrbitMobileEmptyView: View {
 
     var body: some View {
         let palette = OrbitMobilePalette(colorScheme: colorScheme)
-        let tint = OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: palette.isDark)
+        let tint = activeSpaceTint
         let favorites = favoriteTabs
 
         ZStack {
@@ -81,7 +87,7 @@ struct OrbitMobileEmptyView: View {
     // MARK: - Subviews
 
     @ViewBuilder
-    private func backdrop(palette: OrbitMobilePalette, tint: Color) -> some View {
+    private func backdrop(palette: OrbitMobilePalette, tint: Color?) -> some View {
         if reduceTransparency {
             shape.fill(
                 palette.isDark
@@ -104,15 +110,17 @@ struct OrbitMobileEmptyView: View {
                     endPoint: .bottomTrailing
                 )
 
-                RadialGradient(
-                    colors: [
-                        tint.opacity(palette.isDark ? 0.22 : 0.16),
-                        tint.opacity(0),
-                    ],
-                    center: .topLeading,
-                    startRadius: 16,
-                    endRadius: 520
-                )
+                if let tint {
+                    RadialGradient(
+                        colors: [
+                            tint.opacity(palette.isDark ? 0.22 : 0.16),
+                            tint.opacity(0),
+                        ],
+                        center: .topLeading,
+                        startRadius: 16,
+                        endRadius: 520
+                    )
+                }
 
                 LinearGradient(
                     colors: [

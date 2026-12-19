@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import OhmAgentRuntime
 import OhmCore
 import OhmMemory
@@ -45,6 +46,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
+    // MARK: - Static Variables
+
+    private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
+
     // MARK: - Variables
 
     private let browser: OhmOhmBrowserBridge
@@ -58,6 +63,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         /// Fresh per harness incarnation so switching back to Claude Code (or resuming after restart)
         /// never collides with an existing `--session-id` file on disk.
         let sessionID: UUID
+        let fingerprint: HarnessRuntimeFingerprint
         let transport: any HarnessTransport
         var handoffDelivered: Bool
     }
@@ -138,17 +144,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let nextHarnesses = Dictionary(
                 enabled.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
             harnesses = nextHarnesses
-            // Evict cached transports whenever a provider's credentials, binary, or args changed (proven session-epoch invariant).
+            // Evict cached transports when a provider's auth status, binary, arguments,
+            // profile/home directory, credential epoch, or environment inputs changed.
             // Ignore transitions to/from `.unknown` so a transient probe timeout never kills warm sessions.
             let invalidatedIDs = Set(previousHarnesses.keys).filter { id in
                 guard let old = previousHarnesses[id], let current = nextHarnesses[id] else { return true }
+                let epoch = ProviderAuthController.credentialEpoch(for: id)
                 let authChanged =
                     old.authStatus != current.authStatus
                     && old.authStatus != .unknown
                     && current.authStatus != .unknown
-                return authChanged || old.executablePath != current.executablePath
-                    || old.authMethod != current.authMethod || old.homePath != current.homePath
-                    || old.customArguments != current.customArguments
+                return authChanged
+                    || old.runtimeFingerprint(credentialEpoch: epoch)
+                        != current.runtimeFingerprint(credentialEpoch: epoch)
             }
             for providerID in invalidatedIDs {
                 await evictTransports(for: providerID)
@@ -201,16 +209,24 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? {
         let settingsService = providerSettings
-        let updated = await Task.detached(priority: .userInitiated) {
-            settingsService.apply(patch)
-        }.value
-        // Drop cached transports if any runtime, credential, or enablement field changed.
+        let updated: RemoteProviderSettingsSnapshot
+        do {
+            updated = try await Task.detached(priority: .userInitiated) {
+                try settingsService.applyOrThrow(patch)
+            }.value
+        } catch {
+            Self.logger.error(
+                "Failed to persist provider settings patch: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        // Bump credential epoch and drop cached transports if any runtime, credential, or enablement field changed.
         if let providerID = patch.providerID,
             patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
                 || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil || patch.gcpLocation != nil
                 || patch.resetProvider == true || patch.isEnabled == false
         {
-            await evictTransports(for: providerID)
+            ProviderAuthController.recordCredentialChange(for: providerID)
+            await invalidateCachedTransports(for: providerID)
         }
         return updated
     }
@@ -221,27 +237,34 @@ final class OhmMacAskBackend: BrowserAskBackend {
         await evictTransports(for: providerID)
     }
 
+    private func hasActiveTurn(for threadID: UUID) -> Bool {
+        if let turn = turnTasks[threadID], !turn.sawTerminal {
+            return true
+        }
+        if let host = threadHosts[threadID], let active = host.activeTurn,
+            turns.isActive(threadID: threadID, turnID: active.turnID)
+        {
+            return true
+        }
+        return false
+    }
+
     private func evictTransports(for providerID: String) async {
         let matching = transports.filter { $0.value.providerID == providerID }
         for (threadID, entry) in matching {
-            let hasActiveTurn: Bool = {
-                if let turn = turnTasks[threadID], !turn.sawTerminal {
-                    return true
-                }
-                if let host = threadHosts[threadID], let active = host.activeTurn,
-                    turns.isActive(threadID: threadID, turnID: active.turnID)
-                {
-                    return true
-                }
-                return false
-            }()
-            if hasActiveTurn {
+            // Re-check identity and turn liveness on every iteration because `await entry.transport.stop()`
+            // yields the actor and another turn may have already replaced this thread's transport.
+            guard transports[threadID]?.transport === entry.transport else { continue }
+            if hasActiveTurn(for: threadID) {
                 pendingEvictions.insert(threadID)
                 continue
             }
             pendingEvictions.remove(threadID)
             transports.removeValue(forKey: threadID)
             await entry.transport.stop()
+            if transports[threadID]?.transport === entry.transport {
+                transports.removeValue(forKey: threadID)
+            }
         }
     }
 
@@ -304,9 +327,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ?? HarnessProviderDescriptor.builtIn.first(where: { harnesses[$0.id] != nil })?.id
             ?? harnesses.keys.sorted().first
         if pendingEvictions.remove(request.threadID) != nil,
-            let evicted = transports.removeValue(forKey: request.threadID)
+            let evicted = transports[request.threadID]
         {
+            transports.removeValue(forKey: request.threadID)
             await evicted.transport.stop()
+            if transports[request.threadID]?.transport === evicted.transport {
+                transports.removeValue(forKey: request.threadID)
+            }
         }
         guard let providerID = request.providerID ?? preferredProviderID,
             let active = transport(for: request.threadID, providerID: providerID)
@@ -487,14 +514,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func transport(
         for threadID: UUID, providerID: String
     ) -> (transport: any HarnessTransport, sessionID: UUID, needsHandoff: Bool)? {
-        if let kept = transports[threadID], kept.providerID == providerID {
+        guard let harness = harnesses[providerID] else { return nil }
+        let fingerprint = harness.runtimeFingerprint(
+            credentialEpoch: ProviderAuthController.credentialEpoch(for: providerID)
+        )
+        if let kept = transports[threadID], kept.providerID == providerID, kept.fingerprint == fingerprint {
             return (kept.transport, kept.sessionID, !kept.handoffDelivered)
         }
-        guard let harness = harnesses[providerID] else { return nil }
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
         if let replaced = transports[threadID]?.transport { Task { await replaced.stop() } }
         let entry = ThreadTransport(
-            providerID: providerID, sessionID: UUID(), transport: transport, handoffDelivered: false)
+            providerID: providerID, sessionID: UUID(), fingerprint: fingerprint, transport: transport,
+            handoffDelivered: false)
         transports[threadID] = entry
         return (entry.transport, entry.sessionID, true)
     }
@@ -593,9 +624,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
             Task { await host.server.cancelAllInFlightRequests() }
         }
         if turnTasks[threadID] == nil, pendingEvictions.remove(threadID) != nil,
-            let evicted = transports.removeValue(forKey: threadID)
+            let evicted = transports[threadID]
         {
-            Task { await evicted.transport.stop() }
+            transports.removeValue(forKey: threadID)
+            Task { @MainActor [weak self] in
+                await evicted.transport.stop()
+                if self?.transports[threadID]?.transport === evicted.transport {
+                    self?.transports.removeValue(forKey: threadID)
+                }
+            }
         }
         approvals.deny(turnID: turnID)
         if !hasActiveTurns { browser.release() }

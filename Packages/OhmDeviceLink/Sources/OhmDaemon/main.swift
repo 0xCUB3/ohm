@@ -98,12 +98,32 @@ struct OhmDaemonMain {
                     }.value
                 },
                 onUpdateProviderSettings: { patch, _ in
-                    await Task.detached(priority: .userInitiated) {
-                        providerSettings.apply(patch)
-                    }.value
+                    do {
+                        let updated = try await Task.detached(priority: .userInitiated) {
+                            try providerSettings.applyOrThrow(patch)
+                        }.value
+                        if let providerID = patch.providerID,
+                            patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
+                                || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil
+                                || patch.gcpLocation != nil || patch.resetProvider == true || patch.isEnabled == false
+                        {
+                            ProviderAuthController.recordCredentialChange(for: providerID)
+                            await runner.invalidateProvider(providerID)
+                        }
+                        return updated
+                    } catch {
+                        fputs("ohmd: failed to persist provider settings: \(error.localizedDescription)\n", stderr)
+                        return nil
+                    }
                 },
                 onRunRemoteAsk: { request, _ in await runner.runOneShot(request) }
             )
+        )
+
+        await server.register(
+            ApprovalsLinkCapability { decision, _ in
+                await runner.answerApproval(decision)
+            }
         )
 
         await server.startHosting()
@@ -269,14 +289,25 @@ private actor HeadlessAgentRunner {
         var summary: RemoteChatSessionSummary
         var messages: [RemoteChatMessage]
         var activeTurnID: UUID?
+        var activeTurnWireID: String?
+        var nextSequence = 0
         var task: Task<Void, Never>?
         var providerID: String?
+        var runtimeFingerprint: HarnessRuntimeFingerprint?
         var transport: (any HarnessTransport)?
+    }
+
+    private struct PendingApproval {
+        let sessionID: UUID
+        let turnID: UUID
+        let messageID: UUID
+        let continuation: CheckedContinuation<Bool, Never>
     }
 
     private let server: DeviceLinkHostServer
     private let providerSettings: LocalProviderSettingsService
     private var sessions: [UUID: SessionState] = [:]
+    private var pendingApprovals: [UUID: PendingApproval] = [:]
 
     init(
         server: DeviceLinkHostServer,
@@ -311,15 +342,36 @@ private actor HeadlessAgentRunner {
         return RemoteAskResponse(accepted: true, threadLabel: detail.session.title, summary: "")
     }
 
-    func send(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
-        let config = providerSettings.loadConfig()
-        let customPaths = config.providers.compactMapValues { cfg -> String? in
-            let trimmed = cfg.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (trimmed?.isEmpty == false) ? trimmed : nil
+    func invalidateProvider(_ providerID: String) async {
+        HarnessDiscovery.invalidateCache()
+        let matching = sessions.filter { $0.value.providerID == providerID }
+        for (sessionID, state) in matching {
+            guard state.activeTurnID == nil, let transport = state.transport else { continue }
+            guard sessions[sessionID]?.transport === transport else { continue }
+            sessions[sessionID]?.transport = nil
+            sessions[sessionID]?.runtimeFingerprint = nil
+            await transport.stop()
         }
-        let report = HarnessDiscovery.scan(customBinaryPaths: customPaths, checkAuth: false)
-        let enabled = report.harnesses.filter { config.providers[$0.providerID]?.isEnabled ?? true }
+    }
+
+    func answerApproval(_ decision: RemoteApprovalDecisionRequest) -> Bool {
+        guard let entry = pendingApprovals.removeValue(forKey: decision.approvalID) else { return false }
+        removePendingApproval(
+            approvalID: decision.approvalID, sessionID: entry.sessionID, messageID: entry.messageID)
+        entry.continuation.resume(returning: decision.approved)
+        return true
+    }
+
+    func send(_ request: RemoteChatSendRequest) async -> RemoteChatSessionDetail? {
+        let settingsService = providerSettings
+        let (config, enabled) = await Task.detached(priority: .userInitiated) {
+            (settingsService.loadConfig(), settingsService.enabledHarnesses())
+        }.value
         guard let selected = pickHarness(from: enabled, defaultProviderID: config.defaultProviderID) else { return nil }
+        let providerConfig = config.providers[selected.providerID]
+        let nextFingerprint = selected.runtimeFingerprint(
+            credentialEpoch: ProviderAuthController.credentialEpoch(for: selected.providerID)
+        )
 
         let validatedWorkspace: String?
         if request.clearWorkspace {
@@ -333,11 +385,18 @@ private actor HeadlessAgentRunner {
 
         let sessionID = request.sessionID ?? UUID()
         let turnID = UUID()
+        let turnWireID: String = {
+            if let raw = request.turnID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                return raw
+            }
+            return turnID.uuidString
+        }()
         let assistantMessageID = UUID()
         let now = Date()
 
-        // Always stop any prior active turn cleanly before starting its replacement so no turn is orphaned.
+        // Always stop any prior active turn cleanly and deny its approvals before starting its replacement.
         if let existing = sessions[sessionID], existing.activeTurnID != nil {
+            denyPendingApprovals(sessionID: sessionID, turnID: existing.activeTurnID)
             existing.task?.cancel()
             if let oldTransport = existing.transport {
                 await oldTransport.stop()
@@ -386,7 +445,10 @@ private actor HeadlessAgentRunner {
             .path
         let transport: any HarnessTransport
         let switchedProvider = state.transport != nil && state.providerID != selected.providerID
-        if let kept = state.transport, state.providerID == selected.providerID {
+        if let kept = state.transport,
+            state.providerID == selected.providerID,
+            state.runtimeFingerprint == nextFingerprint
+        {
             transport = kept
         } else {
             if let old = state.transport { await old.stop() }
@@ -413,16 +475,24 @@ private actor HeadlessAgentRunner {
             }
         }
         state.activeTurnID = turnID
+        state.activeTurnWireID = turnWireID
+        state.nextSequence = 0
         state.providerID = selected.providerID
+        state.runtimeFingerprint = nextFingerprint
         state.transport = transport
 
+        let modelID = providerConfig?.defaultModelID
+        let effort = providerConfig?.defaultEffortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
             await self.runTurn(
                 sessionID: sessionID,
                 turnID: turnID,
+                turnWireID: turnWireID,
                 assistantMessageID: assistantMessageID,
                 prompt: effectivePrompt,
+                modelID: modelID,
+                effort: effort,
                 workspacePath: validatedWorkspace,
                 transport: transport
             )
@@ -435,11 +505,17 @@ private actor HeadlessAgentRunner {
 
     func stop(_ id: UUID) async -> Bool {
         guard var state = sessions[id] else { return false }
+        let stoppedTurnID = state.activeTurnID
+        let stoppedTurnWireID = state.activeTurnWireID
+        let sequence = nextSequence(for: id, turnID: stoppedTurnID)
+        denyPendingApprovals(sessionID: id, turnID: stoppedTurnID)
         state.activeTurnID = nil
+        state.activeTurnWireID = nil
         state.task?.cancel()
         state.task = nil
         let transport = state.transport
         state.transport = nil
+        state.runtimeFingerprint = nil
         if let idx = state.messages.indices.last, state.messages[idx].role == "assistant" {
             let cur = state.messages[idx]
             state.messages[idx] = RemoteChatMessage(
@@ -455,7 +531,7 @@ private actor HeadlessAgentRunner {
         if let transport {
             await transport.stop()
         }
-        await server.broadcastAgentEvent(.stopped, sessionID: id)
+        await broadcast(.stopped, sessionID: id, turnWireID: stoppedTurnWireID, sequence: sequence)
         return true
     }
 
@@ -470,8 +546,11 @@ private actor HeadlessAgentRunner {
     private func runTurn(
         sessionID: UUID,
         turnID: UUID,
+        turnWireID: String,
         assistantMessageID: UUID,
         prompt: String,
+        modelID: String?,
+        effort: HarnessReasoningEffort,
         workspacePath: String?,
         transport: any HarnessTransport
     ) async {
@@ -481,11 +560,23 @@ private actor HeadlessAgentRunner {
             ? liveClient.socketPath : nil
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         // Remote turns always run in Guard mode; never escalate to `.fullAccess` from a peer request.
+        let policy = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { [weak self] request in
+                guard let self else { return false }
+                return await self.requestApproval(
+                    request, sessionID: sessionID, turnID: turnID, turnWireID: turnWireID,
+                    messageID: assistantMessageID
+                )
+            }
+        )
         let req = HarnessRequest(
             sessionID: sessionID,
             prompt: prompt,
+            model: modelID,
+            reasoningEffort: effort,
             workingDirectory: cwd,
-            policyContext: AgentPolicyContext(trustDialMode: .ask),
+            policyContext: policy,
             permissionMode: .guardMode,
             mcpSocketPath: liveSocket,
             mcpNonce: liveSocket == nil ? nil : liveClient.resolvedNonce(),
@@ -500,41 +591,148 @@ private actor HeadlessAgentRunner {
                 accumulated += chunk
                 updateAssistant(
                     sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: true)
-                await server.broadcastAgentEvent(.textDelta(chunk), sessionID: sessionID)
+                await emit(.textDelta(chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .reasoningDelta(let chunk):
-                await server.broadcastAgentEvent(.reasoningDelta(chunk), sessionID: sessionID)
+                await emit(.reasoningDelta(chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .modelResolved(let model):
-                await server.broadcastAgentEvent(.modelResolved(model), sessionID: sessionID)
+                await emit(.modelResolved(model), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .toolCallStarted(let name, let callID):
-                await server.broadcastAgentEvent(.toolCallStarted(id: callID, toolName: name), sessionID: sessionID)
+                await emit(
+                    .toolCallStarted(id: callID, toolName: name),
+                    sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .toolCallDetail(let callID, _, let target, _):
                 if let target {
-                    await server.broadcastAgentEvent(.toolCallDetail(id: callID, detail: target), sessionID: sessionID)
+                    await emit(
+                        .toolCallDetail(id: callID, detail: target),
+                        sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
                 }
             case .toolCallFinished(_, let callID, let isError):
-                await server.broadcastAgentEvent(.toolCallFinished(id: callID, isError: isError), sessionID: sessionID)
+                await emit(
+                    .toolCallFinished(id: callID, isError: isError),
+                    sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .approvalRequired(let approval):
                 let wire = RemoteChatApproval(
                     id: approval.requestID, summary: approval.actionSummary, site: approval.domain,
                     toolName: approval.toolName)
-                await server.broadcastAgentEvent(.approvalRequired(wire), sessionID: sessionID)
+                appendPendingApproval(wire, sessionID: sessionID, messageID: assistantMessageID)
+                await emit(.approvalRequired(wire), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .usage:
                 break
             case .completed(let finalText):
                 let text = finalText.isEmpty ? accumulated : finalText
                 updateAssistant(sessionID: sessionID, messageID: assistantMessageID, text: text, isStreaming: false)
-                await server.broadcastAgentEvent(.completed(finalText: text), sessionID: sessionID)
+                await emit(.completed(finalText: text), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .failed(let message):
                 updateAssistant(
                     sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: false,
                     errorMessage: message)
-                await server.broadcastAgentEvent(.failed(message: message), sessionID: sessionID)
+                await emit(.failed(message: message), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             }
         }
+        denyPendingApprovals(sessionID: sessionID, turnID: turnID)
         if sessions[sessionID]?.activeTurnID == turnID {
             sessions[sessionID]?.activeTurnID = nil
+            sessions[sessionID]?.activeTurnWireID = nil
             sessions[sessionID]?.task = nil
         }
+    }
+
+    private func requestApproval(
+        _ request: AgentApprovalRequest,
+        sessionID: UUID,
+        turnID: UUID,
+        turnWireID: String,
+        messageID: UUID
+    ) async -> Bool {
+        guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else { return false }
+        let approvalID = request.requestID
+        let wire = RemoteChatApproval(
+            id: approvalID, summary: request.actionSummary, site: request.domain, toolName: request.toolName)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, self.sessions[sessionID]?.activeTurnID == turnID else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.pendingApprovals[approvalID] = PendingApproval(
+                    sessionID: sessionID, turnID: turnID, messageID: messageID, continuation: continuation)
+                self.appendPendingApproval(wire, sessionID: sessionID, messageID: messageID)
+                Task {
+                    await self.emit(
+                        .approvalRequired(wire), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelPendingApproval(approvalID: approvalID) }
+        }
+    }
+
+    private func cancelPendingApproval(approvalID: UUID) {
+        guard let entry = pendingApprovals.removeValue(forKey: approvalID) else { return }
+        removePendingApproval(
+            approvalID: approvalID, sessionID: entry.sessionID, messageID: entry.messageID)
+        entry.continuation.resume(returning: false)
+    }
+
+    private func denyPendingApprovals(sessionID: UUID, turnID: UUID?) {
+        let matchingIDs = pendingApprovals.compactMap { id, entry in
+            entry.sessionID == sessionID && (turnID == nil || entry.turnID == turnID) ? id : nil
+        }
+        for id in matchingIDs {
+            cancelPendingApproval(approvalID: id)
+        }
+    }
+
+    private func appendPendingApproval(_ approval: RemoteChatApproval, sessionID: UUID, messageID: UUID) {
+        guard var state = sessions[sessionID],
+            let idx = state.messages.firstIndex(where: { $0.id == messageID })
+        else { return }
+        let cur = state.messages[idx]
+        var list = cur.pendingApprovals ?? []
+        if !list.contains(where: { $0.id == approval.id }) {
+            list.append(approval)
+        }
+        state.messages[idx] = RemoteChatMessage(
+            id: cur.id, role: cur.role, text: cur.text, timestamp: cur.timestamp,
+            isStreaming: cur.isStreaming, routeLabel: cur.routeLabel, errorMessage: cur.errorMessage,
+            wasStopped: cur.wasStopped, memoryReceipts: cur.memoryReceipts,
+            pendingApprovals: list, actionReceipts: cur.actionReceipts)
+        sessions[sessionID] = state
+    }
+
+    private func removePendingApproval(approvalID: UUID, sessionID: UUID, messageID: UUID) {
+        guard var state = sessions[sessionID],
+            let idx = state.messages.firstIndex(where: { $0.id == messageID })
+        else { return }
+        let cur = state.messages[idx]
+        let remaining = (cur.pendingApprovals ?? []).filter { $0.id != approvalID }
+        state.messages[idx] = RemoteChatMessage(
+            id: cur.id, role: cur.role, text: cur.text, timestamp: cur.timestamp,
+            isStreaming: cur.isStreaming, routeLabel: cur.routeLabel, errorMessage: cur.errorMessage,
+            wasStopped: cur.wasStopped, memoryReceipts: cur.memoryReceipts,
+            pendingApprovals: remaining.isEmpty ? nil : remaining, actionReceipts: cur.actionReceipts)
+        sessions[sessionID] = state
+    }
+
+    private func nextSequence(for sessionID: UUID, turnID: UUID?) -> Int? {
+        guard let turnID, var state = sessions[sessionID], state.activeTurnID == turnID else { return nil }
+        state.nextSequence += 1
+        sessions[sessionID] = state
+        return state.nextSequence
+    }
+
+    private func emit(_ event: RemoteAgentStreamEvent, sessionID: UUID, turnID: UUID, turnWireID: String) async {
+        let sequence = nextSequence(for: sessionID, turnID: turnID)
+        await broadcast(event, sessionID: sessionID, turnWireID: turnWireID, sequence: sequence)
+    }
+
+    private func broadcast(
+        _ event: RemoteAgentStreamEvent, sessionID: UUID, turnWireID: String?, sequence: Int?
+    ) async {
+        guard let wire = try? event.toLinkEvent(sessionID: sessionID, turnID: turnWireID, sequence: sequence) else {
+            return
+        }
+        await server.broadcastEvent(wire, requiredScope: .approve)
     }
 
     private func updateAssistant(

@@ -303,6 +303,7 @@ struct OrbitTopbarView: View {
                 downloads: downloads,
                 downloadCenter: model.pages.downloadCenter
             )
+            .presentationBackground(Color(nsColor: .windowBackgroundColor))
         }
     }
 }
@@ -327,6 +328,7 @@ private struct OrbitFavoritesMenuButton: View {
                     let title = tab.shownTitle(in: model.browser.core.state)
                     Label(title, systemImage: tab.id == selectedTabID ? "checkmark" : "star")
                 }
+                .labelStyle(.titleAndIcon)
             }
         } label: {
             Image(systemName: "star")

@@ -1,6 +1,9 @@
+import CryptoKit
 import Darwin
 import Foundation
+import OSLog
 import OhmCore
+import Security
 import Synchronization
 
 public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
@@ -288,6 +291,133 @@ public enum AntigravityProfileSupport {
     }
 }
 
+public struct HarnessRuntimeFingerprint: Sendable, Equatable {
+    public let providerID: String
+    public let credentialEpoch: Int
+    public let executablePath: String
+    public let authMethod: String?
+    public let homePath: String?
+    public let customArguments: [String]?
+    public let gcpProject: String?
+    public let gcpLocation: String?
+    public let hasAPIKey: Bool
+    public let environmentDigest: Data
+}
+
+public enum ProviderSecretStoreError: LocalizedError, Sendable, Equatable {
+    case keychainFailure(operation: String, status: OSStatus)
+
+    public var errorDescription: String? {
+        switch self {
+        case .keychainFailure(let operation, let status):
+            return "Keychain \(operation) failed (OSStatus \(status))."
+        }
+    }
+}
+
+public protocol ProviderSecretStore: Sendable {
+    func read(for providerID: String) -> String?
+    func write(_ secret: String?, for providerID: String) throws
+    func delete(for providerID: String) throws
+}
+
+/// Stores provider API keys in the macOS Keychain under a per-instance account
+/// so secrets never sit in plaintext JSON on disk.
+public final class KeychainProviderSecretStore: ProviderSecretStore {
+    public static let defaultService = "app.ohm.browser.provider-api-key"
+
+    private let service: String
+
+    public init(service: String = KeychainProviderSecretStore.defaultService) {
+        self.service = service
+    }
+
+    public func read(for providerID: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: providerID,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+            let data = result as? Data
+        else { return nil }
+        let value = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value?.isEmpty == false) ? value : nil
+    }
+
+    public func write(_ secret: String?, for providerID: String) throws {
+        let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else {
+            try delete(for: providerID)
+            return
+        }
+        let data = Data(trimmed.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: providerID,
+        ]
+        var attributes = query
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+        let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+        if addStatus == errSecSuccess { return }
+        if addStatus == errSecDuplicateItem {
+            let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            guard updateStatus == errSecSuccess else {
+                throw ProviderSecretStoreError.keychainFailure(operation: "update", status: updateStatus)
+            }
+            return
+        }
+        throw ProviderSecretStoreError.keychainFailure(operation: "add", status: addStatus)
+    }
+
+    public func delete(for providerID: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: providerID,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw ProviderSecretStoreError.keychainFailure(operation: "delete", status: status)
+        }
+    }
+}
+
+/// Thread-safe in-memory secret store used by unit tests so SwiftPM tests never
+/// prompt macOS Keychain.
+public final class InMemoryProviderSecretStore: ProviderSecretStore {
+    private let secrets: Mutex<[String: String]>
+
+    public init(initial: [String: String] = [:]) {
+        self.secrets = Mutex(initial)
+    }
+
+    public func read(for providerID: String) -> String? {
+        secrets.withLock { $0[providerID] }
+    }
+
+    public func write(_ secret: String?, for providerID: String) throws {
+        let trimmed = secret?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        secrets.withLock {
+            if trimmed.isEmpty {
+                $0.removeValue(forKey: providerID)
+            } else {
+                $0[providerID] = trimmed
+            }
+        }
+    }
+
+    public func delete(for providerID: String) throws {
+        secrets.withLock { _ = $0.removeValue(forKey: providerID) }
+    }
+}
+
 public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     public var id: String { providerID }
     public let name: String
@@ -392,6 +522,34 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
             return descriptor.defaultArguments
         }
         return []
+    }
+
+    /// Captures the runtime, configuration, and credential inputs that determine
+    /// whether a cached transport can safely be reused across turns.
+    public func runtimeFingerprint(credentialEpoch: Int = 0) -> HarnessRuntimeFingerprint {
+        var hasher = SHA256()
+        for key in extraEnvironment.keys.sorted() {
+            hasher.update(data: Data(key.utf8))
+            hasher.update(data: Data([0]))
+            hasher.update(data: Data((extraEnvironment[key] ?? "").utf8))
+            hasher.update(data: Data([0xFF]))
+        }
+        for key in strippedEnvironmentKeys.sorted() {
+            hasher.update(data: Data(key.utf8))
+            hasher.update(data: Data([0xFE]))
+        }
+        return HarnessRuntimeFingerprint(
+            providerID: providerID,
+            credentialEpoch: credentialEpoch,
+            executablePath: executablePath,
+            authMethod: authMethod,
+            homePath: homePath,
+            customArguments: customArguments,
+            gcpProject: gcpProject,
+            gcpLocation: gcpLocation,
+            hasAPIKey: hasAPIKey,
+            environmentDigest: Data(hasher.finalize())
+        )
     }
 
     /// Constructs the on-demand CLI transport for this harness so `OhmMacAskBackend`, `ohm`, and `ohmd` share one factory.
@@ -818,9 +976,12 @@ public enum HarnessDiscovery {
 
 /// Persists provider enablement, custom instances, display names, default model/effort, and
 /// optional custom CLI path/args under `~/Library/Application Support/Ohm/Ask/providers.json`,
-/// driving only the 3 shared transports (`CodexHarness`, `ClaudeCodeHarness`, `ACPHarness`).
+/// storing API key secrets in Keychain and driving only the 3 shared transports
+/// (`CodexHarness`, `ClaudeCodeHarness`, `ACPHarness`).
 public final class LocalProviderSettingsService: @unchecked Sendable {
-    /// T3 Code-aligned built-in catalog order.
+    private static let logger = Logger(subsystem: "app.ohm.browser", category: "ProviderSettings")
+
+    /// Built-in catalog order.
     public static let catalogProviderIDs: [String] = [
         "codex", "claude", "antigravity", "pi", "opencode", "cursor", "grok", "kiro", "muse", "fx",
     ]
@@ -852,19 +1013,33 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     private let storageURL: URL
     private let antigravityBaseDirectory: URL?
     private let userHomeDirectory: URL
+    private let secretStore: any ProviderSecretStore
     private let catalog = HarnessModelCatalog()
     private let scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)?
     private let lock = Mutex<Void>(())
+    private var _lastPersistenceError: String?
+
+    public var lastPersistenceError: String? {
+        lock.withLock { _ in _lastPersistenceError }
+    }
 
     public init(
         storageURL: URL = LocalProviderSettingsService.defaultStorageURL,
         antigravityBaseDirectory: URL? = nil,
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        secretStore: (any ProviderSecretStore)? = nil,
         scanOverride: (@Sendable ([String: String], Bool) -> HarnessDiscoveryReport)? = nil
     ) {
         self.storageURL = storageURL
         self.antigravityBaseDirectory = antigravityBaseDirectory
         self.userHomeDirectory = userHomeDirectory
+        if let secretStore {
+            self.secretStore = secretStore
+        } else if storageURL.standardizedFileURL == Self.defaultStorageURL.standardizedFileURL {
+            self.secretStore = KeychainProviderSecretStore()
+        } else {
+            self.secretStore = InMemoryProviderSecretStore()
+        }
         self.scanOverride = scanOverride
     }
 
@@ -872,8 +1047,21 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         lock.withLock { _ in readConfigUnlocked() }
     }
 
-    public func saveConfig(_ config: MacProviderSettingsData) {
-        lock.withLock { _ in writeConfigUnlocked(config) }
+    public func saveConfig(_ config: MacProviderSettingsData) throws {
+        try lock.withLock { _ in
+            do {
+                for (id, entry) in config.providers {
+                    let clean = entry.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    try secretStore.write(clean, for: id)
+                }
+                try writeConfigUnlocked(config)
+                _lastPersistenceError = nil
+            } catch {
+                _lastPersistenceError = error.localizedDescription
+                Self.logger.error("Failed to save provider settings: \(error.localizedDescription, privacy: .public)")
+                throw error
+            }
+        }
     }
 
     /// Scans local CLI harnesses and returns ONLY installed or user-added providers plus the full
@@ -884,13 +1072,28 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         return buildSnapshot(config: config, report: report)
     }
 
-    /// Applies `patch` atomically to disk and returns the updated snapshot.
+    /// Applies `patch` atomically to disk and Keychain, logging and recording any persistence error.
     public func apply(_ patch: RemoteProviderSettingsPatch, forceRefresh: Bool = false)
         -> RemoteProviderSettingsSnapshot
     {
-        let (updated, antigravityToPrepare) = lock.withLock { _ -> (MacProviderSettingsData, String?) in
+        do {
+            return try applyOrThrow(patch, forceRefresh: forceRefresh)
+        } catch {
+            Self.logger.error(
+                "Failed to apply provider settings patch: \(error.localizedDescription, privacy: .public)")
+            return snapshot(forceRefresh: forceRefresh)
+        }
+    }
+
+    /// Applies `patch` atomically to disk and Keychain, throwing if persistence fails.
+    public func applyOrThrow(_ patch: RemoteProviderSettingsPatch, forceRefresh: Bool = false) throws
+        -> RemoteProviderSettingsSnapshot
+    {
+        let (updated, antigravityToPrepare) = try lock.withLock { _ -> (MacProviderSettingsData, String?) in
             var config = readConfigUnlocked()
             var prepareID: String?
+            var secretWrite: (providerID: String, value: String?)?
+            var secretDeleteID: String?
 
             if let defaultProviderID = patch.defaultProviderID {
                 config.defaultProviderID = defaultProviderID.isEmpty ? nil : defaultProviderID
@@ -907,6 +1110,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 let cleanProject = patch.gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanLocation = patch.gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cleanKey = patch.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let normalizedKey = (cleanKey?.isEmpty == false) ? cleanKey : nil
                 var entry = ProviderUserConfig(
                     isEnabled: patch.isEnabled ?? true,
                     baseKindID: addKind,
@@ -919,7 +1123,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     homePath: (cleanHome?.isEmpty == false) ? cleanHome : nil,
                     gcpProject: (cleanProject?.isEmpty == false) ? cleanProject : nil,
                     gcpLocation: (cleanLocation?.isEmpty == false) ? cleanLocation : nil,
-                    apiKey: (cleanKey?.isEmpty == false) ? cleanKey : nil,
+                    apiKey: normalizedKey,
                     isAdded: true
                 )
                 if addKind != "custom", newID != addKind, entry.displayNameOverride == nil {
@@ -933,6 +1137,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 if !config.addedOrder.contains(newID) {
                     config.addedOrder.append(newID)
                 }
+                if let normalizedKey {
+                    secretWrite = (newID, normalizedKey)
+                }
                 if addKind == "antigravity" {
                     prepareID = newID
                 }
@@ -943,6 +1150,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     if config.defaultProviderID == providerID {
                         config.defaultProviderID = nil
                     }
+                    secretDeleteID = providerID
                 } else {
                     var entry = config.providers[providerID] ?? ProviderUserConfig()
                     if patch.resetProvider == true {
@@ -956,6 +1164,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         entry.gcpProject = nil
                         entry.gcpLocation = nil
                         entry.apiKey = nil
+                        secretDeleteID = providerID
                     }
                     if let isEnabled = patch.isEnabled {
                         entry.isEnabled = isEnabled
@@ -995,7 +1204,10 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     }
                     if let apiKey = patch.apiKey {
                         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.apiKey = trimmed.isEmpty ? nil : trimmed
+                        let normalized = trimmed.isEmpty ? nil : trimmed
+                        entry.apiKey = normalized
+                        secretDeleteID = nil
+                        secretWrite = (providerID, normalized)
                     }
                     config.providers[providerID] = entry
                     let effectiveKind = entry.baseKindID ?? providerID
@@ -1008,7 +1220,21 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 }
             }
 
-            writeConfigUnlocked(config)
+            do {
+                if let secretDeleteID {
+                    try secretStore.delete(for: secretDeleteID)
+                }
+                if let secretWrite {
+                    try secretStore.write(secretWrite.value, for: secretWrite.providerID)
+                }
+                try writeConfigUnlocked(config)
+                _lastPersistenceError = nil
+            } catch {
+                _lastPersistenceError = error.localizedDescription
+                Self.logger.error(
+                    "Failed to persist provider settings: \(error.localizedDescription, privacy: .public)")
+                throw error
+            }
             return (config, prepareID)
         }
 
@@ -1087,7 +1313,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         var ids: [String] = []
         var seen: Set<String> = []
 
-        // Installed or user-configured built-in catalog providers in T3 Code's canonical order.
+        // Installed or user-configured built-in catalog providers in canonical order.
         for id in Self.catalogProviderIDs {
             let isInstalled = discoveredByID[id] != nil
             let userConfig = config.providers[id]
@@ -1397,22 +1623,72 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     }
 
     private func readConfigUnlocked() -> MacProviderSettingsData {
-        guard let data = try? Data(contentsOf: storageURL),
-            let decoded = try? JSONDecoder().decode(MacProviderSettingsData.self, from: data)
-        else {
+        guard FileManager.default.fileExists(atPath: storageURL.path) else {
             return MacProviderSettingsData()
+        }
+        var decoded: MacProviderSettingsData
+        do {
+            let data = try Data(contentsOf: storageURL)
+            decoded = try JSONDecoder().decode(MacProviderSettingsData.self, from: data)
+        } catch {
+            _lastPersistenceError = error.localizedDescription
+            Self.logger.error("Failed to read provider settings: \(error.localizedDescription, privacy: .public)")
+            return MacProviderSettingsData()
+        }
+
+        // Migrate and scrub any legacy plaintext API keys from providers.json into `secretStore`.
+        var needsScrubRewrite = false
+        var allMigrated = true
+        for id in Array(decoded.providers.keys) {
+            if let legacyKey = decoded.providers[id]?.apiKey {
+                let trimmed = legacyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    do {
+                        try secretStore.write(trimmed, for: id)
+                        decoded.providers[id]?.apiKey = nil
+                        needsScrubRewrite = true
+                    } catch {
+                        allMigrated = false
+                        _lastPersistenceError = error.localizedDescription
+                        Self.logger.error(
+                            "Failed to migrate API key for \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                        )
+                    }
+                } else {
+                    decoded.providers[id]?.apiKey = nil
+                    needsScrubRewrite = true
+                }
+            }
+        }
+        if needsScrubRewrite, allMigrated {
+            do {
+                try writeConfigUnlocked(decoded)
+            } catch {
+                _lastPersistenceError = error.localizedDescription
+                Self.logger.error(
+                    "Failed to rewrite scrubbed provider settings: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+
+        for id in Array(decoded.providers.keys) {
+            if let stored = secretStore.read(for: id), !stored.isEmpty {
+                decoded.providers[id]?.apiKey = stored
+            }
         }
         return decoded
     }
 
-    private func writeConfigUnlocked(_ config: MacProviderSettingsData) {
+    private func writeConfigUnlocked(_ config: MacProviderSettingsData) throws {
         let dir = storageURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var scrubbed = config
+        for id in scrubbed.providers.keys {
+            scrubbed.providers[id]?.apiKey = nil
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(config) {
-            try? data.write(to: storageURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
-        }
+        let data = try encoder.encode(scrubbed)
+        try data.write(to: storageURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
     }
 }

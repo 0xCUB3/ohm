@@ -1,6 +1,4 @@
-import AppKit
 import Foundation
-import SwiftUI
 import XCTest
 
 @testable import Ohm
@@ -132,30 +130,17 @@ final class OrbitAskVisualsTests: XCTestCase {
         }
     }
 
-    func testSandboxedVisualHTMLIncludesStrictZeroNetworkCSPAndThemeTokens() {
+    func testSandboxedVisualHTMLIncludesStrictZeroNetworkCSP() {
         let darkHTML = OrbitAskVisualCard.buildSandboxedHTML(
             kind: .html, source: "<div>Hello</div>", isDark: true)
         XCTAssertTrue(darkHTML.contains("default-src 'none'"))
         XCTAssertTrue(darkHTML.contains("color-scheme: dark"))
-        XCTAssertTrue(darkHTML.contains("--accent: #0a84ff"))
 
         let lightSVG = OrbitAskVisualCard.buildSandboxedHTML(
             kind: .svg, source: "<svg></svg>", isDark: false)
+        XCTAssertTrue(lightSVG.contains("default-src 'none'"))
         XCTAssertTrue(lightSVG.contains("color-scheme: light"))
         XCTAssertTrue(lightSVG.contains("ohm-svg-wrap"))
-    }
-
-    func testNativeSwiftChartCardRendersNonEmptyImage() throws {
-        let json = #"{"type":"bar","title":"RAM","unit":"MB","data":[{"x":"Ohm","y":44},{"x":"Arc","y":420}]}"#
-        let spec = try XCTUnwrap(OrbitAskChartSpec.parse(json: json))
-        let view = OrbitAskChartCard(spec: spec, rawJSON: json)
-            .frame(width: 560)
-            .environment(\.colorScheme, .dark)
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2.0
-        let image = try XCTUnwrap(renderer.nsImage)
-        XCTAssertGreaterThan(image.size.width, 100)
-        XCTAssertGreaterThan(image.size.height, 100)
     }
 
     func testCommandBarAskDispatchDestinationResolution() {

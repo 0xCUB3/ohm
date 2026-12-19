@@ -231,26 +231,20 @@ enum OrbitElevationProminence {
 extension View {
     func orbitElevatedShadow(colorScheme: ColorScheme, prominence: OrbitElevationProminence) -> some View {
         let isDark = (colorScheme == .dark)
-        switch prominence {
-        case .commandBar:
-            return AnyView(
-                self
-                    .shadow(color: Color.black.opacity(isDark ? 0.52 : 0.22), radius: 54, x: 0, y: 20)
-                    .shadow(color: Color.black.opacity(isDark ? 0.40 : 0.14), radius: 16, x: 0, y: 6)
-            )
-        case .popover:
-            return AnyView(
-                self
-                    .shadow(color: Color.black.opacity(isDark ? 0.44 : 0.16), radius: 34, x: 0, y: 12)
-                    .shadow(color: Color.black.opacity(isDark ? 0.30 : 0.10), radius: 10, x: 0, y: 3)
-            )
-        case .pill:
-            return AnyView(
-                self
-                    .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.12), radius: 20, x: 0, y: 7)
-                    .shadow(color: Color.black.opacity(isDark ? 0.24 : 0.08), radius: 6, x: 0, y: 2)
-            )
-        }
+        let (outerOpacity, outerRadius, outerY, innerOpacity, innerRadius, innerY):
+            (Double, CGFloat, CGFloat, Double, CGFloat, CGFloat) =
+                switch prominence {
+                case .commandBar:
+                    (isDark ? 0.52 : 0.22, 54, 20, isDark ? 0.40 : 0.14, 16, 6)
+                case .popover:
+                    (isDark ? 0.44 : 0.16, 34, 12, isDark ? 0.30 : 0.10, 10, 3)
+                case .pill:
+                    (isDark ? 0.36 : 0.12, 20, 7, isDark ? 0.24 : 0.08, 6, 2)
+                }
+        return
+            self
+            .shadow(color: Color.black.opacity(outerOpacity), radius: outerRadius, x: 0, y: outerY)
+            .shadow(color: Color.black.opacity(innerOpacity), radius: innerRadius, x: 0, y: innerY)
     }
 
     /// Soft vertical progressive edge fade for scrollable chrome lists so items dissolve
