@@ -87,6 +87,11 @@
 	<string>Websites can request microphone access for calls and other browser features.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save images you choose from webpages to your photo library.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>NSUserActivityTypeBrowsingWeb</string>
+		<string>ASCredentialExchangeActivity</string>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

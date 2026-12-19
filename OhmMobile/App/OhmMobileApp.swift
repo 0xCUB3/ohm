@@ -1,3 +1,5 @@
+import AuthenticationServices
+import OhmCore
 import SwiftUI
 
 @main
@@ -45,6 +47,7 @@ private final class BrowserMobileApplication {
     let pages: MobileBrowserPageStore
     let spaceAccess: BrowserSpaceAccessController
     let passkeyAccess: BrowserPasskeyAccessController
+    let vault: OhmAgentVaultController
     let shortcuts: BrowserShortcutStore
     let permissionCenter: BrowserSitePermissionCenter
     let pageStoreRegistry: MobileBrowserPageStoreRegistry
@@ -119,6 +122,13 @@ private final class BrowserMobileApplication {
         self.spaceAccess = spaceAccess
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
         passkeyAccess = BrowserPasskeyAccessController(core: core)
+        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
+            guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
+            return spaceAccess.isLocked(space)
+        }
+        OhmAgentVaultController.active = vault
+        self.vault = vault
         shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)
@@ -165,7 +175,18 @@ private final class BrowserMobileApplication {
         )
         .environment(cloudSync)
         .environment(passkeyAccess)
+        .environment(vault)
         .environment(ohm)
+        .onContinueUserActivity("ASCredentialExchangeActivity") { activity in
+            if #available(iOS 26.0, *),
+                let token = OhmVaultCXFImporter.importToken(from: activity),
+                let spaceID = self.browser.shownSpace?.id
+            {
+                Task {
+                    await self.vault.receiveCredentialExchange(token: token, into: spaceID, browser: self.browser)
+                }
+            }
+        }
         .environment(\.filterListUpdater, filterLists)
         .task {
             self.browser.family.configureSpaceDataCleanup(self.pageStoreRegistry, from: self.browser)

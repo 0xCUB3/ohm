@@ -18,4 +18,13 @@ enum CredentialKeychainNamespace {
     ) -> String {
         "\(service(for: spaceID, prefix: prefix))-extras"
     }
+
+    /// Where a Space keeps Ohm Vault WebAuthn P-256 passkey private keys and
+    /// metadata in the Keychain, isolated per Space.
+    static func passkeysService(
+        for spaceID: UUID,
+        prefix: String = productionPrefix
+    ) -> String {
+        "\(service(for: spaceID, prefix: prefix))-passkeys"
+    }
 }

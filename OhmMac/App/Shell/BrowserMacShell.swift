@@ -1,4 +1,5 @@
 import AppKit
+import OhmCore
 
 /// Ohm's Mac application shell, which either engine's product runs: the
 /// launch, or recovery when the session cannot open; the windows the core
@@ -39,6 +40,7 @@ final class BrowserMacShell {
     private var running: Running?
     private var pendingOpens: [PendingOpen] = []
     private var pendingSignIns: [PendingSignIn] = []
+    private var pendingCredentialExchangeTokens: [UUID] = []
     private var keyMonitor: Any?
     private let mouseButtons = BrowserMacMouseButtons()
     let pageKeptShortcut = BrowserMacPageKeptShortcut()
@@ -124,8 +126,10 @@ final class BrowserMacShell {
     private func openPending() {
         let opens = pendingOpens
         let signIns = pendingSignIns
+        let exchangeTokens = pendingCredentialExchangeTokens
         pendingOpens = []
         pendingSignIns = []
+        pendingCredentialExchangeTokens = []
         if let running, !opens.isEmpty {
             Task { @MainActor in
                 for open in opens { await running.externalOpening.open(open.urls) }
@@ -133,6 +137,9 @@ final class BrowserMacShell {
         }
         for signIn in signIns {
             openAuthenticationSession(signIn.url, window: signIn.windowID, declined: signIn.declined)
+        }
+        for token in exchangeTokens {
+            handleCredentialExchange(token: token)
         }
     }
 
@@ -205,10 +212,35 @@ final class BrowserMacShell {
     }
 
     func continueBrowsing(_ activity: NSUserActivity) -> Bool {
+        if #available(macOS 26.0, *), let token = OhmVaultCXFImporter.importToken(from: activity) {
+            handleCredentialExchange(token: token)
+            return true
+        }
         guard activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL else {
             return false
         }
         return openExternal([url])
+    }
+
+    private func handleCredentialExchange(token: UUID) {
+        guard let running else {
+            pendingCredentialExchangeTokens.append(token)
+            return
+        }
+        let application = running.application
+        guard let spaceID = application.browser.shownSpace?.id ?? application.browser.spaceModels.first?.id else {
+            return
+        }
+        OrbitSettingsWindowController.shared.show(application: application, destination: .passwords)
+        Task { @MainActor in
+            if #available(macOS 26.0, *) {
+                await application.vault.receiveCredentialExchange(
+                    token: token,
+                    into: spaceID,
+                    browser: application.browser
+                )
+            }
+        }
     }
 
     func openAuthenticationSession(

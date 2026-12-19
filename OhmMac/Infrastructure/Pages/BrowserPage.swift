@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import Observation
+import OhmPageProbe
 import PDFKit
 import UniformTypeIdentifiers
 import os
@@ -274,6 +275,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// used it since, which the diagnostic log notes once they do.
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
+    @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     var credentialState: BrowserCredentialPageState<BrowserCredentialSession.FillTarget> {
         credentialSession.state
     }
@@ -477,6 +479,18 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 self.credentialSession.receive(
                     message.body, from: message.frame, topLevelURL: self.pageEngine.currentURL,
                     evaluate: self.credentialEvaluator)
+            }
+            _ = scripting.install(
+                BrowserContentScript(
+                    source: ProbeScript.webAuthnIsolatedRelayScript(
+                        handlerName: "ohmWebAuthn",
+                        channelNonce: webAuthnRelayNonce
+                    ),
+                    handlerName: "ohmWebAuthn",
+                    mainFrameOnly: false
+                )
+            ) { [weak self] message in
+                self?.receiveWebAuthnMessage(message.body)
             }
         }
         if let scripting = pageEngine.contentScripting {
@@ -931,6 +945,64 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         credentialState.passwordsHandledElsewhere = handled
         guard handled, Self.spacesToldOfPasswordExtension.insert(spaceID).inserted else { return }
         BrowserNoticeCenter.shared.post(.passwordsLeftToExtension)
+    }
+
+    /// Installs the main-world WebAuthn relay bridge on engines whose content scripts run in an
+    /// isolated world (Chromium). Evaluates directly in `.page` world so strict site CSP never
+    /// blocks inline scripts, and is idempotent per document.
+    func installWebAuthnPageBridgeIfNeeded() async {
+        guard allowsCredentialAccess, !isPrivateBrowsing, pageEngine.contentScripting != nil else { return }
+        let script = ProbeScript.webAuthnMainWorldRelayBridgeScript(channelNonce: webAuthnRelayNonce)
+        _ = await enginePage.evaluate(script, in: .page, timeout: .seconds(5))
+    }
+
+    /// True when the page's Space is currently locked (fail-closed if the Space is missing while
+    /// a `BrowserSpaceAccessController` is active).
+    private var isSpaceLockedForVault: Bool {
+        if let browser = linkDestinationHost.browser ?? host?.browser,
+            let spaceAccess = linkDestinationHost.spaceAccess
+        {
+            guard let space = browser.spaceModel(spaceID) else { return true }
+            return spaceAccess.isLocked(space)
+        }
+        return false
+    }
+
+    /// Routes an in-page WebAuthn (`navigator.credentials.get` / `.create`) request to Ohm Vault's
+    /// local P-256 virtual passkey authenticator, resolving back into the page or falling back to
+    /// macOS `ASAuthorization` (Apple Passkeys).
+    func receiveWebAuthnMessage(_ body: Any) {
+        guard let dict = body as? [String: Any], let requestID = dict["requestId"] as? String else { return }
+        let verifiedOrigin = (pageEngine.currentURL ?? live.documentURL)?.absoluteString
+        let currentSpaceID = spaceID
+        let currentPageID = corePage.id
+        let privateBrowsing = isPrivateBrowsing
+        let spaceLocked = isSpaceLockedForVault
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let response: [String: Any]
+            if let vault = OhmAgentVaultController.active, !privateBrowsing {
+                response = await vault.handleWebAuthnMessage(
+                    body,
+                    tabID: currentPageID,
+                    tabOrigin: verifiedOrigin,
+                    spaceID: currentSpaceID,
+                    isPrivate: privateBrowsing,
+                    isLocked: spaceLocked
+                )
+            } else {
+                response = ["fallback": true]
+            }
+            guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
+                let payloadJSON = String(data: payloadData, encoding: .utf8),
+                let idData = try? JSONSerialization.data(withJSONObject: [requestID]),
+                let idArray = String(data: idData, encoding: .utf8),
+                idArray.count >= 2
+            else { return }
+            let idLiteral = String(idArray.dropFirst().dropLast())
+            let js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
+            _ = await self.enginePage.evaluate(js, in: .page, timeout: .seconds(5))
+        }
     }
 
     /// Leaves one of the engine's own autofill pages, which Settings stands
