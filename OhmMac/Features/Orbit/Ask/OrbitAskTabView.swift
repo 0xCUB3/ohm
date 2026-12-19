@@ -141,8 +141,6 @@ private struct OrbitAskTabContent: View {
     @SceneStorage("orbitAskShowsThreadSidebar") private var showsThreadSidebar = true
     @State private var isDropTargeted = false
 
-    private var isDrawer: Bool { onCloseDrawer != nil }
-
     private var showsSourcePicker: Bool {
         get { externalSourcePickerPresented?.wrappedValue ?? localShowsSourcePicker }
         nonmutating set {
@@ -174,145 +172,180 @@ private struct OrbitAskTabContent: View {
         }
     }
 
-    private var sourceMenu: some View {
-        Button {
-            showsSourcePicker.toggle()
-        } label: {
-            Image(systemName: "rectangle.on.rectangle")
-                .foregroundStyle(chosen.isEmpty ? Color.secondary : Color.accentColor)
-                .frame(width: 22, height: 24)
-        }
-        .buttonStyle(.borderless)
-        .disabled(reading)
-        .accessibilityLabel("Tabs")
-        .help("Choose up to six open pages to compare")
-    }
-
-    @ViewBuilder
-    private var workspaceButton: some View {
+    /// Single T3-style `+` menu consolidating files, workspace folder, `@tab` context, and multi-tab comparison.
+    private var addContextMenu: some View {
         let isLocal = thread?.hostDeviceID == nil
-        let currentName = thread?.workspaceName
-        if isLocal || thread?.workspacePath != nil {
-            Menu {
-                if isLocal {
-                    Button {
-                        chooseWorkspaceFolder()
-                    } label: {
-                        Label("Choose Folder…", systemImage: "folder.badge.plus")
-                    }
+        let attached = ask.attachedPage(for: thread?.id)
+        return Menu {
+            if isLocal {
+                Button(action: chooseAttachments) {
+                    Label("Attach Files…", systemImage: "paperclip")
+                }
+                Button(action: chooseWorkspaceFolder) {
+                    Label(
+                        thread?.workspaceName == nil ? "Bind Workspace Folder…" : "Change Workspace Folder…",
+                        systemImage: "folder.badge.plus")
                 }
                 if let path = thread?.workspacePath {
-                    if isLocal {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([
-                                URL(fileURLWithPath: path, isDirectory: true)
-                            ])
-                        } label: {
-                            Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
-                        }
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([
+                            URL(fileURLWithPath: path, isDirectory: true)
+                        ])
+                    } label: {
+                        Label("Reveal Folder in Finder", systemImage: "arrow.up.forward.square")
                     }
                     Button(role: .destructive) {
                         if let id = thread?.id { ask.setWorkspace(nil, for: id) }
                     } label: {
-                        Label("Clear Folder", systemImage: "xmark.circle")
+                        Label("Clear Workspace Folder", systemImage: "xmark.circle")
                     }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: currentName == nil ? "folder" : "folder.fill")
-                        .font(.system(size: 10.5))
-                    if !isDrawer || currentName != nil {
-                        Text(verbatim: currentName ?? String(localized: "Folder"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .frame(maxWidth: isDrawer ? 82 : 120)
+                if let activePage = currentWebPageContext {
+                    Divider()
+                    Button {
+                        ask.setAttachedPage(attached == nil ? activePage : nil, for: thread?.id)
+                    } label: {
+                        Label(
+                            attached == nil ? "Attach Active Tab (@tab)" : "Detach Active Tab",
+                            systemImage: attached == nil ? "globe" : "xmark.circle")
+                    }
+                } else if !openAttachablePages.isEmpty {
+                    Divider()
+                    Menu {
+                        if attached != nil {
+                            Button(role: .destructive) {
+                                ask.setAttachedPage(nil, for: thread?.id)
+                            } label: {
+                                Label("Detach Current Tab", systemImage: "xmark.circle")
+                            }
+                            Divider()
+                        }
+                        ForEach(openAttachablePages, id: \.id) { item in
+                            Button {
+                                ask.setAttachedPage(item.context, for: thread?.id)
+                            } label: {
+                                Label(
+                                    item.title,
+                                    systemImage: attached?.address == item.context.address ? "checkmark" : "globe")
+                            }
+                        }
+                    } label: {
+                        Label("Attach Tab (@tab)", systemImage: "globe")
                     }
                 }
-                .foregroundStyle(currentName == nil ? Color.secondary : Color.primary)
-                .padding(.horizontal, isDrawer && currentName == nil ? 6 : 7)
-                .frame(height: 22)
-                .background(Color.primary.opacity(currentName == nil ? 0.04 : 0.08), in: Capsule())
+                if model != nil {
+                    Button {
+                        showsSourcePicker.toggle()
+                    } label: {
+                        Label("Compare Open Tabs…", systemImage: "rectangle.on.rectangle")
+                    }
+                }
+            } else if thread?.workspacePath != nil {
+                Button(role: .destructive) {
+                    if let id = thread?.id { ask.setWorkspace(nil, for: id) }
+                } label: {
+                    Label("Clear Workspace Folder", systemImage: "xmark.circle")
+                }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .disabled(thread?.isRunning == true)
-            .help(currentName.map { "Workspace: \($0)" } ?? "Bind a workspace folder to this thread")
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .disabled(reading || thread?.isRunning == true)
+        .accessibilityLabel("Add Context")
+        .help("Attach files, folder, or browser tab")
     }
 
+    /// Slim removable chips shown above the composer only when a folder, tab, or comparison source is attached.
     @ViewBuilder
-    private var activeTabContextControl: some View {
-        if thread?.hostDeviceID == nil {
-            let attached = ask.attachedPage(for: thread?.id)
-            if let activePage = currentWebPageContext {
-                Button {
-                    ask.setAttachedPage(attached == nil ? activePage : nil, for: thread?.id)
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("@tab")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        if !isDrawer {
-                            Text(verbatim: (attached ?? activePage).displayTitle)
+    private var activeContextStrip: some View {
+        let attachedPage = ask.attachedPage(for: thread?.id)
+        let workspaceName = thread?.workspaceName
+        if attachedPage != nil || workspaceName != nil || !chosen.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    if let workspaceName {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 10))
+                            Text(verbatim: workspaceName)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: 150)
+                            if thread?.isRunning != true {
+                                Button {
+                                    if let id = thread?.id { ask.setWorkspace(nil, for: id) }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                    if let attachedPage {
+                        HStack(spacing: 4) {
+                            Text("@tab")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Color.accentColor)
+                            Text(verbatim: attachedPage.displayTitle)
                                 .font(.system(size: 11.5))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                                .frame(maxWidth: 130)
+                                .frame(maxWidth: 180)
+                            Button {
+                                ask.setAttachedPage(nil, for: thread?.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
                         }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .background(Color.accentColor.opacity(0.10), in: Capsule())
                     }
-                    .foregroundStyle(attached != nil ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 7)
-                    .frame(height: 22)
-                    .background(
-                        attached != nil ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-                .help(attached != nil ? "Detach tab context" : "Attach \(activePage.displayTitle) (@tab)")
-            } else if !openAttachablePages.isEmpty {
-                Menu {
-                    if attached != nil {
-                        Button(role: .destructive) {
-                            ask.setAttachedPage(nil, for: thread?.id)
-                        } label: {
-                            Label("Detach Current Tab", systemImage: "xmark.circle")
-                        }
-                        Divider()
-                    }
-                    ForEach(openAttachablePages, id: \.id) { item in
+                    ForEach(chosen) { source in
                         Button {
-                            ask.setAttachedPage(item.context, for: thread?.id)
+                            chosen.removeAll { $0.id == source.id }
+                            sourceError = false
                         } label: {
-                            Label(
-                                item.title,
-                                systemImage: attached?.address == item.context.address ? "checkmark" : "globe")
+                            HStack(spacing: 4) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 10))
+                                Text(verbatim: source.title)
+                                    .font(.system(size: 11.5))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: 140)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .frame(height: 22)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
                         }
+                        .buttonStyle(.plain)
+                        .disabled(reading)
+                        .help("Remove from comparison without closing this tab")
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("@tab")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        if let attached, !isDrawer {
-                            Text(verbatim: attached.displayTitle)
-                                .font(.system(size: 11.5))
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: 130)
-                        }
-                    }
-                    .foregroundStyle(attached != nil ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 7)
-                    .frame(height: 22)
-                    .background(
-                        attached != nil ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
-                        in: Capsule()
-                    )
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .help("Attach an open tab as context (@tab)")
             }
+            .frame(maxWidth: Self.readingWidth)
         }
     }
 
@@ -397,17 +430,6 @@ private struct OrbitAskTabContent: View {
             }
         }
         return handled
-    }
-
-    private var attachButton: some View {
-        Button(action: chooseAttachments) {
-            Image(systemName: "paperclip")
-                .foregroundStyle(.secondary)
-                .frame(width: 22, height: 24)
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Attach Files")
-        .help("Attach images, PDFs or other files")
     }
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: thread?.id) }
@@ -1042,28 +1064,7 @@ private struct OrbitAskTabContent: View {
                 .frame(maxWidth: Self.readingWidth)
             }
 
-            if let page = ask.attachedPage(for: thread?.id), isDrawer {
-                HStack(spacing: 6) {
-                    Text("@tab")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.accentColor)
-                    Text(verbatim: page.displayTitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Button {
-                        ask.setAttachedPage(nil, for: thread?.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: Self.readingWidth)
-            }
+            activeContextStrip
 
             if let turn = thread?.turns.last, let sources = turn.attachedPage?.sources,
                 thread?.hostDeviceID == nil, !turn.state.isRunning, chosen.isEmpty
@@ -1072,20 +1073,6 @@ private struct OrbitAskTabContent: View {
             }
             if sourceError { Text("A tab changed or is unavailable. Choose tabs again.").font(.caption) }
             if !attachments.isEmpty { attachmentStrip }
-            if !chosen.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(chosen) { source in
-                            Button {
-                                chosen.removeAll { $0.id == source.id }
-                                sourceError = false
-                            } label: {
-                                Label(source.title, systemImage: "xmark.circle").lineLimit(1).frame(maxWidth: 160)
-                            }.help("Remove from comparison without closing this tab")
-                        }
-                    }.font(.caption).buttonStyle(.plain).foregroundStyle(.secondary).disabled(reading)
-                }.frame(maxWidth: Self.readingWidth)
-            }
             VStack(alignment: .leading, spacing: 12) {
                 TextField(
                     (thread?.turns.isEmpty ?? true) ? "Ask anything…" : "Follow up…",
@@ -1098,15 +1085,12 @@ private struct OrbitAskTabContent: View {
                 .lineLimit(1...5)
                 .focused($isComposerFocused)
                 .onSubmit(submitOrStop)
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     if reading {
                         ProgressView().controlSize(.small)
-                    } else if model != nil && thread?.hostDeviceID == nil {
-                        sourceMenu
+                    } else if thread?.hostDeviceID == nil || thread?.workspacePath != nil {
+                        addContextMenu
                     }
-                    if !reading && thread?.hostDeviceID == nil { attachButton }
-                    workspaceButton
-                    activeTabContextControl
                     Spacer(minLength: 4)
                     if host?.isLocal != false { modelControls }
                     Button(action: submitOrStop) {
