@@ -210,6 +210,22 @@ struct MemoryRecallToolTests {
             #expect(!result.contentJSON.contains("SPACE B"))
             #expect(!result.contentJSON.contains("Unapproved agent draft"))
         }
+
+        // Renamed approved v2 note (filename stem != frontmatter ID) remains readable by path after refresh.
+        let originalURL = fixture.root.appendingPathComponent(spaceNote.relativePath)
+        let renamedURL = originalURL.deletingLastPathComponent().appendingPathComponent("renamed-layout.md")
+        let renamedRelativePath =
+            (spaceNote.relativePath as NSString).deletingLastPathComponent + "/renamed-layout.md"
+        try FileManager.default.moveItem(at: originalURL, to: renamedURL)
+        _ = try await fixture.vault.refreshIndex(context: spaceA)
+        let renamedResult = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_read", argumentsJSON: #"{"path":"\#(renamedRelativePath)"}"#),
+            context: Fixture.turn("space-a"))
+        #expect(!renamedResult.isError, "expected renamed v2 note \(renamedRelativePath) to be readable")
+        let renamedPayload = try JSONDecoder().decode([String: String].self, from: Data(renamedResult.contentJSON.utf8))
+        #expect(renamedPayload["id"] == "space-layout")
+        #expect(renamedPayload["path"] == renamedRelativePath)
+        #expect(renamedPayload["content"]?.contains("Space A workspace layout.") == true)
     }
 
     @Test("An agent's memory_remember is a proposal in its Space, and memory_forget waits for the person")

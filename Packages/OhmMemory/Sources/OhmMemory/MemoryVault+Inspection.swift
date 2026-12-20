@@ -81,7 +81,9 @@ extension MemoryVault {
         }
         let stale = staleCandidatePaths(in: candidates)
         guard !stale.isEmpty else { return candidates }
-        try await indexNotePaths(stale)
+        do {
+            try await indexNotePaths(stale)
+        } catch {}
         let refreshed = try await indexValue {
             try await $0.routeCandidates(owners: owners, keys: [], query: query, now: now, lexicalLimit: limit)
         }

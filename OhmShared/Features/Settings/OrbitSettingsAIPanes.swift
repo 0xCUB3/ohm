@@ -97,10 +97,8 @@ struct OrbitAIMemorySettingsPane: View {
         if accessChanged {
             memoryNotes = []
         }
-        if accessChanged || intel.memory.summary == nil {
-            await intel.memory.refresh()
-            guard !Task.isCancelled, key == memoryTaskKey else { return }
-        }
+        await intel.memory.refresh()
+        guard !Task.isCancelled, key == memoryTaskKey else { return }
         let results = await intel.memory.blocks(matching: key.query)
         guard !Task.isCancelled, key == memoryTaskKey else { return }
         memoryNotes = results
@@ -197,7 +195,6 @@ struct OrbitAIMemorySettingsPane: View {
     @ViewBuilder
     private func memorySections(_ memory: MemorySessionStore) -> some View {
         let proposals = memory.summary?.proposals ?? []
-        let proposalsByID = Dictionary(proposals.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         if !proposals.isEmpty {
             Section("Pending Review") {
@@ -209,7 +206,7 @@ struct OrbitAIMemorySettingsPane: View {
                             Text(proposal.body)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
                         Button("Approve") {
@@ -220,7 +217,7 @@ struct OrbitAIMemorySettingsPane: View {
                         .buttonStyle(.borderless)
                         Button("Reject", role: .destructive) {
                             runMemoryMutation(memory) {
-                                await memory.rejectProposal(blockID: proposal.id)
+                                await memory.rejectProposal(blockID: proposal.id, expectedDigest: proposal.digest)
                             }
                         }
                         .buttonStyle(.borderless)
@@ -273,14 +270,6 @@ struct OrbitAIMemorySettingsPane: View {
                                 .lineLimit(2)
                         }
                         Spacer()
-                        if !note.isApproved, let proposal = proposalsByID[note.id] {
-                            Button("Approve") {
-                                runMemoryMutation(memory) {
-                                    await memory.approveProposal(blockID: note.id, expectedDigest: proposal.digest)
-                                }
-                            }
-                            .buttonStyle(.borderless)
-                        }
                         Button("Forget", role: .destructive) {
                             pendingForgetNote = note
                         }

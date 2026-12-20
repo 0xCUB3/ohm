@@ -850,7 +850,8 @@ struct ConsolidatorTests {
         try await store.vault.undo(transactionID: forgot, context: a)
         #expect(try await store.vault.readNote(blockID: "forget-me", context: a)?.isApproved == true)
 
-        let edit = try await store.vault.editNote(blockID: "forget-me", newBody: "Edited once", context: a)
+        let edit = try #require(
+            try await store.vault.editNote(blockID: "forget-me", newBody: "Edited once", context: a))
         let note = try #require(try await store.vault.readNote(blockID: "forget-me", context: a))
         try store.write(note.relativePath, try #require(store.file(note.relativePath)) + "manual\n")
         await #expect(throws: MemoryNoteError.undoConflict(note.relativePath)) {

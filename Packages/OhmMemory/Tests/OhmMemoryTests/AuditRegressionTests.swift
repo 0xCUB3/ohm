@@ -326,7 +326,7 @@ struct AuditRegressionTests {
         #expect(try await vault.readNote(blockID: "kiln-note", context: ctx) == nil)
     }
 
-    @Test("Editing and forgetting an oversized note bypasses the journal size cap cleanly")
+    @Test("Editing and forgetting an oversized note returns nil transaction while consolidation respects the cap")
     func oversizedNoteEditAndForget() async throws {
         let dir = try tempVaultDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -341,14 +341,157 @@ struct AuditRegressionTests {
                 bodyA, kind: .note, scope: .space(id: "space-a"), context: ctx, id: "big-note"))
         let url = dir.appendingPathComponent(created.relativePath)
 
-        _ = try await vault.editNote(blockID: "big-note", newBody: bodyB, context: ctx)
+        // Default applyJournaled (used by consolidation) still enforces the journal size cap.
+        let oversizedData = try Data(contentsOf: url)
+        await #expect(throws: MemoryNoteError.invalidNote("change set too large for the undo journal")) {
+            try await vault.applyJournaled(
+                label: "Oversized consolidation batch",
+                writes: [
+                    MemoryPlannedWrite(
+                        relativePath: created.relativePath, baseDigest: MemoryVault.sha256Hex(oversizedData),
+                        newData: nil, archive: true)
+                ])
+        }
+        #expect(FileManager.default.fileExists(atPath: url.path))
+
+        let editTx = try await vault.editNote(blockID: "big-note", newBody: bodyB, context: ctx)
+        #expect(editTx == nil)
         #expect(try text(url).contains("bravo-oversized"))
         #expect(try await vault.readNote(blockID: "big-note", context: ctx)?.body.hasPrefix("bravo-oversized") == true)
 
-        _ = try await vault.forget(blockID: "big-note", context: ctx)
+        let forgot = try await vault.forgetNote(blockID: "big-note", context: ctx)
+        #expect(forgot.forgotten)
+        #expect(forgot.transactionID == nil)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         #expect(try await vault.readNote(blockID: "big-note", context: ctx) == nil)
         #expect(try await vault.recall(query: "bravo-oversized", context: ctx).isEmpty)
+
+        let missing = try await vault.forgetNote(blockID: "big-note", context: ctx)
+        #expect(!missing.forgotten)
+        #expect(missing.transactionID == nil)
+    }
+
+    @Test("rejectProposal checks pending state and digest before removing a note")
+    func rejectProposalChecksPendingAndDigest() async throws {
+        let dir = try tempVaultDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory.sqlite"))
+        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
+        let ctx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+
+        let approved = try #require(
+            try await vault.rememberNote(
+                "Keep this approved preference", kind: .preference, scope: .space(id: "space-a"), context: ctx,
+                id: "approved-note"))
+        await #expect(throws: MemoryNoteError.invalidNote("note is already approved")) {
+            try await vault.rejectProposal(
+                blockID: "approved-note", expectedDigest: approved.approvalDigest, context: ctx)
+        }
+        #expect(try await vault.readNote(blockID: "approved-note", context: ctx) != nil)
+
+        let proposal = try #require(
+            try await vault.proposeNote(
+                "Pending rule draft", kind: .rule, scope: .space(id: "space-a"), context: ctx, id: "pending-rule"))
+        let proposalURL = dir.appendingPathComponent(proposal.relativePath)
+        let rewritten = try text(proposalURL).replacingOccurrences(
+            of: "Pending rule draft", with: "Externally edited rule")
+        try Data(rewritten.utf8).write(to: proposalURL, options: [.atomic])
+        _ = try await vault.reconcile(relativePaths: [proposal.relativePath], context: ctx)
+        let edited = try #require(try await vault.readNote(blockID: "pending-rule", context: ctx))
+
+        await #expect(
+            throws: MemoryNoteError.digestMismatch(expected: proposal.approvalDigest, actual: edited.approvalDigest)
+        ) {
+            try await vault.rejectProposal(
+                blockID: "pending-rule", expectedDigest: proposal.approvalDigest, context: ctx)
+        }
+        #expect(FileManager.default.fileExists(atPath: proposalURL.path))
+
+        let tx = try #require(
+            try await vault.rejectProposal(
+                blockID: "pending-rule", expectedDigest: edited.approvalDigest, context: ctx))
+        #expect(!FileManager.default.fileExists(atPath: proposalURL.path))
+        #expect(try await vault.readNote(blockID: "pending-rule", context: ctx) == nil)
+        try await vault.undo(transactionID: tx, context: ctx)
+        #expect(try await vault.readNote(blockID: "pending-rule", context: ctx) != nil)
+    }
+
+    @Test("Targeted reconcile removes missing paths before inserting renamed destinations")
+    func targetedReconcileOrdersMissingBeforeExisting() async throws {
+        let dir = try tempVaultDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory.sqlite"))
+        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
+        let ctx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+
+        let created = try #require(
+            try await vault.rememberNote(
+                "Targeted rename content", kind: .note, scope: .space(id: "space-a"), context: ctx,
+                id: "target-rename-id"))
+        let renamedRelative = "spaces/space-a/renamed-target.md"
+        try FileManager.default.moveItem(
+            at: dir.appendingPathComponent(created.relativePath),
+            to: dir.appendingPathComponent(renamedRelative))
+
+        let report = try await vault.reconcile(
+            relativePaths: [renamedRelative, created.relativePath], context: ctx)
+        #expect(report.conflicts.isEmpty)
+        #expect(report.removed == 1)
+        #expect(report.reindexed == 1)
+        #expect(try await vault.readNote(blockID: "target-rename-id", context: ctx)?.relativePath == renamedRelative)
+    }
+
+    @Test("readApprovedNote reads a renamed note by path and enforces approval and Space gates")
+    func readApprovedNoteByPath() async throws {
+        let dir = try tempVaultDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory.sqlite"))
+        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
+        let spaceA = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        let spaceB = MemoryAccessContext(spaceID: "space-b", isPrivateSpace: false)
+        let privateCtx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: true)
+
+        let created = try #require(
+            try await vault.rememberNote(
+                "Renamed approved body", kind: .note, scope: .space(id: "space-a"), context: spaceA,
+                id: "original-id"))
+        let renamedRelative = "spaces/space-a/custom-file-name.md"
+        try FileManager.default.moveItem(
+            at: dir.appendingPathComponent(created.relativePath),
+            to: dir.appendingPathComponent(renamedRelative))
+
+        let loaded = try #require(try await vault.readApprovedNote(at: renamedRelative, context: spaceA))
+        #expect(loaded.metadata.id == "original-id")
+        #expect(loaded.path.fileStem == "custom-file-name")
+        #expect(loaded.body == "Renamed approved body")
+
+        #expect(try await vault.readApprovedNote(at: renamedRelative, context: spaceB) == nil)
+        #expect(try await vault.readApprovedNote(at: renamedRelative, context: privateCtx) == nil)
+
+        let pending = try #require(
+            try await vault.proposeNote(
+                "Unapproved proposal", kind: .rule, scope: .space(id: "space-a"), context: spaceA,
+                id: "unapproved-id"))
+        #expect(try await vault.readApprovedNote(at: pending.relativePath, context: spaceA) == nil)
+
+        let wrongScopePath = "spaces/space-a/spoofed-scope.md"
+        let spoofed = """
+            ---
+            id: spoofed-scope
+            kind: note
+            scope: {space: space-b}
+            source: user
+            ---
+            Should never load
+            """
+        try Data(spoofed.utf8).write(to: dir.appendingPathComponent(wrongScopePath))
+        #expect(try await vault.readApprovedNote(at: wrongScopePath, context: spaceA) == nil)
+
+        let muted = try #require(
+            try await vault.rememberNote(
+                "Muted body", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "muted-id"))
+        try await vault.setMuted(blockID: "muted-id", muted: true, context: spaceA)
+        #expect(try await vault.readApprovedNote(at: muted.relativePath, context: spaceA) == nil)
     }
 
     @Test("Renaming a note keeps it searchable and leaves conflicting paths unstamped until resolved")
@@ -467,13 +610,26 @@ struct AuditRegressionTests {
         #expect(plan.items.count == 2)
         #expect(Set(plan.items.map(\.destinationPath)).count == 2)
         #expect(Set(plan.items.map(\.blockID)).count == 2)
-        let expectedSuffix = String(MemoryVault.sha256Hex(Data("projects/study-notes.md".utf8)).prefix(6))
+        let firstSuffix = String(MemoryVault.sha256Hex(Data("projects/study notes.md".utf8)).prefix(6))
+        let secondSuffix = String(MemoryVault.sha256Hex(Data("projects/study-notes.md".utf8)).prefix(6))
+        let first = try #require(plan.items.first { $0.sourcePath == "projects/study notes.md" })
         let second = try #require(plan.items.first { $0.sourcePath == "projects/study-notes.md" })
-        #expect(second.blockID == "aside-project-study-notes-\(expectedSuffix)")
+        #expect(first.blockID == "aside-project-study-notes-\(firstSuffix)")
+        #expect(second.blockID == "aside-project-study-notes-\(secondSuffix)")
 
         let applied = try await importer.apply(plan, to: vault, context: ctx)
         #expect(applied.created == 2)
         #expect(try await vault.readNote(blockID: second.blockID, context: ctx)?.body.contains("hyphen") == true)
+
+        // Removing one colliding source leaves the survivor's planned ID and destination path unchanged.
+        try FileManager.default.removeItem(at: projects.appendingPathComponent("study notes.md"))
+        let afterRemoval = try #require(try await importer.preview(into: vault, context: ctx))
+        let survivor = try #require(afterRemoval.items.first { $0.sourcePath == "projects/study-notes.md" })
+        #expect(survivor.blockID == second.blockID)
+        #expect(survivor.destinationPath == second.destinationPath)
+        #expect(survivor.action == .unchanged)
+        try Data("# Study Notes\n\n- From space filename.\n".utf8)
+            .write(to: projects.appendingPathComponent("study notes.md"))
 
         // Create a file externally after preview (absent -> present) and confirm apply refuses to clobber it.
         let newSource = projects.appendingPathComponent("fresh.md")

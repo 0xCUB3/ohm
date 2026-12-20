@@ -1506,8 +1506,13 @@ public actor AgentToolDispatcher {
             throw AgentDispatchError.invalidArguments("Invalid memory path '\(rawPath)'")
         }
         if let notePath = MemoryNotePath(relativePath: trimmed) {
-            return try await readApprovedNote(
-                id: notePath.fileStem, path: notePath.relativePath, vault: memoryVault, access: access)
+            guard let file = try await memoryVault.readApprovedNote(at: notePath.relativePath, context: access) else {
+                throw AgentDispatchError.invalidArguments(
+                    "No approved memory note \(notePath.relativePath) in this Space")
+            }
+            return encodeJSON([
+                "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
+            ])
         }
         let path = try MemoryVault.canonicalizeRelativePath(rawPath)
         let content = try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)
@@ -1558,8 +1563,15 @@ public actor AgentToolDispatcher {
                     actionSummary: "Forget “\(note.title)” from memory", reversibility: .ohmCanUndo),
                 context: context)
         }
-        let transaction = try await memoryVault.forget(blockID: id, context: access)
-        return encodeJSON(["ok": true, "id": id, "undoTransactionID": transaction?.rawValue ?? ""])
+        let outcome = try await memoryVault.forgetNote(blockID: id, context: access)
+        guard outcome.forgotten else {
+            throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
+        }
+        var payload: [String: Any] = ["ok": true, "id": id, "undoable": outcome.transactionID != nil]
+        if let transactionID = outcome.transactionID {
+            payload["undoTransactionID"] = transactionID.rawValue
+        }
+        return encodeJSON(payload)
     }
 
     // MARK: - Computer Use

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OhmCore
 import SwiftUI
@@ -243,16 +244,16 @@ struct BrowserAskActionReceipt: Identifiable, Hashable, Sendable, Codable {
 
 /// One note from the person's Ohm memory a turn's agent received before it
 /// started, exactly as it was handed over, so a later edit never changes what
-/// the turn claims it used. Forgetting the note conceals its title, vault
-/// path, and excerpt.
+/// the turn claims it used. Forgetting the note conceals its identifier, title,
+/// scope, vault path, and excerpt.
 struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
-    /// The note's block ID.
-    let id: String
+    /// The note's block ID, replaced with an opaque hash once concealed.
+    var id: String
     var title: String
     /// The note's path inside the memory vault, empty once concealed.
     var filePath: String
-    /// Whose note it is, such as “This Space” or “Site www.overleaf.com”.
-    let scopeLabel: String
+    /// Whose note it is, such as “This Space” or “Site www.overleaf.com”, empty once concealed.
+    var scopeLabel: String
     /// Why the note matched this turn, such as “This site”, ready to show.
     let matchReason: String
     let score: Double
@@ -262,11 +263,18 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
     var excerpt: String?
     let tokenCost: Int
 
-    /// Conceals note text, content-derived title, and vault path when a note is
-    /// forgotten locally or scrubbed for paired-device archival/offline fallback.
+    /// Conceals note identifier, text, content-derived title, scope, and vault
+    /// path when a note is forgotten locally or scrubbed for paired-device
+    /// archival/offline fallback.
     mutating func concealContent(remotePlaceholder: Bool = false) {
+        if !id.hasPrefix("concealed-") {
+            let hash = SHA256.hash(data: Data(id.utf8)).prefix(8)
+                .map { String(format: "%02x", $0) }.joined()
+            id = "concealed-" + hash
+        }
         title = remotePlaceholder ? String(localized: "Memory note") : String(localized: "Forgotten memory")
         filePath = ""
+        scopeLabel = ""
         excerpt = remotePlaceholder ? nil : ""
     }
 }

@@ -99,16 +99,28 @@ final class AskSessionStore {
         self.deviceLink = deviceLink
         self.archive = archive
         // A turn that was running when Ohm last quit didn't finish. Also scrub
-        // any remote memory receipt titles, paths, and excerpts left in an
-        // older archive so forgotten Mac notes cannot linger offline.
-        var scrubbedLegacyRemoteExcerpts = false
+        // any remote memory receipts and legacy forgotten local receipts left
+        // in an older archive so note identifiers, titles, scopes, paths, or
+        // excerpts cannot linger after forgetting.
+        var scrubbedLegacyExcerpts = false
         threads = (archive.read() ?? []).map { loaded in
             var thread = loaded
             if thread.hostDeviceID != nil {
                 let scrubbed = thread.archived
                 if scrubbed != thread {
                     thread = scrubbed
-                    scrubbedLegacyRemoteExcerpts = true
+                    scrubbedLegacyExcerpts = true
+                }
+            } else {
+                for turn in thread.turns.indices {
+                    for receipt in thread.turns[turn].memoryReceipts.indices
+                    where thread.turns[turn].memoryReceipts[receipt].excerpt == "" {
+                        let before = thread.turns[turn].memoryReceipts[receipt]
+                        thread.turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: false)
+                        if thread.turns[turn].memoryReceipts[receipt] != before {
+                            scrubbedLegacyExcerpts = true
+                        }
+                    }
                 }
             }
             if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
@@ -120,7 +132,7 @@ final class AskSessionStore {
         }.sorted { $0.updatedAt > $1.updatedAt }
         // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
         selectedThreadID = nil
-        if scrubbedLegacyRemoteExcerpts { save() }
+        if scrubbedLegacyExcerpts { save() }
     }
 
     // MARK: - Actions - Providers

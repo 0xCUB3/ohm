@@ -4,19 +4,25 @@
       "id": "memory-forget-conceals-receipt-titles",
       "category": "fixed",
       "platforms": ["mac", "ios"],
-      "message": "Cleared note titles and paths alongside excerpts in Ask history and paired-device archives when a memory is forgotten."
+      "message": "Cleared note identifiers, titles, scopes, and paths alongside excerpts in Ask history and paired-device archives when a memory is forgotten, including previously forgotten local receipts."
     },
     {
       "id": "memory-recall-rename-oversized-fixes",
       "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Fixed Memory Vault recall returning deleted or stale notes, renaming dropping notes from search, and oversized notes failing to forget or edit."
+    },
+    {
+      "id": "memory-read-v2-paths-and-renames",
+      "category": "fixed",
       "platforms": ["mac"],
-      "message": "Fixed Memory Vault recall returning deleted or stale notes, renaming dropping notes from search, oversized notes failing to forget or edit, and v2 note paths failing to read."
+      "message": "Allowed Ask's memory reader to open approved v2 notes by path, including renamed note files, and stopped reporting an undo token when an oversized note is forgotten without a journal entry."
     },
     {
       "id": "memory-settings-review-and-space-isolation",
       "category": "fixed",
       "platforms": ["mac", "ios"],
-      "message": "Prevented in-flight Memory refreshes from overwriting another Space's view, surfaced Memory action errors in Settings, and added approval controls for pending agent memory proposals."
+      "message": "Prevented cancelled or stale Memory refreshes from overwriting another Space's view, refreshed pending proposals when opening Settings, showed the full proposal text before review, and checked proposal digests on rejection."
     }
   ]
 }

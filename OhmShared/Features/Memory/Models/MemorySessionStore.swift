@@ -208,7 +208,7 @@ protocol BrowserMemoryBackend: AnyObject {
     /// Replaces the note's text with the person's own, approving it.
     func edit(_ blockID: String, body: String, for access: BrowserMemoryAccess) async throws
     func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws
-    func reject(_ blockID: String, for access: BrowserMemoryAccess) async throws
+    func reject(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws
     /// Plans importing the Aside vault at `source`, or the usual one, keeping
     /// the plan for `applyAsideImport`; nil when there is none.
     func previewAsideImport(from source: URL?, for access: BrowserMemoryAccess) async throws
@@ -275,7 +275,7 @@ final class MemorySessionStore {
     func refresh() async {
         await perform(refreshing: false) { capturedAccess, generation in
             let loaded = try await backend.summary(for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             summary = loaded
         }
     }
@@ -286,7 +286,7 @@ final class MemorySessionStore {
         var rows: [BrowserMemoryBlockRow] = []
         await perform(refreshing: false) { capturedAccess, generation in
             let loaded = try await backend.blocks(matching: query, scope: scope, for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             rows = loaded
         }
         return rows
@@ -297,7 +297,7 @@ final class MemorySessionStore {
         var body: String?
         await perform(refreshing: false) { capturedAccess, generation in
             let loaded = try await backend.noteBody(blockID, for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             body = loaded
         }
         return body
@@ -332,8 +332,10 @@ final class MemorySessionStore {
         }
     }
 
-    func rejectProposal(blockID: String) async {
-        await perform { capturedAccess, _ in try await backend.reject(blockID, for: capturedAccess) }
+    func rejectProposal(blockID: String, expectedDigest: String) async {
+        await perform { capturedAccess, _ in
+            try await backend.reject(blockID, expectedDigest: expectedDigest, for: capturedAccess)
+        }
     }
 
     func undo(transactionID: String) async {
@@ -346,7 +348,7 @@ final class MemorySessionStore {
     func previewAsideImport(from source: URL? = nil) async {
         await perform(refreshing: false) { capturedAccess, generation in
             let preview = try await backend.previewAsideImport(from: source, for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             asideImportPreview = preview
         }
     }
@@ -354,7 +356,7 @@ final class MemorySessionStore {
     func applyAsideImport() async {
         await perform { capturedAccess, generation in
             _ = try await backend.applyAsideImport(for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             asideImportPreview = nil
         }
     }
@@ -362,7 +364,7 @@ final class MemorySessionStore {
     func previewConsolidation() async {
         await perform(refreshing: false) { capturedAccess, generation in
             let preview = try await backend.previewConsolidation(for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             consolidationPreview = preview
         }
     }
@@ -370,7 +372,7 @@ final class MemorySessionStore {
     func applyConsolidation() async {
         await perform { capturedAccess, generation in
             _ = try await backend.applyConsolidation(for: capturedAccess)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             consolidationPreview = nil
         }
     }
@@ -404,15 +406,15 @@ final class MemorySessionStore {
         }
         do {
             try await action(capturedAccess, generation)
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, generation == accessGeneration else { return }
             failure = nil
             if refreshing {
                 let updated = try await backend.summary(for: capturedAccess)
-                guard generation == accessGeneration else { return }
+                guard !Task.isCancelled, generation == accessGeneration else { return }
                 summary = updated
             }
         } catch {
-            guard generation == accessGeneration else { return }
+            guard !Task.isCancelled, !(error is CancellationError), generation == accessGeneration else { return }
             failure = error.localizedDescription
         }
     }

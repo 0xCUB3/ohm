@@ -134,9 +134,17 @@ public struct AsideMemoryImporter: Sendable {
             drafts[index].body = kept.joined(separator: "\n")
         }
 
-        var items: [AsideImportPlan.Item] = []
-        var claimedPaths: Set<String> = []
-        var claimedIDs: Set<String> = []
+        struct Candidate {
+            let draft: Draft
+            let body: String
+            let redactions: [String: Int]
+            let refusalsStripped: Int
+            let basePath: MemoryNotePath?
+        }
+
+        var candidates: [Candidate] = []
+        var pathCounts: [String: Int] = [:]
+        var idCounts: [String: Int] = [:]
         for draft in drafts {
             let (scrubbed, counts) = MemoryRiskScanner.scrubSecretsCounting(draft.body)
             let (stripped, refusals) = MemoryRiskScanner.stripRefusals(scrubbed)
@@ -146,12 +154,55 @@ public struct AsideMemoryImporter: Sendable {
                     .init(sourcePath: draft.sourcePath, reason: "Only refusal boilerplate or duplicate summary lines."))
                 continue
             }
-            var blockID = draft.blockID
-            var path = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: blockID)
-            if let candidate = path, claimedPaths.contains(candidate.relativePath) || claimedIDs.contains(blockID) {
-                let disambiguator = String(MemoryVault.sha256Hex(Data(draft.sourcePath.utf8)).prefix(6))
-                blockID = "\(draft.blockID)-\(disambiguator)"
-                path = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: blockID)
+            let basePath = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: draft.blockID)
+            if let basePath {
+                pathCounts[basePath.relativePath.lowercased(), default: 0] += 1
+            }
+            idCounts[draft.blockID, default: 0] += 1
+            candidates.append(
+                Candidate(
+                    draft: draft,
+                    body: body,
+                    redactions: Dictionary(counts.map { ($0.kind, $0.count) }, uniquingKeysWith: +),
+                    refusalsStripped: refusals,
+                    basePath: basePath
+                ))
+        }
+
+        var items: [AsideImportPlan.Item] = []
+        var claimedPaths: Set<String> = []
+        var claimedIDs: Set<String> = []
+        for candidate in candidates {
+            let draft = candidate.draft
+            let sourceRef = "aside:\(draft.sourcePath)"
+            let disambiguator = String(MemoryVault.sha256Hex(Data(draft.sourcePath.utf8)).prefix(6))
+            let disambiguatedID = "\(draft.blockID)-\(disambiguator)"
+            let disambiguatedPath = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: disambiguatedID)
+            let inCollisionGroup =
+                candidate.basePath.map { pathCounts[$0.relativePath.lowercased(), default: 0] > 1 } ?? false
+                || idCounts[draft.blockID, default: 0] > 1
+
+            let previouslyDisambiguated: Bool
+            if let disambiguatedPath, let existing = try await vault.loadNoteFile(disambiguatedPath.relativePath) {
+                previouslyDisambiguated = existing.metadata.sourceRef == sourceRef
+            } else {
+                previouslyDisambiguated = false
+            }
+            let baseOwnedByOtherSource: Bool
+            if let basePath = candidate.basePath, let existing = try await vault.loadNoteFile(basePath.relativePath),
+                let existingRef = existing.metadata.sourceRef, existingRef.hasPrefix("aside:")
+            {
+                baseOwnedByOtherSource = existingRef != sourceRef
+            } else {
+                baseOwnedByOtherSource = false
+            }
+
+            let needsSuffix = inCollisionGroup || previouslyDisambiguated || baseOwnedByOtherSource
+            var blockID = needsSuffix ? disambiguatedID : draft.blockID
+            var path = needsSuffix ? disambiguatedPath : candidate.basePath
+            if let current = path, claimedPaths.contains(current.relativePath) || claimedIDs.contains(blockID) {
+                blockID = disambiguatedID
+                path = disambiguatedPath
             }
             guard let path, MemoryBlockParser.isValidBlockID(blockID), !claimedPaths.contains(path.relativePath),
                 !claimedIDs.contains(blockID)
@@ -172,11 +223,11 @@ public struct AsideMemoryImporter: Sendable {
                 .init(
                     sourcePath: draft.sourcePath, destinationPath: path.relativePath, blockID: blockID,
                     kind: draft.kind,
-                    scope: draft.scope, title: draft.title, body: body, sourceRevision: draft.revision,
+                    scope: draft.scope, title: draft.title, body: candidate.body, sourceRevision: draft.revision,
                     updatedAt: draft.updatedAt,
                     aliases: draft.aliases, action: action,
-                    redactions: Dictionary(counts.map { ($0.kind, $0.count) }, uniquingKeysWith: +),
-                    refusalsStripped: refusals, requiresReview: draft.kind == .rule,
+                    redactions: candidate.redactions,
+                    refusalsStripped: candidate.refusalsStripped, requiresReview: draft.kind == .rule,
                     expectedDestinationDigest: expectedDestinationDigest
                 ))
         }
@@ -212,7 +263,7 @@ public struct AsideMemoryImporter: Sendable {
                 item.body, kind: item.kind, scope: item.scope, context: context, id: item.blockID, tags: ["aside"],
                 ttlDays: nil, pin: false, source: .imported, sourceRef: "aside:\(item.sourcePath)", confidence: 0.8,
                 extraFields: extra, approve: !item.requiresReview, replaceExisting: true, updatedAt: item.updatedAt,
-                expectedDigest: .some(item.expectedDestinationDigest)
+                expectedDigest: item.expectedDestinationDigest.map(ExpectedFileDigest.matching) ?? .absent
             )
             if current == nil { created += 1 } else { updated += 1 }
             if item.requiresReview { pending.append(item.blockID) }
