@@ -867,11 +867,11 @@ struct OrbitTabContextMenuContent: View {
 
                 if let audioSession {
                     Button {
-                        guard !model.spaceAccess.isLocked(space) else { return }
+                        guard !isSpaceLocked else { return }
                         model.pages.setMuted(!audioSession.isMuted, matching: tabAssignment)
                     } label: {
                         Label(
-                            audioSession.isMuted ? "Unmute Tab" : "Mute Tab",
+                            OrbitTabAudioButton.label(isMuted: audioSession.isMuted),
                             systemImage: audioSession.isMuted ? "speaker.wave.2" : "speaker.slash"
                         )
                     }

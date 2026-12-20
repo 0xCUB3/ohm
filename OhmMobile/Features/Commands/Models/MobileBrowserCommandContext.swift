@@ -73,6 +73,7 @@ struct MobileBrowserCommandContext {
     let pickElementToBlock: () -> Void
     let hasBlockedElements: Bool
     let showBlockedElements: () -> Void
+    let canFindAgain: Bool
     let presentFind: () -> Void
     let findAgain: (BrowserFindDirection) -> Void
     let zoomIn: () -> Void

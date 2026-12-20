@@ -207,6 +207,7 @@ extension MobileBrowserRootModel {
                         refresh: { await pageActions.reloadContentBlocking() }, reload: { pageActions.reload() })
                 }
             },
+            canFindAgain: pageActions?.activePage?.canFindAgain == true,
             presentFind: { pageActions?.presentFind() },
             findAgain: { pageActions?.findAgain($0) },
             zoomIn: { pageActions?.zoomIn() },

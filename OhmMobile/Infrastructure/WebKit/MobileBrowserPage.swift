@@ -69,6 +69,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var findMatchState: FindBarStatus { findSession.matchState }
     var findFocusRequest: Int { findSession.focusRequest }
     var findFocusesQueryField: Bool { findSession.focusesQueryField }
+    var canFindAgain: Bool { findSession.canFindAgain }
     var pageZoom: CGFloat { zoomSession.factor }
     /// The page's zoom: its site's in the page's profile, or the default.
     let zoomSession: BrowserPageZoomSession

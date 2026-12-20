@@ -141,8 +141,8 @@ struct MobileBrowserCommands: Commands {
             Divider()
 
             button(.findInPage)
-            button(.findNext, fallbackShortcut: KeyboardShortcut("g", modifiers: .command))
-            button(.findPrevious, fallbackShortcut: KeyboardShortcut("g", modifiers: [.command, .shift]))
+            button(.findNext)
+            button(.findPrevious)
 
             Divider()
 
@@ -180,7 +180,7 @@ struct MobileBrowserCommands: Commands {
     /// action from the platform's command table and the person's chord,
     /// enabled while the window can run it.
     @ViewBuilder
-    private func button(_ command: ShortcutCommand, fallbackShortcut: KeyboardShortcut? = nil) -> some View {
+    private func button(_ command: ShortcutCommand) -> some View {
         if let action = MobileBrowserCommand.of(command) {
             Button(
                 action.menuTitle(context) ?? command.menuTitle ?? command.title,
@@ -188,7 +188,7 @@ struct MobileBrowserCommands: Commands {
             ) {
                 if let context { action.run(context) }
             }
-            .keyboardShortcut(shortcut(command) ?? fallbackShortcut)
+            .keyboardShortcut(shortcut(command))
             .disabled(context.map(action.isEnabled) != true)
         }
     }

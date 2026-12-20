@@ -42646,6 +42646,11 @@ struct ShortcutCommand: Hashable, Sendable {
                 yieldsToOverrides: true
             ),
             ShortcutDefault(
+                platform: DevicePlatform.mobile,
+                keys: KeyCombination(key: "g", isSpecialKey: false, modifiers: [.command]),
+                yieldsToOverrides: true
+            ),
+            ShortcutDefault(
                 platform: DevicePlatform.windows,
                 keys: KeyCombination(key: "f3", isSpecialKey: true, modifiers: []),
                 yieldsToOverrides: false
@@ -42678,6 +42683,11 @@ struct ShortcutCommand: Hashable, Sendable {
         defaultShortcuts: [
             ShortcutDefault(
                 platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "g", isSpecialKey: false, modifiers: [.command, .shift]),
+                yieldsToOverrides: true
+            ),
+            ShortcutDefault(
+                platform: DevicePlatform.mobile,
                 keys: KeyCombination(key: "g", isSpecialKey: false, modifiers: [.command, .shift]),
                 yieldsToOverrides: true
             ),

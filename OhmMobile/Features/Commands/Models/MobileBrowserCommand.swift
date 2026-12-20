@@ -71,9 +71,9 @@ struct MobileBrowserCommand {
     static let findInPage = MobileBrowserCommand(
         .findInPage, isEnabled: { $0.hasActivePage }, run: { $0.presentFind() })
     static let findNext = MobileBrowserCommand(
-        .findNext, isEnabled: { $0.hasActivePage }, run: { $0.findAgain(.forward) })
+        .findNext, isEnabled: { $0.hasActivePage && $0.canFindAgain }, run: { $0.findAgain(.forward) })
     static let findPrevious = MobileBrowserCommand(
-        .findPrevious, isEnabled: { $0.hasActivePage }, run: { $0.findAgain(.backward) })
+        .findPrevious, isEnabled: { $0.hasActivePage && $0.canFindAgain }, run: { $0.findAgain(.backward) })
     static let zoomIn = MobileBrowserCommand(.zoomIn, isEnabled: { $0.hasActivePage }, run: { $0.zoomIn() })
     static let zoomOut = MobileBrowserCommand(.zoomOut, isEnabled: { $0.hasActivePage }, run: { $0.zoomOut() })
     static let actualSize = MobileBrowserCommand(.actualSize, isEnabled: { $0.hasActivePage }, run: { $0.resetZoom() })
