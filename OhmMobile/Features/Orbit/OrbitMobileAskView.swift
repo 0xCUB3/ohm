@@ -628,7 +628,7 @@ private struct OrbitMobileAskContent: View {
         .frame(maxWidth: Self.readingColumnWidth)
         .padding(.horizontal, horizontalMargin)
         .padding(.top, 8)
-        .padding(.bottom, 12 + (isComposerFocused ? 0 : bottomOverlayInset))
+        .padding(.bottom, 12 + bottomOverlayInset)
         .frame(maxWidth: .infinity)
     }
 

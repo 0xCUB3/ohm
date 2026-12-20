@@ -26,6 +26,8 @@ enum OrbitMobileTokens {
     static let ipadCommandPaletteWidth: CGFloat = 456
     static let ipadCommandPaletteAskWidth: CGFloat = 540
     static let ipadPeekButtonSize: CGFloat = 32
+    /// Shared fill for drag grabber capsules (Split resize, Peek, compact Command Palette).
+    static let grabberFill = Color.secondary.opacity(0.45)
 
     // MARK: - iOS Geometry (Thumb-Zone Orbit Analog)
 
@@ -694,92 +696,146 @@ struct OrbitMobilePeekOverlay: View {
     let onPromoted: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeLease: MobileBrowserTransientPageLease?
+    @GestureState private var peekDragOffset: CGFloat = 0
+    @State private var dismissHapticCount = 0
+    @State private var promoteHapticCount = 0
 
     private var activeRequest: BrowserPeekRequest? {
         coordinator.peekRequests.last { $0.isSelected(in: browser) }
     }
 
     var body: some View {
-        if let request = activeRequest,
-            let space = browser.spaceModel(matching: request.assignment),
-            !spaceAccess.isLocked(space)
-        {
-            let palette = OrbitMobilePalette(colorScheme: colorScheme)
-            ZStack {
-                Color.black.opacity(0.32)
-                    .ignoresSafeArea()
-                    .onTapGesture { coordinator.dismissPeek(request) }
-
-                GeometryReader { proxy in
-                    let isCompact = proxy.size.width < 600
-                    let cardWidth = isCompact ? proxy.size.width - 24 : min(proxy.size.width * 0.85, 920)
-                    let cardHeight = isCompact ? proxy.size.height * 0.82 : proxy.size.height * 0.88
-
-                    HStack(alignment: .top, spacing: 10) {
-                        ZStack {
-                            Color(uiColor: activeLease?.page?.themeColor ?? .systemBackground)
-                            if let page = activeLease?.page {
-                                OrbitMobileWebHostRepresentable(page: page)
-                                    .id(page.tabID)
-                            } else {
-                                ProgressView()
-                            }
+        ZStack {
+            if let request = activeRequest,
+                let space = browser.spaceModel(matching: request.assignment),
+                !spaceAccess.isLocked(space)
+            {
+                let palette = OrbitMobilePalette(colorScheme: colorScheme)
+                let dismissProgress = min(1, max(0, peekDragOffset / 240))
+                ZStack {
+                    Color.black.opacity(0.32 * (1 - dismissProgress * 0.6))
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            dismissHapticCount += 1
+                            coordinator.dismissPeek(request)
                         }
-                        .frame(width: cardWidth, height: cardHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .shadow(color: palette.paletteShadow, radius: 24, x: 0, y: 12)
 
-                        if !isCompact {
-                            VStack(spacing: 8) {
-                                OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
-                                    coordinator.dismissPeek(request)
+                    GeometryReader { proxy in
+                        let isCompact = proxy.size.width < 600
+                        let cardWidth = isCompact ? proxy.size.width - 24 : min(proxy.size.width * 0.85, 920)
+                        let cardHeight = isCompact ? proxy.size.height * 0.82 : proxy.size.height * 0.88
+
+                        HStack(alignment: .top, spacing: 10) {
+                            ZStack {
+                                Color(uiColor: activeLease?.page?.themeColor ?? .systemBackground)
+                                if let page = activeLease?.page {
+                                    OrbitMobileWebHostRepresentable(page: page)
+                                        .id(page.tabID)
+                                } else {
+                                    ProgressView()
                                 }
-                                .keyboardShortcut(.cancelAction)
-                                OrbitMobileCircleIconButton(
-                                    systemImage: "arrow.up.left.and.arrow.down.right",
-                                    label: "Expand to Tab"
-                                ) {
-                                    expandToTab(request: request, space: space)
-                                }
-                                if supportsSplit {
+                            }
+                            .overlay(alignment: .top) {
+                                Capsule()
+                                    .fill(OrbitMobileTokens.grabberFill)
+                                    .frame(width: 36, height: 5)
+                                    .frame(width: 60, height: 28)
+                                    .contentShape(Rectangle())
+                                    .gesture(
+                                        DragGesture(minimumDistance: 12)
+                                            .updating($peekDragOffset) { value, state, _ in
+                                                guard
+                                                    abs(value.translation.height)
+                                                        > abs(value.translation.width) * 1.2
+                                                else { return }
+                                                state = value.translation.height
+                                            }
+                                            .onEnded { value in
+                                                guard
+                                                    abs(value.translation.height)
+                                                        > abs(value.translation.width) * 1.2
+                                                else { return }
+                                                let dy = value.translation.height
+                                                let vy = value.velocity.height
+                                                if dy > 80 || vy > 600 {
+                                                    dismissHapticCount += 1
+                                                    coordinator.dismissPeek(request)
+                                                } else if dy < -72 || vy < -600 {
+                                                    promoteHapticCount += 1
+                                                    expandToTab(request: request, space: space)
+                                                }
+                                            }
+                                    )
+                                    .accessibilityLabel(Text("Drag down to close or up to open as tab"))
+                            }
+                            .frame(width: cardWidth, height: cardHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .shadow(color: palette.paletteShadow, radius: 24, x: 0, y: 12)
+                            .offset(y: peekDragOffset * 0.85)
+                            .animation(
+                                reduceMotion || peekDragOffset != 0 ? nil : OrbitMobileTokens.paletteSpring,
+                                value: peekDragOffset
+                            )
+
+                            if !isCompact {
+                                VStack(spacing: 8) {
+                                    OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
+                                        dismissHapticCount += 1
+                                        coordinator.dismissPeek(request)
+                                    }
+                                    .keyboardShortcut(.cancelAction)
                                     OrbitMobileCircleIconButton(
-                                        systemImage: "rectangle.split.2x1",
-                                        label: "Open in Split"
+                                        systemImage: "arrow.up.left.and.arrow.down.right",
+                                        label: "Expand to Tab"
                                     ) {
-                                        openInSplit(request: request, space: space)
+                                        promoteHapticCount += 1
+                                        expandToTab(request: request, space: space)
+                                    }
+                                    if supportsSplit {
+                                        OrbitMobileCircleIconButton(
+                                            systemImage: "rectangle.split.2x1",
+                                            label: "Open in Split"
+                                        ) {
+                                            openInSplit(request: request, space: space)
+                                        }
                                     }
                                 }
+                                .padding(.top, 4)
                             }
-                            .padding(.top, 4)
                         }
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if isCompact {
-                            HStack(spacing: 8) {
-                                OrbitMobileCircleIconButton(
-                                    systemImage: "arrow.up.left.and.arrow.down.right",
-                                    label: "Open as Tab"
-                                ) {
-                                    expandToTab(request: request, space: space)
+                        .overlay(alignment: .topTrailing) {
+                            if isCompact {
+                                HStack(spacing: 8) {
+                                    OrbitMobileCircleIconButton(
+                                        systemImage: "arrow.up.left.and.arrow.down.right",
+                                        label: "Open as Tab"
+                                    ) {
+                                        promoteHapticCount += 1
+                                        expandToTab(request: request, space: space)
+                                    }
+                                    OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
+                                        dismissHapticCount += 1
+                                        coordinator.dismissPeek(request)
+                                    }
+                                    .keyboardShortcut(.cancelAction)
                                 }
-                                OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
-                                    coordinator.dismissPeek(request)
-                                }
-                                .keyboardShortcut(.cancelAction)
+                                .padding(10)
                             }
-                            .padding(10)
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                .accessibilityAddTraits(.isModal)
+                .task(id: request.id) {
+                    prepareLease(for: request, in: space)
                 }
             }
-            .transition(.opacity.combined(with: .scale(scale: 0.97)))
-            .accessibilityAddTraits(.isModal)
-            .task(id: request.id) {
-                prepareLease(for: request, in: space)
-            }
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: dismissHapticCount)
+        .sensoryFeedback(.selection, trigger: promoteHapticCount)
     }
 
     private func prepareLease(for request: BrowserPeekRequest, in space: SpaceModel) {

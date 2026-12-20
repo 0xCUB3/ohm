@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ios-ask-composer-keyboard-avoidance",
+      "category": "fixed",
+      "message": "Fixed the keyboard covering the Ask composer and eliminated its downward jump when focused on iPhone and iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-split-view-snap-and-edge-drag",
+      "category": "improved",
+      "message": "Improved iPad split-view dragging with center snap, edge-drag to separate tabs, and touch menu controls.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-orbit-touch-physics-and-haptics",
+      "category": "improved",
+      "message": "Made iPhone capsule swiping, Space switching, and tab closing feel smoother and more predictable with subtle haptic feedback.",
+      "platforms": ["ios"]
+    }
+  ]
+}
