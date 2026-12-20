@@ -821,15 +821,32 @@ public struct HarnessDiscoveryReport: Sendable, Codable, Equatable {
 public enum HarnessDiscovery {
     // MARK: - Static Variables
 
+    private enum CachedVersion: Sendable {
+        case version(String)
+        case unavailable
+    }
+
     private static let supportedKinds: Set<HarnessKind> = [.claudeCode, .codex, .acp]
     private static let cacheTTL: TimeInterval = 30.0
-    private static let pathCache = Mutex<[String: (entries: [String], expiresAt: Date)]>([:])
+    private static let versionCacheTTL: TimeInterval = 300.0
+    private static let shellRCFiles = [
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".bashrc",
+        ".bash_profile",
+        ".profile",
+        ".config/fish/config.fish",
+    ]
+    private static let pathCache = Mutex<[String: (rcStamp: String, entries: [String])]>([:])
+    private static let versionCache = Mutex<[String: (version: CachedVersion, expiresAt: Date)]>([:])
     private static let scanCache = Mutex<[String: (report: HarnessDiscoveryReport, expiresAt: Date)]>([:])
 
     // MARK: - Actions
 
     public static func invalidateCache() {
         pathCache.withLock { $0.removeAll() }
+        versionCache.withLock { $0.removeAll() }
         scanCache.withLock { $0.removeAll() }
     }
 
@@ -879,13 +896,22 @@ public enum HarnessDiscovery {
         return "/bin/zsh"
     }
 
+    public static func shellRCStamp(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+        let home = homeDirectory.standardizedFileURL.path
+        return shellRCFiles.map { relative in
+            let path = "\(home)/\(relative)"
+            return SubprocessLifecycle.fileStatStamp(path) ?? "\(relative):missing"
+        }.joined(separator: ";")
+    }
+
     public static func captureLoginPATH(
         shell: String = resolveLoginShell(),
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         useCache: Bool = true
     ) -> [String] {
         let key = "\(shell)|\(homeDirectory.standardizedFileURL.path)"
-        if useCache, let hit = pathCache.withLock({ $0[key] }), hit.expiresAt > Date() {
+        let stamp = shellRCStamp(homeDirectory: homeDirectory)
+        if useCache, let hit = pathCache.withLock({ $0[key] }), hit.rcStamp == stamp {
             return hit.entries
         }
         var entries: [String] = []
@@ -912,7 +938,7 @@ public enum HarnessDiscovery {
         var seen: Set<String> = []
         let deduped = entries.filter { !$0.isEmpty && seen.insert($0).inserted }
         if useCache {
-            pathCache.withLock { $0[key] = (deduped, Date().addingTimeInterval(60.0)) }
+            pathCache.withLock { $0[key] = (stamp, deduped) }
         }
         return deduped
     }
@@ -966,6 +992,9 @@ public enum HarnessDiscovery {
                 let auth = probeAuth(
                     providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries)
                 let version = probeVersion(executablePath: item.path, pathEntries: pathEntries)
+                if item.descriptor.harnessKind == .codex {
+                    _ = CodexHarness.supportedFeatures(forExecutable: item.path)
+                }
                 let harness = DiscoveredHarness(
                     name: item.binary,
                     executablePath: item.path,
@@ -997,13 +1026,24 @@ public enum HarnessDiscovery {
     }
 
     private static func probeVersion(executablePath: String, pathEntries: [String]) -> String? {
+        let now = Date()
+        let cacheKey = SubprocessLifecycle.fileStatStamp(executablePath)
+        if let cacheKey, let cached = versionCache.withLock({ $0[cacheKey] }), cached.expiresAt > now {
+            switch cached.version {
+            case .version(let version): return version
+            case .unavailable: return nil
+            }
+        }
         var env = ProcessInfo.processInfo.environment
         if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
-        guard
-            let output = runProbe(
-                executable: executablePath, arguments: ["--version"], environment: env, timeoutSeconds: 2.0)
-        else { return nil }
-        return extractVersionString(from: output)
+        let parsed: String? = runProbe(
+            executable: executablePath, arguments: ["--version"], environment: env, timeoutSeconds: 2.0
+        ).flatMap(extractVersionString(from:))
+        if let cacheKey {
+            let entry = (parsed.map(CachedVersion.version) ?? .unavailable, now.addingTimeInterval(versionCacheTTL))
+            versionCache.withLock { $0[cacheKey] = entry }
+        }
+        return parsed
     }
 
     public static func extractVersionString(from raw: String) -> String? {

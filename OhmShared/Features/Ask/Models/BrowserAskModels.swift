@@ -998,6 +998,19 @@ protocol BrowserAskBackend: AnyObject {
     /// Releases any cached per-thread state (such as sockets or warm agents)
     /// once a thread is deleted.
     func forget(threadID: UUID)
+    /// Pre-warms a local agent session for `threadID` when idle in an unlocked,
+    /// non-private Space so the first turn executes without cold-start delay.
+    func prewarm(
+        threadID: UUID,
+        providerID: String?,
+        modelID: String?,
+        effortID: String?,
+        workspacePath: String?,
+        fullAccess: Bool,
+        page: BrowserAskPageContext?,
+        boundTabID: UUID?,
+        spaceID: UUID?
+    ) async
     /// Takes the page back from thread `threadID`'s hand on tab `tabID`:
     /// every grant ends before its next browser action, and only that
     /// thread's approvals are denied.
@@ -1019,6 +1032,17 @@ extension BrowserAskBackend {
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
     func forget(threadID: UUID) {}
+    func prewarm(
+        threadID _: UUID,
+        providerID _: String?,
+        modelID _: String?,
+        effortID _: String?,
+        workspacePath _: String?,
+        fullAccess _: Bool,
+        page _: BrowserAskPageContext?,
+        boundTabID _: UUID?,
+        spaceID _: UUID?
+    ) async {}
     func revokeLease(threadID: UUID, tabID: UUID?) async {}
     func restoreLease(threadID: UUID, tabID: UUID?) async {}
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }

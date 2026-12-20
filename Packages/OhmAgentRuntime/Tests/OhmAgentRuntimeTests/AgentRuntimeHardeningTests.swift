@@ -905,6 +905,7 @@ struct AgentRuntimeHardeningTests {
         print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
         if "--resume" in sys.argv:
             print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
+            _ = sys.stdin.readline()
         else:
             time.sleep(5)
         """.write(to: scriptURL, atomically: true, encoding: .utf8)

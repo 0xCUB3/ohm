@@ -1,0 +1,36 @@
+{
+  "entries": [
+    {
+      "id": "ask-agent-prewarm-startup",
+      "category": "improved",
+      "message": "Local Ask agents warm up when you focus the composer, making first replies start faster.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-graceful-steer-interrupt",
+      "category": "improved",
+      "message": "Steering an active Ask turn keeps the running session warm instead of restarting it.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-cached-environment-probes",
+      "category": "improved",
+      "message": "Ask reuses recent local agent environment and version checks instead of re-running them on every scan.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-expired-session-recovery",
+      "category": "fixed",
+      "message": "Expired or missing saved Ask sessions now recover automatically with full conversation history.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

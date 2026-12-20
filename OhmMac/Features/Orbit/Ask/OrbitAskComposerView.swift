@@ -245,17 +245,34 @@ struct OrbitAskComposerView: View {
             scheduleHybridSearch(for: newValue)
         }
         .onChange(of: isComposerFocused) { _, focused in
-            if focused { hybridDropdownDismissed = false }
+            if focused {
+                hybridDropdownDismissed = false
+                scheduleComposerPrewarm()
+            }
         }
         .onChange(of: hybridModeOverride) { _, _ in refreshHybridSearch() }
         .onChange(of: hasAskContext) { _, _ in refreshHybridSearch() }
         .onChange(of: model?.browser.shownSpace?.id) { _, _ in
             resetHybridSelection(clearOverride: false)
             refreshHybridSearch()
+            ask.cancelScheduledPrewarm(clearDraftReservation: true)
+        }
+        .onChange(of: model?.selectedSpaceIsLocked) { _, isLocked in
+            if isLocked == true {
+                ask.cancelScheduledPrewarm(clearDraftReservation: true)
+            }
+        }
+        .onChange(of: model?.browser.isPrivateBrowsing) { _, isPrivate in
+            if isPrivate == true {
+                ask.cancelScheduledPrewarm(clearDraftReservation: true)
+            }
         }
         .onChange(of: thread?.id) { _, _ in
             resetHybridSelection(clearOverride: true)
             refreshHybridSearch()
+            if isVisible, thread?.hostDeviceID == nil {
+                scheduleComposerPrewarm()
+            }
         }
         .onChange(of: isUniversalNewTab, initial: true) { _, universal in
             if universal {
@@ -265,7 +282,10 @@ struct OrbitAskComposerView: View {
                 resetHybridSelection(clearOverride: true)
             }
         }
-        .onDisappear { searchEngine.cancel() }
+        .onDisappear {
+            searchEngine.cancel()
+            ask.cancelScheduledPrewarm()
+        }
         .task(id: thread?.runningTurn?.id) {
             showsStop = false
             guard thread?.isRunning == true else { return }
@@ -977,6 +997,24 @@ struct OrbitAskComposerView: View {
         }
         if isCommandQuery { return }
         submitAsk(steer: steer)
+    }
+
+    private func scheduleComposerPrewarm() {
+        guard isVisible,
+            let model,
+            !model.browser.isPrivateBrowsing,
+            !model.selectedSpaceIsLocked,
+            thread?.hostDeviceID == nil
+        else {
+            ask.cancelScheduledPrewarm(
+                clearDraftReservation: model?.browser.isPrivateBrowsing == true || model?.selectedSpaceIsLocked == true)
+            return
+        }
+        ask.schedulePrewarm(
+            threadID: thread?.id,
+            spaceID: thread?.spaceID ?? model.browser.shownSpace?.id,
+            isPrivateSpace: model.browser.isPrivateBrowsing,
+            isSpaceLocked: model.selectedSpaceIsLocked)
     }
 
     private func submitAsk(steer: Bool = false) {
