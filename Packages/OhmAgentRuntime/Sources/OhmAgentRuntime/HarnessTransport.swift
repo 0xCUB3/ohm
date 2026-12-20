@@ -1075,8 +1075,8 @@ public struct HarnessRequest: Sendable {
         Math: use `$...$` / `$$...$$`, never fenced latex blocks. \
         Visuals: never draw ASCII charts. For plots/trends/comparisons emit a fenced `ohm-chart` JSON block \
         (`{"type":"line|bar|area|point","title":"...","series":[{"name":"...","data":[{"x":"...","y":1}]}]}`); \
-        for cards/diagrams/dashboards emit a self-contained fenced `ohm-visual` HTML/SVG block (CSS vars `--fg`, \
-        `--muted`, `--surface`, `--border`, `--accent`; no external URLs or local servers). \
+        for cards/diagrams/dashboards emit a self-contained fenced `ohm-visual` static HTML/CSS/SVG block (CSS vars `--fg`, \
+        `--muted`, `--surface`, `--border`, `--accent`; no JavaScript/`<script>`, external URLs, or local servers). \
         Web: verify live rather than answering from memory. Answer directly from `<active_page_excerpt>` when sufficient; \
         call `browser_read` only if truncated or more detail is needed, and `browser_snapshot` only to inspect \
         interactive elements or act. Unknown URL: `browser_search` (auto-fetches top hits). Known public URLs: \

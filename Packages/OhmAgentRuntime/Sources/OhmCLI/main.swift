@@ -773,8 +773,9 @@ struct OhmCLI {
                 if !isPrivate {
                     _ = try? await vault.refreshIndex(context: context)
                 }
+                let now = Date()
                 let notes = try await vault.noteSummaries(context: context)
-                    .filter { $0.isApproved && !$0.isMuted }
+                    .filter { $0.isDeliverableApproved(at: now) }
                     .map(\.relativePath)
                 let legacy = try await vault.listFiles(isPrivateSpace: isPrivate)
                 let files = notes + legacy

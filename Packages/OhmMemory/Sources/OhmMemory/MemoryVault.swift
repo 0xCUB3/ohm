@@ -170,7 +170,7 @@ public struct DiskMemoryVaultIO: MemoryVaultIO {
 }
 
 /// Sovereign Markdown Memory Vault with `^block-id` lossless editing, site-scoped sections,
-/// 14-day quarantined web proposals, SHA-256 content manifest, and a Private Space zero-I/O wall.
+/// 14-day quarantined web proposals, a SHA-256 approval ledger, and a Private Space zero-I/O wall.
 public actor MemoryVault {
     public let rootDirectory: URL
     let io: any MemoryVaultIO
