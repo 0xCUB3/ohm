@@ -37,7 +37,7 @@ struct OrbitIPhoneShellView: View {
 
     @Namespace private var capsuleNamespace
     @State private var isTabDrawerPresented = false
-    @State private var pendingPaletteRequest: OrbitCommandPaletteRequest?
+    @State private var afterDrawerDismiss: (() -> Void)?
     @State private var scrollObserver = OrbitWebViewScrollObserver()
     @State private var isKeyboardVisible = false
     @State private var restingBottomSafeArea: CGFloat = 0
@@ -177,7 +177,7 @@ struct OrbitIPhoneShellView: View {
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
         }
-        .sheet(isPresented: $isTabDrawerPresented, onDismiss: flushPendingPaletteRequest) {
+        .sheet(isPresented: $isTabDrawerPresented, onDismiss: runAfterDrawerDismiss) {
             tabDrawerSheetContent
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
@@ -469,27 +469,38 @@ struct OrbitIPhoneShellView: View {
                     pinnedTabs: pins,
                     favoritesColumns: 3,
                     onSelectTab: { tabID in
-                        model.selectTab(tabID)
-                        isTabDrawerPresented = false
+                        if space.shownTab(tabID)?.nativeTabContent == .settings {
+                            closeDrawer {
+                                model.selectTab(tabID)
+                            }
+                        } else {
+                            model.selectTab(tabID)
+                            isTabDrawerPresented = false
+                        }
                     },
                     onCloseTab: { tabID in
                         model.closeTab(tabID)
                     },
                     onNewTab: {
-                        pendingPaletteRequest = .newTab
-                        isTabDrawerPresented = false
+                        closeDrawer {
+                            onOpenPalette(.newTab)
+                        }
                     },
                     onSplitWithTab: nil,
                     onAskAboutPage: { tab in
                         guard !browser.isPrivateBrowsing else { return }
                         model.selectTab(tab.id)
-                        pendingPaletteRequest = .ask(attachingPage: true)
-                        isTabDrawerPresented = false
+                        closeDrawer {
+                            guard !isSpaceLocked, !browser.isPrivateBrowsing else { return }
+                            onOpenPalette(.ask(attachingPage: true))
+                        }
                     },
                     onFindOnPage: { tab in
                         model.selectTab(tab.id)
-                        isTabDrawerPresented = false
-                        pages.activePage?.presentFind()
+                        closeDrawer {
+                            guard !isSpaceLocked, pages.activePage?.tabID == tab.id else { return }
+                            pages.activePage?.presentFind()
+                        }
                     },
                     onToggleAdBlockerForTab: { tab, blockingSwitch in
                         onToggleAdBlockerForTab(tab, blockingSwitch)
@@ -540,6 +551,7 @@ struct OrbitIPhoneShellView: View {
                         systemImage: "arrow.down.circle",
                         label: "Downloads",
                         tint: .secondary,
+                        defersUntilDismiss: true,
                         action: onOpenDownloads
                     )
                 }
@@ -548,6 +560,7 @@ struct OrbitIPhoneShellView: View {
                     systemImage: "gearshape",
                     label: "Settings",
                     tint: .secondary,
+                    defersUntilDismiss: true,
                     action: onOpenSettings
                 )
             }
@@ -563,11 +576,16 @@ struct OrbitIPhoneShellView: View {
         label: LocalizedStringKey,
         tint: Color = .primary,
         isEnabled: Bool = true,
+        defersUntilDismiss: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(label, systemImage: systemImage) {
-            action()
-            isTabDrawerPresented = false
+            if defersUntilDismiss {
+                closeDrawer(then: action)
+            } else {
+                action()
+                isTabDrawerPresented = false
+            }
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
@@ -577,11 +595,16 @@ struct OrbitIPhoneShellView: View {
         .disabled(!isEnabled)
     }
 
-    private func flushPendingPaletteRequest() {
-        guard let request = pendingPaletteRequest else { return }
-        pendingPaletteRequest = nil
-        if case .ask = request, browser.isPrivateBrowsing { return }
-        onOpenPalette(request)
+    private func closeDrawer(then action: @escaping () -> Void) {
+        guard isTabDrawerPresented else { return }
+        afterDrawerDismiss = action
+        isTabDrawerPresented = false
+    }
+
+    private func runAfterDrawerDismiss() {
+        guard let action = afterDrawerDismiss else { return }
+        afterDrawerDismiss = nil
+        action()
     }
 
     private func adjacentSwipeTab(direction: Int, in tabs: [TabStateModel]) -> TabStateModel? {
