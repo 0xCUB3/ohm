@@ -24,6 +24,7 @@ class ValidateScriptTests(unittest.TestCase):
         self.bin_dir = self.root / "bin"
         self.bin_dir.mkdir()
         self.log_file = self.root / "xcodebuild-invocations.log"
+        self.swift_log_file = self.root / "swift-invocations.log"
         self.derived_data = self.root / "derived"
 
         shutil.copy2(VALIDATE_SCRIPT, self.root / "Scripts" / "validate.sh")
@@ -45,6 +46,19 @@ class ValidateScriptTests(unittest.TestCase):
         )
         fake_xcodebuild.chmod(0o755)
 
+        fake_swift = self.bin_dir / "swift"
+        fake_swift.write_text(
+            "#!/bin/zsh\n"
+            "set -euo pipefail\n"
+            "printf '%s\\n' \"$*\" >> \"$OHM_TEST_SWIFT_LOG\"\n"
+            "if [[ -n \"${OHM_TEST_SWIFT_FAIL_PKG:-}\" && \"$*\" == *\"$OHM_TEST_SWIFT_FAIL_PKG\"* ]]; then\n"
+            "  print \"swift-fail:$OHM_TEST_SWIFT_FAIL_PKG\"\n"
+            "  exit \"${OHM_TEST_SWIFT_EXIT:-1}\"\n"
+            "fi\n"
+            "print 'swift-output'\n"
+        )
+        fake_swift.chmod(0o755)
+
         (self.root / "Scripts" / "Tests" / "test_stub.py").write_text(
             "import unittest\n"
             "class StubTests(unittest.TestCase):\n"
@@ -60,6 +74,7 @@ class ValidateScriptTests(unittest.TestCase):
             "PATH": f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
             "OHM_DERIVED_DATA_PATH": str(self.derived_data),
             "OHM_TEST_XCODEBUILD_LOG": str(self.log_file),
+            "OHM_TEST_SWIFT_LOG": str(self.swift_log_file),
         } | extra_env
         return subprocess.run(
             [str(self.root / "Scripts" / "validate.sh")],
@@ -70,14 +85,16 @@ class ValidateScriptTests(unittest.TestCase):
             check=False,
         )
 
-    def test_runs_macos_and_ios_with_distinct_derived_data_paths(self) -> None:
+    def test_runs_macos_ios_and_package_tests_with_distinct_derived_data_paths(self) -> None:
         result = self.run_validate()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("=== script tests (passed) ===", result.stdout)
         self.assertIn("=== macOS tests (passed) ===", result.stdout)
         self.assertIn("=== iOS tests (passed) ===", result.stdout)
+        self.assertIn("=== package tests (passed) ===", result.stdout)
         self.assertIn("macos-output", result.stdout)
         self.assertIn("ios-output", result.stdout)
+        self.assertIn("swift-output", result.stdout)
 
         invocations = self.log_file.read_text().splitlines()
         self.assertEqual(len(invocations), 2)
@@ -86,12 +103,34 @@ class ValidateScriptTests(unittest.TestCase):
         self.assertIn(f"-derivedDataPath {self.derived_data}/macos", macos_call)
         self.assertIn(f"-derivedDataPath {self.derived_data}/ios", ios_call)
 
+        swift_invocations = self.swift_log_file.read_text().splitlines()
+        self.assertEqual(
+            swift_invocations,
+            [
+                "test --package-path Packages/OhmCore",
+                "test --package-path Packages/OhmDeviceLink",
+                "test --package-path Packages/OhmPageProbe",
+                "test --package-path Packages/OhmMemory --skip MemoryV2RouterTests/routerLatency",
+                "test --package-path Packages/OhmAgentRuntime --no-parallel",
+            ],
+        )
+
     def test_propagates_failure_and_reports_failing_track_log(self) -> None:
         result = self.run_validate(OHM_TEST_IOS_EXIT="42")
         self.assertEqual(result.returncode, 42)
         self.assertIn("=== macOS tests (passed) ===", result.stdout)
         self.assertIn("=== iOS tests (failed, exit 42) ===", result.stderr)
+        self.assertIn("=== package tests (passed) ===", result.stdout)
         self.assertIn("ios-output", result.stderr)
+
+    def test_propagates_package_test_failure_after_running_all_packages(self) -> None:
+        result = self.run_validate(OHM_TEST_SWIFT_FAIL_PKG="Packages/OhmCore", OHM_TEST_SWIFT_EXIT="17")
+        self.assertEqual(result.returncode, 17)
+        self.assertIn("=== macOS tests (passed) ===", result.stdout)
+        self.assertIn("=== iOS tests (passed) ===", result.stdout)
+        self.assertIn("=== package tests (failed, exit 17) ===", result.stderr)
+        self.assertIn("swift-fail:Packages/OhmCore", result.stderr)
+        self.assertEqual(len(self.swift_log_file.read_text().splitlines()), 5)
 
 
 if __name__ == "__main__":

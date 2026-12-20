@@ -122,7 +122,7 @@ struct OrbitCommandPaletteOverlay: View {
             allowsInlineCompletion: allowsInlineCompletion,
             isCommandQuery: isCommandQuery,
             coreCompletion: searchEngine.inlineCompletion,
-            historyURLs: space?.history.entries.map(\.url) ?? [],
+            historyURLs: space?.groupHistory.map(\.url) ?? [],
             tabURLs: space?.tabs.models.compactMap(\.url) ?? []
         )
     }
@@ -604,7 +604,7 @@ struct OrbitCommandPaletteOverlay: View {
                     seenKeys.insert(sub.lowercased())
                 }
             }
-            for entry in space.history.entries {
+            for entry in space.groupHistory {
                 guard let parsedURL = URL(string: entry.url), parsedURL.webScheme != nil else { continue }
                 let key = OrbitPaletteCompletionHelper.dedupKey(for: entry.url)
                 guard seenKeys.insert(key).inserted else { continue }

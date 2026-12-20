@@ -46,6 +46,48 @@ start_track() {
   track_logs+=("$log_file")
 }
 
+run_package_tests() {
+  local overall_status=0
+  local pkg_status=0
+
+  print -- "--- Packages/OhmCore ---"
+  pkg_status=0
+  swift test --package-path Packages/OhmCore || pkg_status=$?
+  if (( pkg_status != 0 && overall_status == 0 )); then
+    overall_status="$pkg_status"
+  fi
+
+  print -- "--- Packages/OhmDeviceLink ---"
+  pkg_status=0
+  swift test --package-path Packages/OhmDeviceLink || pkg_status=$?
+  if (( pkg_status != 0 && overall_status == 0 )); then
+    overall_status="$pkg_status"
+  fi
+
+  print -- "--- Packages/OhmPageProbe ---"
+  pkg_status=0
+  swift test --package-path Packages/OhmPageProbe || pkg_status=$?
+  if (( pkg_status != 0 && overall_status == 0 )); then
+    overall_status="$pkg_status"
+  fi
+
+  print -- "--- Packages/OhmMemory ---"
+  pkg_status=0
+  swift test --package-path Packages/OhmMemory --skip MemoryV2RouterTests/routerLatency || pkg_status=$?
+  if (( pkg_status != 0 && overall_status == 0 )); then
+    overall_status="$pkg_status"
+  fi
+
+  print -- "--- Packages/OhmAgentRuntime ---"
+  pkg_status=0
+  swift test --package-path Packages/OhmAgentRuntime --no-parallel || pkg_status=$?
+  if (( pkg_status != 0 && overall_status == 0 )); then
+    overall_status="$pkg_status"
+  fi
+
+  return "$overall_status"
+}
+
 cd "$repository_root"
 # The script tests need Python 3.11 or newer; Xcode's own python3 is older.
 python=""
@@ -93,6 +135,9 @@ start_track "iOS tests" ios-tests \
     -derivedDataPath "$ios_derived_data" \
     -only-testing:OhmMobileTests \
     test
+
+start_track "package tests" package-tests \
+  run_package_tests
 
 exit_code=0
 for i in {1..${#track_pids[@]}}; do

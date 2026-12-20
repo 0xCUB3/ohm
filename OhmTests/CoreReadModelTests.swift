@@ -176,6 +176,36 @@ final class CoreReadModelTests: XCTestCase {
             })
     }
 
+    /// A Space group records visits on its primary Space, so a Sub-Space's
+    /// `groupHistory` must reflect visits recorded in the group, newest first.
+    func testSubSpaceGroupHistoryReflectsGroupVisits() throws {
+        var seed = SessionState.Seed.preview
+        let primary = seed.spaces[0]
+        let ownVisit = try XCTUnwrap(URL(string: "https://subspace-before.example/"))
+        let groupVisit = try XCTUnwrap(URL(string: "https://group-visit.example/"))
+        let joinedBefore = Date(timeIntervalSince1970: 1_000)
+        seed.spaces[0].history = []
+        seed.spaces[1].history = [
+            HistoryEntryState(url: ownVisit, title: "Before", firstVisitedAt: joinedBefore, lastVisitedAt: joinedBefore)
+        ]
+        seed.spaces[1].membership = SpaceMembership(
+            primaryID: primary.id, sharedProfileID: primary.ownProfileID, modifiedAt: joinedBefore
+        )
+        let subSpaceID = seed.spaces[1].id
+        let core = OhmKernel.hostingPages()
+        let store = BrowserStore(seed: seed, core: core)
+        let primaryModel = try XCTUnwrap(store.spaceModel(primary.id))
+        let subSpaceModel = try XCTUnwrap(store.spaceModel(subSpaceID))
+
+        store.seedVisit(to: groupVisit, titled: "Group", in: subSpaceID)
+
+        XCTAssertTrue(primaryModel.history.entries.map(\.url).contains(groupVisit.absoluteString))
+        XCTAssertFalse(subSpaceModel.history.entries.map(\.url).contains(groupVisit.absoluteString))
+        XCTAssertEqual(
+            subSpaceModel.groupHistory.prefix(2).map(\.url),
+            [groupVisit.absoluteString, ownVisit.absoluteString])
+    }
+
     // MARK: - Helpers
 
     /// Changes something with `change` and asserts that a reader told of the
