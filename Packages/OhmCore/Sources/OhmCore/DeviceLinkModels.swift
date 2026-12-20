@@ -206,37 +206,6 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
     }
 }
 
-/// Read-only browser facade handed to remote link capabilities. Intentionally exposes NO `includePrivate`
-/// parameter so Private Spaces are structurally unrepresentable to remote peers.
-@MainActor
-public struct LinkBrowserView {
-    private let store: BrowserStore
-
-    public init(store: BrowserStore) {
-        self.store = store
-    }
-
-    public func shareableTabs() -> [ShareableTab] {
-        let spacesByID = Dictionary(uniqueKeysWithValues: store.spaces.map { ($0.id, $0) })
-        var out: [ShareableTab] = []
-        for tab in store.tabs {
-            guard let space = spacesByID[tab.spaceID] else { continue }
-            let active = store.activeTabIDBySpace[space.id] == tab.id
-            if let shareable = ShareableTab(tab: tab, space: space, isActive: active) {
-                out.append(shareable)
-            }
-        }
-        return out
-    }
-
-    public func activeRegularSpaceID() -> UUID? {
-        if let active = store.activeSpace, active.kind != .private {
-            return active.id
-        }
-        return store.spaces.first { $0.kind != .private }?.id
-    }
-}
-
 /// Ephemeral in-memory live state for a linked peer (never persisted in snapshots).
 public struct DeviceLiveState: Sendable, Equatable {
     public var reachability: DeviceReachability

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "prune-dead-legacy-ohmcore-and-devicelink",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Removed unused legacy Swift core store, gate, and Device Link facade code."
+    }
+  ]
+}

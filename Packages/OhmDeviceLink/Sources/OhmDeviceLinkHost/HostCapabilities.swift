@@ -6,8 +6,8 @@ import Synchronization
 
 // MARK: - Mac-Only Modular Host Capabilities (Never Linked by iOS!)
 
-/// Tabs & Handoff capability backed structurally by `LinkBrowserView`.
-/// Because `LinkBrowserView` has no `includePrivate` parameter, Private Spaces are structurally unrepresentable.
+/// Tabs & Handoff capability backed by host-supplied callbacks.
+/// The host callback returns only shareable non-private tabs and rejects incoming tabs while a Private or locked Space is shown.
 public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
     public let id = "tabs"
     private let fetchShareableTabs: @Sendable () async -> [ShareableTab]
@@ -141,93 +141,6 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     }
 }
 
-/// An Ask thread as the Mac app tracks it; the projection below resolves its Space and messages from `BrowserStore`.
-public struct RemoteChatThreadRef: Sendable, Equatable {
-    public let id: UUID
-    public let spaceID: UUID
-    public let title: String
-    public let updatedAt: Date
-    public let workspaceName: String?
-    public let workspacePath: String?
-
-    public init(
-        id: UUID,
-        spaceID: UUID,
-        title: String,
-        updatedAt: Date,
-        workspaceName: String? = nil,
-        workspacePath: String? = nil
-    ) {
-        self.id = id
-        self.spaceID = spaceID
-        self.title = title
-        self.updatedAt = updatedAt
-        self.workspaceName = workspaceName
-        self.workspacePath = workspacePath
-    }
-}
-
-/// Read-only Ask chat facade handed to the Agent Relay. Like `LinkBrowserView`, it has NO `includePrivate`
-/// parameter: threads in Private or locked Spaces resolve to nothing, so they never reach the wire.
-@MainActor
-public struct LinkChatView {
-    private let store: BrowserStore
-
-    public init(store: BrowserStore) {
-        self.store = store
-    }
-
-    /// The Space a remote chat may live in: present, not Private, and not locked.
-    public func shareableSpace(_ id: UUID) -> BrowserSpace? {
-        store.space(id).flatMap { $0.kind != .private && !$0.isLocked ? $0 : nil }
-    }
-
-    /// Where a new remote chat starts: the active Space when shareable, otherwise the first shareable Space.
-    public func defaultSpaceID() -> UUID? {
-        shareableSpace(store.activeSpaceID)?.id ?? store.spaces.first { shareableSpace($0.id) != nil }?.id
-    }
-
-    /// Running chats first, then most recently updated. `liveText` overrides a streaming message's buffered text.
-    public func summaries(threads: [RemoteChatThreadRef], liveText: [UUID: String] = [:]) -> [RemoteChatSessionSummary]
-    {
-        threads.compactMap { detail(thread: $0, liveText: liveText)?.session }
-            .sorted { ($0.isRunning ? 1 : 0, $0.updatedAt) > ($1.isRunning ? 1 : 0, $1.updatedAt) }
-    }
-
-    public func detail(thread: RemoteChatThreadRef, liveText: [UUID: String] = [:]) -> RemoteChatSessionDetail? {
-        guard let space = shareableSpace(thread.spaceID) else { return nil }
-        let messages = store.askMessages.filter { $0.spaceID == space.id && $0.threadID == thread.id }
-        let mapped = messages.map { msg in
-            let live = liveText[msg.id].flatMap { $0.isEmpty ? nil : $0 }
-            return RemoteChatMessage(
-                id: msg.id,
-                role: msg.role.rawValue,
-                text: live ?? (msg.text.isEmpty ? msg.error ?? "" : msg.text),
-                timestamp: msg.timestamp,
-                isStreaming: msg.isStreaming,
-                routeLabel: msg.route?.footnote()
-            )
-        }
-        let preview = (mapped.last { !$0.text.isEmpty }?.text ?? "")
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let summary = RemoteChatSessionSummary(
-            id: thread.id,
-            title: thread.title,
-            spaceName: space.name,
-            preview: preview.count > 160 ? String(preview.prefix(160)) + "…" : preview,
-            modelLabel: mapped.last { $0.role == AskMessage.Role.assistant.rawValue && $0.routeLabel != nil }?
-                .routeLabel,
-            workspaceName: thread.workspaceName,
-            workspacePath: thread.workspacePath,
-            updatedAt: max(thread.updatedAt, messages.last?.timestamp ?? .distantPast),
-            isRunning: mapped.contains { $0.isStreaming },
-            messageCount: mapped.count
-        )
-        return RemoteChatSessionDetail(session: summary, messages: mapped)
-    }
-}
-
 /// Remote Approval capability letting a paired iPhone (with Face ID) or Mac approve/deny commit gates.
 /// Requires `.approve` scope.
 public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable {
@@ -354,100 +267,6 @@ public final class RemoteApprovalLedger {
             cleared.append((approvalID: id, sessionID: entry.sessionID, messageID: entry.messageID))
         }
         return cleared
-    }
-}
-
-/// Vitals & Memory Reclaim capability (`vitals.read` = `.tabsOnly`, `vitals.reclaim` = `.fullControl`).
-public final class VitalsLinkCapability: LinkCapability, @unchecked Sendable {
-    public let id = "vitals"
-    private let onReadVitals: @Sendable () async -> RemoteVitalsSnapshot
-    private let onReclaimMemory: @Sendable () async -> Int
-
-    public init(
-        onReadVitals: @escaping @Sendable () async -> RemoteVitalsSnapshot,
-        onReclaimMemory: @escaping @Sendable () async -> Int
-    ) {
-        self.onReadVitals = onReadVitals
-        self.onReclaimMemory = onReclaimMemory
-    }
-
-    public func minimumScope(for method: String) -> DeviceLinkScope {
-        method == "reclaim" ? .fullControl : .tabsOnly
-    }
-
-    public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
-        switch call.method {
-        case "read":
-            let snap = await onReadVitals()
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snap))
-        case "reclaim":
-            let freedMB = await onReclaimMemory()
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(freedMB))
-        default:
-            return .failure(callID: call.callID, message: "Unknown vitals method '\(call.method)'")
-        }
-    }
-}
-
-// MARK: - On-Demand Tailscale Route Probe (Strictly Lazy — Never Runs at State 0!)
-
-public enum TailscaleRouteProbe {
-    /// Checks if Tailscale is running on this Mac and returns its MagicDNS HTTPS route, if available.
-    /// Runs ONLY when the user opens the Pairing sheet or explicitly clicks "Detect Tailnet" — never at State 0.
-    public static func detectTailscaleRoute() async -> LinkRoute? {
-        #if os(macOS)
-            let candidates = [
-                "/usr/local/bin/tailscale",
-                "/opt/homebrew/bin/tailscale",
-                "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-            ]
-            guard let bin = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-                return nil
-            }
-            return await withCheckedContinuation { cont in
-                DispatchQueue.global(qos: .utility).async {
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: bin)
-                    proc.arguments = ["status", "--json"]
-                    let pipe = Pipe()
-                    proc.standardOutput = pipe
-                    proc.standardError = FileHandle.nullDevice
-                    do {
-                        try proc.run()
-                        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-                        timer.schedule(deadline: .now() + .seconds(3))
-                        timer.setEventHandler {
-                            if proc.isRunning { proc.terminate() }
-                        }
-                        timer.resume()
-                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                        proc.waitUntilExit()
-                        timer.cancel()
-                        guard proc.terminationStatus == 0 else {
-                            cont.resume(returning: nil)
-                            return
-                        }
-                        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                            let selfNode = json["Self"] as? [String: Any],
-                            let rawDNS = selfNode["DNSName"] as? String
-                        else {
-                            cont.resume(returning: nil)
-                            return
-                        }
-                        let dns = rawDNS.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-                        guard !dns.isEmpty else {
-                            cont.resume(returning: nil)
-                            return
-                        }
-                        cont.resume(returning: LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://\(dns)"))
-                    } catch {
-                        cont.resume(returning: nil)
-                    }
-                }
-            }
-        #else
-            return nil
-        #endif
     }
 }
 

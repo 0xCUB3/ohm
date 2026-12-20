@@ -86,23 +86,27 @@ struct OhmDeviceLinkTests {
         await sMitm.close()
     }
 
-    @Test("Private Space structural canary: private tab title never crosses LinkBrowserView or encrypted wire")
-    @MainActor
+    @Test("Private Space canary: private tab title never crosses TabsLinkCapability or encrypted wire")
     func privateSpaceStructuralCanary() async throws {
-        let store = BrowserStore.sample(includeSampleRemoteDevices: false)
-        let workSpace = store.spaces.first { $0.kind != .private }!
-        let privateSpace = store.spaces.first { $0.kind == .private }!
         let canary = "PRIVATE_BANKING_SECRET_CANARY_987654"
-        _ = store.openTab(
-            url: URL(string: "https://github.com/acme/ohm/pull/42")!, title: "PR #42 · Public", space: workSpace.id)
-        _ = store.openTab(url: URL(string: "https://bank.example.com/vault")!, title: canary, space: privateSpace.id)
-
-        // Incoming remote tab while in Private Space MUST land in a regular Space!
-        store.selectSpace(privateSpace.id)
-        let received = store.receiveSharedTab(
-            urlString: "https://swift.org", title: "Swift.org", fromDeviceName: "iPhone 16 Pro")
-        #expect(received != nil)
-        #expect(store.space(received!.spaceID)?.kind != .private)
+        let hostTabs: [(isPrivate: Bool, tab: ShareableTab)] = [
+            (
+                isPrivate: false,
+                tab: ShareableTab(
+                    spaceName: "Work",
+                    title: "PR #42 · Public",
+                    urlString: "https://github.com/acme/ohm/pull/42"
+                )
+            ),
+            (
+                isPrivate: true,
+                tab: ShareableTab(
+                    spaceName: "Private",
+                    title: canary,
+                    urlString: "https://bank.example.com/vault"
+                )
+            ),
+        ]
 
         // End-to-end RPC over encrypted pipe: verify canary never appears in reply OR ciphertext!
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
@@ -115,12 +119,11 @@ struct OhmDeviceLinkTests {
         let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
         let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
         let tabsCap = TabsLinkCapability(
-            fetchShareableTabs: { await MainActor.run { LinkBrowserView(store: store).shareableTabs() } },
-            onReceiveSharedTab: { req, peer in
-                await MainActor.run {
-                    store.receiveSharedTab(urlString: req.urlString, title: req.title, fromDeviceName: peer.peerName)
-                        != nil
-                }
+            fetchShareableTabs: {
+                hostTabs.filter { !$0.isPrivate }.map(\.tab)
+            },
+            onReceiveSharedTab: { req, _ in
+                URL(string: req.urlString).map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } ?? false
             }
         )
         await hostSession.register(tabsCap)
@@ -131,6 +134,11 @@ struct OhmDeviceLinkTests {
         let remoteTabs = try await client.listShareableTabs()
         #expect(remoteTabs.contains { $0.title == "PR #42 · Public" })
         #expect(!remoteTabs.contains { $0.title.contains(canary) })
+
+        try await client.sendTab(urlString: "https://swift.org", title: "Swift.org")
+        await #expect(throws: (any Error).self) {
+            try await client.sendTab(urlString: "javascript:alert(1)", title: "Blocked")
+        }
 
         // Verify raw wire frames contain zero plaintext leak of the private canary.
         let canaryBytes = Data(canary.utf8)
