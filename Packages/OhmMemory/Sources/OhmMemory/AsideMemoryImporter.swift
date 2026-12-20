@@ -29,6 +29,8 @@ public struct AsideImportPlan: Sendable, Codable, Equatable {
         public let refusalsStripped: Int
         /// Rules import as unapproved proposals and wait for review.
         public let requiresReview: Bool
+        /// Destination file digest captured during preview so `apply` refuses to clobber concurrent edits.
+        public let expectedDestinationDigest: String?
 
         /// What the note is and where it applies, such as `Site playbook · www.overleaf.com`.
         public var detail: String {
@@ -133,6 +135,8 @@ public struct AsideMemoryImporter: Sendable {
         }
 
         var items: [AsideImportPlan.Item] = []
+        var claimedPaths: Set<String> = []
+        var claimedIDs: Set<String> = []
         for draft in drafts {
             let (scrubbed, counts) = MemoryRiskScanner.scrubSecretsCounting(draft.body)
             let (stripped, refusals) = MemoryRiskScanner.stripRefusals(scrubbed)
@@ -142,11 +146,23 @@ public struct AsideMemoryImporter: Sendable {
                     .init(sourcePath: draft.sourcePath, reason: "Only refusal boilerplate or duplicate summary lines."))
                 continue
             }
-            guard let path = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: draft.blockID) else {
+            var blockID = draft.blockID
+            var path = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: blockID)
+            if let candidate = path, claimedPaths.contains(candidate.relativePath) || claimedIDs.contains(blockID) {
+                let disambiguator = String(MemoryVault.sha256Hex(Data(draft.sourcePath.utf8)).prefix(6))
+                blockID = "\(draft.blockID)-\(disambiguator)"
+                path = MemoryNotePath.make(owner: owner, area: draft.area, fileStem: blockID)
+            }
+            guard let path, MemoryBlockParser.isValidBlockID(blockID), !claimedPaths.contains(path.relativePath),
+                !claimedIDs.contains(blockID)
+            else {
                 skipped.append(.init(sourcePath: draft.sourcePath, reason: "No valid destination path."))
                 continue
             }
+            claimedPaths.insert(path.relativePath)
+            claimedIDs.insert(blockID)
             let existing = try await vault.loadNoteFile(path.relativePath)
+            let expectedDestinationDigest = existing.map { MemoryVault.sha256Hex($0.data) }
             let action: AsideImportPlan.Action =
                 existing == nil
                 ? .create
@@ -154,13 +170,14 @@ public struct AsideMemoryImporter: Sendable {
                     ? .unchanged : .update
             items.append(
                 .init(
-                    sourcePath: draft.sourcePath, destinationPath: path.relativePath, blockID: draft.blockID,
+                    sourcePath: draft.sourcePath, destinationPath: path.relativePath, blockID: blockID,
                     kind: draft.kind,
                     scope: draft.scope, title: draft.title, body: body, sourceRevision: draft.revision,
                     updatedAt: draft.updatedAt,
                     aliases: draft.aliases, action: action,
                     redactions: Dictionary(counts.map { ($0.kind, $0.count) }, uniquingKeysWith: +),
-                    refusalsStripped: refusals, requiresReview: draft.kind == .rule
+                    refusalsStripped: refusals, requiresReview: draft.kind == .rule,
+                    expectedDestinationDigest: expectedDestinationDigest
                 ))
         }
         return AsideImportPlan(
@@ -194,7 +211,8 @@ public struct AsideMemoryImporter: Sendable {
             _ = try await vault.writeNote(
                 item.body, kind: item.kind, scope: item.scope, context: context, id: item.blockID, tags: ["aside"],
                 ttlDays: nil, pin: false, source: .imported, sourceRef: "aside:\(item.sourcePath)", confidence: 0.8,
-                extraFields: extra, approve: !item.requiresReview, replaceExisting: true, updatedAt: item.updatedAt
+                extraFields: extra, approve: !item.requiresReview, replaceExisting: true, updatedAt: item.updatedAt,
+                expectedDigest: .some(item.expectedDestinationDigest)
             )
             if current == nil { created += 1 } else { updated += 1 }
             if item.requiresReview { pending.append(item.blockID) }

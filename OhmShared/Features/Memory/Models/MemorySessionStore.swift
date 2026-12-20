@@ -235,13 +235,15 @@ final class MemorySessionStore {
     // MARK: - Variables
 
     /// Whose memory the store shows and changes. Changing it drops what the
-    /// store showed for the last one.
+    /// store showed for the last one and invalidates in-flight results.
     var access = BrowserMemoryAccess.shared {
         didSet {
             guard access != oldValue else { return }
+            accessGeneration &+= 1
             summary = nil
             asideImportPreview = nil
             consolidationPreview = nil
+            failure = nil
         }
     }
 
@@ -258,6 +260,8 @@ final class MemorySessionStore {
     @ObservationIgnored var onForget: (@MainActor (String) -> Void)?
 
     @ObservationIgnored private let backend: any BrowserMemoryBackend
+    @ObservationIgnored private var accessGeneration: UInt64 = 0
+    @ObservationIgnored private var activeOperations = 0
 
     // MARK: - Initializers
 
@@ -269,15 +273,21 @@ final class MemorySessionStore {
 
     /// Reads the vault's counts, sizes, review queue and undoable changes.
     func refresh() async {
-        await perform(refreshing: false) { [self] in summary = try await backend.summary(for: access) }
+        await perform(refreshing: false) { capturedAccess, generation in
+            let loaded = try await backend.summary(for: capturedAccess)
+            guard generation == accessGeneration else { return }
+            summary = loaded
+        }
     }
 
     /// The notes holding words of `query`, best first, or every note when it
     /// is empty, of `scope` alone when given.
     func blocks(matching query: String, scope: BrowserMemoryScope? = nil) async -> [BrowserMemoryBlockRow] {
         var rows: [BrowserMemoryBlockRow] = []
-        await perform(refreshing: false) { [self] in
-            rows = try await backend.blocks(matching: query, scope: scope, for: access)
+        await perform(refreshing: false) { capturedAccess, generation in
+            let loaded = try await backend.blocks(matching: query, scope: scope, for: capturedAccess)
+            guard generation == accessGeneration else { return }
+            rows = loaded
         }
         return rows
     }
@@ -285,70 +295,82 @@ final class MemorySessionStore {
     /// Note `blockID`'s whole text, for editing it.
     func noteBody(blockID: String) async -> String? {
         var body: String?
-        await perform(refreshing: false) { [self] in body = try await backend.noteBody(blockID, for: access) }
+        await perform(refreshing: false) { capturedAccess, generation in
+            let loaded = try await backend.noteBody(blockID, for: capturedAccess)
+            guard generation == accessGeneration else { return }
+            body = loaded
+        }
         return body
     }
 
     // MARK: - Actions - Notes
 
     func pin(blockID: String, pinned: Bool) async {
-        await perform { [self] in try await backend.pin(blockID, pinned: pinned, for: access) }
+        await perform { capturedAccess, _ in try await backend.pin(blockID, pinned: pinned, for: capturedAccess) }
     }
 
     func setMuted(blockID: String, muted: Bool) async {
-        await perform { [self] in try await backend.setMuted(blockID, muted: muted, for: access) }
+        await perform { capturedAccess, _ in try await backend.setMuted(blockID, muted: muted, for: capturedAccess) }
     }
 
     func forget(blockID: String) async {
-        await perform { [self] in
-            _ = try await backend.forget(blockID, for: access)
+        await perform { capturedAccess, _ in
+            _ = try await backend.forget(blockID, for: capturedAccess)
             onForget?(blockID)
         }
     }
 
     func edit(blockID: String, body: String) async {
-        await perform { [self] in try await backend.edit(blockID, body: body, for: access) }
+        await perform { capturedAccess, _ in try await backend.edit(blockID, body: body, for: capturedAccess) }
     }
 
     /// Approves a proposal's exact text, which fails when it changed since
     /// it was shown.
     func approveProposal(blockID: String, expectedDigest: String) async {
-        await perform { [self] in try await backend.approve(blockID, expectedDigest: expectedDigest, for: access) }
+        await perform { capturedAccess, _ in
+            try await backend.approve(blockID, expectedDigest: expectedDigest, for: capturedAccess)
+        }
     }
 
     func rejectProposal(blockID: String) async {
-        await perform { [self] in try await backend.reject(blockID, for: access) }
+        await perform { capturedAccess, _ in try await backend.reject(blockID, for: capturedAccess) }
     }
 
     func undo(transactionID: String) async {
-        await perform { [self] in try await backend.undo(transactionID, for: access) }
+        await perform { capturedAccess, _ in try await backend.undo(transactionID, for: capturedAccess) }
     }
 
     // MARK: - Actions - Import and Consolidation
 
     /// Plans importing the Aside vault at `source`, or the usual one.
     func previewAsideImport(from source: URL? = nil) async {
-        await perform(refreshing: false) { [self] in
-            asideImportPreview = try await backend.previewAsideImport(from: source, for: access)
+        await perform(refreshing: false) { capturedAccess, generation in
+            let preview = try await backend.previewAsideImport(from: source, for: capturedAccess)
+            guard generation == accessGeneration else { return }
+            asideImportPreview = preview
         }
     }
 
     func applyAsideImport() async {
-        await perform { [self] in
-            _ = try await backend.applyAsideImport(for: access)
+        await perform { capturedAccess, generation in
+            _ = try await backend.applyAsideImport(for: capturedAccess)
+            guard generation == accessGeneration else { return }
             asideImportPreview = nil
         }
     }
 
     func previewConsolidation() async {
-        await perform(refreshing: false) { [self] in
-            consolidationPreview = try await backend.previewConsolidation(for: access)
+        await perform(refreshing: false) { capturedAccess, generation in
+            let preview = try await backend.previewConsolidation(for: capturedAccess)
+            guard generation == accessGeneration else { return }
+            consolidationPreview = preview
         }
     }
 
     func applyConsolidation() async {
-        await perform { [self] in
-            _ = try await backend.applyConsolidation(for: access)
+        await perform { capturedAccess, generation in
+            _ = try await backend.applyConsolidation(for: capturedAccess)
+            guard generation == accessGeneration else { return }
             consolidationPreview = nil
         }
     }
@@ -366,15 +388,31 @@ final class MemorySessionStore {
     // MARK: - Mutators
 
     /// Runs `action`, keeping why it failed, then reads the vault again when
-    /// it changed it.
-    private func perform(refreshing: Bool = true, _ action: () async throws -> Void) async {
+    /// it changed it. Stale completions from an earlier `access` generation
+    /// are ignored.
+    private func perform(
+        refreshing: Bool = true,
+        _ action: (BrowserMemoryAccess, UInt64) async throws -> Void
+    ) async {
+        let capturedAccess = access
+        let generation = accessGeneration
+        activeOperations += 1
         isWorking = true
-        defer { isWorking = false }
+        defer {
+            activeOperations = max(0, activeOperations - 1)
+            isWorking = activeOperations > 0
+        }
         do {
-            try await action()
+            try await action(capturedAccess, generation)
+            guard generation == accessGeneration else { return }
             failure = nil
-            if refreshing { summary = try await backend.summary(for: access) }
+            if refreshing {
+                let updated = try await backend.summary(for: capturedAccess)
+                guard generation == accessGeneration else { return }
+                summary = updated
+            }
         } catch {
+            guard generation == accessGeneration else { return }
             failure = error.localizedDescription
         }
     }

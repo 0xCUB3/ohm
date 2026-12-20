@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "memory-forget-conceals-receipt-titles",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Cleared note titles and paths alongside excerpts in Ask history and paired-device archives when a memory is forgotten."
+    },
+    {
+      "id": "memory-recall-rename-oversized-fixes",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fixed Memory Vault recall returning deleted or stale notes, renaming dropping notes from search, oversized notes failing to forget or edit, and v2 note paths failing to read."
+    },
+    {
+      "id": "memory-settings-review-and-space-isolation",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Prevented in-flight Memory refreshes from overwriting another Space's view, surfaced Memory action errors in Settings, and added approval controls for pending agent memory proposals."
+    }
+  ]
+}

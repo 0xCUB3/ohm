@@ -47,14 +47,46 @@ extension MemoryVault {
             return []
         }
         let now = nowProvider()
-        let candidates = try await indexValue {
-            try await $0.routeCandidates(owners: owners, keys: [], query: query, now: now, lexicalLimit: limit)
-        }
+        let candidates = try await freshRouteCandidates(owners: owners, query: query, now: now, limit: limit)
         return candidates.sorted { ($0.lexicalRank, $0.id) < ($1.lexicalRank, $1.id) }.prefix(limit).map {
             RecallHit(
                 id: "memory:\($0.id)", source: .memoryBlock, title: $0.title, snippet: $0.excerpt, pathOrURL: $0.file,
                 spaceID: $0.owner.spaceID, score: -$0.lexicalRank, updatedAt: Date(timeIntervalSince1970: $0.updatedAt))
         }
+    }
+
+    /// Returns unique candidate paths whose on-disk stamp no longer matches the indexed revision.
+    nonisolated func staleCandidatePaths(in candidates: [MemoryRouteCandidate]) -> [String] {
+        let rootPath = rootDirectory.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var stale: [String] = []
+        var seen = Set<String>()
+        for candidate in candidates where !candidate.isCurrentOnDisk(rootPrefix: prefix) {
+            if seen.insert(candidate.file).inserted {
+                stale.append(candidate.file)
+            }
+        }
+        return stale
+    }
+
+    /// Queries route candidates and reconciles any deleted or modified files on disk once before returning.
+    private func freshRouteCandidates(
+        owners: [MemoryOwner],
+        query: String,
+        now: Date,
+        limit: Int
+    ) async throws -> [MemoryRouteCandidate] {
+        let candidates = try await indexValue {
+            try await $0.routeCandidates(owners: owners, keys: [], query: query, now: now, lexicalLimit: limit)
+        }
+        let stale = staleCandidatePaths(in: candidates)
+        guard !stale.isEmpty else { return candidates }
+        try await indexNotePaths(stale)
+        let refreshed = try await indexValue {
+            try await $0.routeCandidates(owners: owners, keys: [], query: query, now: now, lexicalLimit: limit)
+        }
+        let stillStale = Set(staleCandidatePaths(in: refreshed))
+        return refreshed.filter { !stillStale.contains($0.file) }
     }
 
     /// Every visible note, pending and muted ones included, matching `query` (all when empty), optionally of one owner.

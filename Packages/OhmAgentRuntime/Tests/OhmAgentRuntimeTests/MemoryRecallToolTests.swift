@@ -151,6 +151,67 @@ struct MemoryRecallToolTests {
         #expect(allowed.contentJSON.contains("SPACE B thesis secret"))
     }
 
+    @Test(
+        "memory_read accepts approved v2 global, Space, site, and routine paths while rejecting unauthorized or traversal paths"
+    )
+    func readV2PathsPreservesGates() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try await fixture.seed()
+
+        let shared = MemoryAccessContext(spaceID: nil, isPrivateSpace: false)
+        let spaceA = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        let spaceB = MemoryAccessContext(spaceID: "space-b", isPrivateSpace: false)
+
+        let globalNote = try #require(
+            try await fixture.vault.rememberNote(
+                "Global release checklist.", kind: .note, scope: .global, context: shared, id: "global-check"))
+        let spaceNote = try #require(
+            try await fixture.vault.rememberNote(
+                "Space A workspace layout.", kind: .note, scope: .space(id: "space-a"), context: spaceA,
+                id: "space-layout"))
+        let siteNote = try #require(
+            try await fixture.vault.readNote(blockID: "overleaf-source", context: spaceA))
+        let routineNote = try #require(
+            try await fixture.vault.rememberNote(
+                "Weekly sync agenda.", kind: .note, scope: .routine(id: "weekly-sync"), context: spaceA,
+                id: "routine-agenda"))
+        let unapproved = try #require(
+            try await fixture.vault.proposeNote(
+                "Unapproved agent draft.", kind: .note, scope: .space(id: "space-a"), context: spaceA,
+                id: "draft-note"))
+        let otherSpace = try #require(try await fixture.vault.readNote(blockID: "b-thesis", context: spaceB))
+
+        for (note, expected) in [
+            (globalNote, "Global release checklist."),
+            (spaceNote, "Space A workspace layout."),
+            (siteNote, "switch to source view"),
+            (routineNote, "Weekly sync agenda."),
+        ] {
+            let result = await fixture.dispatcher.dispatch(
+                AgentToolCall(name: "memory_read", argumentsJSON: #"{"path":"\#(note.relativePath)"}"#),
+                context: Fixture.turn("space-a"))
+            #expect(!result.isError, "expected \(note.relativePath) to be readable")
+            #expect(result.contentJSON.contains(expected))
+        }
+
+        for rejected in [
+            otherSpace.relativePath,
+            unapproved.relativePath,
+            "global/../\(otherSpace.relativePath)",
+            "/\(globalNote.relativePath)",
+            ".index/memory-fts5.sqlite",
+            "quarantine/secret.md",
+        ] {
+            let result = await fixture.dispatcher.dispatch(
+                AgentToolCall(name: "memory_read", argumentsJSON: #"{"path":"\#(rejected)"}"#),
+                context: Fixture.turn("space-a"))
+            #expect(result.isError, "expected \(rejected) to be rejected")
+            #expect(!result.contentJSON.contains("SPACE B"))
+            #expect(!result.contentJSON.contains("Unapproved agent draft"))
+        }
+    }
+
     @Test("An agent's memory_remember is a proposal in its Space, and memory_forget waits for the person")
     func writeGate() async throws {
         let fixture = Fixture()

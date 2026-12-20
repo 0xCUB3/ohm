@@ -18,10 +18,23 @@ public protocol MemorySearchIndexSpy: Sendable {
 
 final class SQLiteHandleBox: @unchecked Sendable {
     var pointer: OpaquePointer?
-    deinit {
-        if let pointer {
-            sqlite3_close_v2(pointer)
+    /// Prepared hot-path statements owned alongside `pointer` so `deinit` finalizes them before closing.
+    var statementCache: [String: OpaquePointer] = [:]
+
+    @discardableResult
+    func close() -> Bool {
+        for statement in statementCache.values {
+            sqlite3_finalize(statement)
         }
+        statementCache.removeAll()
+        guard let pointer else { return false }
+        sqlite3_close_v2(pointer)
+        self.pointer = nil
+        return true
+    }
+
+    deinit {
+        close()
     }
 }
 
@@ -32,9 +45,7 @@ public actor MemorySearchIndex {
     let spy: (any MemorySearchIndexSpy)?
     let handleBox = SQLiteHandleBox()
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    /// Prepared hot-path statements, finalized by `close()`.
-    var statementCache: [String: OpaquePointer] = [:]
-    /// Owner -> FTS5 table name, cleared by `close()`.
+    /// Owner -> FTS5 table name, cleared by `close()` and transaction rollback.
     var ftsTableCache: [MemoryOwner: String] = [:]
 
     public init(databaseURL: URL, spy: (any MemorySearchIndexSpy)? = nil) {
@@ -98,17 +109,21 @@ public actor MemorySearchIndex {
             ORDER BY bm25(doc_fts) ASC
             LIMIT \(limit)
             """
-        return try queryRows(handle, sql, bind: { stmt in
-            bindText(stmt, 1, expression)
-        }) { stmt in
-            MemorySearchHit(
-                relativePath: textColumn(stmt, 0),
-                section: textColumn(stmt, 1),
-                blockID: textColumn(stmt, 2),
-                snippet: textColumn(stmt, 3),
-                rank: sqlite3_column_double(stmt, 4)
-            )
-        }
+        return try queryRows(
+            handle, sql,
+            bind: { stmt in
+                bindText(stmt, 1, expression)
+            },
+            row: { stmt in
+                MemorySearchHit(
+                    relativePath: textColumn(stmt, 0),
+                    section: textColumn(stmt, 1),
+                    blockID: textColumn(stmt, 2),
+                    snippet: textColumn(stmt, 3),
+                    rank: sqlite3_column_double(stmt, 4)
+                )
+            }
+        )
     }
 
     /// Rebuilds the disposable FTS5 index from scratch strictly from verified accepted documents.
@@ -184,7 +199,9 @@ public actor MemorySearchIndex {
         // fsync instead of F_FULLFSYNC, which cost about 1 ms on every fresh open and every closing checkpoint.
         // The schema is one deferred transaction: one commit, and no write lock when every table already exists.
         do {
-            try exec(handle, """
+            try exec(
+                handle,
+                """
                 PRAGMA busy_timeout=5000;
                 PRAGMA checkpoint_fullfsync=OFF;
                 PRAGMA journal_mode=WAL;
@@ -215,6 +232,7 @@ public actor MemorySearchIndex {
             try exec(handle, "COMMIT;")
         } catch {
             try? exec(handle, "ROLLBACK;")
+            ftsTableCache.removeAll()
             throw error
         }
     }
@@ -229,16 +247,16 @@ public actor MemorySearchIndex {
         }
     }
 
-    /// The cached prepared statement for `sql`, prepared on first use. `close()` finalizes every cached statement;
-    /// callers reset it after use so no read or write lock outlives the call.
+    /// The cached prepared statement for `sql`, prepared on first use. `handleBox.close()` finalizes every cached
+    /// statement; callers reset it after use so no read or write lock outlives the call.
     func preparedStatement(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
-        if let cached = statementCache[sql] { return cached }
+        if let cached = handleBox.statementCache[sql] { return cached }
         var stmt: OpaquePointer?
         let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &stmt, nil)
         guard code == SQLITE_OK, let stmt else {
             throw MemorySearchIndexError.sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
         }
-        statementCache[sql] = stmt
+        handleBox.statementCache[sql] = stmt
         return stmt
     }
 
@@ -276,7 +294,8 @@ public actor MemorySearchIndex {
                 bindText(stmt, 4, block.content)
                 let stepCode = sqlite3_step(stmt)
                 guard stepCode == SQLITE_DONE else {
-                    throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+                    throw MemorySearchIndexError.sqlite(
+                        code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
                 }
             }
         }
@@ -345,7 +364,7 @@ public actor MemorySearchIndex {
         let candidates = [
             phrases.joined(separator: " "),
             phrases.map { $0 + "*" }.joined(separator: " "),
-            anyWord.joined(separator: " OR ")
+            anyWord.joined(separator: " OR "),
         ]
         var unique = Set<String>()
         return candidates.filter { unique.insert($0).inserted }.map { "\(columns) : (\($0))" }
@@ -353,8 +372,9 @@ public actor MemorySearchIndex {
 
     /// Filler words dropped from the any-word fallback so questions rank by their meaningful words.
     private static let stopwords: Set<String> = [
-        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had", "has",
+        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had",
+        "has",
         "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "should", "that", "the", "this",
-        "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your"
+        "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
     ]
 }

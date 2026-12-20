@@ -243,13 +243,14 @@ struct BrowserAskActionReceipt: Identifiable, Hashable, Sendable, Codable {
 
 /// One note from the person's Ohm memory a turn's agent received before it
 /// started, exactly as it was handed over, so a later edit never changes what
-/// the turn claims it used. Forgetting the note conceals `excerpt`.
+/// the turn claims it used. Forgetting the note conceals its title, vault
+/// path, and excerpt.
 struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
     /// The note's block ID.
     let id: String
-    let title: String
-    /// The note's path inside the memory vault.
-    let filePath: String
+    var title: String
+    /// The note's path inside the memory vault, empty once concealed.
+    var filePath: String
     /// Whose note it is, such as “This Space” or “Site www.overleaf.com”.
     let scopeLabel: String
     /// Why the note matched this turn, such as “This site”, ready to show.
@@ -260,6 +261,14 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
     /// where forgetting it happens.
     var excerpt: String?
     let tokenCost: Int
+
+    /// Conceals note text, content-derived title, and vault path when a note is
+    /// forgotten locally or scrubbed for paired-device archival/offline fallback.
+    mutating func concealContent(remotePlaceholder: Bool = false) {
+        title = remotePlaceholder ? String(localized: "Memory note") : String(localized: "Forgotten memory")
+        filePath = ""
+        excerpt = remotePlaceholder ? nil : ""
+    }
 }
 
 /// One prompt and the reply to it. `id` is the turn ID that Stop and
@@ -655,13 +664,14 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     }
 
     /// The thread as it is saved: a paired Mac's thread keeps no note text,
-    /// so a note forgotten on that Mac never lingers on this device.
+    /// title, or path, so a note forgotten on that Mac never lingers on this
+    /// device.
     var archived: BrowserAskThread {
         guard hostDeviceID != nil else { return self }
         var thread = self
         for turn in thread.turns.indices {
             for receipt in thread.turns[turn].memoryReceipts.indices {
-                thread.turns[turn].memoryReceipts[receipt].excerpt = nil
+                thread.turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: true)
             }
         }
         return thread

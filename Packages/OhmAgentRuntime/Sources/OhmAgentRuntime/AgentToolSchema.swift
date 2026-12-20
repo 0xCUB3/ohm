@@ -1497,11 +1497,19 @@ public actor AgentToolDispatcher {
         guard let rawPath = args["path"] as? String, !rawPath.isEmpty else {
             throw AgentDispatchError.invalidArguments("Missing 'path'")
         }
-        let path = try MemoryVault.canonicalizeRelativePath(rawPath)
-        if let notePath = MemoryNotePath(relativePath: path) {
+        guard !rawPath.contains("\0"), !rawPath.contains("\\"), !rawPath.hasPrefix("/") else {
+            throw AgentDispatchError.invalidArguments("Invalid memory path '\(rawPath)'")
+        }
+        let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard !trimmed.isEmpty, !segments.contains("..") else {
+            throw AgentDispatchError.invalidArguments("Invalid memory path '\(rawPath)'")
+        }
+        if let notePath = MemoryNotePath(relativePath: trimmed) {
             return try await readApprovedNote(
                 id: notePath.fileStem, path: notePath.relativePath, vault: memoryVault, access: access)
         }
+        let path = try MemoryVault.canonicalizeRelativePath(rawPath)
         let content = try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)
         return encodeJSON(["path": path, "content": content ?? ""])
     }

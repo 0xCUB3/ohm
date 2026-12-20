@@ -85,6 +85,11 @@ struct MemoryRouteCandidate: Sendable {
     let stamp: MemoryFileStamp
     var reason: MemoryDeliveryReceipt.MatchReason
     var lexicalRank: Double
+
+    /// Whether the file on disk still matches the stamp this candidate was indexed from.
+    func isCurrentOnDisk(rootPrefix: String) -> Bool {
+        MemoryFileStamp.of(path: rootPrefix + file) == stamp
+    }
 }
 
 /// One indexed block row, for listings such as pending approvals.
@@ -146,12 +151,8 @@ extension MemorySearchIndex {
 
     /// Finalizes cached statements and closes the connection. The next query reopens lazily.
     public func close() {
-        for statement in statementCache.values { sqlite3_finalize(statement) }
-        statementCache.removeAll()
         ftsTableCache.removeAll()
-        if let pointer = handleBox.pointer {
-            sqlite3_close_v2(pointer)
-            handleBox.pointer = nil
+        if handleBox.close() {
             spy?.recordIndexOperation("close")
         }
     }
@@ -181,16 +182,19 @@ extension MemorySearchIndex {
                     }
                 case .upsert(let path, let stamp, let digest, let note):
                     try removeBlocks(handle, file: path)
-                    try write(
-                        handle,
-                        "INSERT OR REPLACE INTO files(dev, ino, size, mtime_ns, ctime_ns, path, digest) VALUES (?, ?, ?, ?, ?, ?, ?)"
-                    ) {
-                        bindStamp($0, stamp, from: 1)
-                        bindText($0, 6, path)
-                        bindText($0, 7, digest)
-                    }
                     if let note, try !insertBlock(handle, note, file: path, revision: digest) {
+                        // Leave conflicting paths unstamped so a later refresh retries once the conflict resolves.
+                        try write(handle, "DELETE FROM files WHERE path = ?") { bindText($0, 1, path) }
                         conflicts.append(note.id)
+                    } else {
+                        try write(
+                            handle,
+                            "INSERT OR REPLACE INTO files(dev, ino, size, mtime_ns, ctime_ns, path, digest) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                        ) {
+                            bindStamp($0, stamp, from: 1)
+                            bindText($0, 6, path)
+                            bindText($0, 7, digest)
+                        }
                     }
                 }
             }
@@ -325,7 +329,7 @@ extension MemorySearchIndex {
     func blockFile(id: String, owners: [MemoryOwner]?) throws -> String? {
         guard owners?.isEmpty != true else { return nil }
         let handle = try openIfNeeded()
-        let stmt = try cachedStatement(handle, "SELECT owner, file FROM blocks WHERE id = ?")
+        let stmt = try preparedStatement(handle, "SELECT owner, file FROM blocks WHERE id = ?")
         bindText(stmt, 1, id)
         defer { sqlite3_reset(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
@@ -375,7 +379,7 @@ extension MemorySearchIndex {
             LIMIT \(perKeyLimit)
             """
         var candidates: [MemoryRouteCandidate] = []
-        let stmt = try cachedStatement(handle, routeSQL)
+        let stmt = try preparedStatement(handle, routeSQL)
         for owner in owners {
             for (route, reason) in keys {
                 sqlite3_reset(stmt)
@@ -394,7 +398,7 @@ extension MemorySearchIndex {
         guard !expressions.isEmpty else { return candidates }
         for owner in owners {
             guard let fts = try knownFTSTable(handle, for: owner) else { continue }
-            let lexical = try cachedStatement(
+            let lexical = try preparedStatement(
                 handle,
                 """
                 SELECT \(columns), bm25(\(fts)) FROM \(fts)
@@ -443,17 +447,6 @@ extension MemorySearchIndex {
     }
 
     // MARK: - Statement helpers
-
-    private func cachedStatement(_ handle: OpaquePointer, _ sql: String) throws -> OpaquePointer {
-        if let cached = statementCache[sql] { return cached }
-        var stmt: OpaquePointer?
-        let code = sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &stmt, nil)
-        guard code == SQLITE_OK, let stmt else {
-            throw MemorySearchIndexError.sqlite(code: code, message: String(cString: sqlite3_errmsg(handle)))
-        }
-        statementCache[sql] = stmt
-        return stmt
-    }
 
     private func bindStamp(_ stmt: OpaquePointer, _ stamp: MemoryFileStamp, from index: Int32) {
         sqlite3_bind_int64(stmt, index, stamp.device)

@@ -41,8 +41,6 @@ public struct MemoryIndexSyncReport: Sendable, Equatable {
 // MARK: - v2 notes
 
 extension MemoryVault {
-    static let journalMaxBytesDefault = MemoryChangeJournal.defaultMaxBytes
-
     // MARK: - Publication
 
     /// Publishes text the person entered or selected through a native action. The exact content is approved, so the
@@ -298,6 +296,17 @@ extension MemoryVault {
         let flush = { [self] (changes: [NoteIndexChange]) async throws -> [String] in
             try await indexValue { try await $0.applyNoteChanges(changes, isPrivateSpace: false) }
         }
+        // Remove missing paths before indexing new or changed files so renaming a note keeps its ID conflict-free.
+        if removeMissing {
+            for path in known.keys.sorted() where !onDisk.contains(path) {
+                pending.append(.remove(path: path))
+                report.removed += 1
+                if pending.count >= max(1, batchSize) {
+                    report.conflicts += try await flush(pending)
+                    pending.removeAll()
+                }
+            }
+        }
         let ordered = paths.sorted { $0.hasSuffix("pack.yaml") && !$1.hasSuffix("pack.yaml") }
         for path in ordered {
             try Task.checkCancellation()
@@ -345,12 +354,6 @@ extension MemoryVault {
                 pending.removeAll()
             }
         }
-        if removeMissing {
-            for path in known.keys.sorted() where !onDisk.contains(path) {
-                pending.append(.remove(path: path))
-                report.removed += 1
-            }
-        }
         report.conflicts += try await flush(pending)
         return report
     }
@@ -373,7 +376,8 @@ extension MemoryVault {
         extraFields: [MemoryNoteField],
         approve: Bool,
         replaceExisting: Bool,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        expectedDigest: String?? = nil
     ) async throws -> MemoryNoteRecord? {
         guard let owner = context.writeOwner else { return nil }
         guard searchIndex != nil else { throw MemoryNoteError.indexUnavailable }
@@ -389,6 +393,13 @@ extension MemoryVault {
         }
         let existingFile = try await indexValue { try await $0.blockFile(id: blockID, owners: nil) }
         let existing = try loadNoteFile(path.relativePath)
+        if let expectedDigest {
+            let currentDigest = existing.map { Self.sha256Hex($0.data) }
+            guard currentDigest == expectedDigest else {
+                throw MemoryNoteError.digestMismatch(
+                    expected: expectedDigest ?? "absent", actual: currentDigest ?? "absent")
+            }
+        }
         if (existingFile != nil && existingFile != path.relativePath) || (existing != nil && !replaceExisting) {
             throw MemoryNoteError.invalidNote("a note with ID \(blockID) already exists")
         }
@@ -493,7 +504,11 @@ extension MemoryVault {
                     archivePath: archivePath
                 ))
         }
-        try journal.append(MemoryJournalTransaction(id: id, label: label, createdAt: nowProvider(), entries: entries))
+        let transaction = MemoryJournalTransaction(id: id, label: label, createdAt: nowProvider(), entries: entries)
+        let encodedSize = (try? MemoryChangeJournal.encode(transaction).count) ?? Int.max
+        if encodedSize < journal.maxTransactionBytes {
+            try journal.append(transaction)
+        }
         for (write, entry) in zip(writes, entries) {
             let url = rootDirectory.appendingPathComponent(write.relativePath)
             if let newData = write.newData {
@@ -577,18 +592,20 @@ extension MemoryVault {
         try await indexNotePaths([path.relativePath])
     }
 
-    /// Re-indexes specific paths from disk, removing rows for files that no longer exist.
+    /// Re-indexes specific paths from disk, removing rows for files that no longer exist before applying upserts.
     func indexNotePaths(_ paths: [String]) async throws {
         guard searchIndex != nil else { return }
-        var changes: [NoteIndexChange] = []
+        var removals: [NoteIndexChange] = []
+        var upserts: [NoteIndexChange] = []
         for path in Set(paths).sorted() {
             let url = rootDirectory.appendingPathComponent(path)
             guard let stamp = MemoryFileStamp.of(path: url.path) else {
-                changes.append(.remove(path: path))
+                removals.append(.remove(path: path))
                 continue
             }
-            changes.append(try indexChange(path: path, data: try io.readData(at: url), stamp: stamp))
+            upserts.append(try indexChange(path: path, data: try io.readData(at: url), stamp: stamp))
         }
+        let changes = removals + upserts
         try await indexValue { [changes] in try await $0.applyNoteChanges(changes, isPrivateSpace: false) }
     }
 
