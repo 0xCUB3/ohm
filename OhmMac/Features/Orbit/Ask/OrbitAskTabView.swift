@@ -142,6 +142,7 @@ private struct OrbitAskTabContent: View {
     @State private var isNearBottom = true
     @State private var hasUnseenUpdates = false
     @State private var scrollToBottomRequest = 0
+    @State private var emptyComposerBottomY: CGFloat = 0
     @State private var threadPendingDeletion: BrowserAskThread?
 
     private var isDrawer: Bool { onCloseDrawer != nil }
@@ -278,8 +279,13 @@ private struct OrbitAskTabContent: View {
                         Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
                     }
                     if isCenteredEmpty {
-                        let emptyTopInset = max(64, min(220, (proxy.size.height - OrbitTokens.topbarHeight) * 0.28))
-                        let availableDropdownHeight = min(280, max(120, proxy.size.height - emptyTopInset - 150))
+                        let canvasHeight = max(0, proxy.size.height - OrbitTokens.topbarHeight)
+                        let emptyTopInset = max(64, min(220, canvasHeight * 0.28))
+                        let remainingBelowComposer =
+                            emptyComposerBottomY > 0
+                            ? canvasHeight - emptyComposerBottomY - 18
+                            : canvasHeight - emptyTopInset - 150
+                        let availableDropdownHeight = min(280, max(0, remainingBelowComposer))
                         VStack(spacing: 14) {
                             if let contextLabel = thread?.workspaceName {
                                 Label(contextLabel, systemImage: "folder")
@@ -292,6 +298,11 @@ private struct OrbitAskTabContent: View {
                             }
                             composerBar(dropdownMaxHeight: availableDropdownHeight)
                                 .frame(width: width)
+                                .onGeometryChange(for: CGFloat.self) {
+                                    $0.frame(in: .named("orbitEmptyCanvas")).maxY
+                                } action: {
+                                    emptyComposerBottomY = $0
+                                }
                                 .zIndex(10)
                             if !favoriteTabs.isEmpty, let model {
                                 OrbitStartFavoritesGrid(tabs: favoriteTabs, model: model)
@@ -303,6 +314,7 @@ private struct OrbitAskTabContent: View {
                         }
                         .padding(.top, emptyTopInset)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .coordinateSpace(name: "orbitEmptyCanvas")
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: favoriteTabs.isEmpty)
                     } else {
                         transcriptArea(contentWidth: width)
