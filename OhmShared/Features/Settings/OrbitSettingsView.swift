@@ -22,6 +22,7 @@ struct OrbitSettingsView: View {
         case adBlocker
         case spaces
         #if os(macOS)
+            case shortcuts
             case extensions
         #endif
         case aiAndMemory
@@ -37,6 +38,7 @@ struct OrbitSettingsView: View {
             case .adBlocker: String(localized: "Ad Blocker")
             case .spaces: String(localized: "Spaces")
             #if os(macOS)
+                case .shortcuts: String(localized: "Shortcuts")
                 case .extensions: String(localized: "Extensions")
             #endif
             case .aiAndMemory:
@@ -57,6 +59,7 @@ struct OrbitSettingsView: View {
             case .adBlocker: "shield.lefthalf.filled"
             case .spaces: "square.grid.2x2.fill"
             #if os(macOS)
+                case .shortcuts: "keyboard.fill"
                 case .extensions: "puzzlepiece.extension.fill"
             #endif
             case .aiAndMemory: "cpu.fill"
@@ -72,6 +75,7 @@ struct OrbitSettingsView: View {
             case .spaces: Color(red: 0.27, green: 0.52, blue: 0.90)
             case .adBlocker: Color(red: 0.18, green: 0.64, blue: 0.44)
             #if os(macOS)
+                case .shortcuts: Color(red: 0.36, green: 0.44, blue: 0.78)
                 case .extensions: Color(red: 0.88, green: 0.52, blue: 0.18)
             #endif
             case .aiAndMemory: Color(red: 0.44, green: 0.36, blue: 0.88)
@@ -87,7 +91,7 @@ struct OrbitSettingsView: View {
                 [
                     "appearance", "theme", "dark", "light", "app icon", "sidebar", "favorites",
                     "search", "search engine", "command bar", "browser engine", "engine", "webkit",
-                    "chromium", "shortcut", "shortcuts", "thread rows", "working",
+                    "chromium", "thread rows", "working",
                 ]
             case .adBlocker:
                 [
@@ -100,6 +104,11 @@ struct OrbitSettingsView: View {
                     "rename", "delete",
                 ]
             #if os(macOS)
+                case .shortcuts:
+                    [
+                        "shortcut", "shortcuts", "keyboard", "hotkey", "hotkeys", "keybind",
+                        "keybinding", "rebind", "remap", "keys",
+                    ]
                 case .extensions:
                     [
                         "extension", "extensions", "addon", "add-on", "plugin", "mv3", "manifest",
@@ -139,7 +148,7 @@ struct OrbitSettingsView: View {
 
         static var sidebarGroups: [SidebarGroup] {
             #if os(macOS)
-                let browserItems: [SectionID] = [.general, .spaces, .adBlocker, .extensions]
+                let browserItems: [SectionID] = [.general, .spaces, .adBlocker, .shortcuts, .extensions]
             #else
                 let browserItems: [SectionID] = [.general, .spaces, .adBlocker]
             #endif
@@ -172,6 +181,9 @@ struct OrbitSettingsView: View {
             switch destination.name {
             case "adBlocking", "contentBlocking": return .adBlocker
             case "spaces": return .spaces
+            #if os(macOS)
+                case "shortcuts": return .shortcuts
+            #endif
             case "extensions":
                 #if os(macOS)
                     return .extensions
@@ -190,6 +202,9 @@ struct OrbitSettingsView: View {
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
     let dataDeleter: any BrowserSpaceDataDeleting
+    #if os(macOS)
+        let shortcuts: BrowserShortcutStore
+    #endif
     var initialSection: SectionID = .general
     var onDismiss: (() -> Void)? = nil
 
@@ -208,26 +223,43 @@ struct OrbitSettingsView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.filterListUpdater) private var filterListUpdater
 
-    init(
-        browser: BrowserStore,
-        spaceAccess: BrowserSpaceAccessController,
-        dataDeleter: any BrowserSpaceDataDeleting,
-        initialSection: SectionID = .general,
-        onDismiss: (() -> Void)? = nil
-    ) {
-        self.browser = browser
-        self.spaceAccess = spaceAccess
-        self.dataDeleter = dataDeleter
-        self.initialSection = initialSection
-        self.onDismiss = onDismiss
-        _selection = State(initialValue: initialSection)
-        #if os(macOS)
+    #if os(macOS)
+        init(
+            browser: BrowserStore,
+            spaceAccess: BrowserSpaceAccessController,
+            dataDeleter: any BrowserSpaceDataDeleting,
+            shortcuts: BrowserShortcutStore,
+            initialSection: SectionID = .general,
+            onDismiss: (() -> Void)? = nil
+        ) {
+            self.browser = browser
+            self.spaceAccess = spaceAccess
+            self.dataDeleter = dataDeleter
+            self.shortcuts = shortcuts
+            self.initialSection = initialSection
+            self.onDismiss = onDismiss
+            _selection = State(initialValue: initialSection)
             _history = State(initialValue: [initialSection])
-        #else
+            _searchCatalog = State(initialValue: BrowserSearchCatalog(core: browser.core))
+        }
+    #else
+        init(
+            browser: BrowserStore,
+            spaceAccess: BrowserSpaceAccessController,
+            dataDeleter: any BrowserSpaceDataDeleting,
+            initialSection: SectionID = .general,
+            onDismiss: (() -> Void)? = nil
+        ) {
+            self.browser = browser
+            self.spaceAccess = spaceAccess
+            self.dataDeleter = dataDeleter
+            self.initialSection = initialSection
+            self.onDismiss = onDismiss
+            _selection = State(initialValue: initialSection)
             _splitSelection = State(initialValue: initialSection == .general ? nil : initialSection)
-        #endif
-        _searchCatalog = State(initialValue: BrowserSearchCatalog(core: browser.core))
-    }
+            _searchCatalog = State(initialValue: BrowserSearchCatalog(core: browser.core))
+        }
+    #endif
 
     var body: some View {
         let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery)
@@ -462,6 +494,8 @@ struct OrbitSettingsView: View {
         case .spaces:
             OrbitSpacesSettingsPane(browser: browser, dataDeleter: dataDeleter)
         #if os(macOS)
+            case .shortcuts:
+                OrbitShortcutsSettingsPane(shortcuts: shortcuts)
             case .extensions:
                 BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
         #endif

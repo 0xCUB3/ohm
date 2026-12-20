@@ -35,17 +35,25 @@ struct BrowserMacWindowCycling {
     private let keyCode: UInt16
     private let modifiers: NSEvent.ModifierFlags
 
+    // MARK: - Initializers
+
+    init(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+    }
+
     // MARK: - Actions - Cycling
+
+    /// Whether `keyCode` + `modifierFlags` matches the Mac's current
+    /// "Move focus to next window" shortcut or its Shift-reversed form.
+    static func matches(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> Bool {
+        match(keyCode: keyCode, modifierFlags: modifierFlags) != nil
+    }
 
     /// Moves focus to another of Ohm's windows when `event` is the
     /// shortcut, the other way with Shift. Answers whether it did.
     static func cycle(for event: NSEvent) -> Bool {
-        guard let shortcut = current, event.keyCode == shortcut.keyCode else { return false }
-        let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([
-            .capsLock, .numericPad, .function,
-        ])
-        let reversed = held == shortcut.modifiers.union(.shift) && !shortcut.modifiers.contains(.shift)
-        guard held == shortcut.modifiers || reversed else { return false }
+        guard let reversed = match(keyCode: event.keyCode, modifierFlags: event.modifierFlags) else { return false }
         // The windows AppKit cycles through: Ohm's own on this Space, front
         // to back, that can take focus.
         let windows = NSApp.orderedWindows.filter {
@@ -61,5 +69,20 @@ struct BrowserMacWindowCycling {
             back.makeKeyAndOrderFront(nil)
         }
         return true
+    }
+
+    private static func match(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> Bool? {
+        guard let shortcut = current else { return nil }
+        return shortcut.match(keyCode: keyCode, modifierFlags: modifierFlags)
+    }
+
+    func match(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> Bool? {
+        guard keyCode == self.keyCode else { return nil }
+        let held = modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([
+            .capsLock, .numericPad, .function,
+        ])
+        let reversed = held == modifiers.union(.shift) && !modifiers.contains(.shift)
+        guard held == modifiers || reversed else { return nil }
+        return reversed
     }
 }
