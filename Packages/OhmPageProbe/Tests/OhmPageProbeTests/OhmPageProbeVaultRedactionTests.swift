@@ -344,4 +344,47 @@ struct OhmPageProbeVaultRedactionTests {
         #expect((result?["sigBytes"] as? Int ?? 0) > 0)
         #expect(result?["jsonId"] as? String == expectedCredID)
     }
+
+    @Test(
+        "Vault fill scripts refuse to fill when unforgeable window.__ohmCustomScriptRan is set, even if globalThis is overwritten"
+    )
+    func vaultFillRefusesAfterCustomScriptMarkerAndGlobalThisTampering() async throws {
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let waiter = LoadWaiter()
+        let html = """
+            <!doctype html>
+            <html><body>
+              <input id="pw" type="password" autocomplete="current-password" />
+              <input id="otp" type="text" autocomplete="one-time-code" />
+            </body></html>
+            """
+        await waiter.load(html, in: webView)
+
+        _ = try await webView.evaluateJavaScript(
+            """
+            Object.defineProperty(window, '__ohmCustomScriptRan', { value: true, writable: false, configurable: false });
+            try { globalThis.globalThis = {}; } catch (_) {}
+            true
+            """)
+
+        let loginRes =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillLoginScript(
+                    username: "alice@example.com", password: "Secret!99", expectedOrigin: "https://example.com")
+            ) as? [String: Any]
+        #expect(loginRes?["ok"] as? Bool == false)
+        #expect(loginRes?["error"] as? String == "custom_script_ran")
+
+        let totpRes =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillTOTPScript(code: "123456", expectedOrigin: "https://example.com")
+            ) as? [String: Any]
+        #expect(totpRes?["ok"] as? Bool == false)
+        #expect(totpRes?["error"] as? String == "custom_script_ran")
+
+        let pwVal = try await webView.evaluateJavaScript("document.querySelector('#pw').value") as? String
+        let otpVal = try await webView.evaluateJavaScript("document.querySelector('#otp').value") as? String
+        #expect(pwVal == "")
+        #expect(otpVal == "")
+    }
 }

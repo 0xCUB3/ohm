@@ -247,15 +247,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         credentialID: UUID,
         action: VaultAuditEntry.Action
     ) async throws {
-        var customScriptDetected = application.vault.hasCustomEvaluationConflict(
-            forTab: tabID, documentToken: page.committedNavigationCount)
-        if !customScriptDetected {
-            // Also check the non-configurable window flag so same-document navigations (pushState/hash)
-            // and back/forward cache restores cannot clear the isolation boundary.
-            let domCustomFlag =
-                (try? await probe(page, world: .agent).evaluateJSON(Self.customScriptMarkerCheckScript)) as? Bool
-            customScriptDetected = domCustomFlag != false
-        }
+        // Check the immutable window flag first (async), then check shared native conflict state last
+        // so nothing suspends between the final native check and `markVaultFilled`.
+        let domCustomFlag =
+            (try? await probe(page, world: .agent).evaluateJSON(Self.customScriptMarkerCheckScript)) as? Bool
+        let customScriptDetected =
+            domCustomFlag != false
+            || application.vault.hasCustomEvaluationConflict(
+                forTab: tabID, documentToken: page.committedNavigationCount)
         guard customScriptDetected else { return }
         await application.vault.auditLog.record(
             VaultAuditEntry(
@@ -280,6 +279,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         credentialID: UUID,
         action: VaultAuditEntry.Action
     ) async throws {
+        try await rejectIfCustomScriptRan(
+            tabID: tabID,
+            page: page,
+            spaceID: spaceID,
+            origin: ProbeScript.originString(for: page.live.documentURL) ?? "",
+            credentialID: credentialID,
+            action: action
+        )
+        // Re-check all synchronous invariants AFTER the marker probe await so nothing suspends
+        // between this guard and the caller's synchronous `markVaultFilled` reservation.
         guard !browser.isPrivateBrowsing, !page.isPrivateBrowsing else {
             throw OhmVaultError.privateSpaceBlocked
         }
@@ -307,14 +316,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 expectedOrigin: expectedOrigin
             )
         }
-        try await rejectIfCustomScriptRan(
-            tabID: tabID,
-            page: page,
-            spaceID: spaceID,
-            origin: currentOrigin ?? "",
-            credentialID: credentialID,
-            action: action
-        )
+        guard
+            !application.vault.hasCustomEvaluationConflict(
+                forTab: tabID, documentToken: page.committedNavigationCount)
+        else {
+            throw OhmVaultError.fillFailed(
+                "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+        }
     }
 
     func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
@@ -371,13 +379,27 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
         application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(credential.password, forTab: tabID)
-        _ = try? await probe(page, world: .agent).evaluateJSON(Self.markVaultFilledDocumentScript)
         let script = ProbeScript.vaultFillLoginScript(
             username: credential.descriptor.username,
             password: credential.password,
             expectedOrigin: expectedOrigin
         )
         let raw = try await probe(page).evaluateJSON(script) as? [String: Any]
+        if raw?["error"] as? String == "custom_script_ran" {
+            await application.vault.auditLog.record(
+                VaultAuditEntry(
+                    spaceID: space.id,
+                    origin: tabURL,
+                    credentialID: credentialID,
+                    actor: agentClient ?? agentName,
+                    action: .fillPassword,
+                    outcome: .denied,
+                    detail: "Custom script previously ran in document"
+                )
+            )
+            throw OhmVaultError.fillFailed(
+                "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+        }
         if raw?["error"] as? String == "origin_mismatch" {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
@@ -476,10 +498,24 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let code = totpConfig.generateCode(at: Date())
         application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(code, forTab: tabID)
-        _ = try? await probe(page, world: .agent).evaluateJSON(Self.markVaultFilledDocumentScript)
         let raw =
             try await probe(page).evaluateJSON(
                 ProbeScript.vaultFillTOTPScript(code: code, expectedOrigin: expectedOrigin)) as? [String: Any]
+        if raw?["error"] as? String == "custom_script_ran" {
+            await application.vault.auditLog.record(
+                VaultAuditEntry(
+                    spaceID: space.id,
+                    origin: tabURL,
+                    credentialID: credentialID,
+                    actor: agentClient ?? agentName,
+                    action: .fillTOTP,
+                    outcome: .denied,
+                    detail: "Custom script previously ran in document"
+                )
+            )
+            throw OhmVaultError.fillFailed(
+                "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+        }
         if raw?["error"] as? String == "origin_mismatch" {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
@@ -1550,11 +1586,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Checks whether the document holds an immutable Vault-fill marker or any Vault-filled input
-    /// across open shadow roots and same-origin iframes.
+    /// Checks whether the document holds an immutable Vault-fill marker (on unforgeable `window`)
+    /// or any Vault-filled input across open shadow roots and same-origin iframes.
     private static let vaultFilledDOMCheckScript = """
         (() => {
-          if (globalThis.__ohmVaultDocumentFilled === true) return true;
+          if (window.__ohmVaultDocumentFilled === true) return true;
           const hasFilled = (root) => {
             if (!root || typeof root.querySelector !== 'function') return false;
             if (root.querySelector('[data-ohm-vault-filled]')) return true;
@@ -1572,22 +1608,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         })()
         """
 
-    private static let markVaultFilledDocumentScript = """
-        (() => {
-          if (globalThis.__ohmVaultDocumentFilled !== true) {
-            Object.defineProperty(globalThis, '__ohmVaultDocumentFilled', {
-              value: true, writable: false, configurable: false
-            });
-          }
-          return true;
-        })()
-        """
-
     private static let markCustomScriptDocumentScript = """
         (() => {
-          if (globalThis.__ohmVaultDocumentFilled === true) return false;
-          if (globalThis.__ohmCustomScriptRan !== true) {
-            Object.defineProperty(globalThis, '__ohmCustomScriptRan', {
+          if (window.__ohmVaultDocumentFilled === true) return false;
+          if (window.__ohmCustomScriptRan !== true) {
+            Object.defineProperty(window, '__ohmCustomScriptRan', {
               value: true, writable: false, configurable: false
             });
           }
@@ -1596,7 +1621,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         """
 
     private static let customScriptMarkerCheckScript = """
-        (() => globalThis.__ohmCustomScriptRan === true)()
+        (() => window.__ohmCustomScriptRan === true)()
         """
 
     /// What the focused element takes: an input's type, `text` for a text

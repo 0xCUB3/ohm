@@ -140,6 +140,14 @@ extension ProbeScript {
               if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
                 return { ok: false, filled: [], error: 'origin_mismatch' };
               }
+              if (window.__ohmCustomScriptRan === true) {
+                return { ok: false, filled: [], error: 'custom_script_ran' };
+              }
+              if (window.__ohmVaultDocumentFilled !== true) {
+                Object.defineProperty(window, '__ohmVaultDocumentFilled', {
+                  value: true, writable: false, configurable: false
+                });
+              }
               const USERNAME = \(userLiteral);
               const PASSWORD = \(passLiteral);
               const isVisible = (el) => {
@@ -217,6 +225,14 @@ extension ProbeScript {
               const EXPECTED_ORIGIN = \(originLiteral);
               if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
                 return { ok: false, filled: [], error: 'origin_mismatch' };
+              }
+              if (window.__ohmCustomScriptRan === true) {
+                return { ok: false, filled: [], error: 'custom_script_ran' };
+              }
+              if (window.__ohmVaultDocumentFilled !== true) {
+                Object.defineProperty(window, '__ohmVaultDocumentFilled', {
+                  value: true, writable: false, configurable: false
+                });
               }
               const CODE = \(codeLiteral);
               if (!CODE) return { ok: false, filled: [] };
