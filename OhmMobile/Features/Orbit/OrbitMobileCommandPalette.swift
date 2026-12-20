@@ -30,7 +30,7 @@ enum OrbitCommandPaletteRequest: Equatable, Sendable {
 /// Features:
 /// - `Search or enter address`, strictly capped at 5 clean suggestion rows (zero metadata badge clutter, zero shortcut footer)
 /// - `>` zero-chrome commands (`Pause/Resume Ad Blocker on <host>`, `Settings`, `Switch Space`, `Toggle Layout`, `Split`, `Find`, `Reload`, `Private Browsing`)
-/// - Seamless inline Ask expansion inside the same floating card with `OrbitAskMarkdownView` native Latin Modern LaTeX + Peek-style `Open in Split`, `Open as Tab`, `Close` actions
+/// - Seamless inline Ask expansion inside the same floating card with `OrbitAskMarkdownView` native rendering + Peek-style `Open in Split`, `Open as Tab`, `Close` actions
 struct OrbitMobileCommandPalette: View {
     let request: OrbitCommandPaletteRequest
     let browser: BrowserStore
@@ -474,40 +474,43 @@ struct OrbitMobileCommandPalette: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)
             } else if let thread, !thread.turns.isEmpty, let ask {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            ForEach(thread.turns) { turn in
-                                OrbitAskTurnContentView(
-                                    turn: turn,
-                                    showsPrompt: thread.turns.count > 1,
-                                    resolvingApprovalIDs: ask.resolvingApprovalIDs,
-                                    approvalErrorsByID: ask.approvalErrorsByID,
-                                    onAnswerApproval: { id, allowed, path in
-                                        ask.answer(id, allowed: allowed, chosenWorkspacePath: path)
-                                    },
-                                    onRetry: turn.id == thread.turns.last?.id && ask.sendBlocker(in: thread) == nil
-                                        ? { ask.retry(turn.id, in: thread.id) }
-                                        : nil,
-                                    onEditAndResend: { prompt in
-                                        query = prompt
-                                        isInputFocused = true
-                                    }
-                                )
-                                .id(turn.id)
-                            }
+                OrbitAskTranscriptScrollView(
+                    scrollIdentity: thread.id,
+                    isRunning: thread.isRunning,
+                    bottomInset: 12
+                ) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(thread.turns) { turn in
+                            OrbitAskTurnView(
+                                turn: turn,
+                                isSteeredTurn: turn.isSteered,
+                                isRemoteHost: thread.hostDeviceID != nil,
+                                showsPrompt: thread.turns.count > 1,
+                                isCompact: isCompact,
+                                resolvingApprovalIDs: ask.resolvingApprovalIDs,
+                                approvalErrorsByID: ask.approvalErrorsByID,
+                                pendingApprovalCount: turn.pendingApprovals.count,
+                                answer: { id, allowed, path in
+                                    ask.answer(id, allowed: allowed, chosenWorkspacePath: path)
+                                },
+                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
+                                retry: turn.id == thread.turns.last?.id
+                                    ? { ask.retry(turn.id, in: thread.id) } : nil,
+                                retryBlocker: ask.sendBlocker(in: thread),
+                                allowAlways: { ask.allowAlways($0) },
+                                onEditAndResend: { prompt in
+                                    query = prompt
+                                    isInputFocused = true
+                                },
+                                showsShareButton: true
+                            )
+                            .id(turn.id)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 14)
                     }
-                    .frame(maxHeight: maxHeight)
-                    .defaultScrollAnchor(.bottom)
-                    .onChange(of: thread.turns.last?.reply) {
-                        if let lastID = thread.turns.last?.id {
-                            proxy.scrollTo(lastID, anchor: .bottom)
-                        }
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 14)
                 }
+                .frame(maxHeight: maxHeight)
             } else {
                 Text("Press Return to ask Ohm about this page or anything else.")
                     .font(.footnote)

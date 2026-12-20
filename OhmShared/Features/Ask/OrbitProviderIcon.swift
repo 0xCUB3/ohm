@@ -75,7 +75,7 @@ struct OrbitProviderIcon: View {
                             .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                     }
                 #else
-                    iosBrandMark(for: canonical)
+                    Self.brandView(for: canonical, size: size, muted: muted)
                 #endif
             case "opencode":
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
@@ -197,9 +197,11 @@ struct OrbitProviderIcon: View {
         }
     }
 
-    #if !os(macOS)
-        @ViewBuilder
-        private func iosBrandMark(for kind: String) -> some View {
+    /// Shared SwiftUI brand mark renderer usable directly on iOS or rasterized
+    /// via `ImageRenderer` for AppKit menus on macOS.
+    @ViewBuilder
+    static func brandView(for kind: String, size: CGFloat, muted: Bool) -> some View {
+        Group {
             switch kind {
             case "pi":
                 MonogramBadgeIcon(text: "π", size: size, muted: muted)
@@ -246,21 +248,20 @@ struct OrbitProviderIcon: View {
                 }
             }
         }
-    #endif
+        .frame(width: size, height: size, alignment: .center)
+    }
 }
 
-// MARK: - iOS Monogram Badge
+// MARK: - Monogram Badge
 
-#if !os(macOS)
-    private struct MonogramBadgeIcon: View {
-        let text: String
-        let size: CGFloat
-        let muted: Bool
+private struct MonogramBadgeIcon: View {
+    let text: String
+    let size: CGFloat
+    let muted: Bool
 
-        var body: some View {
-            Text(verbatim: text)
-                .font(.system(size: size * 0.76, weight: .bold, design: .rounded))
-                .foregroundStyle(muted ? Color.secondary : Color.primary)
-        }
+    var body: some View {
+        Text(verbatim: text)
+            .font(.system(size: size * 0.76, weight: .bold, design: .rounded))
+            .foregroundStyle(muted ? Color.secondary : Color.primary)
     }
-#endif
+}

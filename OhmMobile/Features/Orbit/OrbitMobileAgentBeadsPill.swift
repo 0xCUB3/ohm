@@ -123,14 +123,21 @@ struct OrbitMobileAgentBeadsPill: View {
                                 .buttonStyle(.plain)
 
                                 if let approval = thread.pendingApproval, let ask {
-                                    OrbitMobileApprovalCard(
+                                    OrbitAskApprovalView(
                                         approval: approval,
+                                        isRemoteHost: true,
                                         isResolving: ask.resolvingApprovalIDs.contains(approval.id),
-                                        errorMessage: ask.approvalErrorsByID[approval.id]
-                                    ) { approvalID, allowed, chosenPath in
-                                        guard !isBlocked else { return }
-                                        ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: chosenPath)
-                                    }
+                                        errorMessage: ask.approvalErrorsByID[approval.id],
+                                        pendingApprovalCount: thread.turns.last?.pendingApprovals.count ?? 0,
+                                        answer: { allowed, chosenPath in
+                                            guard !isBlocked else { return }
+                                            ask.answer(
+                                                approval.id,
+                                                allowed: allowed,
+                                                chosenWorkspacePath: chosenPath
+                                            )
+                                        }
+                                    )
                                     .id(approval.id)
                                 }
                             }

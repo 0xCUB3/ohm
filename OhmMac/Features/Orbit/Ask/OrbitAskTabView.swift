@@ -1,4 +1,5 @@
 import AppKit
+import OhmMemory
 import SwiftUI
 
 extension BrowserRootModel {
@@ -81,6 +82,7 @@ struct OrbitAskTabView: View {
             if let ask = ohm?.intelligence?.ask {
                 OrbitAskTabContent(
                     ask: ask,
+                    ohm: ohm,
                     boundThreadID: boundThreadID,
                     isDrawerPresented: isDrawerPresented,
                     onOpenSettings: onOpenSettings,
@@ -120,6 +122,7 @@ private struct OrbitAskTabContent: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
+    let ohm: OhmIntelligenceHost?
     let boundThreadID: Binding<UUID?>?
     let isDrawerPresented: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
@@ -139,9 +142,6 @@ private struct OrbitAskTabContent: View {
     @State private var recentlySettledID: UUID?
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
-    @State private var isNearBottom = true
-    @State private var hasUnseenUpdates = false
-    @State private var scrollToBottomRequest = 0
     @State private var emptyComposerBottomY: CGFloat = 0
     @State private var threadPendingDeletion: BrowserAskThread?
 
@@ -155,14 +155,7 @@ private struct OrbitAskTabContent: View {
     }
     private var spaceIDForTab: (UUID) -> UUID? {
         guard let browser = model?.browser else { return { _ in nil } }
-        return { tabID in
-            for workspace in browser.core.state.workspaces.values {
-                for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                    return space.id
-                }
-            }
-            return nil
-        }
+        return { tabID in AskSessionStore.spaceID(forTabID: tabID, in: browser.core.state) }
     }
     private var activeThreadID: UUID? {
         let candidate: UUID? =
@@ -241,6 +234,7 @@ private struct OrbitAskTabContent: View {
                             selectThread(created.id)
                             requestComposerFocus()
                         },
+                        onRequestDelete: { threadPendingDeletion = $0 },
                         isSpaceLocked: isSpaceLocked,
                         spaceIDForTab: spaceIDForTab
                     )
@@ -556,7 +550,7 @@ private struct OrbitAskTabContent: View {
                             toggleSettle(thread)
                         } label: {
                             Label(
-                                thread.isSettled ? "Reopen" : "Settle",
+                                thread.isSettled ? "Reopen" : "Mark as Done",
                                 systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
                             )
                         }
@@ -648,64 +642,17 @@ private struct OrbitAskTabContent: View {
 
     private var threadSwitcherMenu: some View {
         Menu {
-            Group {
-                Button {
+            OrbitAskThreadMenuContent(
+                threads: ask.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab),
+                selectedThreadID: thread?.id,
+                onSelect: { selectThread($0) },
+                onNewThread: {
                     let created = ask.startThread(select: boundThreadID == nil)
                     selectThread(created.id)
                     requestComposerFocus()
-                } label: {
-                    Label("New Thread", systemImage: "square.and.pencil")
-                }
-
-                let buckets = ask.triageBuckets(
-                    workingShelfEnabled: workingShelfEnabled,
-                    isSpaceLocked: isSpaceLocked,
-                    spaceIDForTab: spaceIDForTab
-                )
-                let activeList = buckets.pinned + buckets.active
-                if !activeList.isEmpty {
-                    Divider()
-                    ForEach(activeList.prefix(15)) { item in
-                        Button {
-                            selectThread(item.id)
-                        } label: {
-                            Label(item.title, systemImage: item.id == thread?.id ? "checkmark" : "bubble.left")
-                        }
-                    }
-                }
-                if !buckets.working.isEmpty {
-                    Divider()
-                    Section("Working (\(buckets.working.count))") {
-                        ForEach(buckets.working.prefix(10)) { item in
-                            Button {
-                                selectThread(item.id)
-                            } label: {
-                                Label(
-                                    item.title,
-                                    systemImage: item.id == thread?.id ? "checkmark" : "ellipsis.circle"
-                                )
-                            }
-                        }
-                    }
-                }
-                if !buckets.settled.isEmpty {
-                    Menu {
-                        ForEach(buckets.settled.prefix(25)) { item in
-                            Button {
-                                selectThread(item.id)
-                            } label: {
-                                Label(
-                                    item.title,
-                                    systemImage: item.id == thread?.id ? "checkmark" : "checkmark.circle"
-                                )
-                            }
-                        }
-                        .labelStyle(.titleAndIcon)
-                    } label: {
-                        Label("Settled (\(buckets.settled.count))", systemImage: "checkmark.circle")
-                    }
-                }
-            }
+                },
+                maxItemsPerSection: 15
+            )
             .labelStyle(.titleAndIcon)
         } label: {
             let headerTitle: String = {
@@ -809,139 +756,109 @@ private struct OrbitAskTabContent: View {
     @ViewBuilder
     private func transcriptArea(contentWidth: CGFloat) -> some View {
         if let thread, !thread.turns.isEmpty {
-            let opensAtTop = !thread.isRunning && thread.turns.count == 1
             let bodySize: CGFloat = isDrawer ? 13 : 14
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: isDrawer ? 20 : 28) {
-                        ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
-                            VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
-                                if index > 0,
-                                    let handoff = OrbitAskHandoffRow.transition(
-                                        from: thread.turns[index - 1],
-                                        to: turn,
-                                        fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
-                                        ask: ask
-                                    )
-                                {
-                                    OrbitAskHandoffRow(
-                                        from: handoff.from,
-                                        to: handoff.to,
-                                        isPending: false,
-                                        hairlineColor: OrbitTokens.hairlineDivider(for: colorScheme)
-                                    )
-                                }
-                                OrbitAskTurnView(
-                                    turn: turn,
-                                    isSteeredTurn: turn.isSteered,
-                                    isRemoteHost: thread.hostDeviceID != nil,
-                                    isCompact: isDrawer,
-                                    bodyFontSize: bodySize,
-                                    resolvingApprovalIDs: ask.resolvingApprovalIDs,
-                                    approvalErrorsByID: ask.approvalErrorsByID,
-                                    pendingApprovalCount: turn.pendingApprovals.count,
-                                    answer: { approvalID, allowed, path in
-                                        ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-                                    },
-                                    takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
-                                    retry: turn.id == thread.turns.last?.id
-                                        ? { ask.retry(turn.id, in: thread.id) } : nil,
-                                    retryBlocker: ask.sendBlocker(in: thread),
-                                    allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil
+            OrbitAskTranscriptScrollView(
+                scrollIdentity: thread.id,
+                isRunning: thread.isRunning,
+                bottomInset: isDrawer ? 12 : 16
+            ) {
+                LazyVStack(alignment: .leading, spacing: isDrawer ? 20 : 28) {
+                    ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
+                        VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
+                            if index > 0,
+                                let handoff = OrbitAskHandoffRow.transition(
+                                    from: thread.turns[index - 1],
+                                    to: turn,
+                                    fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
+                                    ask: ask
+                                )
+                            {
+                                OrbitAskHandoffRow(
+                                    from: handoff.from,
+                                    to: handoff.to,
+                                    isPending: false,
+                                    hairlineColor: OrbitTokens.hairlineDivider(for: colorScheme)
                                 )
                             }
-                        }
-                        Color.clear.frame(height: 1).id("ask-transcript-bottom")
-                    }
-                    .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
-                    .padding(.horizontal, OrbitTokens.inset)
-                    .padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
-                .id(thread.id)
-                .transaction { $0.animation = nil }
-                .orbitScrollEdgeFade(top: 6, bottom: 16)
-                .defaultScrollAnchor(.top, for: .alignment)
-                .defaultScrollAnchor(opensAtTop ? .top : .bottom, for: .initialOffset)
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    let maxY = max(0, geometry.contentSize.height - geometry.containerSize.height)
-                    return maxY - geometry.contentOffset.y <= 96
-                } action: { _, nearBottom in
-                    isNearBottom = nearBottom
-                    if nearBottom { hasUnseenUpdates = false }
-                }
-                .onChange(of: thread.id) {
-                    isNearBottom = !opensAtTop
-                    hasUnseenUpdates = false
-                }
-                .onChange(of: thread.turns.last?.reply) { followTranscript(proxy: proxy) }
-                .onChange(of: thread.turns.last?.reasoning) { followTranscript(proxy: proxy) }
-                .onChange(of: thread.turns.last?.steps.count) { followTranscript(proxy: proxy) }
-                .onChange(of: thread.turns.count) { followTranscript(proxy: proxy) }
-                .onChange(of: scrollToBottomRequest) {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                        proxy.scrollTo("ask-transcript-bottom", anchor: .bottom)
-                    }
-                    isNearBottom = true
-                    hasUnseenUpdates = false
-                }
-                .overlay(alignment: .bottom) {
-                    if !isNearBottom {
-                        Button {
-                            scrollToBottomRequest += 1
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "arrow.down").font(.system(size: 10, weight: .semibold))
-                                Text("Jump to latest").font(.system(size: 12, weight: .medium))
-                                if hasUnseenUpdates {
-                                    Circle()
-                                        .fill(OrbitTokens.primaryInk(for: colorScheme))
-                                        .frame(width: 5, height: 5)
-                                }
-                            }
-                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
-                            .background {
-                                Capsule(style: .continuous)
-                                    .fill(Color(nsColor: .windowBackgroundColor).opacity(0.94))
-                                    .overlay {
-                                        Capsule(style: .continuous)
-                                            .strokeBorder(OrbitTokens.hairlineDivider(for: colorScheme), lineWidth: 0.5)
+                            OrbitAskTurnView(
+                                turn: turn,
+                                isSteeredTurn: turn.isSteered,
+                                isRemoteHost: thread.hostDeviceID != nil,
+                                isCompact: isDrawer,
+                                bodyFontSize: bodySize,
+                                resolvingApprovalIDs: ask.resolvingApprovalIDs,
+                                approvalErrorsByID: ask.approvalErrorsByID,
+                                pendingApprovalCount: turn.pendingApprovals.count,
+                                answer: { approvalID, allowed, path in
+                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
+                                },
+                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
+                                retry: turn.id == thread.turns.last?.id
+                                    ? { ask.retry(turn.id, in: thread.id) } : nil,
+                                retryBlocker: ask.sendBlocker(in: thread),
+                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
+                                onEditAndResend: { prompt in
+                                    ask.setDraft(prompt, for: thread.id)
+                                    requestComposerFocus()
+                                },
+                                onPickLocalFolder: { completion in
+                                    Self.pickLocalFolder(completion: completion)
+                                },
+                                onRevealPath: { path in
+                                    let url =
+                                        path.hasPrefix("/")
+                                        ? URL(fileURLWithPath: path)
+                                        : MemoryVault.defaultRootDirectory.appending(path: path)
+                                    if FileManager.default.fileExists(atPath: url.path) {
+                                        NSWorkspace.shared.activateFileViewerSelecting([url])
                                     }
-                            }
-                            .shadow(
-                                color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.10),
-                                radius: 8,
-                                y: 2
+                                },
+                                onForgetMemory: turn.remoteMessageID == nil
+                                    ? turn.spaceID.map { spaceID in
+                                        { blockID in
+                                            forgetMemoryNote(blockID: blockID, spaceID: spaceID)
+                                        }
+                                    }
+                                    : nil,
+                                onOpenSettings: onOpenSettings.map { open in { open(.ask) } }
                             )
                         }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 10)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
-                        )
                     }
                 }
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isNearBottom)
+                .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
+                .padding(.horizontal, OrbitTokens.inset)
+                .padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
-        } else {
-            VStack(spacing: 6) {
-                if let workspaceName = thread?.workspaceName {
-                    Text(verbatim: workspaceName).font(.system(size: 12)).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .orbitScrollEdgeFade(top: 6, bottom: 16)
         }
     }
 
-    private func followTranscript(proxy: ScrollViewProxy) {
-        if isNearBottom {
-            proxy.scrollTo("ask-transcript-bottom", anchor: .bottom)
+    private func forgetMemoryNote(blockID: String, spaceID: UUID) {
+        let host = ohm
+        Task { @MainActor in
+            guard let memory = host?.activate().memory else { return }
+            memory.access = BrowserMemoryAccess(spaceID: spaceID, isPrivate: false)
+            await memory.forget(blockID: blockID)
+        }
+    }
+
+    private static func pickLocalFolder(completion: @escaping (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "Choose a Project Folder")
+        panel.prompt = String(localized: "Use Folder")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            completion(url.path)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
         } else {
-            hasUnseenUpdates = true
+            panel.begin(completionHandler: handleResponse)
         }
     }
 }

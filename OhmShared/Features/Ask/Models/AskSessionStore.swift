@@ -759,6 +759,38 @@ final class AskSessionStore {
         queuedFollowUpsByThreadID[threadID] ?? []
     }
 
+    /// Resolves the Space ID that currently owns `tabID` in `state`.
+    static func spaceID(forTabID tabID: UUID, in state: CoreState) -> UUID? {
+        for workspace in state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
+        }
+        return nil
+    }
+
+    /// Unified prompt submission used by both macOS and iOS composers.
+    /// Queues follow-ups when a turn is already running unless `steer` is true.
+    func submit(
+        prompt: String,
+        steer: Bool = false,
+        in threadID: UUID,
+        page: BrowserAskPageContext? = nil,
+        attachments: [BrowserAskAttachment] = [],
+        boundTabID: UUID? = nil,
+        spaceID: UUID? = nil
+    ) {
+        guard let existing = thread(threadID) else { return }
+        if boundTabID != nil || spaceID != nil {
+            bindThread(threadID, toTab: boundTabID ?? existing.boundTabID, spaceID: spaceID)
+        }
+        if existing.isRunning && !steer {
+            enqueue(prompt, in: threadID, page: page, attachments: attachments)
+        } else {
+            send(prompt, in: threadID, page: page, attachments: attachments)
+        }
+    }
+
     /// Queues `prompt` while `threadID` is running, or sends it immediately when idle.
     @discardableResult
     func enqueue(
@@ -1293,7 +1325,9 @@ final class AskSessionStore {
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
                     turn.steps[index].toolName = toolName
                 } else {
-                    turn.steps.append(BrowserAskStep(id: callID, toolName: toolName))
+                    turn.steps.append(
+                        BrowserAskStep(id: callID, toolName: toolName, reasoningOffset: turn.reasoning.count)
+                    )
                 }
             }
         case .stepDetail(let callID, let detail):

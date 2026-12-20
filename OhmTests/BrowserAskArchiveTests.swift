@@ -782,6 +782,24 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(legacyDecoded.modelTitle)
     }
 
+    func testStepReasoningOffsetRoundTripsAndDefaultsToZeroForLegacySteps() throws {
+        let step = BrowserAskStep(
+            id: "call-1",
+            toolName: "workspace_read",
+            detail: "README.md",
+            isFinished: true,
+            isError: false,
+            reasoningOffset: 42
+        )
+        let encoded = try JSONEncoder().encode(step)
+        let decoded = try JSONDecoder().decode(BrowserAskStep.self, from: encoded)
+        XCTAssertEqual(decoded.reasoningOffset, 42)
+
+        let legacyJSON = Data(#"{"id":"call-0","toolName":"workspace_read","isFinished":true,"isError":false}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(BrowserAskStep.self, from: legacyJSON)
+        XCTAssertEqual(legacyDecoded.reasoningOffset, 0)
+    }
+
     @MainActor
     func testSendStampsProviderIDAndInitialModelTitle() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

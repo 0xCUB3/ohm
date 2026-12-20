@@ -102,8 +102,8 @@ final class OrbitAgentBeadsController {
         for block in BrowserAskMathParser.blocks(in: String(raw.prefix(2400))) {
             let prose: String
             switch block {
-            case .heading(let title), .paragraph(let title): prose = title
-            case .displayMath, .code: continue
+            case .heading(_, let title), .paragraph(let title): prose = title
+            case .displayMath, .code, .table, .divider: continue
             }
             let text = BrowserAskMathParser.inlineSegments(in: prose).map { segment in
                 switch segment {
@@ -440,15 +440,6 @@ private struct OrbitAgentBeadsPopover: View {
         threads.contains { $0.pendingApproval == nil && !$0.isRunning }
     }
 
-    private func prewarmFocusedMathThread() {
-        let candidate =
-            threads.first(where: { $0.id == focusedThreadID && !$0.isRunning })
-            ?? threads.first(where: { !$0.isRunning && OrbitKaTeXDetector.containsMath($0.turns.last?.reply ?? "") })
-        if let reply = candidate?.turns.last?.reply, !reply.isEmpty {
-            OrbitKaTeXPrewarmer.preRender(text: reply, fontSize: 14.5, useSerif: false, isDark: colorScheme == .dark)
-        }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
@@ -510,8 +501,6 @@ private struct OrbitAgentBeadsPopover: View {
             }
         }
         .frame(width: 356)
-        .onAppear { prewarmFocusedMathThread() }
-        .onChange(of: focusedThreadID) { _, _ in prewarmFocusedMathThread() }
     }
 
     private func threadRow(_ thread: BrowserAskThread) -> some View {

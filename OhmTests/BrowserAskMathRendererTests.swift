@@ -1,3 +1,4 @@
+@_spi(Textual) import SwiftUIMath
 import XCTest
 
 @testable import Ohm
@@ -5,8 +6,8 @@ import XCTest
 final class BrowserAskMathRendererTests: XCTestCase {
     func testSplitsGaussSeidelMultiEquationBlock() {
         let input = #"""
-        M = \begin{pmatrix} 1 & 0 \\ -c & 1 \end{pmatrix},\quad K = \begin{pmatrix} 0 & c \\ 0 & 0 \end{pmatrix},\quad M^{-1} = \begin{pmatrix} 1 & 0 \\ c & 1 \end{pmatrix},\; R = M^{-1}K = \begin{pmatrix} 0 & c \\ 0 & c^2 \end{pmatrix}
-        """#
+            M = \begin{pmatrix} 1 & 0 \\ -c & 1 \end{pmatrix},\quad K = \begin{pmatrix} 0 & c \\ 0 & 0 \end{pmatrix},\quad M^{-1} = \begin{pmatrix} 1 & 0 \\ c & 1 \end{pmatrix},\; R = M^{-1}K = \begin{pmatrix} 0 & c \\ 0 & c^2 \end{pmatrix}
+            """#
         let parts = BrowserAskDisplayMathBlock.splitTopLevelQuadSeparators(input)
         XCTAssertEqual(parts.count, 4)
         XCTAssertTrue(parts[0].hasPrefix("M = \\begin{pmatrix}"))
@@ -17,8 +18,8 @@ final class BrowserAskMathRendererTests: XCTestCase {
 
     func testDoesNotSplitInsideNestedPmatrix() {
         let input = #"""
-        B = \begin{pmatrix} \begin{pmatrix} 1, 0 \end{pmatrix} & a = 1,\quad b = 2 \\ 0 & 1 \end{pmatrix}
-        """#
+            B = \begin{pmatrix} \begin{pmatrix} 1, 0 \end{pmatrix} & a = 1,\quad b = 2 \\ 0 & 1 \end{pmatrix}
+            """#
         let parts = BrowserAskDisplayMathBlock.splitTopLevelQuadSeparators(input)
         XCTAssertEqual(parts, [input])
     }
@@ -52,5 +53,74 @@ final class BrowserAskMathRendererTests: XCTestCase {
             BrowserAskDisplayMathBlock.normalize(arrayRaw),
             #"\begin{array}{cc} {-}1 & a - b \\ {-}c & {-}2 \end{array}"#
         )
+    }
+
+    func testParsesMarkdownPipeTablesAndMathIntoNativeBlocks() {
+        let markdown = """
+            ### Theorem ($O(n \\log n)$)
+
+            Check #hashtag stays a paragraph, and $$a^2 + b^2 = c^2$$ splits cleanly.
+
+            ---
+
+            | Name | Score | Trend |
+            | :--- | :---: | ---: |
+            | Alpha | $x^2$ | 42 |
+            | Beta \\| 2 | $y$ | 7 |
+
+            \\begin{align*}
+            f(x) &= x^2 + 1 \\\\
+            g(x) &= \\frac{1}{x}
+            \\end{align*}
+            """
+        let blocks = BrowserAskMathParser.blocks(in: markdown)
+        XCTAssertEqual(
+            blocks,
+            [
+                .heading(level: 3, text: "Theorem ($O(n \\log n)$)"),
+                .paragraph("Check #hashtag stays a paragraph, and"),
+                .displayMath("a^2 + b^2 = c^2"),
+                .paragraph("splits cleanly."),
+                .divider,
+                .table(
+                    headers: ["Name", "Score", "Trend"],
+                    alignments: [.leading, .center, .trailing],
+                    rows: [
+                        ["Alpha", "$x^2$", "42"],
+                        ["Beta | 2", "$y$", "7"],
+                    ]
+                ),
+                .displayMath(
+                    """
+                    \\begin{align*}
+                    f(x) &= x^2 + 1 \\\\
+                    g(x) &= \\frac{1}{x}
+                    \\end{align*}
+                    """),
+            ]
+        )
+    }
+
+    @MainActor
+    func testNativeSwiftUIMathRendersCommonLaTeXConstructs() {
+        let font = Math.Font(name: .latinModern, size: 15)
+        let samples: [String] = [
+            #"E = mc^2"#,
+            #"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}"#,
+            #"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}"#,
+            #"\int_{0}^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}"#,
+            #"\begin{align*} f(x) &= x^2 + 1 \\ g(x) &= \operatorname{arg\,max}_t \boldsymbol{v}^\top t \end{align*}"#,
+            #"\begin{equation} \mathbb{E}[X] = \int x\,p(x)\,dx \end{equation}"#,
+            #"\begin{gather*} a = 1 \\ b = 2 \end{gather*}"#,
+            #"\begin{dcases} x^2 & x \ge 0 \\ -x & x < 0 \end{dcases}"#,
+            #"\begin{array}{cc} -1 & a - b \\ -c & -2 \end{array}"#,
+            #"\boxed{\nabla \cdot \mathbf{E} = \frac{\rho}{\varepsilon_0}} \tag{1}"#,
+        ]
+
+        for sample in samples {
+            let dec = BrowserAskDisplayMathBlock.extractDisplayDecorations(sample)
+            let lines = BrowserAskDisplayMathBlock.renderableLines(from: dec.body, font: font, maxWidth: 480)
+            XCTAssertFalse(lines.isEmpty, "Failed to typeset LaTeX natively: \(sample)")
+        }
     }
 }

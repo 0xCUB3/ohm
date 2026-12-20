@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-native-math-and-tables",
+      "category": "improved",
+      "message": "Ask now renders equations and Markdown tables natively on Mac and iOS without spinning up hidden web views, and code blocks include a copy button on both platforms.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-chronological-timeline-and-scroll-follow",
+      "category": "fixed",
+      "message": "Ask keeps replies pinned to the bottom while streaming until you scroll up, interleaves reasoning with tool steps in chronological order, and hides empty work rows on plain answers.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

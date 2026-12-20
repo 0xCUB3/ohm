@@ -607,12 +607,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
         for turn in priorTurns {
-            let cleanPrompt: String =
-                if let range = turn.prompt.range(of: "\n\n<!--orbit-context-->") {
-                    String(turn.prompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                } else {
-                    turn.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
+            let cleanPrompt = turn.displayPrompt
             if !cleanPrompt.isEmpty {
                 out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: cleanPrompt))
             }
