@@ -1164,13 +1164,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         defer { application.vault.endCustomEvaluation(forTab: tabID) }
 
         let knownSecretsBefore = application.vault.recentSecrets(forTab: tabID)
-        let preflightNonce: String? = inPageWorld ? UUID().uuidString : nil
-        if let preflightNonce {
-            // Check untamperable `.agent`-world Vault markers, stamp `window.__ohmCustomScriptRan`
-            // in `.agent`, and bind the exact DOM document via a one-time nonce BEFORE executing in `.page`.
+        if inPageWorld {
+            // Check untamperable `.agent`-world Vault markers and stamp `window.__ohmCustomScriptRan`
+            // in `.agent` BEFORE executing in `.page`. Vault fills on `tabID` remain blocked for the
+            // entire `beginCustomEvaluation`..`endCustomEvaluation` critical section, and a post-eval
+            // `.agent` stamp closes any same-origin document replacement that raced before `.page`.
             let preflightWrapped =
                 "(async () => {\n"
-                + Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin, preflightNonce: preflightNonce)
+                + Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
                 + "\n})()"
             let preflightRaw: Any?
             do {
@@ -1216,18 +1217,36 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             "(async () => {\n"
             + Self.atomicEvaluateBody(
                 expectedOrigin: expectedOrigin,
-                preflightNonce: preflightNonce,
                 scriptBody: ProbeScript.redactedEvaluateScript(expression),
                 isExpression: true
             )
             + "\n})()"
         let raw: Any?
+        let evalError: Error?
         do {
             raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluateJSON(wrapped)
+            evalError = nil
         } catch {
+            raw = nil
+            evalError = error
+        }
+        if inPageWorld {
+            // While `inFlightEvalCountByTab` still blocks Vault fills, stamp `.agent` on the live
+            // document and record its navigation token; fail closed by tainting the tab if stamping fails.
+            application.vault.recordCustomEvaluationDocument(
+                forTab: tabID, documentToken: targetPage.committedNavigationCount)
+            let postStamped =
+                (try? await probe(targetPage, world: .agent).evaluateJSON(
+                    "(async () => {\n" + Self.agentWorldPostStampBody + "\n})()"
+                )) as? Bool
+            if postStamped != true {
+                application.vault.markCustomEvaluationTainted(forTab: tabID)
+            }
+        }
+        if let evalError {
             let knownSecrets = application.vault.recentSecrets(forTab: tabID)
             throw BrowserBridgeError.scriptError(
-                SecretRedactor.redact(error.localizedDescription, knownSecrets: knownSecrets))
+                SecretRedactor.redact(evalError.localizedDescription, knownSecrets: knownSecrets))
         }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         guard let dict = raw as? [String: Any] else { throw blocked }
@@ -1713,12 +1732,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     static func atomicEvaluateBody(
         expectedOrigin: String?,
-        preflightNonce: String? = nil,
         scriptBody: String,
         isExpression: Bool
     ) -> String {
         let encodedOrigin = Self.jsonStringLiteralOrNull(expectedOrigin?.lowercased())
-        let encodedNonce = Self.jsonStringLiteralOrNull(preflightNonce)
         let invoke =
             isExpression
             ? "const __ohmValue = await (\(scriptBody));"
@@ -1730,14 +1747,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
               if (__ohmActualOrigin !== __ohmExpectedOrigin) {
                 return { ok: false, error: 'origin_mismatch' };
               }
-            }
-            const __ohmPreflightNonce = \(encodedNonce);
-            if (__ohmPreflightNonce !== null) {
-              const __ohmRoot = document.documentElement;
-              if (!__ohmRoot || __ohmRoot.getAttribute('data-ohm-preflight') !== __ohmPreflightNonce) {
-                return { ok: false, error: 'origin_mismatch' };
-              }
-              __ohmRoot.removeAttribute('data-ohm-preflight');
             }
             if (window.__ohmVaultDocumentFilled === true) {
               return { ok: false, error: 'vault_filled' };
@@ -1782,11 +1791,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     /// `.agent`-world preflight body that checks origin, checks untamperable Vault DOM/window markers,
-    /// stamps immutable `window.__ohmCustomScriptRan = true` in `.agent`, and binds the exact DOM document
-    /// with a one-time nonce before any `.page`-world eval.
-    static func agentWorldPreflightBody(expectedOrigin: String?, preflightNonce: String? = nil) -> String {
+    /// and stamps immutable `window.__ohmCustomScriptRan = true` in `.agent` before any `.page`-world eval.
+    static func agentWorldPreflightBody(expectedOrigin: String?) -> String {
         let encodedOrigin = Self.jsonStringLiteralOrNull(expectedOrigin?.lowercased())
-        let encodedNonce = Self.jsonStringLiteralOrNull(preflightNonce)
         return """
             const __ohmExpectedOrigin = \(encodedOrigin);
             if (__ohmExpectedOrigin !== null) {
@@ -1824,17 +1831,22 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             if (window.__ohmCustomScriptRan !== true) {
               return { ok: false, error: 'vault_filled' };
             }
-            const __ohmPreflightNonce = \(encodedNonce);
-            if (__ohmPreflightNonce !== null) {
-              const __ohmRoot = document.documentElement;
-              if (!__ohmRoot) {
-                return { ok: false, error: 'origin_mismatch' };
-              }
-              __ohmRoot.setAttribute('data-ohm-preflight', __ohmPreflightNonce);
-            }
             return { ok: true };
             """
     }
+
+    /// `.agent`-world post-eval stamp run before releasing `endCustomEvaluation`, ensuring any same-origin
+    /// document replacement that raced between preflight and `.page` execution is also stamped in `.agent`.
+    static let agentWorldPostStampBody = """
+        try {
+          if (window.__ohmCustomScriptRan !== true) {
+            Object.defineProperty(window, '__ohmCustomScriptRan', {
+              value: true, writable: false, configurable: false
+            });
+          }
+        } catch (_) {}
+        return window.__ohmCustomScriptRan === true;
+        """
 
     private static let customScriptMarkerCheckScript = """
         (() => window.__ohmCustomScriptRan === true)()

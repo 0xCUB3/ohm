@@ -467,9 +467,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         let baseURL = try XCTUnwrap(URL(string: "https://login.example.com/sign-in"))
         try await delegate.load(html: html, baseURL: baseURL, in: webView)
 
-        let nonce = UUID().uuidString
-        let preflightBody = OhmOhmBrowserBridge.agentWorldPreflightBody(
-            expectedOrigin: "https://login.example.com", preflightNonce: nonce)
+        let preflightBody = OhmOhmBrowserBridge.agentWorldPreflightBody(expectedOrigin: "https://login.example.com")
         let preflightResult =
             try await webView.callAsyncJavaScript(
                 preflightBody, arguments: [:], in: nil, contentWorld: .defaultClient
@@ -478,7 +476,6 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         let pageScript = OhmOhmBrowserBridge.atomicEvaluateBody(
             expectedOrigin: "https://login.example.com",
-            preflightNonce: nonce,
             scriptBody: "history.pushState({}, '', '/next'); return location.pathname;",
             isExpression: false
         )
@@ -509,34 +506,43 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(values, ["", ""])
 
         // If a same-origin document replaces the preflighted document before `.page` executes,
-        // the one-time preflight nonce is missing and `.page` refuses without running the script.
-        let replacedNonce = UUID().uuidString
-        let preflight2 =
-            try await webView.callAsyncJavaScript(
-                OhmOhmBrowserBridge.agentWorldPreflightBody(
-                    expectedOrigin: "https://login.example.com", preflightNonce: replacedNonce),
-                arguments: [:], in: nil, contentWorld: .defaultClient
-            ) as? [String: Any]
-        XCTAssertEqual(preflight2?["ok"] as? Bool, true)
-
+        // the post-eval `.agent` stamp marks the replacement document before Vault exclusion lifts,
+        // and fallback tab taint blocks all document tokens when post-stamping fails.
         try await delegate.load(html: html, baseURL: baseURL, in: webView)
-        let replacedResult =
+        _ = try await webView.callAsyncJavaScript(
+            OhmOhmBrowserBridge.atomicEvaluateBody(
+                expectedOrigin: "https://login.example.com",
+                scriptBody: "return 'ran-on-replaced';",
+                isExpression: false
+            ),
+            arguments: [:], in: nil, contentWorld: .page
+        )
+        let postStamped =
             try await webView.callAsyncJavaScript(
-                OhmOhmBrowserBridge.atomicEvaluateBody(
-                    expectedOrigin: "https://login.example.com",
-                    preflightNonce: replacedNonce,
-                    scriptBody: "window.__ranOnReplaced = true; return 'ran';",
-                    isExpression: false
-                ),
-                arguments: [:], in: nil, contentWorld: .page
-            ) as? [String: Any]
-        XCTAssertEqual(replacedResult?["ok"] as? Bool, false)
-        XCTAssertEqual(replacedResult?["error"] as? String, "origin_mismatch")
-        let ranFlag =
-            try await webView.callAsyncJavaScript(
-                "return window.__ranOnReplaced === true;", arguments: [:], in: nil, contentWorld: .page
+                OhmOhmBrowserBridge.agentWorldPostStampBody,
+                arguments: [:], in: nil, contentWorld: .defaultClient
             ) as? Bool
-        XCTAssertEqual(ranFlag, false)
+        XCTAssertEqual(postStamped, true)
+
+        let replacedFill =
+            try await webView.callAsyncJavaScript(
+                "return (\(fillScript));", arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? [String: Any]
+        XCTAssertEqual(replacedFill?["ok"] as? Bool, false)
+        XCTAssertEqual(replacedFill?["error"] as? String, "custom_script_ran")
+
+        let controller = OhmAgentVaultController(isolated: true)
+        let tabID = UUID()
+        controller.beginCustomEvaluation(forTab: tabID, documentToken: 1)
+        controller.recordCustomEvaluationDocument(forTab: tabID, documentToken: 2)
+        controller.endCustomEvaluation(forTab: tabID)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 1))
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 2))
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        controller.markCustomEvaluationTainted(forTab: tabID)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 99))
+        controller.clearTrackedSecrets(forTab: tabID)
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 99))
     }
 
     func testSpaceVaultCopyAndDeleteTransfersPasskeysAndClearsSourcePolicy() async throws {

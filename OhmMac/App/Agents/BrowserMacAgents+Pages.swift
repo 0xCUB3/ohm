@@ -498,11 +498,10 @@ extension BrowserMacAgents {
             vault.beginCustomEvaluation(forTab: script.tab, documentToken: documentToken)
             defer { vault.endCustomEvaluation(forTab: script.tab) }
 
-            // Stamp `window.__ohmCustomScriptRan`, verify untamperable Vault markers in `.agent`,
-            // and bind the exact DOM document via a one-time nonce before executing in `.page`.
-            let preflightNonce = UUID().uuidString
-            let preflightSource = OhmOhmBrowserBridge.agentWorldPreflightBody(
-                expectedOrigin: expectedOrigin, preflightNonce: preflightNonce)
+            // Stamp `window.__ohmCustomScriptRan` and verify untamperable Vault markers in `.agent`
+            // before executing in `.page`. Vault fills remain blocked until `endCustomEvaluation`, and
+            // the post-eval `.agent` stamp covers any same-origin document replacement before `.page`.
+            let preflightSource = OhmOhmBrowserBridge.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
             guard
                 let preflight = await page.enginePage.evaluate(preflightSource, in: .agent, timeout: Self.scriptTimeout)
             else { throw .timedOut }
@@ -547,12 +546,21 @@ extension BrowserMacAgents {
 
             let atomicSource = OhmOhmBrowserBridge.atomicEvaluateBody(
                 expectedOrigin: expectedOrigin,
-                preflightNonce: preflightNonce,
                 scriptBody: script.function,
                 isExpression: false
             )
-            guard let evaluated = await page.enginePage.evaluate(atomicSource, in: .page, timeout: Self.scriptTimeout)
-            else { throw .timedOut }
+            let evaluated = await page.enginePage.evaluate(atomicSource, in: .page, timeout: Self.scriptTimeout)
+
+            // Stamp `.agent` on the live document and record its token before releasing `endCustomEvaluation`;
+            // if stamping fails, taint the tab so Vault refuses fills until the tab closes.
+            vault.recordCustomEvaluationDocument(forTab: script.tab, documentToken: page.committedNavigationCount)
+            let postStamp = await page.enginePage.evaluate(
+                OhmOhmBrowserBridge.agentWorldPostStampBody, in: .agent, timeout: Self.scriptTimeout)
+            if postStamp?.error != nil || postStamp?.json?.trimmingCharacters(in: .whitespacesAndNewlines) != "true" {
+                vault.markCustomEvaluationTainted(forTab: script.tab)
+            }
+
+            guard let evaluated else { throw .timedOut }
             let knownSecrets = vault.recentSecrets(forTab: script.tab)
             if let error = evaluated.error { throw .script(SecretRedactor.redact(error, knownSecrets: knownSecrets)) }
             guard let rawJSON = evaluated.json,
