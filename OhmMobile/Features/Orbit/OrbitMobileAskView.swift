@@ -367,7 +367,7 @@ private struct OrbitMobileAskContent: View {
             }
 
             if let thread = activeThread {
-                OrbitAskQueuedFollowUpsStrip(items: ask.queuedFollowUps(in: thread.id)) {
+                OrbitAskQueuedFollowUpsStrip(items: ask.visibleQueuedFollowUps(in: thread.id)) {
                     ask.removeQueuedFollowUp($0, in: thread.id)
                 }
             }

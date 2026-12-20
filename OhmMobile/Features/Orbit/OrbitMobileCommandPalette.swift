@@ -224,7 +224,7 @@ struct OrbitMobileCommandPalette: View {
             let ask = ohm?.intelligence?.ask,
             let threadID = session.askThreadID
         {
-            OrbitAskQueuedFollowUpsStrip(items: ask.queuedFollowUps(in: threadID)) {
+            OrbitAskQueuedFollowUpsStrip(items: ask.visibleQueuedFollowUps(in: threadID)) {
                 ask.removeQueuedFollowUp($0, in: threadID)
             }
             .padding(.horizontal, 8)
@@ -495,7 +495,6 @@ struct OrbitMobileCommandPalette: View {
                                 turn: turn,
                                 thread: thread,
                                 ask: ask,
-                                showsPrompt: true,
                                 isCompact: isCompact,
                                 onEditAndResend: { prompt in
                                     session.query = prompt

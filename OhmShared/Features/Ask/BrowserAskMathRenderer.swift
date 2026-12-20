@@ -42,6 +42,11 @@ enum BrowserAskMathParser {
         case math(String, raw: String)
     }
 
+    static func isQuoteLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return trimmed == ">" || trimmed.hasPrefix("> ")
+    }
+
     static func blocks(in text: String) -> [Block] {
         var result: [Block] = []
         var paragraph: [String] = []
@@ -55,11 +60,6 @@ enum BrowserAskMathParser {
                 result.append(.paragraph(paragraph.joined(separator: "\n")))
                 paragraph = []
             }
-        }
-
-        func isQuoteLine(_ text: String) -> Bool {
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
-            return trimmed.hasPrefix("> ") || trimmed == ">"
         }
 
         let bareDisplayEnvs: Set<String> = [
@@ -1138,6 +1138,13 @@ struct BrowserAskRichParagraph: View {
         return AttributedString(text)
     }
 
+    static func linkedMathFallback(latex: String, raw: String, link: URL) -> AttributedString {
+        let display = latex.isEmpty ? raw : latex
+        var attributed = AttributedString(display)
+        attributed.link = link
+        return attributed
+    }
+
     /// Parses the entire paragraph once so bold, italic, strikethrough, code, and links
     /// stay intact across inline math spans.
     static func inlineRuns(in text: String) -> [InlineRun] {
@@ -1148,7 +1155,7 @@ struct BrowserAskRichParagraph: View {
 
         let existingScalars = Set(text.unicodeScalars)
         var nextScalarValue: UInt32 = 0xE000
-        var placeholderMap: [Character: (latex: String, raw: String)] = [:]
+        var placeholderMap: [Unicode.Scalar: (latex: String, raw: String)] = [:]
         var combined = ""
         combined.reserveCapacity(text.count)
 
@@ -1157,42 +1164,46 @@ struct BrowserAskRichParagraph: View {
             case .markdown(let md):
                 combined.append(md)
             case .math(let latex, let raw):
+                var allocated = false
                 while nextScalarValue <= 0xF8FF {
                     if let scalar = Unicode.Scalar(nextScalarValue), !existingScalars.contains(scalar) {
                         nextScalarValue += 1
-                        let ch = Character(scalar)
-                        placeholderMap[ch] = (latex: latex, raw: raw)
-                        combined.append(ch)
+                        placeholderMap[scalar] = (latex: latex, raw: raw)
+                        combined.unicodeScalars.append(scalar)
+                        allocated = true
                         break
                     }
                     nextScalarValue += 1
                 }
-                if nextScalarValue > 0xF8FF {
+                if !allocated {
                     combined.append(raw)
                 }
             }
         }
 
         let parsed = inlineMarkdown(combined)
+        let scalars = parsed.unicodeScalars
         var runs: [InlineRun] = []
         for run in parsed.runs {
             var chunkStart = run.range.lowerBound
             var cursor = run.range.lowerBound
             while cursor < run.range.upperBound {
-                let ch = parsed.characters[cursor]
-                if let math = placeholderMap[ch] {
+                let scalar = scalars[cursor]
+                if let math = placeholderMap[scalar] {
                     if chunkStart < cursor {
-                        runs.append(.attributed(AttributedString(parsed[chunkStart..<cursor])))
+                        let slice = String(String.UnicodeScalarView(scalars[chunkStart..<cursor]))
+                        runs.append(.attributed(AttributedString(slice, attributes: run.attributes)))
                     }
                     runs.append(.math(latex: math.latex, raw: math.raw, link: run.link))
-                    cursor = parsed.characters.index(after: cursor)
+                    cursor = scalars.index(after: cursor)
                     chunkStart = cursor
                 } else {
-                    cursor = parsed.characters.index(after: cursor)
+                    cursor = scalars.index(after: cursor)
                 }
             }
             if chunkStart < run.range.upperBound {
-                runs.append(.attributed(AttributedString(parsed[chunkStart..<run.range.upperBound])))
+                let slice = String(String.UnicodeScalarView(scalars[chunkStart..<run.range.upperBound]))
+                runs.append(.attributed(AttributedString(slice, attributes: run.attributes)))
             }
         }
         return runs
@@ -1205,22 +1216,22 @@ struct BrowserAskRichParagraph: View {
                 .font(font)
                 .foregroundStyle(isMuted ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
+        } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
+            Link(destination: url) {
+                mathText(latex: latex, raw: raw)
+            }
+            .font(font)
+            .fixedSize(horizontal: false, vertical: true)
         } else {
             runs.reduce(Text("")) { partial, run in
                 switch run {
                 case .attributed(let attributed):
                     partial + Text(attributed)
-                case .math(let latex, let raw, _):
-                    if let rendered = BrowserAskInlineMathCache.shared.render(
-                        latex: latex,
-                        fontSize: mathFontSize,
-                        colorScheme: colorScheme,
-                        scale: displayScale,
-                        isMuted: isMuted
-                    ) {
-                        partial + Text(rendered.image).baselineOffset(-rendered.descent)
+                case .math(let latex, let raw, let url):
+                    if let url {
+                        partial + Text(Self.linkedMathFallback(latex: latex, raw: raw, link: url))
                     } else {
-                        partial + Text(verbatim: raw)
+                        partial + mathText(latex: latex, raw: raw)
                     }
                 }
             }
@@ -1228,6 +1239,19 @@ struct BrowserAskRichParagraph: View {
             .foregroundStyle(isMuted ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func mathText(latex: String, raw: String) -> Text {
+        if let rendered = BrowserAskInlineMathCache.shared.render(
+            latex: latex,
+            fontSize: mathFontSize,
+            colorScheme: colorScheme,
+            scale: displayScale,
+            isMuted: isMuted
+        ) {
+            return Text(rendered.image).baselineOffset(-rendered.descent)
+        }
+        return Text(verbatim: raw)
     }
 }
 
@@ -1291,7 +1315,10 @@ private struct OrbitAskMarkdownChunkView: View {
                     Divider()
                         .padding(.vertical, 4)
                 case .paragraph(let body):
-                    if body.hasPrefix("> ") || body == ">" {
+                    let firstLine =
+                        body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+                        .map(String.init) ?? ""
+                    if BrowserAskMathParser.isQuoteLine(firstLine) {
                         let quoteText = body.split(separator: "\n", omittingEmptySubsequences: false)
                             .map { line -> String in
                                 let s = String(line)

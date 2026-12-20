@@ -558,34 +558,39 @@ final class LivePIDBox: Sendable {
 
 /// Thread-safe timestamp tracker shared by subprocess harness watchdogs.
 final class ActivityClock: Sendable {
+    enum TimeoutReason: Sendable, Equatable {
+        case idle
+        case maxBusyDuration
+    }
+
     private struct State {
         var lastActivity = Date()
         var pausedCount = 0
         var pauseStartedAt: Date?
-        var didTimeOut = false
+        var timeoutReason: TimeoutReason?
     }
 
     private let state = Mutex(State())
 
     var didTimeOut: Bool {
-        state.withLock { $0.didTimeOut }
+        timeoutReason != nil
     }
 
-    static func timeoutMessage(agentName: String) -> String {
-        "\(agentName) stopped responding for 3 minutes, so Ohm ended the turn."
+    var timeoutReason: TimeoutReason? {
+        state.withLock { $0.timeoutReason }
+    }
+
+    static func timeoutMessage(agentName: String, reason: TimeoutReason) -> String {
+        switch reason {
+        case .idle:
+            "\(agentName) stopped responding, so Ohm ended the turn."
+        case .maxBusyDuration:
+            "\(agentName) reached the maximum turn wait time, so Ohm ended the turn."
+        }
     }
 
     func touch() {
         state.withLock { $0.lastActivity = Date() }
-    }
-
-    func reset() {
-        state.withLock {
-            $0.lastActivity = Date()
-            $0.pausedCount = 0
-            $0.pauseStartedAt = nil
-            $0.didTimeOut = false
-        }
     }
 
     func elapsedSinceLastActivity() -> TimeInterval {
@@ -627,7 +632,7 @@ final class ActivityClock: Sendable {
                         let start = state.pauseStartedAt ?? now
                         state.pauseStartedAt = start
                         if now.timeIntervalSince(start) >= maxBusyPauseSeconds {
-                            state.didTimeOut = true
+                            state.timeoutReason = .maxBusyDuration
                             return true
                         }
                         if busy { state.lastActivity = now }
@@ -635,7 +640,7 @@ final class ActivityClock: Sendable {
                     }
                     state.pauseStartedAt = nil
                     if now.timeIntervalSince(state.lastActivity) >= timeoutSeconds {
-                        state.didTimeOut = true
+                        state.timeoutReason = .idle
                         return true
                     }
                     return false
@@ -709,8 +714,8 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     private static let agentRuntimePathFragments = [
         "/ohm/ask/providers/",
         "/antigravity-acp/",
-        "/.gemini/",
         "/providers/antigravity/",
+        "/.gemini/antigravity/",
     ]
 
     /// Returns whether `rawPath` points inside an agent harness's internal runtime, MCP schema, or provider directory.

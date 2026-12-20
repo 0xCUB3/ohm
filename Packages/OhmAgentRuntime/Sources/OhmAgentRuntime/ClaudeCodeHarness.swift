@@ -236,9 +236,11 @@ public actor ClaudeCodeHarness: HarnessTransport {
                                             "claude output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes"))
                             } else if sawResult {
                                 continuation.yield(.completed(finalText: state.finalText))
-                            } else if lastActivity.didTimeOut {
+                            } else if let timeoutReason = lastActivity.timeoutReason {
                                 continuation.yield(
-                                    .failed(message: ActivityClock.timeoutMessage(agentName: "Claude Code")))
+                                    .failed(
+                                        message: ActivityClock.timeoutMessage(
+                                            agentName: "Claude Code", reason: timeoutReason)))
                             } else {
                                 let terminalMsg =
                                     state.rawTail.isEmpty
@@ -320,9 +322,11 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         continuation.yield(.failed(message: "claude output line exceeded \(overflowBytes) bytes"))
                     } else if sawResult {
                         continuation.yield(.completed(finalText: state.finalText))
-                    } else if lastActivity.didTimeOut {
+                    } else if let timeoutReason = lastActivity.timeoutReason {
                         continuation.yield(
-                            .failed(message: ActivityClock.timeoutMessage(agentName: "Claude Code")))
+                            .failed(
+                                message: ActivityClock.timeoutMessage(
+                                    agentName: "Claude Code", reason: timeoutReason)))
                     } else {
                         continuation.yield(
                             .failed(message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail))
@@ -727,24 +731,24 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else { return nil }
                 return ((item["id"] as? String) ?? UUID().uuidString, name, item["input"] as? [String: Any])
             }
-            var visibleToolUses: [(id: String, canonicalName: String, displayName: String, input: [String: Any]?)] = []
+            var visibleToolUses: [(id: String, canonicalName: String, input: [String: Any]?)] = []
             for call in toolUses {
                 let canonicalName = HarnessToolKind.canonicalOhmToolName(call.name)
                 let loweredName = canonicalName.lowercased()
                 if loweredName == "toolsearch" {
                     suppressedToolUseIDs.insert(call.id)
                 } else {
-                    let displayName =
+                    let normalizedName =
                         (loweredName == "todowrite" || loweredName == "todo_write")
-                        ? "Updated plan" : canonicalName
-                    visibleToolUses.append((call.id, canonicalName, displayName, call.input))
+                        ? "TodoWrite" : canonicalName
+                    visibleToolUses.append((call.id, normalizedName, call.input))
                 }
             }
-            guard visibleToolUses.isEmpty else {
+            guard toolUses.isEmpty else {
                 finalText = ""
                 for call in visibleToolUses {
-                    toolNames[call.id] = call.displayName
-                    out.append(.toolCallStarted(name: call.displayName, callID: call.id))
+                    toolNames[call.id] = call.canonicalName
+                    out.append(.toolCallStarted(name: call.canonicalName, callID: call.id))
                     let detail = toolDetail(name: call.canonicalName, input: call.input)
                     out.append(
                         .toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))

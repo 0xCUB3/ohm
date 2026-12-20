@@ -791,6 +791,14 @@ final class AskSessionStore {
         queuedFollowUpsByThreadID[threadID] ?? []
     }
 
+    /// Returns queued follow-ups waiting for thread `threadID` whose thread and
+    /// attached page/sources are authorized under the installed Space-lock hooks.
+    /// Fails closed when any referenced Space is locked or unresolved.
+    func visibleQueuedFollowUps(in threadID: UUID) -> [QueuedAskFollowUp] {
+        guard let thread = thread(threadID) else { return [] }
+        return queuedFollowUps(in: threadID).filter { hasAuthorizedSpaces(for: thread, page: $0.page) }
+    }
+
     /// Resolves the Space ID that currently owns `tabID` in `state`.
     static func spaceID(forTabID tabID: UUID, in state: CoreState) -> UUID? {
         for workspace in state.workspaces.values {

@@ -224,4 +224,51 @@ final class BrowserAskMathRendererTests: XCTestCase {
             ]
         )
     }
+
+    func testCombiningMarkAfterInlineMathKeepsMathRunAndDropsPlaceholder() {
+        let runs = BrowserAskRichParagraph.inlineRuns(in: "a **$x$**\u{0301}b")
+        var mathValues: [String] = []
+        var textChunks: [String] = []
+        for run in runs {
+            switch run {
+            case .math(let latex, _, _):
+                mathValues.append(latex)
+            case .attributed(let attr):
+                let text = String(attr.characters)
+                XCTAssertFalse(
+                    text.unicodeScalars.contains { $0.value >= 0xE000 && $0.value <= 0xF8FF },
+                    "Leaked PUA placeholder scalar into text run: \(text.debugDescription)"
+                )
+                textChunks.append(text)
+            }
+        }
+        XCTAssertEqual(mathValues, ["x"])
+        XCTAssertEqual(textChunks, ["a ", "\u{0301}b"])
+    }
+
+    func testBareQuoteMarkerStartsBlockquoteParagraph() {
+        let markdown = ">\n> quoted"
+        let blocks = BrowserAskMathParser.blocks(in: markdown)
+        XCTAssertEqual(blocks, [.paragraph(">\n> quoted")])
+        let firstLine =
+            markdown.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+            .map(String.init) ?? ""
+        XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
+    }
+
+    func testLinkedMathFallbackPreservesDestinationURL() {
+        let url = URL(string: "https://example.com/formula")!
+        let runs = BrowserAskRichParagraph.inlineRuns(in: "[see $x^2$](https://example.com/formula)")
+        guard
+            case .math(let latex, let raw, let link)? = runs.first(where: {
+                if case .math = $0 { true } else { false }
+            })
+        else {
+            return XCTFail("Expected a .math run")
+        }
+        XCTAssertEqual(link, url)
+        let fallback = BrowserAskRichParagraph.linkedMathFallback(latex: latex, raw: raw, link: url)
+        XCTAssertEqual(String(fallback.characters), "x^2")
+        XCTAssertEqual(fallback.link, url)
+    }
 }

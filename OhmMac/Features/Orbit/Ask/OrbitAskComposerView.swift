@@ -120,7 +120,7 @@ struct OrbitAskComposerView: View {
             }
 
             if let thread {
-                OrbitAskQueuedFollowUpsStrip(items: ask.queuedFollowUps(in: thread.id)) {
+                OrbitAskQueuedFollowUpsStrip(items: ask.visibleQueuedFollowUps(in: thread.id)) {
                     ask.removeQueuedFollowUp($0, in: thread.id)
                 }
                 .frame(maxWidth: readingWidth)
@@ -201,7 +201,7 @@ struct OrbitAskComposerView: View {
                 composerCardHeight = $0
             }
             .overlay(alignment: .top) {
-                if !rows.isEmpty, let meta = activeMeta {
+                if !rows.isEmpty, composerCardHeight > 0, let meta = activeMeta {
                     OrbitOmniboxSuggestionList(
                         rows: rows,
                         selectedID: $selectedHybridRowID,
