@@ -11,7 +11,7 @@ else
   mkdir -p "$derived_data"
 fi
 
-log_dir="$(mktemp -d /private/tmp/ohm-validation-logs.XXXXXX)"
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/ohm-validation-logs.XXXXXX")"
 track_labels=()
 track_pids=()
 track_logs=()
@@ -20,7 +20,7 @@ cleanup() {
   local pid
   if (( ${#track_pids[@]} > 0 )); then
     for pid in "${track_pids[@]}"; do
-      kill "$pid" 2>/dev/null || true
+      [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
     done
   fi
   if [[ -n "${log_dir:-}" && -d "$log_dir" ]]; then
@@ -30,7 +30,10 @@ cleanup() {
     find "$derived_data" -depth -delete
   fi
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 start_track() {
   local label="$1"
@@ -57,13 +60,22 @@ done
 
 Scripts/bootstrap.sh
 
+script_tests_log="$log_dir/script-tests.log"
+script_tests_status=0
+"$python" -m unittest discover -s Scripts/Tests >"$script_tests_log" 2>&1 || script_tests_status=$?
+if (( script_tests_status == 0 )); then
+  print "=== script tests (passed) ==="
+  cat "$script_tests_log"
+else
+  print -u2 "=== script tests (failed, exit $script_tests_status) ==="
+  cat "$script_tests_log" >&2
+  exit "$script_tests_status"
+fi
+
 macos_derived_data="$derived_data/macos"
 ios_derived_data="$derived_data/ios"
 mkdir -p "$macos_derived_data" "$ios_derived_data"
 ios_destination="${OHM_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro,OS=latest}"
-
-start_track "script tests" script-tests \
-  "$python" -m unittest discover -s Scripts/Tests
 
 start_track "macOS tests" macos-tests \
   xcodebuild \
@@ -86,6 +98,7 @@ exit_code=0
 for i in {1..${#track_pids[@]}}; do
   track_status=0
   wait "${track_pids[$i]}" || track_status=$?
+  track_pids[$i]=""
   label="${track_labels[$i]}"
   log_file="${track_logs[$i]}"
   if (( track_status == 0 )); then

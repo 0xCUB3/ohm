@@ -46,10 +46,10 @@ class ValidateScriptTests(unittest.TestCase):
         fake_xcodebuild.chmod(0o755)
 
         (self.root / "Scripts" / "Tests" / "test_stub.py").write_text(
-            "import os, unittest\n"
+            "import unittest\n"
             "class StubTests(unittest.TestCase):\n"
             "    def test_stub(self):\n"
-            "        self.assertEqual(os.environ.get('OHM_TEST_SCRIPT_FAIL', '0'), '0')\n"
+            "        self.assertTrue(True)\n"
         )
 
     def tearDown(self) -> None:

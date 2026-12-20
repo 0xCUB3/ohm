@@ -53,7 +53,7 @@ changing engine inputs.
 
 ## Validation
 
-Run `Scripts/validate-identity.sh` after product metadata or persistent identifier changes. Run `Scripts/validate-cache-hygiene.sh` after building or testing, and run `Scripts/validate.sh` for the macOS and iOS unit gates. The validation script reuses one temporary Derived Data directory and removes it on success, failure, or interruption.
+Run `Scripts/validate-identity.sh` after product metadata or persistent identifier changes. Run `Scripts/validate-cache-hygiene.sh` after building or testing, and run `Scripts/validate.sh` for the macOS and iOS unit gates. The validation script uses separate `macos` and `ios` Derived Data subfolders under one temporary Derived Data directory and removes it on success, failure, or interruption.
 
 For desktop interface changes, run `npm run typecheck` and `npm run build` in
 `OhmDesktop/ui`, and `dotnet test` for the core it links.

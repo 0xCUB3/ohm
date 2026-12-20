@@ -96,12 +96,15 @@ if [[ -z "$mode" ]]; then
     local pid
     if (( ${#settings_pids[@]} > 0 )); then
       for pid in "${settings_pids[@]}"; do
-        kill "$pid" 2>/dev/null || true
+        [[ -n "$pid" ]] && kill "$pid" 2>/dev/null || true
       done
     fi
     rm -rf "$settings_dir"
   }
-  trap cleanup_settings EXIT INT TERM HUP
+  trap cleanup_settings EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
   configurations=(Debug Release)
   targets=(Ohm OhmMobile)
@@ -122,6 +125,7 @@ if [[ -z "$mode" ]]; then
     if ! wait "${settings_pids[$i]}"; then
       failed_configurations+=("$configuration")
     fi
+    settings_pids[$i]=""
   done
   settings_pids=()
 

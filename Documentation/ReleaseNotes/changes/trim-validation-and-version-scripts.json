@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "trim-validation-and-version-scripts",
+      "category": "internal",
+      "message": "Parallelized local validation and version checks and serialized concurrent core contract generation.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
