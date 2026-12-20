@@ -2068,13 +2068,15 @@ public actor AgentToolDispatcher {
             markCredentialed(origin: snapOrigin)
         }
         let prevGen = latestGenerationByTabID[tabID]
-        if let prevGen, prevGen != snap.generation { invalidatePendingGrantsOnMutation() }
-        latestGenerationByTabID[tabID] = snap.generation
-        if rootRef != nil, prevGen == snap.generation, let known = latestRefsByTabID[tabID] {
-            let scoped = Set(snap.refs.map(\.raw))
-            latestRefsByTabID[tabID] = known.filter { !scoped.contains($0.raw) } + snap.refs
-        } else {
-            latestRefsByTabID[tabID] = snap.refs
+        if prevGen == nil || snap.generation >= (prevGen ?? .min) {
+            if let prevGen, prevGen != snap.generation { invalidatePendingGrantsOnMutation() }
+            latestGenerationByTabID[tabID] = snap.generation
+            if rootRef != nil, prevGen == snap.generation, let known = latestRefsByTabID[tabID] {
+                let scoped = Set(snap.refs.map(\.raw))
+                latestRefsByTabID[tabID] = known.filter { !scoped.contains($0.raw) } + snap.refs
+            } else {
+                latestRefsByTabID[tabID] = snap.refs
+            }
         }
         if !context.isPrivateSpace, !scopeTaintGate.readCredentialed, let snapURL = URL(string: snap.url),
             let origin = Self.canonicalOrigin(for: snapURL)
@@ -2205,15 +2207,22 @@ public actor AgentToolDispatcher {
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
         let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         let domain = URL(string: tabURL)?.host ?? ""
-        var matchedRef = latestRefsByTabID[tabID]?.first(where: { Self.refMatches($0, target: ref) })
+        let cachedRefs = latestRefsByTabID[tabID]
+        var matchedRef =
+            cachedRefs?.first(where: { $0.raw == ref })
+            ?? cachedRefs?.first(where: { Self.refMatches($0, target: ref) })
         if matchedRef == nil,
             let fresh = try? await bridge.snapshot(
                 tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
         {
-            latestRefsByTabID[tabID] = fresh.refs
-            latestGenerationByTabID[tabID] = fresh.generation
-            matchedRef = fresh.refs.first(where: { Self.refMatches($0, target: ref) })
+            recordSnapshot(fresh, tabID: tabID, rootRef: nil, context: context)
+            let updatedRefs = latestRefsByTabID[tabID]
+            matchedRef =
+                updatedRefs?.first(where: { $0.raw == ref })
+                ?? updatedRefs?.first(where: { Self.refMatches($0, target: ref) })
         }
+        let expectedGeneration = latestGenerationByTabID[tabID]
+        let resolvedRef = matchedRef?.raw ?? ref
         let mutates = !["hover", "focus", "scroll"].contains(action)
         let actionRoles: Set<String> = ["button", "link", "menuitem", "option", "tab"]
         let buttonName =
@@ -2224,10 +2233,10 @@ public actor AgentToolDispatcher {
         let isIrreversible =
             mutates
             && Self.requiresCheckoutOrSubmitApproval(
-                action: action, ref: "\(ref) \(buttonName)", text: text, domain: domain)
+                action: action, ref: "\(resolvedRef) \(buttonName)", text: text, domain: domain)
         let isReversibleSubmit =
             mutates
-            && (Self.isSubmitSendOrDelete(action: action, ref: ref, targetName: targetName, text: text)
+            && (Self.isSubmitSendOrDelete(action: action, ref: resolvedRef, targetName: targetName, text: text)
                 || matchedRef?.isSubmitLike == true)
         let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
         // Evaluate blast-radius hard blocks BEFORE marking the target sensitive, and keep
@@ -2253,11 +2262,13 @@ public actor AgentToolDispatcher {
                     actionSummary: Self.humanActionApprovalTitle(
                         action: action, targetName: matchedRef?.name, domain: domain, isIrreversible: isIrreversible),
                     reversibility: isIrreversible ? .irreversible : .siteCanUndo,
-                    tabID: tabID, ref: ref,
+                    tabID: tabID, ref: resolvedRef,
                     targetOrigin: targetOrigin),
-                tabID: tabID, ref: ref, context: context)
+                tabID: tabID, ref: resolvedRef, context: context)
         }
-        let result = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
+        let result = try await bridge.act(
+            tabID: tabID, ref: resolvedRef, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration)
         if result.ok { invalidatePendingGrantsOnMutation() }
         return result
     }
@@ -2469,8 +2480,9 @@ public actor AgentToolDispatcher {
     }
 
     private static func refMatches(_ candidate: PageRef, target: String) -> Bool {
-        if candidate.raw == target || "e\(candidate.elementIndex)" == target { return true }
-        return candidate.frameID > 0 && "f\(candidate.frameID)e\(candidate.elementIndex)" == target
+        if candidate.raw == target { return true }
+        if candidate.frameID == 0 { return "e\(candidate.elementIndex)" == target }
+        return "f\(candidate.frameID)e\(candidate.elementIndex)" == target
     }
 
     static func isSubmitSendOrDelete(action: String, ref: String, targetName: String? = nil, text: String?) -> Bool {

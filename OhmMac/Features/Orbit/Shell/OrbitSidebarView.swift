@@ -33,24 +33,34 @@ struct OrbitSidebarView: View {
         model.browser.shownSpace
     }
 
+    private var isActiveSpaceLocked: Bool {
+        guard let space = activeSpace else { return false }
+        return model.spaceAccess.isLocked(space)
+    }
+
     private var selectedTabID: UUID? {
-        model.browser.shownTab?.id
+        guard !isActiveSpaceLocked else { return nil }
+        return model.browser.shownTab?.id
     }
 
     private var activeSplitTabIDs: Set<UUID> {
-        Set(model.browser.shownCards.map(\.id))
+        guard !isActiveSpaceLocked else { return [] }
+        return Set(model.browser.shownCards.map(\.id))
     }
 
     private var pinnedTabs: [TabStateModel] {
-        activeSpace?.shownPins ?? []
+        guard !isActiveSpaceLocked else { return [] }
+        return activeSpace?.shownPins ?? []
     }
 
     private var savedRows: [SidebarRow] {
-        activeSpace?.sidebar.section(.saved).rows ?? []
+        guard !isActiveSpaceLocked else { return [] }
+        return activeSpace?.sidebar.section(.saved).rows ?? []
     }
 
     private var currentRows: [SidebarRow] {
-        activeSpace?.sidebar.section(.current).rows ?? []
+        guard !isActiveSpaceLocked else { return [] }
+        return activeSpace?.sidebar.section(.current).rows ?? []
     }
 
     var body: some View {
@@ -58,21 +68,69 @@ struct OrbitSidebarView: View {
             headerRow
 
             if let space = activeSpace {
-                ScrollView(.vertical, showsIndicators: false) {
+                if isActiveSpaceLocked {
                     VStack(alignment: .leading, spacing: 8) {
-                        // 2-column Favorites Grid (only when pinned favorites exist).
-                        if !pinnedTabs.isEmpty {
-                            favoritesGrid(in: space)
-                        }
-
-                        // Quiet Space title row (opens Space Picker popover).
+                        // Keep the Space switcher accessible so the user can leave or switch Spaces.
                         OrbitSpacePickerView(model: model, style: .sidebarHeader)
 
-                        // Pinned / Saved Folders & Saved Tabs.
-                        if !savedRows.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                            Text("Locked")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 36)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("orbit-sidebar-locked-placeholder")
+                    }
+                    .padding(.horizontal, OrbitTokens.bezel)
+                    .padding(.top, 6)
+                    Spacer(minLength: 0)
+                } else {
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            // 2-column Favorites Grid (only when pinned favorites exist).
+                            if !pinnedTabs.isEmpty {
+                                favoritesGrid(in: space)
+                            }
+
+                            // Quiet Space title row (opens Space Picker popover).
+                            OrbitSpacePickerView(model: model, style: .sidebarHeader)
+
+                            // Pinned / Saved Folders & Saved Tabs.
+                            if !savedRows.isEmpty {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    OrbitSidebarRowList(
+                                        rows: savedRows,
+                                        space: space,
+                                        model: model,
+                                        tabsNamespace: tabsNamespace,
+                                        selectedTabID: selectedTabID,
+                                        activeSplitTabIDs: activeSplitTabIDs,
+                                        depth: 0
+                                    )
+                                }
+                            }
+
+                            // 0.5 pt subtle hairline divider separating Pinned/Saved from Daily Tabs.
+                            if !pinnedTabs.isEmpty || !savedRows.isEmpty {
+                                Rectangle()
+                                    .fill(OrbitTokens.hairlineDivider(for: colorScheme))
+                                    .frame(height: 0.5)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                            }
+
+                            // Quiet `+ New Tab` row.
+                            newTabRow
+
+                            // Daily Tabs (`30 pt` rows sharing matchedGeometryEffect with Topbar).
                             VStack(alignment: .leading, spacing: 4) {
                                 OrbitSidebarRowList(
-                                    rows: savedRows,
+                                    rows: currentRows,
                                     space: space,
                                     model: model,
                                     tabsNamespace: tabsNamespace,
@@ -82,37 +140,12 @@ struct OrbitSidebarView: View {
                                 )
                             }
                         }
-
-                        // 0.5 pt subtle hairline divider separating Pinned/Saved from Daily Tabs.
-                        if !pinnedTabs.isEmpty || !savedRows.isEmpty {
-                            Rectangle()
-                                .fill(OrbitTokens.hairlineDivider(for: colorScheme))
-                                .frame(height: 0.5)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                        }
-
-                        // Quiet `+ New Tab` row.
-                        newTabRow
-
-                        // Daily Tabs (`30 pt` rows sharing matchedGeometryEffect with Topbar).
-                        VStack(alignment: .leading, spacing: 4) {
-                            OrbitSidebarRowList(
-                                rows: currentRows,
-                                space: space,
-                                model: model,
-                                tabsNamespace: tabsNamespace,
-                                selectedTabID: selectedTabID,
-                                activeSplitTabIDs: activeSplitTabIDs,
-                                depth: 0
-                            )
-                        }
+                        .padding(.horizontal, OrbitTokens.bezel)
+                        .padding(.top, 6)
+                        .padding(.bottom, 12)
                     }
-                    .padding(.horizontal, OrbitTokens.bezel)
-                    .padding(.top, 6)
-                    .padding(.bottom, 12)
+                    .orbitScrollEdgeFade(top: 10, bottom: 14)
                 }
-                .orbitScrollEdgeFade(top: 10, bottom: 14)
             } else {
                 Spacer(minLength: 0)
             }
@@ -129,7 +162,8 @@ struct OrbitSidebarView: View {
     // MARK: - 40 pt Header Row
 
     private var headerRow: some View {
-        let activePage = model.pages.activePage
+        let locked = isActiveSpaceLocked
+        let activePage = locked ? nil : model.pages.activePage
         let isLoading = activePage?.live.isLoading == true
 
         return ZStack {
@@ -154,20 +188,27 @@ struct OrbitSidebarView: View {
                 OrbitButton(
                     systemImage: "arrow.left",
                     accessibilityLabel: "Back",
-                    isEnabled: model.pages.canGoBack,
-                    action: { model.pages.goBack() }
+                    isEnabled: !locked && model.pages.canGoBack,
+                    action: {
+                        guard !isActiveSpaceLocked else { return }
+                        model.pages.goBack()
+                    }
                 )
                 OrbitButton(
                     systemImage: "arrow.right",
                     accessibilityLabel: "Forward",
-                    isEnabled: model.pages.canGoForward,
-                    action: { model.pages.goForward() }
+                    isEnabled: !locked && model.pages.canGoForward,
+                    action: {
+                        guard !isActiveSpaceLocked else { return }
+                        model.pages.goForward()
+                    }
                 )
                 OrbitButton(
                     systemImage: isLoading ? "xmark" : "arrow.clockwise",
                     accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
                     isEnabled: activePage != nil,
                     action: {
+                        guard !isActiveSpaceLocked else { return }
                         if isLoading {
                             activePage?.stopLoading()
                         } else {

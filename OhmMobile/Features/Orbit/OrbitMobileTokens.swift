@@ -67,6 +67,31 @@ enum OrbitMobileTokens {
         return core.state.spaceAccess.first { $0.key.spaceID == space.id }?.value.isUnlocked != true
     }
 
+    /// Returns the set of Space IDs currently locked in `core`.
+    @MainActor
+    static func lockedSpaceIDs(in core: OhmKernel?) -> Set<UUID> {
+        guard let core else { return [] }
+        var locked = Set<UUID>()
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where isSpaceLocked(space, in: core) {
+                locked.insert(space.id)
+            }
+        }
+        return locked
+    }
+
+    /// Resolves the Space ID that currently owns `tabID` in `core`.
+    @MainActor
+    static func spaceID(forTab tabID: UUID, in core: OhmKernel?) -> UUID? {
+        guard let core else { return nil }
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
+        }
+        return nil
+    }
+
     /// Clean host/domain string (stripping `www.`) for consistent iPhone capsule titles.
     static func displayHost(for url: URL?) -> String? {
         guard let host = url?.host(), !host.isEmpty else { return nil }

@@ -503,7 +503,11 @@ struct OrbitUnboxedTabListView: View {
 
     private func tabTitle(_ tab: TabStateModel) -> String {
         if tab.nativeView == .ask {
-            return ohm?.intelligence?.ask.selectedThread?.title ?? String(localized: "Ask")
+            let locked = OrbitMobileTokens.lockedSpaceIDs(in: browser.core)
+            return ohm?.intelligence?.ask.visibleSelectedThread(
+                isSpaceLocked: { locked.contains($0) },
+                spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: browser.core) }
+            )?.title ?? String(localized: "Ask")
         }
         if !tab.displayTitle.isEmpty { return tab.displayTitle }
         if let host = tab.url.flatMap(URL.init(string:))?.host(), !host.isEmpty { return host }

@@ -832,6 +832,8 @@ public protocol OhmBrowserBridge: Sendable {
     func readPage(tabID: UUID) async throws -> AgentPageReadResult
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
+    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?)
+        async throws -> AgentActResult
     /// Called after a click/press/submit settle; returns once an in-flight navigation finishes or `timeoutMs` elapses.
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
     func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult
@@ -1065,6 +1067,12 @@ extension OhmBrowserBridge {
         -> AgentActResult
     {
         try await act(tabID: tabID, ref: ref, action: action, text: text)
+    }
+
+    public func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
+    ) async throws -> AgentActResult {
+        try await act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
     }
 
     public func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}

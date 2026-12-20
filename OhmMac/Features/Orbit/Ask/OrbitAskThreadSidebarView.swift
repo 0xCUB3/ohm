@@ -12,6 +12,8 @@ struct OrbitAskThreadSidebar: View {
     let onSettle: (UUID) -> Void
     let onUndoSettle: () -> Void
     let onNewThread: (_ hostDeviceID: UUID?, _ workspacePath: String?) -> Void
+    let isSpaceLocked: (UUID) -> Bool
+    var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -30,7 +32,12 @@ struct OrbitAskThreadSidebar: View {
     private var layout: AskSidebarRowLayout { layoutStore.layout }
     private var showHost: Bool { ask.hosts.count > 1 }
     private var buckets: AskSessionStore.TriageBuckets {
-        ask.triageBuckets(workingShelfEnabled: layout.workingShelfEnabled, query: searchText)
+        ask.triageBuckets(
+            workingShelfEnabled: layout.workingShelfEnabled,
+            query: searchText,
+            isSpaceLocked: isSpaceLocked,
+            spaceIDForTab: spaceIDForTab
+        )
     }
     private var showsWorkingShelf: Bool { layout.workingShelfEnabled && !buckets.working.isEmpty }
     private var showsBottomShelves: Bool { showsWorkingShelf || !buckets.settled.isEmpty }
@@ -79,7 +86,9 @@ struct OrbitAskThreadSidebar: View {
             presenting: threadPendingDeletion
         ) { thread in
             Button("Delete", role: .destructive) {
-                ask.deleteThread(thread.id)
+                if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
+                    ask.deleteThread(thread.id)
+                }
                 threadPendingDeletion = nil
             }
             Button("Cancel", role: .cancel) {
@@ -322,7 +331,9 @@ struct OrbitAskThreadSidebar: View {
                         }
                     }
                     .onSubmit {
-                        ask.renameThread(item.id, to: renameDraft)
+                        if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
+                            ask.renameThread(item.id, to: renameDraft)
+                        }
                         renamingThreadID = nil
                         renamingFieldFocused = false
                     }
@@ -331,7 +342,9 @@ struct OrbitAskThreadSidebar: View {
                         renamingFieldFocused = false
                     }
                 Button("Save") {
-                    ask.renameThread(item.id, to: renameDraft)
+                    if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
+                        ask.renameThread(item.id, to: renameDraft)
+                    }
                     renamingThreadID = nil
                     renamingFieldFocused = false
                 }

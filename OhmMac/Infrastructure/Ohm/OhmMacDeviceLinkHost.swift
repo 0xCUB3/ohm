@@ -286,19 +286,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        var spaceIDs = Set<UUID>()
-        if let spaceID = thread.spaceID {
-            spaceIDs.insert(spaceID)
-        }
-        for turn in thread.turns {
-            if let spaceID = turn.spaceID {
-                spaceIDs.insert(spaceID)
-            }
-        }
-        if let boundTabID = thread.boundTabID, let boundSpaceID = spaceID(forTabID: boundTabID) {
-            spaceIDs.insert(boundSpaceID)
-        }
-        return spaceIDs.allSatisfy(isShareableSpace)
+        return thread.referencedSpaceIDs(spaceIDForTab: spaceID(forTabID:)).allSatisfy(isShareableSpace)
     }
 
     private func installEventForwarderIfNeeded() {

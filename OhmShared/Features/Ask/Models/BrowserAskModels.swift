@@ -629,6 +629,32 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         !isArchived && lifecycleState.surfacesInShellStatus
     }
 
+    /// Every Space referenced by this thread: its owning Space, each turn's
+    /// Space, and any bound or attached tab resolved through `spaceIDForTab`.
+    func referencedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID> {
+        var ids = Set<UUID>()
+        if let spaceID { ids.insert(spaceID) }
+        if let boundTabID, let boundSpaceID = spaceIDForTab(boundTabID) {
+            ids.insert(boundSpaceID)
+        }
+        for turn in turns {
+            if let turnSpaceID = turn.spaceID { ids.insert(turnSpaceID) }
+            if let page = turn.attachedPage {
+                if let pageTabID = page.tabID, let pageSpaceID = spaceIDForTab(pageTabID) {
+                    ids.insert(pageSpaceID)
+                }
+                if let sources = page.sources {
+                    for source in sources {
+                        if let sourceSpaceID = spaceIDForTab(source.id) {
+                            ids.insert(sourceSpaceID)
+                        }
+                    }
+                }
+            }
+        }
+        return ids
+    }
+
     /// Compact relative timestamp matching the sidebar cadence ("now", "2m", "3h", "4d").
     func shortRelativeTime(relativeTo now: Date = Date()) -> String {
         let elapsed = max(0, Int(now.timeIntervalSince(updatedAt)))

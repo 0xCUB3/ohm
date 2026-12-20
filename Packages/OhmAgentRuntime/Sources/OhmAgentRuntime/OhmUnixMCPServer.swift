@@ -183,6 +183,8 @@ public actor OhmUnixMCPServer {
     private var targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
 
     private var serverFD: Int32 = -1
+    private var boundSocketPath: String?
+    private var boundSocketIdentity: (dev: dev_t, ino: ino_t)?
     private var acceptSource: DispatchSourceRead?
     private let acceptQueue = DispatchQueue(label: "ohm.unix.mcp.accept", attributes: .concurrent)
     private let registry = ClientRegistry()
@@ -369,7 +371,14 @@ public actor OhmUnixMCPServer {
             guard (existingSockStat.st_mode & S_IFMT) == S_IFSOCK else {
                 throw OhmUnixMCPError.bindFailed(EEXIST)
             }
-            unlink(socketURL.path)
+            guard existingSockStat.st_uid == geteuid() else {
+                throw OhmUnixMCPError.bindFailed(EPERM)
+            }
+            let staleIdentity = (dev: existingSockStat.st_dev, ino: existingSockStat.st_ino)
+            if Self.isListeningSocket(at: pathBytes) {
+                throw OhmUnixMCPError.bindFailed(EADDRINUSE)
+            }
+            _ = Self.unlinkIfMatching(path: socketURL.path, identity: staleIdentity)
         }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -396,12 +405,20 @@ public actor OhmUnixMCPServer {
             throw OhmUnixMCPError.bindFailed(err)
         }
 
+        var boundStat = stat()
+        let boundIdentity: (dev: dev_t, ino: ino_t)? =
+            lstat(socketURL.path, &boundStat) == 0 && (boundStat.st_mode & S_IFMT) == S_IFSOCK
+            ? (dev: boundStat.st_dev, ino: boundStat.st_ino)
+            : nil
+        boundSocketPath = socketURL.path
+        boundSocketIdentity = boundIdentity
+
         chmod(socketURL.path, 0o600)
 
         guard Darwin.listen(fd, 16) == 0 else {
             let err = errno
             close(fd)
-            unlink(socketURL.path)
+            unlinkBoundSocket()
             throw OhmUnixMCPError.listenFailed(err)
         }
 
@@ -431,10 +448,50 @@ public actor OhmUnixMCPServer {
             serverFD = -1
         }
         registry.shutdownAllAndAdvanceGeneration()
-        var sockStat = stat()
-        if lstat(socketURL.path, &sockStat) == 0 && (sockStat.st_mode & S_IFMT) == S_IFSOCK {
-            unlink(socketURL.path)
+        unlinkBoundSocket()
+    }
+
+    private func unlinkBoundSocket() {
+        defer {
+            boundSocketPath = nil
+            boundSocketIdentity = nil
         }
+        guard let boundPath = boundSocketPath else { return }
+        _ = Self.unlinkIfMatching(path: boundPath, identity: boundSocketIdentity)
+    }
+
+    static func unlinkIfMatching(path: String, identity: (dev: dev_t, ino: ino_t)?) -> Bool {
+        guard let identity else { return false }
+        var sockStat = stat()
+        guard lstat(path, &sockStat) == 0,
+            (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+            sockStat.st_uid == geteuid(),
+            sockStat.st_dev == identity.dev,
+            sockStat.st_ino == identity.ino
+        else { return false }
+        return unlink(path) == 0
+    }
+
+    private static func isListeningSocket(at pathBytes: [CChar]) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return true }
+        defer { close(fd) }
+        _ = fcntl(fd, F_SETFL, O_NONBLOCK)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
+            for i in 0..<pathBytes.count {
+                buf[i] = UInt8(bitPattern: pathBytes[i])
+            }
+        }
+        let result = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        if result == 0 { return true }
+        // Only treat ECONNREFUSED/ENOENT as a confirmed stale socket; any other error stays fail-closed.
+        return errno != ECONNREFUSED && errno != ENOENT
     }
 
     // MARK: - Client Control
