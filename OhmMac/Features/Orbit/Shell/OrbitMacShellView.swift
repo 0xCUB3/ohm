@@ -21,11 +21,14 @@ struct OrbitMacShellView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
-    private static let sidebarWidthRange: ClosedRange<Double> = 200...420
+    private static let sidebarWidthRange: ClosedRange<Double> = 190...420
     private static let askDrawerWidthRange: ClosedRange<Double> = 300...640
     private static let askThreadSidebarMinWidth: CGFloat = 190
     private static let minContentWidth: CGFloat = 360
+    private static let edgePeekDwellDelay: Duration = .milliseconds(90)
     private static let edgePeekGraceDelay: Duration = .milliseconds(180)
+    private static let edgePeekHysteresisWidth: CGFloat = 24
+    private static let edgePeekOuterEdgeTolerance: CGFloat = 12
 
     @Namespace private var orbitTabsNamespace
     @Namespace private var peekSidebarTabsNamespace
@@ -42,6 +45,7 @@ struct OrbitMacShellView: View {
     @State private var isEdgePeekVisible = false
     @State private var isEdgePeekHovered = false
     @State private var isEdgeTriggerHovered = false
+    @State private var edgePeekDwellTask: Task<Void, Never>?
     @State private var edgePeekDismissTask: Task<Void, Never>?
     /// Independent thread selection for the Companion Ask Drawer (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
@@ -81,25 +85,44 @@ struct OrbitMacShellView: View {
         chromeMorphAnimation(opening: isAskDrawerVisible)
     }
 
+    private var storedClampedSidebarWidth: CGFloat {
+        CGFloat(min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, storedSidebarWidth)))
+    }
+
+    private var storedClampedAskDrawerWidth: CGFloat {
+        CGFloat(
+            min(Self.askDrawerWidthRange.upperBound, max(Self.askDrawerWidthRange.lowerBound, storedAskDrawerWidth)))
+    }
+
     private var preferredSidebarWidth: CGFloat {
-        let raw = liveSidebarWidth ?? storedSidebarWidth
-        return CGFloat(min(Self.sidebarWidthRange.upperBound, max(Self.sidebarWidthRange.lowerBound, raw)))
+        if let live = liveSidebarWidth { return max(0, CGFloat(live)) }
+        return storedClampedSidebarWidth
     }
 
     private var preferredAskDrawerWidth: CGFloat {
-        let raw = liveAskDrawerWidth ?? storedAskDrawerWidth
-        return CGFloat(min(Self.askDrawerWidthRange.upperBound, max(Self.askDrawerWidthRange.lowerBound, raw)))
+        if let live = liveAskDrawerWidth { return max(0, CGFloat(live)) }
+        return storedClampedAskDrawerWidth
+    }
+
+    /// Rendered widths derived from stored preferences and `shellWidth` (excluding live drag
+    /// offsets) so every resize drag captures the actual rendered width with zero dead zone.
+    private var restingSidebarWidths: (sidebar: CGFloat, askDrawer: CGFloat) {
+        constrainedWidths(
+            prefSidebar: storedClampedSidebarWidth,
+            prefDrawer: storedClampedAskDrawerWidth
+        )
     }
 
     /// Cooperating widths derived from `shellWidth` so the Browser Sidebar, Companion Ask Drawer,
-    /// and Ask Thread Sidebar never starve main page content while keeping preferred widths intact.
-    private var constrainedSidebarWidths: (sidebar: CGFloat, askDrawer: CGFloat) {
-        let prefSidebar = preferredSidebarWidth
-        let prefDrawer = preferredAskDrawerWidth
+    /// and Ask Thread Sidebar never starve main page content while keeping rubber-band feedback live.
+    private func constrainedWidths(
+        prefSidebar: CGFloat,
+        prefDrawer: CGFloat
+    ) -> (sidebar: CGFloat, askDrawer: CGFloat) {
         guard shellWidth > 0 else { return (prefSidebar, prefDrawer) }
 
-        let sidebarMin = CGFloat(Self.sidebarWidthRange.lowerBound)
-        let drawerMin = CGFloat(Self.askDrawerWidthRange.lowerBound)
+        let sidebarMin = min(prefSidebar, CGFloat(Self.sidebarWidthRange.lowerBound))
+        let drawerMin = min(prefDrawer, CGFloat(Self.askDrawerWidthRange.lowerBound))
         let split = model.browser.shownCards.count > 1
 
         if showsSidebarChrome && showsAskDrawerCard {
@@ -148,11 +171,18 @@ struct OrbitMacShellView: View {
     }
 
     private var effectiveSidebarWidth: CGFloat {
-        constrainedSidebarWidths.sidebar
+        constrainedWidths(prefSidebar: preferredSidebarWidth, prefDrawer: preferredAskDrawerWidth).sidebar
     }
 
     private var effectiveAskDrawerWidth: CGFloat {
-        constrainedSidebarWidths.askDrawer
+        constrainedWidths(prefSidebar: preferredSidebarWidth, prefDrawer: preferredAskDrawerWidth).askDrawer
+    }
+
+    private var noticeTrailingInset: CGFloat {
+        let split = model.browser.shownCards.count > 1
+        let rightSidebarInset = showsSidebarChrome && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel
+        let askDrawerInset = showsAskDrawerCard ? (effectiveAskDrawerWidth + (split ? 16 : OrbitTokens.bezel)) : 0
+        return rightSidebarInset + askDrawerInset + 10
     }
 
     private var eligibleDockWebTab: TabStateModel? {
@@ -217,10 +247,6 @@ struct OrbitMacShellView: View {
 
     private var allowsEdgePeek: Bool {
         !showsSidebar && !isReaderFocusMode && !paletteController.isPresented
-    }
-
-    private var edgePeekAnimation: Animation? {
-        reduceMotion ? nil : .easeOut(duration: 0.15)
     }
 
     private var shellWithCoreModifiers: some View {
@@ -517,14 +543,11 @@ struct OrbitMacShellView: View {
                 .accessibilityHidden(true)
             }
 
-            // Quiet transient toast notice tucked in top-trailing of the page area.
+            // Quiet transient toast notice tucked in top-trailing of the web canvas.
             if let notice = model.chrome.notices.shown, !isContentFullscreen {
                 OrbitNoticeToastView(notice: notice)
                     .padding(.top, webColumnTopInset + 10)
-                    .padding(
-                        .trailing,
-                        (showsSidebarChrome && sidebarOnRight ? effectiveSidebarWidth : OrbitTokens.bezel) + 10
-                    )
+                    .padding(.trailing, noticeTrailingInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .allowsHitTesting(false)
                     .transition(
@@ -602,12 +625,22 @@ struct OrbitMacShellView: View {
                 .clipped()
                 .overlay(alignment: sidebarOnRight ? .leading : .trailing) {
                     if showsSidebarChrome && !paletteController.isPresented {
-                        OrbitSidebarResizeHandle(
+                        OrbitResizeSeam(
                             width: $storedSidebarWidth,
+                            currentWidth: restingSidebarWidths.sidebar,
                             range: Self.sidebarWidthRange,
                             defaultWidth: Double(OrbitTokens.sidebarWidth),
                             invertDelta: sidebarOnRight,
-                            liveWidth: $liveSidebarWidth
+                            liveWidth: $liveSidebarWidth,
+                            collapseThreshold: OrbitResizePhysics.collapseArmDistance,
+                            onCollapse: {
+                                withAnimation(chromeMorphAnimation(opening: false)) {
+                                    liveSidebarWidth = nil
+                                    showsSidebar = false
+                                    model.chrome.hideSidebar()
+                                }
+                            },
+                            accessibilityLabel: "Resize Sidebar"
                         )
                     }
                 }
@@ -681,6 +714,7 @@ struct OrbitMacShellView: View {
             // 5. Floating Edge-Peek Sidebar trigger & frosted overlay when docked Sidebar is hidden.
             if allowsEdgePeek {
                 edgePeekSidebarOverlay
+                    .transition(.identity)
             }
         }
         .onGeometryChange(for: CGFloat.self) {
@@ -740,14 +774,16 @@ struct OrbitMacShellView: View {
                 )
                 .overlay(alignment: .leading) {
                     if showsAskDrawerCard && !paletteController.isPresented {
-                        OrbitSidebarResizeHandle(
+                        OrbitResizeSeam(
                             width: $storedAskDrawerWidth,
+                            currentWidth: restingSidebarWidths.askDrawer,
                             range: Self.askDrawerWidthRange,
                             defaultWidth: Double(OrbitTokens.askDrawerWidth),
                             invertDelta: true,
                             liveWidth: $liveAskDrawerWidth,
-                            accessibilityLabelText: "Resize Ask Drawer"
+                            accessibilityLabel: "Resize Ask Drawer"
                         )
+                        .offset(x: split ? 0 : -OrbitTokens.bezel / 2)
                     }
                 }
                 .padding(split ? 8 : 0)
@@ -788,13 +824,36 @@ struct OrbitMacShellView: View {
                 .onHover { hovering in
                     isEdgeTriggerHovered = hovering
                     if hovering {
-                        showEdgePeek()
+                        scheduleEdgePeekOpen()
                     } else {
+                        cancelEdgePeekDwell()
                         scheduleEdgePeekDismiss()
                     }
                 }
 
             if isEdgePeekVisible {
+                OrbitEdgePeekHysteresisMonitor(
+                    panelWidth: effectiveSidebarWidth,
+                    hysteresisWidth: Self.edgePeekHysteresisWidth,
+                    outerEdgeTolerance: Self.edgePeekOuterEdgeTolerance,
+                    sidebarOnRight: sidebarOnRight,
+                    onHoverChanged: { inside in
+                        isEdgePeekHovered = inside
+                        if inside {
+                            edgePeekDismissTask?.cancel()
+                            edgePeekDismissTask = nil
+                        } else {
+                            scheduleEdgePeekDismiss()
+                        }
+                    },
+                    onDeactivate: {
+                        dismissEdgePeekImmediately(clearTriggerHover: true)
+                    }
+                )
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
                 OrbitSidebarView(
                     model: model,
                     tabsNamespace: peekSidebarTabsNamespace,
@@ -835,15 +894,6 @@ struct OrbitMacShellView: View {
                     y: 4
                 )
                 .padding(OrbitTokens.bezel)
-                .onHover { hovering in
-                    isEdgePeekHovered = hovering
-                    if hovering {
-                        edgePeekDismissTask?.cancel()
-                        edgePeekDismissTask = nil
-                    } else {
-                        scheduleEdgePeekDismiss()
-                    }
-                }
                 .onDisappear {
                     isEdgePeekHovered = false
                 }
@@ -854,13 +904,34 @@ struct OrbitMacShellView: View {
         .zIndex(40)
     }
 
-    private func showEdgePeek() {
+    private func scheduleEdgePeekOpen() {
         edgePeekDismissTask?.cancel()
         edgePeekDismissTask = nil
-        guard allowsEdgePeek, !isEdgePeekVisible else { return }
-        withAnimation(edgePeekAnimation) {
-            isEdgePeekVisible = true
+        guard allowsEdgePeek, !isEdgePeekVisible, NSEvent.pressedMouseButtons == 0 else { return }
+        cancelEdgePeekDwell()
+        edgePeekDwellTask = Task { @MainActor in
+            try? await Task.sleep(for: Self.edgePeekDwellDelay)
+            guard !Task.isCancelled,
+                isEdgeTriggerHovered,
+                allowsEdgePeek,
+                !isEdgePeekVisible,
+                NSEvent.pressedMouseButtons == 0
+            else { return }
+            withAnimation(chromeMorphAnimation(opening: true)) {
+                isEdgePeekVisible = true
+            }
         }
+    }
+
+    private func cancelEdgePeekDwell() {
+        edgePeekDwellTask?.cancel()
+        edgePeekDwellTask = nil
+    }
+
+    private func cancelEdgePeekTimers() {
+        cancelEdgePeekDwell()
+        edgePeekDismissTask?.cancel()
+        edgePeekDismissTask = nil
     }
 
     private func scheduleEdgePeekDismiss() {
@@ -873,21 +944,20 @@ struct OrbitMacShellView: View {
                 !OrbitTabDragTracker.shared.isDragging,
                 !hasPresentedEdgePeekPopover
             else { return }
-            withAnimation(edgePeekAnimation) {
+            withAnimation(chromeMorphAnimation(opening: false)) {
                 isEdgePeekVisible = false
             }
         }
     }
 
     private func dismissEdgePeekImmediately(clearTriggerHover: Bool = false) {
-        edgePeekDismissTask?.cancel()
-        edgePeekDismissTask = nil
+        cancelEdgePeekTimers()
         if clearTriggerHover {
             isEdgeTriggerHovered = false
         }
         isEdgePeekHovered = false
         guard isEdgePeekVisible else { return }
-        withAnimation(edgePeekAnimation) {
+        withAnimation(chromeMorphAnimation(opening: false)) {
             isEdgePeekVisible = false
         }
     }
@@ -960,7 +1030,6 @@ struct OrbitMacShellView: View {
 
     private func setReaderFocusMode(_ isOn: Bool) {
         guard isOn != isReaderFocusMode else { return }
-        OrbitHaptics.alignment()
         if isOn {
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
@@ -981,13 +1050,24 @@ struct OrbitMacShellView: View {
     }
 
     private func toggleSidebarLayout() {
-        dismissEdgePeekImmediately()
         if isReaderFocusMode {
             setReaderFocusMode(false)
             if showsSidebar { return }
         }
         let next = !showsSidebar
-        OrbitHaptics.alignment()
+        if next && isEdgePeekVisible {
+            // Single-transaction dock swap: drop the floating peek instantaneously as the docked sidebar opens.
+            cancelEdgePeekTimers()
+            isEdgeTriggerHovered = false
+            isEdgePeekHovered = false
+            withAnimation(chromeMorphAnimation(opening: true)) {
+                isEdgePeekVisible = false
+                showsSidebar = true
+                model.chrome.showSidebar()
+            }
+            return
+        }
+        dismissEdgePeekImmediately()
         withAnimation(chromeMorphAnimation(opening: next)) {
             showsSidebar = next
             if next {
@@ -1052,7 +1132,6 @@ struct OrbitMacShellView: View {
             } else {
                 drawerSelectedThreadID = nil
             }
-            OrbitHaptics.alignment()
             withAnimation(chromeMorphAnimation(opening: true)) {
                 showsAskDrawer = true
                 agentBeads.closeCard()
@@ -1106,7 +1185,6 @@ struct OrbitMacShellView: View {
         if isReaderFocusMode { setReaderFocusMode(false) }
         _ = ohm?.activate()
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
-        OrbitHaptics.alignment()
         model.chrome.dismissCommandPalette()
         withAnimation(chromeMorphAnimation(opening: true)) {
             drawerSelectedThreadID = threadID
@@ -1127,7 +1205,6 @@ struct OrbitMacShellView: View {
                 ohm?.intelligence?.ask.settleIfIdleFromDrawer(id)
             }
         }
-        if settles { OrbitHaptics.alignment() }
         withAnimation(chromeMorphAnimation(opening: false)) {
             showsAskDrawer = false
         }
@@ -1180,5 +1257,152 @@ struct OrbitMacShellView: View {
         guard let space = model.browser.shownSpace else { return }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         windows?.openSettings(destination ?? .general, for: assignment, in: model.windowID)
+    }
+}
+
+// MARK: - Passive Edge-Peek Hysteresis Monitor
+
+/// Tracks pointer position across the floating edge-peek panel, a generous inner hysteresis
+/// band, and slight overshoot past the outer window edge without intercepting clicks or scrolls.
+private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
+    let panelWidth: CGFloat
+    let hysteresisWidth: CGFloat
+    let outerEdgeTolerance: CGFloat
+    let sidebarOnRight: Bool
+    let onHoverChanged: @MainActor (Bool) -> Void
+    let onDeactivate: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        MonitorView()
+    }
+
+    func updateNSView(_ nsView: MonitorView, context: Context) {
+        nsView.panelWidth = panelWidth
+        nsView.hysteresisWidth = hysteresisWidth
+        nsView.outerEdgeTolerance = outerEdgeTolerance
+        nsView.sidebarOnRight = sidebarOnRight
+        nsView.onHoverChanged = onHoverChanged
+        nsView.onDeactivate = onDeactivate
+        nsView.syncMonitor()
+    }
+
+    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
+        nsView.stop()
+    }
+
+    @MainActor
+    final class MonitorView: NSView {
+        var panelWidth: CGFloat = OrbitTokens.sidebarWidth
+        var hysteresisWidth: CGFloat = 24
+        var outerEdgeTolerance: CGFloat = 12
+        var sidebarOnRight = false
+        var onHoverChanged: @MainActor (Bool) -> Void = { _ in }
+        var onDeactivate: @MainActor () -> Void = {}
+        private weak var observedWindow: NSWindow?
+        private var localMonitor: Any?
+        private var globalMonitor: Any?
+        private var observers: [NSObjectProtocol] = []
+        private var lastInside: Bool?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncMonitor()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { stop() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func syncMonitor() {
+            guard let window else {
+                stop()
+                return
+            }
+            if observedWindow !== window { stop() }
+            guard localMonitor == nil else { return }
+            observedWindow = window
+
+            localMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged, .mouseExited]
+            ) { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.evaluateCurrentPointer()
+                }
+                return event
+            }
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged]
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.evaluateCurrentPointer()
+                }
+            }
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(
+                    forName: NSWindow.didResignKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.handleDeactivate() }
+                },
+                center.addObserver(
+                    forName: NSApplication.didResignActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.handleDeactivate() }
+                },
+            ]
+
+            // Defer initial check out of SwiftUI's view update pass to avoid mutating @State synchronously.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.localMonitor != nil else { return }
+                self.evaluateCurrentPointer()
+            }
+        }
+
+        func stop() {
+            if let localMonitor {
+                NSEvent.removeMonitor(localMonitor)
+                self.localMonitor = nil
+            }
+            if let globalMonitor {
+                NSEvent.removeMonitor(globalMonitor)
+                self.globalMonitor = nil
+            }
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+            observedWindow = nil
+            lastInside = nil
+        }
+
+        private func handleDeactivate() {
+            lastInside = false
+            onDeactivate()
+        }
+
+        private func evaluateCurrentPointer() {
+            guard let window else { return }
+            let location = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+            let bounds = window.contentLayoutRect
+            let reach = OrbitTokens.bezel + panelWidth + hysteresisWidth
+            let withinY = location.y >= -outerEdgeTolerance && location.y <= window.frame.height + outerEdgeTolerance
+            let withinX: Bool
+            if sidebarOnRight {
+                withinX = location.x >= bounds.width - reach && location.x <= bounds.width + outerEdgeTolerance
+            } else {
+                withinX = location.x >= -outerEdgeTolerance && location.x <= reach
+            }
+            let inside = withinX && withinY
+            guard inside != lastInside else { return }
+            lastInside = inside
+            onHoverChanged(inside)
+        }
     }
 }

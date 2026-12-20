@@ -680,8 +680,12 @@ final class BrowserPictureInPictureWindow: NSPanel {
             return
         }
         let dropped = drag.original.offsetBy(dx: mouse.x - drag.start.x, dy: mouse.y - drag.start.y)
+        let settleBounds =
+            (visible.width > dropped.width + Self.inset * 2 && visible.height > dropped.height + Self.inset * 2)
+            ? visible.insetBy(dx: Self.inset, dy: Self.inset)
+            : visible
         let settled = Self.resized(
-            dropped, to: dropped.width, in: visible,
+            dropped, to: dropped.width, in: settleBounds,
             borderWidth: borderWidth, aspect: aspect, backingScale: backingScaleFactor)
         guard let velocity = drag.flick(at: sample) else {
             if Self.framesNearlyEqual(frame, settled) {
