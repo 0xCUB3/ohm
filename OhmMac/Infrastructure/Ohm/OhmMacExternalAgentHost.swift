@@ -121,13 +121,16 @@ final class OhmMacExternalAgentHost {
         }
     }
 
+    private static let artifactsMarkerName = ".ohm-artifacts"
+
     private func open(_ socket: URL) async {
         let folder = socket.deletingLastPathComponent()
+        let isDefaultFolder = socket.standardizedFileURL == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL
         let artifacts = folder.appending(
             path: "artifacts-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
         do {
             // Earlier versions left Ohm's own folder readable by other accounts.
-            if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL {
+            if isDefaultFolder {
                 chmod(folder.path, 0o700)
                 if let bundled = Bundle.main.url(
                     forResource: "ohm", withExtension: nil, subdirectory: "Helpers"
@@ -152,6 +155,14 @@ final class OhmMacExternalAgentHost {
                 throw OhmUnixMCPError.directoryPermissionFailed(artifacts.path)
             }
             ownedArtifacts = (url: artifacts, dev: dirStat.st_dev, ino: dirStat.st_ino)
+            let markerPath = artifacts.appending(path: Self.artifactsMarkerName).path
+            let markerFD = Darwin.open(markerPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            guard markerFD >= 0 else {
+                let err = errno
+                removeOwnedArtifacts()
+                throw OhmUnixMCPError.directoryPermissionFailed(markerPath + " (\(String(cString: strerror(err))))")
+            }
+            Darwin.close(markerFD)
             let server = OhmUnixMCPServer(
                 socketURL: socket, sessionNonce: key,
                 dispatcherFactory: { [weak self] identity in
@@ -173,7 +184,8 @@ final class OhmMacExternalAgentHost {
             if lstat(socket.path, &sockStat) == 0 && (sockStat.st_mode & S_IFMT) == S_IFSOCK {
                 startedSocket = (path: socket.path, dev: sockStat.st_dev, ino: sockStat.st_ino)
             }
-            sweepStaleArtifacts(in: folder, keeping: artifacts.lastPathComponent)
+            sweepStaleArtifacts(
+                in: folder, keeping: artifacts.lastPathComponent, removeLegacyArtifacts: isDefaultFolder)
             self.server = server
             application.ohm.commandLineFailure = nil
         } catch {
@@ -219,18 +231,31 @@ final class OhmMacExternalAgentHost {
         ownedArtifacts = nil
     }
 
-    private func sweepStaleArtifacts(in folder: URL, keeping currentName: String) {
+    private func sweepStaleArtifacts(in folder: URL, keeping currentName: String, removeLegacyArtifacts: Bool) {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
         let uid = geteuid()
-        for name in names where name != currentName && (name == "artifacts" || name.hasPrefix("artifacts-")) {
+        for name in names where name != currentName {
             let entryURL = folder.appending(path: name, directoryHint: .isDirectory)
             var entryStat = stat()
             guard lstat(entryURL.path, &entryStat) == 0,
                 (entryStat.st_mode & S_IFMT) == S_IFDIR,
                 entryStat.st_uid == uid
             else { continue }
-            try? fm.removeItem(at: entryURL)
+            if name == "artifacts" {
+                guard removeLegacyArtifacts else { continue }
+                try? fm.removeItem(at: entryURL)
+            } else if name.hasPrefix("artifacts-") {
+                let suffix = String(name.dropFirst("artifacts-".count))
+                guard UUID(uuidString: suffix) != nil else { continue }
+                let markerURL = entryURL.appending(path: Self.artifactsMarkerName)
+                var markerStat = stat()
+                guard lstat(markerURL.path, &markerStat) == 0,
+                    (markerStat.st_mode & S_IFMT) == S_IFREG,
+                    markerStat.st_uid == uid
+                else { continue }
+                try? fm.removeItem(at: entryURL)
+            }
         }
     }
 

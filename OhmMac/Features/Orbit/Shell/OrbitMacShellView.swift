@@ -1134,7 +1134,7 @@ struct OrbitMacShellView: View {
     }
 
     private func promoteDrawerToFullTab() {
-        let targetID = drawerSelectedThreadID ?? ohm?.intelligence?.ask.selectedThreadID
+        let targetID = drawerSelectedThreadID
         closeAskDrawer(settles: false)
         if let targetID {
             openAskInTab(threadID: targetID)

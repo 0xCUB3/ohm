@@ -7,6 +7,12 @@
       "message": "Locked Spaces now hide sidebar and topbar tabs, favorites, folders, Command Palette history, downloads, and Ask conversations while locked."
     },
     {
+      "id": "hide-locked-space-ask-conversations-ios",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Locked Spaces now hide their Ask conversations and active agent indicators while locked."
+    },
+    {
       "id": "isolate-empty-ask-drawer-draft-mac",
       "category": "fixed",
       "platforms": ["mac"],

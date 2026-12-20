@@ -14,24 +14,11 @@ struct OrbitMobileAgentBeadsPill: View {
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
     private var lockedSpaceIDs: Set<UUID> {
-        guard let core else { return [] }
-        var locked = Set<UUID>()
-        for workspace in core.state.workspaces.values {
-            for space in workspace.spaces.models where OrbitMobileTokens.isSpaceLocked(space, in: core) {
-                locked.insert(space.id)
-            }
-        }
-        return locked
+        OrbitMobileTokens.lockedSpaceIDs(in: core)
     }
 
     private func spaceIDForTab(_ tabID: UUID) -> UUID? {
-        guard let core else { return nil }
-        for workspace in core.state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                return space.id
-            }
-        }
-        return nil
+        OrbitMobileTokens.spaceID(forTab: tabID, in: core)
     }
 
     private var liveThreads: [BrowserAskThread] {

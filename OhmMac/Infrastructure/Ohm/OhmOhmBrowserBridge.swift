@@ -29,6 +29,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let inputTimeout: Duration = .seconds(10)
     private static let untrustedNote =
         "The page's engine took the input as script events, which some pages ignore. If nothing changed, try another way."
+    /// Process-wide snapshot generation state shared across all bridge instances
+    /// because the in-page probe owns one ref map per tab.
+    private static var nextSnapshotGeneration = 0
+    private static var latestGenerationByTab: [UUID: Int] = [:]
 
     // MARK: - Variables
 
@@ -41,11 +45,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// tells it from Ohm's other ones.
     private let agentName: String
     private let agentClient: String?
-    /// The refs, generation, and outline of each tab's latest snapshot.
+    /// The refs and outline of each tab's latest snapshot observed by this bridge.
     private var refs: [UUID: [PageRef]] = [:]
-    private var latestGenerationByTab: [UUID: Int] = [:]
     private var trees: [UUID: String] = [:]
-    private var generation = 0
     /// What Ask holds of each tab's page this turn, by the engine page's ID:
     /// rendering, and its console and network.
     private var held: [UUID: UUID] = [:]
@@ -1063,20 +1065,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     {
         let page = try page(tabID)
         await settle(page)
-        generation += 1
+        Self.nextSnapshotGeneration += 1
+        let requestedGeneration = Self.nextSnapshotGeneration
         let snapshot = try await probe(page).snapshot(
-            generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
-            rootRef: rootRef, previousTree: trees[tabID])
-        if let current = latestGenerationByTab[tabID], snapshot.generation < current {
+            generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
+            selector: selector, rootRef: rootRef, previousTree: trees[tabID])
+        if let current = Self.latestGenerationByTab[tabID], snapshot.generation < current {
             return AgentSnapshotResult(snapshot: snapshot)
         }
-        if rootRef != nil, latestGenerationByTab[tabID] == snapshot.generation, let known = refs[tabID] {
+        if rootRef != nil, Self.latestGenerationByTab[tabID] == snapshot.generation, let known = refs[tabID] {
             let scoped = Set(snapshot.refs.map(\.raw))
             refs[tabID] = known.filter { !scoped.contains($0.raw) } + snapshot.refs
         } else {
             refs[tabID] = snapshot.refs
         }
-        latestGenerationByTab[tabID] = snapshot.generation
+        Self.latestGenerationByTab[tabID] = snapshot.generation
         trees[tabID] = snapshot.tree
         return AgentSnapshotResult(snapshot: snapshot)
     }
@@ -1729,7 +1732,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     private func ensureSnapshotGeneration(_ expectedGeneration: Int?, for tabID: UUID, ref: String) throws {
         guard let expectedGeneration else { return }
-        let currentGeneration = latestGenerationByTab[tabID]
+        let currentGeneration = Self.latestGenerationByTab[tabID]
         guard currentGeneration == expectedGeneration else {
             let currentText = currentGeneration.map(String.init) ?? "none"
             throw BrowserBridgeError.scriptError(
@@ -1740,7 +1743,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     private func forget(_ tabID: UUID) {
         refs[tabID] = nil
-        latestGenerationByTab[tabID] = nil
+        Self.latestGenerationByTab[tabID] = nil
         trees[tabID] = nil
     }
 
