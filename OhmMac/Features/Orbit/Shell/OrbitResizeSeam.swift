@@ -1,7 +1,6 @@
-import AppKit
 import SwiftUI
 
-// MARK: - Shared Tactile Physics & Latched Detent State
+// MARK: - Shared Tactile Physics
 
 /// Tactile physics shared by every vertical resize seam (sidebar, Ask drawer, split dividers).
 enum OrbitResizePhysics {
@@ -22,103 +21,65 @@ enum OrbitResizePhysics {
     static func rubberBand(overshoot: CGFloat, limit: CGFloat = rubberBandLimit) -> CGFloat {
         guard overshoot != 0, limit > 0 else { return 0 }
         let sign: CGFloat = overshoot < 0 ? -1 : 1
-        let distance = abs(overshoot)
-        return sign * (1 - (1 / ((distance * rubberBandCoefficient / limit) + 1))) * limit
+        return sign * (1 - (1 / ((abs(overshoot) * rubberBandCoefficient / limit) + 1))) * limit
     }
 
-    /// Evaluates a panel resize drag with rubber-band limits, magnetic default snap, and optional collapse arming.
+    /// Evaluates a resize drag with rubber-band limits, magnetic default snap, and optional collapse arming.
     static func evaluatePanelWidth(
         start: CGFloat,
         translation: CGFloat,
         range: ClosedRange<CGFloat>,
         defaultWidth: CGFloat,
-        collapseThreshold: CGFloat? = nil
+        collapseThreshold: CGFloat? = nil,
+        rubberBandLimit: CGFloat = rubberBandLimit
     ) -> PanelEvaluation {
         let raw = start + translation
         let minW = range.lowerBound
         let maxW = range.upperBound
 
+        let visualWidth: CGFloat
+        let committedWidth: CGFloat
+        let zone: Zone
+
         if raw < minW {
-            let visual = minW + rubberBand(overshoot: raw - minW)
-            let armed = collapseThreshold.map { raw <= minW - $0 } ?? false
-            return PanelEvaluation(
-                visualWidth: max(0, visual),
-                committedWidth: minW,
-                zone: armed ? .collapseArmed : .minLimit,
-                isCollapseArmed: armed,
-                isAtMinLimit: true,
-                isAtMaxLimit: false
-            )
-        }
-
-        if raw > maxW {
-            let visual = maxW + rubberBand(overshoot: raw - maxW)
-            return PanelEvaluation(
-                visualWidth: visual,
-                committedWidth: maxW,
-                zone: .maxLimit,
-                isCollapseArmed: false,
-                isAtMinLimit: false,
-                isAtMaxLimit: true
-            )
-        }
-
-        if range.contains(defaultWidth), abs(raw - defaultWidth) <= snapRadius {
-            return PanelEvaluation(
-                visualWidth: defaultWidth,
-                committedWidth: defaultWidth,
-                zone: .snapTarget,
-                isCollapseArmed: false,
-                isAtMinLimit: abs(defaultWidth - minW) < 0.5,
-                isAtMaxLimit: abs(defaultWidth - maxW) < 0.5
-            )
+            visualWidth = max(0, minW + rubberBand(overshoot: raw - minW, limit: rubberBandLimit))
+            committedWidth = minW
+            zone = (collapseThreshold.map { raw <= minW - $0 } ?? false) ? .collapseArmed : .minLimit
+        } else if raw > maxW {
+            visualWidth = maxW + rubberBand(overshoot: raw - maxW, limit: rubberBandLimit)
+            committedWidth = maxW
+            zone = .maxLimit
+        } else if range.contains(defaultWidth), abs(raw - defaultWidth) <= snapRadius {
+            visualWidth = defaultWidth
+            committedWidth = defaultWidth
+            zone = .snapTarget
+        } else {
+            visualWidth = raw
+            committedWidth = raw
+            zone = .interior
         }
 
         return PanelEvaluation(
-            visualWidth: raw,
-            committedWidth: raw,
-            zone: .interior,
-            isCollapseArmed: false,
-            isAtMinLimit: abs(raw - minW) < 0.5,
-            isAtMaxLimit: abs(raw - maxW) < 0.5
+            visualWidth: visualWidth,
+            committedWidth: committedWidth,
+            zone: zone,
+            isAtMinLimit: abs(committedWidth - minW) < 0.5,
+            isAtMaxLimit: abs(committedWidth - maxW) < 0.5
         )
     }
 
     // MARK: - Types
 
+    enum Zone: Equatable {
+        case interior, snapTarget, minLimit, maxLimit, collapseArmed
+    }
+
     struct PanelEvaluation: Equatable {
         let visualWidth: CGFloat
         let committedWidth: CGFloat
-        let zone: OrbitResizeDetentState.Zone
-        let isCollapseArmed: Bool
+        let zone: Zone
         let isAtMinLimit: Bool
         let isAtMaxLimit: Bool
-    }
-}
-
-/// Latched haptic zone tracker so `OrbitHaptics.alignment()` fires once on entering a detent,
-/// limit, or collapse-arm zone and re-arms only after leaving that zone.
-struct OrbitResizeDetentState: Equatable {
-    // MARK: - Types
-
-    enum Zone: Equatable {
-        case interior
-        case snapTarget
-        case minLimit
-        case maxLimit
-        case collapseArmed
-    }
-
-    // MARK: - Variables
-
-    var zone: Zone = .interior
-
-    // MARK: - Mutators
-
-    mutating func transition(to next: Zone) -> Bool {
-        guard next != zone else { return false }
-        zone = next
-        return next != .interior
     }
 }
 
@@ -144,7 +105,7 @@ struct OrbitResizeSeam: View {
     private struct PanelDragState: Equatable {
         var startWidth: CGFloat
         var translation: CGFloat
-        var zone: OrbitResizeDetentState.Zone
+        var zone: OrbitResizePhysics.Zone
         var isAtMinLimit: Bool
         var isAtMaxLimit: Bool
     }
@@ -169,27 +130,14 @@ struct OrbitResizeSeam: View {
     @State private var showsHoverHairline = false
     @State private var hoverDwellTask: Task<Void, Never>?
 
-    private var isDragging: Bool {
-        panelDrag != nil || externalIsDragging
-    }
+    private var isDragging: Bool { panelDrag != nil || externalIsDragging }
+    private var isAtMinLimit: Bool { panelDrag?.isAtMinLimit ?? externalIsAtMinLimit }
+    private var isAtMaxLimit: Bool { panelDrag?.isAtMaxLimit ?? externalIsAtMaxLimit }
+    private var showsHairline: Bool { isDragging || showsHoverHairline }
 
-    private var isAtMinLimit: Bool {
-        panelDrag?.isAtMinLimit ?? externalIsAtMinLimit
-    }
-
-    private var isAtMaxLimit: Bool {
-        panelDrag?.isAtMaxLimit ?? externalIsAtMaxLimit
-    }
-
-    private var showsHairline: Bool {
-        isDragging || showsHoverHairline
-    }
-
-    private var cursorDirections: NSHorizontalDirection.Set {
-        let pinnedMin = isAtMinLimit && !isAtMaxLimit
-        let pinnedMax = isAtMaxLimit && !isAtMinLimit
-        if pinnedMin { return invertDirections ? .left : .right }
-        if pinnedMax { return invertDirections ? .right : .left }
+    private var cursorDirections: HorizontalDirection.Set {
+        if isAtMinLimit && !isAtMaxLimit { return invertDirections ? .leading : .trailing }
+        if isAtMaxLimit && !isAtMinLimit { return invertDirections ? .trailing : .leading }
         return .all
     }
 
@@ -197,8 +145,13 @@ struct OrbitResizeSeam: View {
         if panelDrag?.zone == .collapseArmed {
             return OrbitTokens.primaryInk(for: colorScheme).opacity(0.42)
         }
-        return OrbitTokens.hairlineDivider(for: colorScheme)
-            .opacity(isDragging ? 1.0 : 0.85)
+        return OrbitTokens.hairlineDivider(for: colorScheme).opacity(isDragging ? 1.0 : 0.85)
+    }
+
+    private var panelAccessibilityValue: String {
+        guard let config = panelConfig, let drag = panelDrag else { return accessibilityValueText }
+        let evaluation = evaluate(config: config, start: drag.startWidth, translation: drag.translation)
+        return "\(Int(evaluation.committedWidth.rounded())) points"
     }
 
     // MARK: - Initializers
@@ -229,6 +182,8 @@ struct OrbitResizeSeam: View {
 
     /// Panel-width initializer owning `@GestureState` drag tracking, rubber-band limits,
     /// magnetic default snap, optional drag-to-collapse, and animated double-click reset.
+    ///
+    /// - Parameter currentWidth: Must be the resting/stored width, excluding any live drag override.
     init(
         width: Binding<Double>,
         currentWidth: CGFloat,
@@ -282,15 +237,12 @@ struct OrbitResizeSeam: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityLabelText)
             .accessibilityValue(panelAccessibilityValue)
-            .modifier(OptionalAccessibilityIdentifier(identifier: accessibilityIdentifierText))
+            .accessibilityIdentifier(accessibilityIdentifierText ?? "")
             .accessibilityAdjustableAction { direction in
                 switch direction {
-                case .increment:
-                    onAdjust(panelConfig != nil ? 16 : 0.05)
-                case .decrement:
-                    onAdjust(panelConfig != nil ? -16 : -0.05)
-                @unknown default:
-                    break
+                case .increment: onAdjust(panelConfig != nil ? 16 : 0.05)
+                case .decrement: onAdjust(panelConfig != nil ? -16 : -0.05)
+                @unknown default: break
                 }
             }
     }
@@ -317,32 +269,28 @@ struct OrbitResizeSeam: View {
                     value: showsHairline
                 )
                 .allowsHitTesting(false)
-
-            OrbitResizeCursorBridge(
-                directions: cursorDirections,
-                isActive: isHovered || isDragging,
-                isDragging: isDragging
-            )
-            .allowsHitTesting(false)
         }
         .frame(width: OrbitResizePhysics.hitWidth)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
-        .onHover { hovering in
-            handleHoverChange(hovering)
-        }
+        .pointerStyle(.columnResize(directions: cursorDirections))
+        .onHover { handleHoverChange($0) }
         .onChange(of: panelDrag) { _, drag in
             guard let config = panelConfig else { return }
             guard let drag else {
-                config.liveWidth?.wrappedValue = nil
+                if config.liveWidth?.wrappedValue != nil {
+                    withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
+                        config.liveWidth?.wrappedValue = nil
+                    }
+                }
                 return
             }
             let evaluation = evaluate(config: config, start: drag.startWidth, translation: drag.translation)
             config.liveWidth?.wrappedValue = Double(evaluation.visualWidth)
         }
         .onTapGesture(count: 2) {
-            panelConfig?.liveWidth?.wrappedValue = nil
             withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
+                panelConfig?.liveWidth?.wrappedValue = nil
                 onDoubleClick()
             }
         }
@@ -350,26 +298,20 @@ struct OrbitResizeSeam: View {
 
     // MARK: - Actions
 
-    private var panelAccessibilityValue: String {
-        guard let config = panelConfig, let drag = panelDrag else { return accessibilityValueText }
-        let evaluation = evaluate(config: config, start: drag.startWidth, translation: drag.translation)
-        return "\(Int(evaluation.committedWidth.rounded())) points"
-    }
-
     private func panelDragGesture(config: PanelConfig) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
             .updating($panelDrag) { value, state, _ in
                 let start = state?.startWidth ?? config.currentWidth
+                let previousZone = state?.zone ?? evaluate(config: config, start: start, translation: 0).zone
                 let rawDelta = config.invertDelta ? -value.translation.width : value.translation.width
                 let evaluation = evaluate(config: config, start: start, translation: rawDelta)
-                var detent = OrbitResizeDetentState(zone: state?.zone ?? .interior)
-                if detent.transition(to: evaluation.zone) {
+                if evaluation.zone != previousZone && evaluation.zone != .interior {
                     MainActor.assumeIsolated { OrbitHaptics.alignment() }
                 }
                 state = PanelDragState(
                     startWidth: start,
                     translation: rawDelta,
-                    zone: detent.zone,
+                    zone: evaluation.zone,
                     isAtMinLimit: evaluation.isAtMinLimit,
                     isAtMaxLimit: evaluation.isAtMaxLimit
                 )
@@ -377,16 +319,20 @@ struct OrbitResizeSeam: View {
             .onEnded { value in
                 let rawDelta = config.invertDelta ? -value.translation.width : value.translation.width
                 let evaluation = evaluate(config: config, start: config.currentWidth, translation: rawDelta)
-                config.liveWidth?.wrappedValue = nil
-                if evaluation.isCollapseArmed, let onCollapse = config.onCollapse {
-                    withAnimation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring) {
-                        onCollapse()
-                    }
+                if evaluation.zone == .collapseArmed, let onCollapse = config.onCollapse {
+                    // Caller owns the collapse animation and clears liveWidth inside that transaction.
+                    onCollapse()
                     return
                 }
                 let committed = Double(evaluation.committedWidth)
-                if config.width.wrappedValue != committed {
-                    config.width.wrappedValue = committed
+                let commit = {
+                    config.liveWidth?.wrappedValue = nil
+                    if config.width.wrappedValue != committed { config.width.wrappedValue = committed }
+                }
+                if evaluation.zone == .minLimit || evaluation.zone == .maxLimit {
+                    withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring, commit)
+                } else {
+                    commit()
                 }
             }
     }
@@ -407,101 +353,21 @@ struct OrbitResizeSeam: View {
 
     private func handleHoverChange(_ hovering: Bool) {
         isHovered = hovering
-        if hovering {
-            cancelHoverDwell()
-            guard !isDragging else { return }
-            hoverDwellTask = Task { @MainActor in
-                try? await Task.sleep(for: OrbitResizePhysics.hoverDwellDelay)
-                guard !Task.isCancelled, isHovered else { return }
-                showsHoverHairline = true
-            }
-        } else {
-            cancelHoverDwell()
+        cancelHoverDwell()
+        guard hovering else {
             showsHoverHairline = false
+            return
+        }
+        guard !isDragging else { return }
+        hoverDwellTask = Task { @MainActor in
+            try? await Task.sleep(for: OrbitResizePhysics.hoverDwellDelay)
+            guard !Task.isCancelled, isHovered else { return }
+            showsHoverHairline = true
         }
     }
 
     private func cancelHoverDwell() {
         hoverDwellTask?.cancel()
         hoverDwellTask = nil
-    }
-}
-
-// MARK: - Compatibility Wrapper (until OrbitAskTabView migrates directly to OrbitResizeSeam)
-
-/// Thin forwarding wrapper preserving compatibility for `OrbitAskTabView`.
-// MARK: - Helpers
-
-private struct OptionalAccessibilityIdentifier: ViewModifier {
-    let identifier: String?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let identifier {
-            content.accessibilityIdentifier(identifier)
-        } else {
-            content
-        }
-    }
-}
-
-private struct OrbitResizeCursorBridge: NSViewRepresentable {
-    let directions: NSHorizontalDirection.Set
-    let isActive: Bool
-    let isDragging: Bool
-
-    func makeNSView(context: Context) -> CursorHostView {
-        CursorHostView()
-    }
-
-    func updateNSView(_ nsView: CursorHostView, context: Context) {
-        nsView.update(directions: directions, isActive: isActive, isDragging: isDragging)
-    }
-
-    static func dismantleNSView(_ nsView: CursorHostView, coordinator: ()) {
-        nsView.restoreIfNeeded()
-    }
-
-    @MainActor
-    final class CursorHostView: NSView {
-        private var directions: NSHorizontalDirection.Set = .all
-        private var isActive = false
-        private var isDragging = false
-        private var didSetCursor = false
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            guard isActive else { return }
-            addCursorRect(bounds, cursor: .columnResize(directions: directions))
-        }
-
-        func update(directions: NSHorizontalDirection.Set, isActive: Bool, isDragging: Bool) {
-            let directionsChanged = self.directions != directions
-            let activeChanged = self.isActive != isActive
-            self.directions = directions
-            self.isActive = isActive
-            self.isDragging = isDragging
-
-            if directionsChanged || activeChanged {
-                window?.invalidateCursorRects(for: self)
-            }
-
-            if isActive {
-                if isDragging || directionsChanged || !didSetCursor {
-                    NSCursor.columnResize(directions: directions).set()
-                    didSetCursor = true
-                }
-            } else {
-                restoreIfNeeded()
-            }
-        }
-
-        func restoreIfNeeded() {
-            guard didSetCursor else { return }
-            didSetCursor = false
-            NSCursor.arrow.set()
-        }
     }
 }

@@ -194,11 +194,21 @@ private struct OrbitAskTabContent: View {
         guard isUniversalNewTab, trimmedPrompt.isEmpty, let model, !model.selectedSpaceIsLocked else { return [] }
         return Array((model.browser.shownSpace?.shownPins ?? []).prefix(6))
     }
-    private var effectiveThreadSidebarWidth: CGFloat {
+    private var restingThreadSidebarWidth: CGFloat {
         CGFloat(
             min(
                 Self.threadSidebarWidthRange.upperBound,
-                max(Self.threadSidebarWidthRange.lowerBound, liveThreadSidebarWidth ?? storedThreadSidebarWidth)
+                max(Self.threadSidebarWidthRange.lowerBound, storedThreadSidebarWidth)
+            )
+        )
+    }
+
+    private var effectiveThreadSidebarWidth: CGFloat {
+        guard let liveThreadSidebarWidth else { return restingThreadSidebarWidth }
+        return CGFloat(
+            min(
+                Self.threadSidebarWidthRange.upperBound,
+                max(Self.threadSidebarWidthRange.lowerBound, liveThreadSidebarWidth)
             )
         )
     }
@@ -249,7 +259,7 @@ private struct OrbitAskTabContent: View {
                                 .overlay {
                                     OrbitResizeSeam(
                                         width: $storedThreadSidebarWidth,
-                                        currentWidth: effectiveThreadSidebarWidth,
+                                        currentWidth: restingThreadSidebarWidth,
                                         range: Self.threadSidebarWidthRange,
                                         defaultWidth: Self.defaultThreadSidebarWidth,
                                         invertDelta: false,

@@ -14,7 +14,7 @@
       "platforms": [
         "mac"
       ],
-      "message": "Edge-peek sidebar reveals feel smoother with cleaner dock handoff, split view drop previews match the resulting pane width across a single edge zone, and tab reordering displays a crisp insertion line with a trailing drop zone and subtle haptic feedback."
+      "message": "Edge-peek sidebar now opens after a brief hover pause and docks smoothly, while dragging tabs shows a proportional split preview and drop guide."
     }
   ]
 }

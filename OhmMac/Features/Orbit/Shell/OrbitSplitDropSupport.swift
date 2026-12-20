@@ -29,7 +29,9 @@ enum OrbitSplitDropLayout {
 
     static func previewPaneWidth(surfaceWidth: CGFloat, currentPaneCount: Int) -> CGFloat {
         let nextPaneCount = max(2, currentPaneCount + 1)
-        return max(minimumPreviewWidth, surfaceWidth / CGFloat(nextPaneCount))
+        let totalGap = OrbitTokens.bezel * CGFloat(nextPaneCount - 1)
+        let usableWidth = max(1, surfaceWidth - totalGap)
+        return max(minimumPreviewWidth, usableWidth / CGFloat(nextPaneCount))
     }
 }
 

@@ -634,8 +634,11 @@ struct OrbitMacShellView: View {
                             liveWidth: $liveSidebarWidth,
                             collapseThreshold: OrbitResizePhysics.collapseArmDistance,
                             onCollapse: {
-                                showsSidebar = false
-                                model.chrome.hideSidebar()
+                                withAnimation(chromeMorphAnimation(opening: false)) {
+                                    liveSidebarWidth = nil
+                                    showsSidebar = false
+                                    model.chrome.hideSidebar()
+                                }
                             },
                             accessibilityLabel: "Resize Sidebar"
                         )
@@ -842,6 +845,9 @@ struct OrbitMacShellView: View {
                         } else {
                             scheduleEdgePeekDismiss()
                         }
+                    },
+                    onDeactivate: {
+                        dismissEdgePeekImmediately(clearTriggerHover: true)
                     }
                 )
                 .frame(width: 0, height: 0)
@@ -1264,6 +1270,7 @@ private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
     let outerEdgeTolerance: CGFloat
     let sidebarOnRight: Bool
     let onHoverChanged: @MainActor (Bool) -> Void
+    let onDeactivate: @MainActor () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         MonitorView()
@@ -1275,6 +1282,7 @@ private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
         nsView.outerEdgeTolerance = outerEdgeTolerance
         nsView.sidebarOnRight = sidebarOnRight
         nsView.onHoverChanged = onHoverChanged
+        nsView.onDeactivate = onDeactivate
         nsView.syncMonitor()
     }
 
@@ -1289,7 +1297,11 @@ private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
         var outerEdgeTolerance: CGFloat = 12
         var sidebarOnRight = false
         var onHoverChanged: @MainActor (Bool) -> Void = { _ in }
-        private var monitor: Any?
+        var onDeactivate: @MainActor () -> Void = {}
+        private weak var observedWindow: NSWindow?
+        private var localMonitor: Any?
+        private var globalMonitor: Any?
+        private var observers: [NSObjectProtocol] = []
         private var lastInside: Bool?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -1305,42 +1317,81 @@ private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
         }
 
         func syncMonitor() {
-            guard window != nil else {
+            guard let window else {
                 stop()
                 return
             }
-            guard monitor == nil else { return }
-            evaluateCurrentPointer()
-            monitor = NSEvent.addLocalMonitorForEvents(
+            if observedWindow !== window { stop() }
+            guard localMonitor == nil else { return }
+            observedWindow = window
+
+            localMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.mouseMoved, .leftMouseDragged, .mouseExited]
             ) { [weak self] event in
                 let windowNumber = event.windowNumber
                 MainActor.assumeIsolated {
-                    self?.handlePointerEvent(windowNumber: windowNumber)
+                    guard let self, self.observedWindow?.windowNumber == windowNumber else { return }
+                    self.evaluateCurrentPointer()
                 }
                 return event
+            }
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.mouseMoved, .leftMouseDragged]
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.evaluateCurrentPointer()
+                }
+            }
+            let center = NotificationCenter.default
+            observers = [
+                center.addObserver(
+                    forName: NSWindow.didResignKeyNotification,
+                    object: window,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.handleDeactivate() }
+                },
+                center.addObserver(
+                    forName: NSApplication.didResignActiveNotification,
+                    object: nil,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.handleDeactivate() }
+                },
+            ]
+
+            // Defer initial check out of SwiftUI's view update pass to avoid mutating @State synchronously.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.localMonitor != nil else { return }
+                self.evaluateCurrentPointer()
             }
         }
 
         func stop() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
+            if let localMonitor {
+                NSEvent.removeMonitor(localMonitor)
+                self.localMonitor = nil
             }
+            if let globalMonitor {
+                NSEvent.removeMonitor(globalMonitor)
+                self.globalMonitor = nil
+            }
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+            observedWindow = nil
             lastInside = nil
+        }
+
+        private func handleDeactivate() {
+            lastInside = false
+            onDeactivate()
         }
 
         private func evaluateCurrentPointer() {
             guard let window else { return }
-            updateHover(locationInWindow: window.mouseLocationOutsideOfEventStream, in: window)
-        }
-
-        private func handlePointerEvent(windowNumber: Int) {
-            guard let window, window.windowNumber == windowNumber else { return }
-            updateHover(locationInWindow: window.mouseLocationOutsideOfEventStream, in: window)
-        }
-
-        private func updateHover(locationInWindow location: NSPoint, in window: NSWindow) {
+            let location = window.convertPoint(fromScreen: NSEvent.mouseLocation)
             let bounds = window.contentLayoutRect
             let reach = OrbitTokens.bezel + panelWidth + hysteresisWidth
             let withinY = location.y >= -outerEdgeTolerance && location.y <= window.frame.height + outerEdgeTolerance

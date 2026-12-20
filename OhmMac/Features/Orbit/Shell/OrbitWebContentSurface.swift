@@ -27,13 +27,13 @@ struct OrbitWebContentSurface: View {
         let dividerIndex: Int
         let startFractions: [CGFloat]
         let translation: CGFloat
-        let zone: OrbitResizeDetentState.Zone
+        let zone: OrbitResizePhysics.Zone
     }
 
     private struct SplitDragEvaluation {
         let visualFractions: [CGFloat]
         let committedFractions: [CGFloat]
-        let zone: OrbitResizeDetentState.Zone
+        let zone: OrbitResizePhysics.Zone
         let isAtMinLimit: Bool
         let isAtMaxLimit: Bool
     }
@@ -285,24 +285,30 @@ struct OrbitWebContentSurface: View {
                     .gesture(
                         DragGesture(minimumDistance: 2, coordinateSpace: .global)
                             .updating($activeSplitDrag) { value, state, _ in
-                                let base =
-                                    (state?.dividerIndex == dividerIndex ? state?.startFractions : nil)
-                                    ?? savedFractions
+                                let isContinuing = state?.dividerIndex == dividerIndex
+                                let base = isContinuing ? state!.startFractions : savedFractions
+                                let previousZone =
+                                    (isContinuing ? state?.zone : nil)
+                                    ?? evaluateSplitDrag(
+                                        from: base,
+                                        dividerIndex: dividerIndex,
+                                        deltaX: 0,
+                                        usableWidth: usableWidth
+                                    ).zone
                                 let evaluation = evaluateSplitDrag(
                                     from: base,
                                     dividerIndex: dividerIndex,
                                     deltaX: value.translation.width,
                                     usableWidth: usableWidth
                                 )
-                                var detent = OrbitResizeDetentState(zone: state?.zone ?? .interior)
-                                if detent.transition(to: evaluation.zone) {
+                                if evaluation.zone != previousZone && evaluation.zone != .interior {
                                     MainActor.assumeIsolated { OrbitHaptics.alignment() }
                                 }
                                 state = SplitDragState(
                                     dividerIndex: dividerIndex,
                                     startFractions: base,
                                     translation: value.translation.width,
-                                    zone: detent.zone
+                                    zone: evaluation.zone
                                 )
                             }
                             .onEnded { value in
@@ -312,7 +318,13 @@ struct OrbitWebContentSurface: View {
                                     deltaX: value.translation.width,
                                     usableWidth: usableWidth
                                 )
-                                commitSplitFractions(evaluation.committedFractions)
+                                if evaluation.zone == .minLimit || evaluation.zone == .maxLimit {
+                                    withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
+                                        commitSplitFractions(evaluation.committedFractions)
+                                    }
+                                } else {
+                                    commitSplitFractions(evaluation.committedFractions)
+                                }
                             }
                     )
                     .position(x: xOffset, y: proxy.size.height / 2)
@@ -384,44 +396,25 @@ struct OrbitWebContentSurface: View {
             )
         }
         let safeWidth = max(1, usableWidth)
-        let minFraction = min(0.22, 220 / safeWidth)
         let pairSum = base[dividerIndex] + base[dividerIndex + 1]
-        let minLeft = minFraction
-        let maxLeft = max(minLeft, pairSum - minFraction)
-        let rawLeft = base[dividerIndex] + deltaX / safeWidth
-        let equalFraction = 1.0 / CGFloat(count)
-        let snapFraction = OrbitResizePhysics.snapRadius / safeWidth
+        let effectiveMin = min(min(0.22, 220 / safeWidth), pairSum / 2)
+        let minLeftPt = effectiveMin * safeWidth
+        let maxLeftPt = (pairSum - effectiveMin) * safeWidth
+        let startLeftPt = base[dividerIndex] * safeWidth
+        let rawLeftPt = startLeftPt + deltaX
+        let equalPt = safeWidth / CGFloat(count)
+        let candidates = [equalPt, pairSum * safeWidth - equalPt].filter { $0 >= minLeftPt && $0 <= maxLeftPt }
+        let snapTargetPt = candidates.min(by: { abs($0 - rawLeftPt) < abs($1 - rawLeftPt) }) ?? .infinity
 
-        let committedLeft: CGFloat
-        let visualLeft: CGFloat
-        let zone: OrbitResizeDetentState.Zone
-
-        if rawLeft < minLeft {
-            committedLeft = minLeft
-            let overshootPt = (rawLeft - minLeft) * safeWidth
-            visualLeft = minLeft + OrbitResizePhysics.rubberBand(overshoot: overshootPt, limit: 28) / safeWidth
-            zone = .minLimit
-        } else if rawLeft > maxLeft {
-            committedLeft = maxLeft
-            let overshootPt = (rawLeft - maxLeft) * safeWidth
-            visualLeft = maxLeft + OrbitResizePhysics.rubberBand(overshoot: overshootPt, limit: 28) / safeWidth
-            zone = .maxLimit
-        } else if abs(rawLeft - equalFraction) <= snapFraction, equalFraction >= minLeft, equalFraction <= maxLeft {
-            committedLeft = equalFraction
-            visualLeft = equalFraction
-            zone = .snapTarget
-        } else if abs((pairSum - rawLeft) - equalFraction) <= snapFraction,
-            (pairSum - equalFraction) >= minLeft,
-            (pairSum - equalFraction) <= maxLeft
-        {
-            committedLeft = pairSum - equalFraction
-            visualLeft = committedLeft
-            zone = .snapTarget
-        } else {
-            committedLeft = rawLeft
-            visualLeft = rawLeft
-            zone = .interior
-        }
+        let panel = OrbitResizePhysics.evaluatePanelWidth(
+            start: startLeftPt,
+            translation: deltaX,
+            range: minLeftPt...maxLeftPt,
+            defaultWidth: snapTargetPt,
+            rubberBandLimit: 28
+        )
+        let visualLeft = min(pairSum, panel.visualWidth / safeWidth)
+        let committedLeft = panel.committedWidth / safeWidth
 
         var visual = base
         visual[dividerIndex] = visualLeft
@@ -433,9 +426,9 @@ struct OrbitWebContentSurface: View {
         return SplitDragEvaluation(
             visualFractions: visual,
             committedFractions: committed,
-            zone: zone,
-            isAtMinLimit: rawLeft <= minLeft + 0.001,
-            isAtMaxLimit: rawLeft >= maxLeft - 0.001
+            zone: panel.zone,
+            isAtMinLimit: panel.isAtMinLimit,
+            isAtMaxLimit: panel.isAtMaxLimit
         )
     }
 
