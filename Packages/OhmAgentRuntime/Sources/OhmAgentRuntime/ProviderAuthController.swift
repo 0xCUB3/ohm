@@ -158,7 +158,7 @@ public final class ProviderAuthController {
         }
     }
 
-    private struct ProcessHandle: Sendable {
+    struct ProcessHandle: Sendable {
         let pid: pid_t
         let stdinFD: Int32
 
@@ -171,7 +171,7 @@ public final class ProviderAuthController {
         var stdinFD: Int32 = -1
     }
 
-    private final class ProcessBox: Sendable {
+    final class ProcessBox: Sendable {
         private let state = Mutex(ProcessState())
 
         deinit {
@@ -219,30 +219,86 @@ public final class ProviderAuthController {
         }
 
         @discardableResult
-        func writeLine(_ line: String, expectedGeneration: UInt64) -> Bool {
+        func writeLine(_ line: String, expectedGeneration: UInt64, timeoutSeconds: TimeInterval = 2.0) -> Bool {
             guard let data = (line + "\n").data(using: .utf8) else { return false }
-            return state.withLock { s in
-                guard s.generation == expectedGeneration, s.stdinFD >= 0 else { return false }
-                return Self.writeAll(fd: s.stdinFD, data: data)
+            let dupFD = state.withLock { s -> Int32 in
+                guard s.generation == expectedGeneration, s.stdinFD >= 0 else { return -1 }
+                let copy = dup(s.stdinFD)
+                if copy >= 0 {
+                    Self.configureNonBlockingWrite(fd: copy)
+                }
+                return copy
+            }
+            guard dupFD >= 0 else { return false }
+            defer { close(dupFD) }
+            return Self.writeAllNonBlocking(
+                fd: dupFD,
+                data: data,
+                timeoutSeconds: timeoutSeconds,
+                shouldContinue: { self.isCurrent(expectedGeneration) }
+            )
+        }
+
+        @discardableResult
+        func writeEncodableLine<T: Encodable>(
+            _ value: T,
+            expectedGeneration: UInt64,
+            timeoutSeconds: TimeInterval = 2.0
+        ) -> Bool {
+            guard let data = try? JSONEncoder().encode(value),
+                let line = String(data: data, encoding: .utf8)
+            else { return false }
+            return writeLine(line, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
+        }
+
+        private static func configureNonBlockingWrite(fd: Int32) {
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+            SubprocessLifecycle.disableSigpipe(fd: fd)
+            let flags = fcntl(fd, F_GETFL)
+            if flags >= 0, (flags & O_NONBLOCK) == 0 {
+                _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
             }
         }
 
         @discardableResult
-        func writeEncodableLine<T: Encodable>(_ value: T, expectedGeneration: UInt64) -> Bool {
-            guard let data = try? JSONEncoder().encode(value),
-                let line = String(data: data, encoding: .utf8)
-            else { return false }
-            return writeLine(line, expectedGeneration: expectedGeneration)
-        }
-
-        private static func writeAll(fd: Int32, data: Data) -> Bool {
-            data.withUnsafeBytes { raw in
+        fileprivate static func writeAllNonBlocking(
+            fd: Int32,
+            data: Data,
+            timeoutSeconds: TimeInterval = 2.0,
+            shouldContinue: () -> Bool = { true }
+        ) -> Bool {
+            configureNonBlockingWrite(fd: fd)
+            let clock = ContinuousClock()
+            let clamped = max(0, timeoutSeconds)
+            let wholeSeconds = Int64(clamped)
+            let fractionalNanos = Int64((clamped - Double(wholeSeconds)) * 1_000_000_000)
+            let deadline = clock.now.advanced(by: .seconds(wholeSeconds) + .nanoseconds(fractionalNanos))
+            return data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return false }
                 var written = 0
                 while written < raw.count {
+                    if !shouldContinue() { return false }
+                    let now = clock.now
+                    if now >= deadline { return false }
                     let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
-                    if n <= 0 { return false }
-                    written += n
+                    if n > 0 {
+                        written += n
+                        continue
+                    }
+                    if n == 0 { return false }
+                    if errno == EINTR { continue }
+                    if errno != EAGAIN && errno != EWOULDBLOCK { return false }
+                    let remaining = now.duration(to: deadline)
+                    let ms =
+                        Int64(remaining.components.seconds) * 1000
+                        + remaining.components.attoseconds / 1_000_000_000_000_000
+                    let pollMs = Int32(min(50, max(1, ms)))
+                    var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                    let ready = Darwin.poll(&pfd, 1, pollMs)
+                    if ready < 0 && errno != EINTR { return false }
+                    if ready > 0 && (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                        return false
+                    }
                 }
                 return true
             }
@@ -412,7 +468,11 @@ public final class ProviderAuthController {
             return
         }
         resetUI(phase: .verifying, status: "Completing sign-in…")
-        processBox.writeLine(payload, expectedGeneration: flowGeneration)
+        let box = processBox
+        let generation = flowGeneration
+        Task.detached(priority: .userInitiated) {
+            box.writeLine(payload, expectedGeneration: generation)
+        }
     }
 
     public func cancel() {
@@ -436,18 +496,9 @@ public final class ProviderAuthController {
                         method: "account/login/cancel",
                         params: CodexLoginCancelParams(loginId: loginID)
                     )
-                    if let data = try? JSONEncoder().encode(cancelReq) {
-                        var line = data
-                        line.append(0x0A)
-                        line.withUnsafeBytes { raw in
-                            guard let base = raw.baseAddress else { return }
-                            var written = 0
-                            while written < raw.count {
-                                let n = Darwin.write(detached.stdinFD, base.advanced(by: written), raw.count - written)
-                                if n <= 0 { break }
-                                written += n
-                            }
-                        }
+                    if var data = try? JSONEncoder().encode(cancelReq) {
+                        data.append(0x0A)
+                        ProcessBox.writeAllNonBlocking(fd: detached.stdinFD, data: data, timeoutSeconds: 0.5)
                     }
                 }
                 if detached.stdinFD >= 0 { close(detached.stdinFD) }
@@ -735,16 +786,16 @@ public final class ProviderAuthController {
         }
 
         let isAPIKey = apiKey != nil
-        box.writeEncodableLine(
-            JSONRPCRequest(
-                id: "init-1",
-                method: "initialize",
-                params: CodexInitializeParams(
-                    clientInfo: CodexClientInfo(name: "ohm", title: "Ohm", version: "1.0.0")
-                )
-            ),
-            expectedGeneration: generation
+        let initRequest = JSONRPCRequest(
+            id: "init-1",
+            method: "initialize",
+            params: CodexInitializeParams(
+                clientInfo: CodexClientInfo(name: "ohm", title: "Ohm", version: "1.0.0")
+            )
         )
+        await Task.detached(priority: .userInitiated) {
+            _ = box.writeEncodableLine(initRequest, expectedGeneration: generation)
+        }.value
 
         let state = Mutex(CodexStreamResult())
         _ = await Self.streamLines(

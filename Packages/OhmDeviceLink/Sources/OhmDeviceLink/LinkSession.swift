@@ -149,7 +149,12 @@ public actor LinkSession {
                 switch message {
                 case .call(let call):
                     let reply = await handleIncomingCall(call)
-                    try? await channel.send(.reply(reply))
+                    do {
+                        try await channel.send(.reply(reply))
+                    } catch DeviceLinkError.invalidFrame {
+                        try await channel.send(
+                            .reply(.failure(callID: call.callID, message: "Response exceeded transport frame limit.")))
+                    }
                 case .reply(let reply):
                     if let cont = pendingReplies.removeValue(forKey: reply.callID) {
                         cont.resume(returning: reply)
@@ -162,7 +167,7 @@ public actor LinkSession {
                         sub.continuation.yield(event)
                     }
                 case .ping(let date):
-                    try? await channel.send(.pong(date))
+                    try await channel.send(.pong(date))
                 case .pong:
                     break
                 case .goodbye:
@@ -434,12 +439,155 @@ public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Has
 }
 
 public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
+    public static let defaultMaxEncodedBytes = 2 * 1024 * 1024
+    private static let truncationMarker = "\n… [truncated for transport]"
+
     public let session: RemoteChatSessionSummary
     public let messages: [RemoteChatMessage]
 
     public init(session: RemoteChatSessionSummary, messages: [RemoteChatMessage]) {
         self.session = session
         self.messages = messages
+    }
+
+    /// Returns a copy whose JSON encoding stays within `maxEncodedBytes` (safely below
+    /// `NWConnectionPipe.maxFrameBytes` after envelope and AEAD overhead). Drops oldest
+    /// messages first while retaining the newest message, then sheds bulky optional details
+    /// and truncates `text` on Unicode scalar boundaries if a single message is still oversized.
+    public func boundedForTransport(maxEncodedBytes: Int = defaultMaxEncodedBytes) -> RemoteChatSessionDetail {
+        let encoder = JSONEncoder()
+        func encodedSize(_ value: RemoteChatSessionDetail) -> Int {
+            (try? encoder.encode(value).count) ?? Int.max
+        }
+        guard maxEncodedBytes > 0, !messages.isEmpty, encodedSize(self) > maxEncodedBytes else {
+            return self
+        }
+
+        let last = messages[messages.count - 1]
+        let singleLast = RemoteChatSessionDetail(session: session, messages: [last])
+        if encodedSize(singleLast) <= maxEncodedBytes {
+            var low = 1
+            var high = messages.count
+            while low < high {
+                let mid = (low + high + 1) / 2
+                let candidate = RemoteChatSessionDetail(session: session, messages: Array(messages.suffix(mid)))
+                if encodedSize(candidate) <= maxEncodedBytes {
+                    low = mid
+                } else {
+                    high = mid - 1
+                }
+            }
+            return RemoteChatSessionDetail(session: session, messages: Array(messages.suffix(low)))
+        }
+
+        let originalText = last.text
+        var text = originalText
+        var memoryReceipts = last.memoryReceipts
+        var pendingApprovals = last.pendingApprovals
+        var actionReceipts = last.actionReceipts
+        func current() -> RemoteChatSessionDetail {
+            RemoteChatSessionDetail(
+                session: session,
+                messages: [
+                    RemoteChatMessage(
+                        id: last.id,
+                        role: last.role,
+                        text: text,
+                        timestamp: last.timestamp,
+                        isStreaming: last.isStreaming,
+                        routeLabel: last.routeLabel,
+                        errorMessage: last.errorMessage,
+                        wasStopped: last.wasStopped,
+                        memoryReceipts: memoryReceipts,
+                        pendingApprovals: pendingApprovals,
+                        actionReceipts: actionReceipts
+                    )
+                ]
+            )
+        }
+
+        if memoryReceipts != nil {
+            memoryReceipts = nil
+            let candidate = current()
+            if encodedSize(candidate) <= maxEncodedBytes { return candidate }
+        }
+        if let receipts = actionReceipts {
+            actionReceipts = receipts.map {
+                RemoteChatActionReceipt(
+                    id: $0.id, outcome: $0.outcome, summary: $0.summary,
+                    detail: nil, folderPath: $0.folderPath, timestamp: $0.timestamp
+                )
+            }
+            let candidate = current()
+            if encodedSize(candidate) <= maxEncodedBytes { return candidate }
+        }
+        if let approvals = pendingApprovals {
+            pendingApprovals = approvals.map {
+                RemoteChatApproval(
+                    id: $0.id, summary: $0.summary, site: $0.site, toolName: $0.toolName,
+                    kind: $0.kind, candidatePath: $0.candidatePath, detail: nil,
+                    fieldDiffs: nil, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable
+                )
+            }
+            let candidate = current()
+            if encodedSize(candidate) <= maxEncodedBytes { return candidate }
+        }
+
+        let marker = Self.truncationMarker
+        text = marker
+        if encodedSize(current()) <= maxEncodedBytes {
+            let utf8 = originalText.utf8
+            var low = 0
+            var high = utf8.count
+            while low < high {
+                let mid = (low + high + 1) / 2
+                let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: mid)
+                text = String(originalText[..<end]) + marker
+                if encodedSize(current()) <= maxEncodedBytes {
+                    low = mid
+                } else {
+                    high = mid - 1
+                }
+            }
+            let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: low)
+            text = String(originalText[..<end]) + marker
+            return current()
+        }
+
+        text = ""
+        let emptyTextCandidate = current()
+        if encodedSize(emptyTextCandidate) <= maxEncodedBytes { return emptyTextCandidate }
+
+        actionReceipts = nil
+        pendingApprovals = nil
+        return RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    id: last.id,
+                    role: last.role,
+                    text: "",
+                    timestamp: last.timestamp,
+                    isStreaming: last.isStreaming,
+                    routeLabel: nil,
+                    errorMessage: nil,
+                    wasStopped: last.wasStopped,
+                    memoryReceipts: nil,
+                    pendingApprovals: nil,
+                    actionReceipts: nil
+                )
+            ]
+        )
+    }
+
+    private static func unicodeScalarBoundary(in string: String, utf8Offset: Int) -> String.Index {
+        let utf8 = string.utf8
+        let clamped = min(max(0, utf8Offset), utf8.count)
+        var index = utf8.index(utf8.startIndex, offsetBy: clamped)
+        while index > utf8.startIndex && index.samePosition(in: string.unicodeScalars) == nil {
+            index = utf8.index(before: index)
+        }
+        return index.samePosition(in: string.unicodeScalars) ?? string.startIndex
     }
 }
 

@@ -322,7 +322,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     actionReceipts: turn.actionReceipts.isEmpty ? nil : turn.actionReceipts.map(Self.actionReceipt)),
             ]
         }
-        return RemoteChatSessionDetail(session: summary(thread), messages: messages)
+        return RemoteChatSessionDetail(session: summary(thread), messages: messages).boundedForTransport()
     }
 
     private static func approval(_ approval: BrowserAskApproval) -> RemoteChatApproval {

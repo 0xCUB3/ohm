@@ -434,7 +434,7 @@ private actor HeadlessAgentRunner {
 
     func fetchSession(_ id: UUID) -> RemoteChatSessionDetail? {
         guard let state = sessions[id] else { return nil }
-        return RemoteChatSessionDetail(session: state.summary, messages: state.messages)
+        return RemoteChatSessionDetail(session: state.summary, messages: state.messages).boundedForTransport()
     }
 
     func runOneShot(_ req: RemoteAskRequest) async -> RemoteAskResponse {
@@ -636,7 +636,7 @@ private actor HeadlessAgentRunner {
         }
         state.task = task
         sessions[sessionID] = state
-        let detail = RemoteChatSessionDetail(session: state.summary, messages: state.messages)
+        let detail = RemoteChatSessionDetail(session: state.summary, messages: state.messages).boundedForTransport()
         await pruneSessionsIfNeeded()
         return detail
     }
@@ -901,7 +901,7 @@ private actor HeadlessAgentRunner {
             let existing = sessions[sessionID],
             existing.activeTurnWireID == clientTurnID || existing.seenClientTurnIDs.contains(clientTurnID)
         else { return nil }
-        return RemoteChatSessionDetail(session: existing.summary, messages: existing.messages)
+        return RemoteChatSessionDetail(session: existing.summary, messages: existing.messages).boundedForTransport()
     }
 
     private static func recordClientTurnID(_ clientTurnID: String?, in state: inout SessionState) {

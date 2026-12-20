@@ -313,8 +313,14 @@ struct ACPAuthAndEnvironmentTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let storageURL = root.appendingPathComponent("providers.json")
+        let agProfilesDir = root.appendingPathComponent("ag-profiles", isDirectory: true)
         let secretStore = InMemoryProviderSecretStore()
-        let service = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        let service = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: secretStore
+        )
         let secret = "sk-test-key-never-on-disk-98765"
 
         _ = try service.applyOrThrow(
@@ -329,7 +335,12 @@ struct ACPAuthAndEnvironmentTests {
         #expect(secretStore.read(for: "antigravity") == secret)
 
         // Reload with shared secret store still resolves the API key.
-        let reloaded = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        let reloaded = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: secretStore
+        )
         #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
 
         // Legacy plaintext key on disk is migrated into secretStore and scrubbed from JSON on load.
@@ -339,7 +350,12 @@ struct ACPAuthAndEnvironmentTests {
             """
         try Data(legacyJSON.utf8).write(to: storageURL)
         let freshStore = InMemoryProviderSecretStore()
-        let migrated = LocalProviderSettingsService(storageURL: storageURL, secretStore: freshStore)
+        let migrated = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: freshStore
+        )
         #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
         #expect(freshStore.read(for: "antigravity") == legacySecret)
         let scrubbedJSON = try String(contentsOf: storageURL, encoding: .utf8)
@@ -354,6 +370,8 @@ struct ACPAuthAndEnvironmentTests {
         try Data("block".utf8).write(to: fileAsDir)
         let failing = LocalProviderSettingsService(
             storageURL: fileAsDir.appendingPathComponent("providers.json"),
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
             secretStore: InMemoryProviderSecretStore()
         )
         #expect(throws: (any Error).self) {
@@ -830,5 +848,99 @@ struct OhmCLIErgonomicsTests {
             try bareClient.callTool("browser_tabs")
         }
         await bareServer.stop()
+    }
+
+    @Test("HarnessDiscovery probe drains >128 KiB output without pipe deadlock")
+    func probeDrainsLargeOutput() {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = HarnessDiscovery.runProbeWithStatus(
+            executable: "/bin/sh",
+            arguments: ["-c", "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'a'"],
+            timeoutSeconds: 5.0
+        )
+        let elapsed = start.duration(to: clock.now)
+        #expect(result?.exitCode == 0)
+        #expect((result?.output.utf8.count ?? 0) == 160 * 1024)
+        #expect(elapsed < .seconds(3))
+    }
+
+    @Test("HarnessDiscovery probe returns promptly and terminates descendant holding stdout open")
+    func probeReapsDescendantHoldingStdout() throws {
+        let pidFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-probe-desc-\(UUID().uuidString).pid")
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = HarnessDiscovery.runProbeWithStatus(
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; echo ok"],
+            timeoutSeconds: 5.0
+        )
+        let elapsed = start.duration(to: clock.now)
+
+        #expect(result?.exitCode == 0)
+        #expect(result?.output.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
+        #expect(elapsed < .seconds(2))
+
+        if let rawPID = try? String(contentsOf: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            let childPID = pid_t(rawPID), childPID > 0
+        {
+            // Allow launchd a brief moment to reap the reparented descendant after SIGKILL.
+            let reapDeadline = clock.now.advanced(by: .milliseconds(500))
+            while kill(childPID, 0) == 0 && clock.now < reapDeadline {
+                usleep(10_000)
+            }
+            #expect(kill(childPID, 0) != 0)
+        }
+    }
+
+    @Test(
+        "ProviderAuthController.ProcessBox writeLine does not block detach and aborts on generation change or deadline")
+    func processBoxWriteLineIsNonBlocking() async throws {
+        let clock = ContinuousClock()
+        let payload = String(repeating: "x", count: 256 * 1024)
+
+        // Generation advance aborts a stalled write without deadlocking detach().
+        var fds1: [Int32] = [0, 0]
+        try #require(pipe(&fds1) == 0)
+        defer { close(fds1[0]) }
+        let box = ProviderAuthController.ProcessBox()
+        let (gen1, _) = box.beginGeneration()
+        #expect(box.attach(pid: 0, stdinFD: fds1[1], generation: gen1))
+
+        let writeTask = Task.detached {
+            box.writeLine(payload, expectedGeneration: gen1, timeoutSeconds: 5.0)
+        }
+        try await Task.sleep(for: .milliseconds(50))
+
+        let detachStart = clock.now
+        let detached = box.detach(ifGeneration: gen1)
+        _ = box.beginGeneration()
+        let detachElapsed = detachStart.duration(to: clock.now)
+        #expect(detached?.stdinFD == fds1[1])
+        #expect(detachElapsed < .milliseconds(500))
+
+        let writeResult = await writeTask.value
+        let totalElapsed = detachStart.duration(to: clock.now)
+        if let fd = detached?.stdinFD, fd >= 0 { close(fd) }
+        #expect(!writeResult)
+        #expect(totalElapsed < .seconds(1))
+
+        // Deadline expires promptly when pipe buffer stays full.
+        var fds2: [Int32] = [0, 0]
+        try #require(pipe(&fds2) == 0)
+        defer { close(fds2[0]) }
+        let (gen2, _) = box.beginGeneration()
+        #expect(box.attach(pid: 0, stdinFD: fds2[1], generation: gen2))
+
+        let deadlineStart = clock.now
+        let deadlineResult = box.writeLine(payload, expectedGeneration: gen2, timeoutSeconds: 0.25)
+        let deadlineElapsed = deadlineStart.duration(to: clock.now)
+        if let old = box.detach(ifGeneration: gen2), old.stdinFD >= 0 { close(old.stdinFD) }
+        #expect(!deadlineResult)
+        #expect(deadlineElapsed < .seconds(1))
     }
 }

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "orbit-provider-discovery-and-auth-hang-fix",
+      "category": "fixed",
+      "message": "Fixed provider discovery and Codex sign-in stalls caused by lingering background helper processes or blocked pipes.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "orbit-device-link-long-chat-and-bonjour-fallback",
+      "category": "fixed",
+      "message": "Fixed long remote Ask transcripts exceeding LAN frame limits and allowed incoming-paired Macs to connect over Bonjour without saved routes.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
