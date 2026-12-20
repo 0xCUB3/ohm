@@ -708,6 +708,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         let page = BrowserAskPageContext(link: nil, title: "Vault", spaceID: pageSpaceID)
         XCTAssertTrue(store.enqueue("Read vault", in: globalThread.id, page: page))
         lockedSpaces.insert(pageSpaceID)
+        XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
+        XCTAssertTrue(store.visibleQueuedFollowUps(in: globalThread.id).isEmpty)
         backend.emit(.completed("done"), for: secondTurnID)
         backend.finishStream(for: secondTurnID)
         await waitUntil { store.queuedFollowUps(in: globalThread.id).isEmpty }
@@ -785,6 +787,73 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(store.submit(prompt: "Secret prompt", in: lockedThread.id))
         XCTAssertTrue(store.thread(lockedThread.id)?.turns.isEmpty == true)
         XCTAssertEqual(store.draft(for: lockedThread.id), "Vault draft")
+    }
+
+    @MainActor
+    func testStartThreadSelectFalseMovesUnsavedComposerAndAttachedPageRespectsSpaceLock() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let existingThread = store.startThread(select: true)
+        let pageSpaceID = UUID()
+        let sourceSpaceID = UUID()
+        let pageTabID = UUID()
+        var lockedSpaces: Set<UUID> = []
+        store.isSpaceLocked = { lockedSpaces.contains($0) }
+        store.spaceIDForTab = { $0 == pageTabID ? pageSpaceID : nil }
+
+        let stagedPage = BrowserAskPageContext(
+            link: nil,
+            title: "Vault Tab",
+            tabID: pageTabID,
+            spaceID: pageSpaceID,
+            sources: [
+                BrowserAskPageContext.Source(
+                    id: UUID(),
+                    address: "https://example.com/source",
+                    title: "Source",
+                    spaceID: sourceSpaceID
+                )
+            ]
+        )
+        let stagedAttachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/staged.txt"))
+        store.setDraft("Ask about this tab", for: nil)
+        store.setAttachedPage(stagedPage, for: nil)
+        store.setAttachments([stagedAttachment], for: nil)
+
+        // Locking the page's Space hides it from the unsaved composer slot immediately.
+        lockedSpaces.insert(pageSpaceID)
+        XCTAssertNil(store.attachedPage(for: nil))
+        lockedSpaces.remove(pageSpaceID)
+        XCTAssertEqual(store.attachedPage(for: nil), stagedPage)
+
+        // Starting a drawer/background thread with select: false still moves the unsaved composer state.
+        let drawerThread = store.startThread(select: false)
+        XCTAssertEqual(store.selectedThreadID, existingThread.id)
+        XCTAssertEqual(store.draft(for: nil), "")
+        XCTAssertNil(store.attachedPage(for: nil))
+        XCTAssertTrue(store.attachments(for: nil).isEmpty)
+        XCTAssertEqual(store.draft(for: drawerThread.id), "Ask about this tab")
+        XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
+        XCTAssertEqual(store.attachments(for: drawerThread.id), [stagedAttachment])
+
+        // Locking either the page's Space or a source's Space hides attachedPage(for:) until unlocked.
+        lockedSpaces.insert(pageSpaceID)
+        XCTAssertNil(store.attachedPage(for: drawerThread.id))
+        lockedSpaces.remove(pageSpaceID)
+        XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
+
+        lockedSpaces.insert(sourceSpaceID)
+        XCTAssertNil(store.attachedPage(for: drawerThread.id))
+        lockedSpaces.remove(sourceSpaceID)
+        XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
     }
 
     @MainActor

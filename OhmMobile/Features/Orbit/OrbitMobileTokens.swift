@@ -103,13 +103,7 @@ enum OrbitMobileTokens {
     /// Resolves the Space ID that currently owns `tabID` in `core`.
     @MainActor
     static func spaceID(forTab tabID: UUID, in core: OhmKernel?) -> UUID? {
-        guard let core else { return nil }
-        for workspace in core.state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                return space.id
-            }
-        }
-        return nil
+        core?.state.spaceID(forTab: tabID)
     }
 
     /// Clean host/domain string (stripping `www.`) for consistent iPhone capsule titles.

@@ -41,6 +41,16 @@ extension CoreState {
         workspaces[workspaceID]?.spaces.model(spaceID)
     }
 
+    /// Resolves the Space ID that currently owns `tabID`.
+    func spaceID(forTab tabID: UUID) -> UUID? {
+        for workspace in workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
+        }
+        return nil
+    }
+
     /// Every tab a Space holds, open or archived.
     static func tabIDs(of space: SpaceState) -> [UUID] {
         space.tabs.map(\.id) + space.archivedTabs.map(\.tab.id)

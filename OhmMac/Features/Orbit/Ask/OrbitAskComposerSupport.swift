@@ -6,7 +6,7 @@ import SwiftUI
 /// Native AppKit `NSTextView` backing the Ask composer with exact keyboard semantics:
 /// - `Return` sends (or queues when running); `⌘Return` steers immediately.
 /// - `⇧Return` / `⌥Return` inserts a newline natively.
-/// - `Esc` stops a running turn, clears a non-empty draft, or dismisses the Side drawer.
+/// - `Esc` dismisses open suggestions, stops a running turn when empty, closes the Side drawer, or unfocuses while keeping the draft intact.
 /// - `Up Arrow` at position 0 on an empty draft recalls the last user prompt.
 struct OrbitAskComposerTextView: NSViewRepresentable {
     // MARK: - Variables

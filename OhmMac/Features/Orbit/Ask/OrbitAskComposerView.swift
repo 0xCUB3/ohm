@@ -718,19 +718,16 @@ struct OrbitAskComposerView: View {
             resetHybridSelection(clearOverride: true)
             return true
         }
-        if !draftText.isEmpty {
-            ask.setDraft("", for: thread?.id)
-            return true
-        }
-        if let thread, let turn = thread.runningTurn {
+        if let thread, let turn = thread.runningTurn, trimmedPrompt.isEmpty {
             ask.stop(thread.id, turn: turn.id)
             return true
         }
-        if let onCloseDrawer {
+        if !isFullTab, let onCloseDrawer {
             onCloseDrawer()
             return true
         }
-        return false
+        isComposerFocused = false
+        return true
     }
 
     private func recallLastUserPrompt() -> String? {

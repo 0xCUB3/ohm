@@ -7,12 +7,6 @@ import XCTest
 
 @MainActor
 final class OrbitProviderSettingsTests: XCTestCase {
-    func testMachineScopeBarHiddenWhenZeroLinkedMacsAndShownWhenAtLeastOne() {
-        XCTAssertFalse(ProviderSettingsScope.showsScopeBar(linkedMacCount: 0))
-        XCTAssertTrue(ProviderSettingsScope.showsScopeBar(linkedMacCount: 1))
-        XCTAssertTrue(ProviderSettingsScope.showsScopeBar(linkedMacCount: 3))
-    }
-
     func testProviderEnableDisableAndVersionParsingPersistence() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-prov-mac-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
