@@ -65,12 +65,18 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 let distance = newMetrics.distanceFromBottom
                 let grew = newMetrics.contentHeight > oldMetrics.contentHeight + 0.5
                 let shrankViewport = newMetrics.viewportHeight < oldMetrics.viewportHeight - 0.5
+                let scrolledUp = newMetrics.contentOffsetY < oldMetrics.contentOffsetY - 0.5
+                let contentDidNotShrink = newMetrics.contentHeight >= oldMetrics.contentHeight - 0.5
+                let viewportDidNotGrow = newMetrics.viewportHeight <= oldMetrics.viewportHeight + 0.5
 
                 if distance <= Self.pinThreshold {
                     isFollowing = true
                     hasUnseenUpdates = false
                 } else {
-                    if scrollPhase == .interacting || scrollPhase == .decelerating {
+                    if scrollPhase == .interacting
+                        || scrollPhase == .decelerating
+                        || (scrolledUp && contentDidNotShrink && viewportDidNotGrow)
+                    {
                         isFollowing = false
                     }
                     if isFollowing, grew || shrankViewport {
