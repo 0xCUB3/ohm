@@ -143,8 +143,9 @@ import SwiftUI
 
     // MARK: - OrbitProviderSettingsPane
 
-    /// macOS provider configuration pane supporting per-Mac scoping, auth flows,
-    /// custom ACP entries, and field-level focus-commit drafts.
+    /// macOS provider configuration pane emitting native grouped `Form` sections for
+    /// per-Mac scoping, provider selection, auth flows, custom ACP entries, and
+    /// field-level focus-commit drafts.
     struct OrbitProviderSettingsPane: View {
         // MARK: - Variables
 
@@ -169,95 +170,68 @@ import SwiftUI
         @State private var customACPArgs = ""
         @FocusState private var focusedField: ProviderField?
 
+        private var showsScopeBar: Bool {
+            deviceLink.map { ProviderSettingsScope.showsScopeBar(linkedMacCount: $0.pairedMacs.count) } ?? false
+        }
+
+        private var providers: [RemoteProviderStatus] {
+            providerSnapshot?.providers ?? []
+        }
+
+        private var catalog: [RemoteProviderCatalogEntry] {
+            providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries
+        }
+
+        private var selectedProvider: RemoteProviderStatus? {
+            providers.first(where: { $0.id == selectedProviderID }) ?? providers.first
+        }
+
         // MARK: - Body
 
         var body: some View {
-            VStack(alignment: .leading, spacing: 22) {
-                if let deviceLink, ProviderSettingsScope.showsScopeBar(linkedMacCount: deviceLink.pairedMacs.count) {
-                    machineScopeBar(deviceLink: deviceLink)
+            Group {
+                if let deviceLink, showsScopeBar {
+                    scopeSection(deviceLink: deviceLink)
                 }
                 providersSection
+                if let selected = selectedProvider {
+                    providerDetailSection(selected)
+                }
             }
-            .task {
-                if ask.providers.isEmpty { await ask.refreshProviders() }
-                await loadProviderSettings(forceRefresh: false)
-            }
-            .onDisappear { authController.cancel() }
         }
 
         // MARK: - Actions - Scope
 
-        private func machineScopeBar(deviceLink: DeviceLinkSessionStore) -> some View {
-            let scope = scopePresentation(deviceLink: deviceLink)
-            return VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text("Applying settings on").font(.system(size: 12)).foregroundStyle(.secondary)
-                    Menu {
-                        Group {
-                            Button {
-                                selectScope(.thisMac)
-                            } label: {
-                                Label("This Mac", systemImage: "laptopcomputer")
-                            }
-                            ForEach(deviceLink.pairedMacs) { mac in
-                                Button {
-                                    selectScope(.linkedMac(mac.id))
-                                } label: {
-                                    Label(mac.isReachable ? mac.name : "\(mac.name) (Offline)", systemImage: mac.symbol)
-                                }
-                            }
-                            Divider()
-                            Button {
-                                selectScope(.allMacs)
-                            } label: {
-                                Label("All Macs", systemImage: "laptopcomputer.and.ipad")
-                            }
-                        }
-                        .labelStyle(.titleAndIcon)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: scope.symbol).font(.system(size: 11, weight: .medium)).foregroundStyle(
-                                .secondary)
-                            Text(scope.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(
-                                .tertiary)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.05))
-                        }
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(
-                                Color.primary.opacity(0.12), lineWidth: 0.5)
-                        }
+        private func scopeSection(deviceLink: DeviceLinkSessionStore) -> some View {
+            let validScope: ProviderSettingsScope = {
+                if case .linkedMac(let id) = settingsScope,
+                    !deviceLink.pairedMacs.contains(where: { $0.id == id })
+                {
+                    return .thisMac
+                }
+                return settingsScope
+            }()
+            return Section {
+                Picker(
+                    "Applying settings on",
+                    selection: Binding(get: { validScope }, set: { selectScope($0) })
+                ) {
+                    Label("This Mac", systemImage: "laptopcomputer")
+                        .tag(ProviderSettingsScope.thisMac)
+                    ForEach(deviceLink.pairedMacs) { mac in
+                        Label(mac.isReachable ? mac.name : "\(mac.name) (Offline)", systemImage: mac.symbol)
+                            .tag(ProviderSettingsScope.linkedMac(mac.id))
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    Spacer(minLength: 0)
+                    Divider()
+                    Label("All Macs", systemImage: "laptopcomputer.and.ipad")
+                        .tag(ProviderSettingsScope.allMacs)
                 }
+            } header: {
+                Text("Scope")
+            } footer: {
                 if let scopeNotice {
-                    Text(scopeNotice).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Text(scopeNotice)
                 }
-            }
-            .onChange(of: deviceLink.pairedMacs.map(\.id)) { _, ids in
-                if case .linkedMac(let id) = settingsScope, !ids.contains(id) {
-                    selectScope(.thisMac)
-                } else if ids.isEmpty && settingsScope != .thisMac {
-                    selectScope(.thisMac)
-                }
-            }
-        }
-
-        private func scopePresentation(deviceLink: DeviceLinkSessionStore) -> (title: String, symbol: String) {
-            switch settingsScope {
-            case .thisMac: (String(localized: "This Mac"), "laptopcomputer")
-            case .linkedMac(let id):
-                (
-                    deviceLink.pairedMacs.first(where: { $0.id == id })?.name ?? String(localized: "Linked Mac"),
-                    deviceLink.pairedMacs.first(where: { $0.id == id })?.symbol ?? "desktopcomputer"
-                )
-            case .allMacs: (String(localized: "All Macs"), "laptopcomputer.and.ipad")
             }
         }
 
@@ -278,28 +252,35 @@ import SwiftUI
 
         // MARK: - Actions - Providers
 
-        @ViewBuilder
         private var providersSection: some View {
-            let providers = providerSnapshot?.providers ?? []
-            let catalog = providerSnapshot?.catalog ?? LocalProviderSettingsService.catalogEntries
-            let selected = providers.first(where: { $0.id == selectedProviderID }) ?? providers.first
-
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 6) {
-                    Text("Providers").font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary)
-                    Menu {
-                        addProviderMenuItems(catalog: catalog)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle())
+            Section {
+                if providers.isEmpty {
+                    HStack(spacing: 10) {
+                        if isCheckingProviders {
+                            ProgressView().controlSize(.small)
+                            Text("Checking providers…").foregroundStyle(.secondary)
+                        } else {
+                            Text(scopeNotice ?? String(localized: "No local providers detected."))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Add provider")
+                } else {
+                    ForEach(providers) { provider in
+                        providerRow(provider, isSelected: selectedProvider?.id == provider.id)
+                    }
+                }
+                Menu {
+                    addProviderMenuItems
+                } label: {
+                    Label("Add provider", systemImage: "plus")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+            } header: {
+                HStack(spacing: 8) {
+                    Text("Providers")
                     Spacer()
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         Button {
@@ -311,63 +292,45 @@ import SwiftUI
                                 } else {
                                     Image(systemName: "arrow.clockwise").font(.system(size: 11, weight: .medium))
                                 }
-                                Text(checkedCaption(now: context.date)).font(.system(size: 12))
+                                Text(checkedCaption(now: context.date))
                             }
-                            .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
                         .disabled(isCheckingProviders)
                     }
                 }
-
-                OrbitSettingsCard {
-                    if providers.isEmpty {
-                        VStack(spacing: 0) {
-                            OrbitSettingsRow(spacing: 10, verticalPadding: 14) {
-                                if isCheckingProviders {
-                                    ProgressView().controlSize(.small)
-                                    Text("Checking providers…").font(.system(size: 13)).foregroundStyle(.secondary)
-                                } else {
-                                    Text(scopeNotice ?? String(localized: "No local providers detected."))
-                                        .font(.system(size: 13)).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            OrbitSettingsDivider()
-                            addProviderRow(catalog: catalog)
-                        }
-                    } else {
-                        HStack(alignment: .top, spacing: 0) {
-                            VStack(spacing: 0) {
-                                ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
-                                    if index > 0 { OrbitSettingsDivider(opacity: 0.45) }
-                                    providerRow(provider, isSelected: selected?.id == provider.id)
-                                }
-                                Spacer(minLength: 0)
-                                OrbitSettingsDivider()
-                                addProviderRow(catalog: catalog)
-                            }
-                            .frame(width: 224)
-                            .frame(maxHeight: .infinity, alignment: .top)
-
-                            if let selected {
-                                providerDetailCard(selected)
-                                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                                    .overlay(alignment: .leading) {
-                                        Rectangle()
-                                            .fill(OrbitSettingsPlatform.separatorColor.opacity(0.55))
-                                            .frame(width: 0.5)
-                                    }
-                            }
-                        }
-                    }
+            } footer: {
+                if !showsScopeBar, let scopeNotice, !providers.isEmpty {
+                    Text(scopeNotice)
+                }
+            }
+            // Attach pane lifecycle modifiers to this unconditional section so SwiftUI
+            // does not fan them out per section inside the body Group.
+            .task {
+                if ask.providers.isEmpty { await ask.refreshProviders() }
+                await loadProviderSettings(forceRefresh: false)
+            }
+            .onDisappear { authController.cancel() }
+            .onChange(of: deviceLink?.pairedMacs.map(\.id) ?? []) { _, ids in
+                if case .linkedMac(let id) = settingsScope, !ids.contains(id) {
+                    selectScope(.thisMac)
+                } else if ids.isEmpty && settingsScope != .thisMac {
+                    selectScope(.thisMac)
+                }
+            }
+            .onChange(of: focusedField) { previous, next in
+                if let previous, previous != next, let selected = selectedProvider {
+                    commitFocusedField(previous, for: selected)
                 }
             }
             .sheet(isPresented: $showsCustomACPSheet) { customACPProviderSheet }
             .confirmationDialog(
                 "Sign out of \(pendingSignOutProvider?.title ?? "")?",
                 isPresented: Binding(
-                    get: { pendingSignOutProvider != nil }, set: { if !$0 { pendingSignOutProvider = nil } }),
+                    get: { pendingSignOutProvider != nil },
+                    set: { if !$0 { pendingSignOutProvider = nil } }
+                ),
                 titleVisibility: .visible
             ) {
                 if let provider = pendingSignOutProvider {
@@ -386,7 +349,7 @@ import SwiftUI
             }
         }
 
-        private func addProviderMenuItems(catalog: [RemoteProviderCatalogEntry]) -> some View {
+        private var addProviderMenuItems: some View {
             Group {
                 ForEach(catalog) { entry in
                     Button {
@@ -410,27 +373,6 @@ import SwiftUI
                 }
             }
             .labelStyle(.titleAndIcon)
-        }
-
-        private func addProviderRow(catalog: [RemoteProviderCatalogEntry]) -> some View {
-            OrbitSettingsRow(spacing: 0, verticalPadding: 11) {
-                Menu {
-                    addProviderMenuItems(catalog: catalog)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20, alignment: .center)
-                        Text("Add provider").font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                Spacer(minLength: 0)
-            }
         }
 
         private var customACPProviderSheet: some View {
@@ -476,12 +418,12 @@ import SwiftUI
         ) {
             let requestedScope = scope ?? snapshotScope ?? settingsScope
             Task {
-                let beforeIDs = Set(providerSnapshot?.providers.map(\.id) ?? [])
+                let beforeIDs = Set(providers.map(\.id))
                 await applyPatch(patch, scope: requestedScope)
                 guard settingsScope == requestedScope else { return }
                 let target =
-                    providerSnapshot?.providers.first(where: { !beforeIDs.contains($0.id) })
-                    ?? fallbackID.flatMap { id in providerSnapshot?.providers.first(where: { $0.id == id }) }
+                    providers.first(where: { !beforeIDs.contains($0.id) })
+                    ?? fallbackID.flatMap { id in providers.first(where: { $0.id == id }) }
                 if let target { selectProvider(target) }
             }
         }
@@ -503,41 +445,46 @@ import SwiftUI
         }
 
         private func providerRow(_ provider: RemoteProviderStatus, isSelected: Bool) -> some View {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Button {
                     selectProvider(provider)
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         OrbitProviderIcon(
                             providerID: provider.baseKindID,
                             fallbackSymbol: provider.symbol,
                             size: 16,
                             muted: !(provider.isEnabled && provider.isInstalled)
                         )
-                        .frame(width: 18, alignment: .center)
+                        .frame(width: 20, alignment: .center)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 6) {
                                 Text(provider.title)
-                                    .font(.system(size: 12.5, weight: .medium))
+                                    .fontWeight(isSelected ? .semibold : .medium)
                                     .foregroundStyle(provider.isEnabled && provider.isInstalled ? .primary : .secondary)
                                     .lineLimit(1)
                                 if let version = provider.version {
-                                    Text(version).font(.system(size: 10, design: .monospaced)).foregroundStyle(
-                                        .tertiary
-                                    )
-                                    .lineLimit(1)
+                                    Text(version)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
                                 }
                             }
                             HStack(spacing: 5) {
                                 statusDot(for: provider, size: 6)
-                                Text(provider.compactStatusLine).font(.system(size: 11)).foregroundStyle(.secondary)
+                                Text(provider.compactStatusLine)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
                         }
                         Spacer(minLength: 4)
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                        }
                     }
-                    .padding(.leading, 12)
-                    .padding(.vertical, 10)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -551,14 +498,12 @@ import SwiftUI
                 )
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.mini)
+                .controlSize(.small)
                 .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
-                .padding(.trailing, 12)
             }
-            .background { if isSelected { Rectangle().fill(Color.primary.opacity(0.065)) } }
         }
 
-        private func providerDetailCard(_ provider: RemoteProviderStatus) -> some View {
+        private func providerDetailSection(_ provider: RemoteProviderStatus) -> some View {
             let activeModel =
                 provider.models.first(where: { $0.id == provider.defaultModelID })
                 ?? provider.models.first(where: \.isDefault)
@@ -573,62 +518,34 @@ import SwiftUI
             let supportsInAppAuth =
                 settingsScope == .thisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
-            return VStack(alignment: .leading, spacing: 0) {
-                OrbitSettingsRow(spacing: 10, verticalPadding: 12) {
-                    OrbitProviderIcon(providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 16)
-                        .frame(width: 20, alignment: .center)
-                    Text(provider.title).font(.system(size: 13.5, weight: .semibold))
-                    Spacer()
-                    if let version = provider.version {
-                        Text(version).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.tertiary)
-                    }
-                    if hasOverrides {
-                        OrbitSettingsResetButton(help: "Reset overrides for \(provider.title)") {
-                            sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true))
-                        }
-                    }
-                    if provider.isRemovable {
-                        Button {
-                            sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true))
-                        } label: {
-                            Image(systemName: "trash").font(.system(size: 11.5, weight: .medium)).foregroundStyle(
-                                .secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Remove \(provider.title)")
-                    }
-                }
-
-                OrbitSettingsDivider()
-                OrbitSettingsRow(verticalPadding: 11) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Status").font(.system(size: 13, weight: .medium))
-                        HStack(spacing: 6) {
-                            statusDot(for: provider, size: 6.5)
-                            Text(ProviderAuthState(provider.authStatus).detailCaption(for: provider))
-                                .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-                    Spacer(minLength: 12)
+            return Section {
+                LabeledContent {
                     Button("Recheck") { Task { await loadProviderSettings(forceRefresh: true) } }
                         .controlSize(.small)
                         .disabled(isCheckingProviders)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Status")
+                        HStack(spacing: 6) {
+                            statusDot(for: provider, size: 6.5)
+                            Text(ProviderAuthState(provider.authStatus).detailCaption(for: provider))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
                 }
 
                 if supportsInAppAuth {
-                    OrbitSettingsDivider()
-                    providerAuthSection(provider)
+                    providerAuthRows(provider)
                 }
 
-                OrbitSettingsDivider()
                 fieldRow(
                     .displayName, title: "Display name", placeholder: provider.title, provider: provider, mono: false)
 
                 if !provider.models.isEmpty {
-                    OrbitSettingsDivider()
-                    pickerRow(
-                        title: "Default model",
-                        width: 240,
+                    Picker(
+                        "Default model",
                         selection: Binding(
                             get: { activeModel?.id ?? "" },
                             set: { nextID in
@@ -648,10 +565,8 @@ import SwiftUI
                 }
 
                 if let activeModel, activeModel.efforts.count > 1 {
-                    OrbitSettingsDivider()
-                    pickerRow(
-                        title: "Effort",
-                        width: 180,
+                    Picker(
+                        "Effort",
                         selection: Binding(
                             get: { provider.defaultEffortID ?? activeModel.defaultEffortID ?? "" },
                             set: {
@@ -664,7 +579,6 @@ import SwiftUI
                 }
 
                 if provider.baseKindID == "codex" || provider.baseKindID == "claude" {
-                    OrbitSettingsDivider()
                     fieldRow(
                         .homePath,
                         title: "Config directory",
@@ -678,7 +592,6 @@ import SwiftUI
                     )
                 }
 
-                OrbitSettingsDivider()
                 fieldRow(
                     .customPath,
                     title: "CLI path",
@@ -691,7 +604,6 @@ import SwiftUI
                 )
 
                 if provider.supportsCustomArguments {
-                    OrbitSettingsDivider()
                     fieldRow(
                         .customArgs,
                         title: "Arguments",
@@ -700,16 +612,40 @@ import SwiftUI
                         provider: provider
                     )
                 }
-            }
-            .onChange(of: focusedField) { previous, next in
-                if let previous, previous != next { commitFocusedField(previous, for: provider) }
+            } header: {
+                HStack(spacing: 8) {
+                    OrbitProviderIcon(providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 14)
+                    Text(provider.title)
+                    if let version = provider.version {
+                        Text(version)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    if hasOverrides {
+                        OrbitSettingsResetButton(help: "Reset overrides for \(provider.title)") {
+                            sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true))
+                        }
+                    }
+                    if provider.isRemovable {
+                        Button {
+                            sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true))
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(provider.title)")
+                    }
+                }
             }
         }
 
         // MARK: - Actions - Auth
 
         @ViewBuilder
-        private func providerAuthSection(_ provider: RemoteProviderStatus) -> some View {
+        private func providerAuthRows(_ provider: RemoteProviderStatus) -> some View {
             let isActiveHere = authController.activeProviderID == provider.id
             let isBusyHere = isActiveHere && authController.isBusy
             let isAnyAuthBusy = authController.isBusy || isPreparingAuth
@@ -718,17 +654,11 @@ import SwiftUI
             let hasCredential = isSignedIn || authState == .configured
             let agyMethod = AntigravityAuthMethod(rawValue: draft.antigravityMethod) ?? .oauthPersonal
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
-                    Text("Account").font(.system(size: 13, weight: .medium))
-                    Spacer(minLength: 12)
-                    authMethodPicker(for: provider, disabled: isAnyAuthBusy)
-                }
+            authMethodPicker(for: provider, disabled: isAnyAuthBusy)
 
-                if provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey {
+            if provider.baseKindID == "antigravity" && agyMethod.supportsAPIKey {
+                LabeledContent("API key") {
                     HStack(spacing: 8) {
-                        Text("API key").font(.system(size: 12.5)).foregroundStyle(.secondary)
-                        Spacer(minLength: 12)
                         if provider.hasAPIKey && draft[.apiKey].isEmpty {
                             Button("Clear") {
                                 sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, apiKey: ""))
@@ -737,31 +667,32 @@ import SwiftUI
                             .disabled(isAnyAuthBusy)
                         }
                         SecureField(provider.hasAPIKey ? "Saved" : "Enter API key", text: draftBinding(.apiKey))
+                            .labelsHidden()
                             .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.callout.monospaced())
                             .frame(width: 220)
                             .focused($focusedField, equals: .apiKey)
                             .onSubmit { commitAPIKey(for: provider) }
                         if !draft.trimmed(.apiKey).isEmpty {
-                            Button("Save") { commitAPIKey(for: provider) }.controlSize(.small).disabled(isAnyAuthBusy)
+                            Button("Save") { commitAPIKey(for: provider) }
+                                .controlSize(.small)
+                                .disabled(isAnyAuthBusy)
                         }
                     }
                 }
+            }
 
-                if provider.baseKindID == "antigravity" && agyMethod.supportsGCP {
-                    fieldRow(
-                        .gcpProject, title: "GCP project", placeholder: "my-gcp-project", provider: provider,
-                        compact: true)
-                    fieldRow(
-                        .gcpLocation, title: "GCP location", placeholder: "us-central1", provider: provider,
-                        compact: true)
-                }
+            if provider.baseKindID == "antigravity" && agyMethod.supportsGCP {
+                fieldRow(.gcpProject, title: "GCP project", placeholder: "my-gcp-project", provider: provider)
+                fieldRow(.gcpLocation, title: "GCP location", placeholder: "us-central1", provider: provider)
+            }
 
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     if isBusyHere {
                         ProgressView().controlSize(.small)
                         if let status = authController.statusMessage {
-                            Text(status).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                            Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                         }
                         Spacer(minLength: 8)
                         if let url = authController.authorizationURL {
@@ -798,14 +729,19 @@ import SwiftUI
                 if isBusyHere && authController.acceptsInput {
                     HStack(spacing: 8) {
                         Group {
+                            let placeholder =
+                                authController.inputPrompt
+                                ?? (authController.inputKind == .apiKey
+                                    ? String(localized: "API key") : String(localized: "Paste code"))
                             if authController.inputKind == .apiKey {
-                                SecureField(authController.inputPrompt ?? "API key", text: $draft.authCode)
+                                SecureField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
                             } else {
-                                TextField(authController.inputPrompt ?? "Paste code", text: $draft.authCode)
+                                TextField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
                             }
                         }
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(.callout.monospaced())
                         .onSubmit { authController.submitInput(draft.takeAuthCode()) }
                         Button("Connect") { authController.submitInput(draft.takeAuthCode()) }
                             .controlSize(.small)
@@ -815,8 +751,6 @@ import SwiftUI
 
                 authFeedback(isActiveHere: isActiveHere, isBusyHere: isBusyHere)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
         }
 
         @ViewBuilder
@@ -824,7 +758,7 @@ import SwiftUI
             switch provider.baseKindID {
             case "antigravity":
                 Picker(
-                    "",
+                    "Account",
                     selection: Binding(
                         get: { draft.antigravityMethod },
                         set: { next in
@@ -838,25 +772,19 @@ import SwiftUI
                     }
                     .labelStyle(.titleAndIcon)
                 }
-                .labelsHidden()
-                .frame(width: 220, alignment: .trailing)
                 .disabled(disabled)
             case "codex":
-                Picker("", selection: $draft.codexSignInMethod) {
+                Picker("Account", selection: $draft.codexSignInMethod) {
                     Label("ChatGPT", systemImage: "person.crop.circle").tag("chatgpt")
                     Label("API key", systemImage: "key").tag("apiKey")
                 }
-                .labelsHidden()
-                .frame(width: 150, alignment: .trailing)
                 .disabled(disabled)
             case "claude":
-                Picker("", selection: $draft.claudeSignInMethod) {
+                Picker("Account", selection: $draft.claudeSignInMethod) {
                     Label("Claude.ai", systemImage: "person.crop.circle").tag("claudeai")
                     Label("Console", systemImage: "key").tag("console")
                     Label("SSO", systemImage: "building.2").tag("sso")
                 }
-                .labelsHidden()
-                .frame(width: 150, alignment: .trailing)
                 .disabled(disabled)
             default:
                 EmptyView()
@@ -866,18 +794,17 @@ import SwiftUI
         @ViewBuilder
         private func authFeedback(isActiveHere: Bool, isBusyHere: Bool) -> some View {
             if let message = credentialSaveError ?? (isActiveHere ? authController.errorMessage : nil) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11))
-                    Text(message).font(.system(size: 11.5))
-                }
-                .foregroundStyle(OhmStatusTone.danger.color)
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(OhmStatusTone.danger.color)
             } else if isActiveHere, !isBusyHere, authController.phase == .succeeded,
                 let msg = authController.statusMessage
             {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(
-                        OhmStatusTone.success.color)
-                    Text(msg).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(OhmStatusTone.success.color)
+                    Text(msg).font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
@@ -976,7 +903,6 @@ import SwiftUI
             }
         }
 
-        @ViewBuilder
         private func fieldRow(
             _ field: ProviderField,
             title: LocalizedStringKey,
@@ -984,49 +910,30 @@ import SwiftUI
             placeholder: String,
             provider: RemoteProviderStatus,
             mono: Bool = true,
-            compact: Bool = false,
             resetHelp: LocalizedStringKey? = nil,
             showsReset: Bool = false,
             helpText: String = "",
             onReset: (() -> Void)? = nil
         ) -> some View {
-            let content = HStack(spacing: showsReset || compact ? 8 : 12) {
-                if let subtitle {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(title).font(.system(size: 13, weight: .medium))
-                        Text(subtitle).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.tertiary)
+            LabeledContent {
+                HStack(spacing: 8) {
+                    if showsReset, let resetHelp, let onReset {
+                        OrbitSettingsResetButton(help: resetHelp, action: onReset)
                     }
-                } else {
-                    Text(title)
-                        .font(.system(size: compact ? 12.5 : 13, weight: compact ? .regular : .medium))
-                        .foregroundStyle(compact ? .secondary : .primary)
+                    TextField(placeholder, text: draftBinding(field))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(mono ? .callout.monospaced() : .body)
+                        .frame(width: 240)
+                        .focused($focusedField, equals: field)
+                        .help(helpText)
+                        .onSubmit { commitFocusedField(field, for: provider) }
                 }
-                Spacer(minLength: 12)
-                if showsReset, let resetHelp, let onReset {
-                    OrbitSettingsResetButton(help: resetHelp, action: onReset)
+            } label: {
+                Text(title)
+                if let subtitle {
+                    Text(subtitle).font(.caption.monospaced()).foregroundStyle(.tertiary)
                 }
-                TextField(placeholder, text: draftBinding(field))
-                    .textFieldStyle(.roundedBorder)
-                    .font(mono ? .system(size: 12, design: .monospaced) : .system(size: 12.5))
-                    .frame(width: compact ? 220 : 240)
-                    .focused($focusedField, equals: field)
-                    .help(helpText)
-                    .onSubmit { commitFocusedField(field, for: provider) }
-            }
-            if compact { content } else { content.padding(.horizontal, 16).padding(.vertical, 10) }
-        }
-
-        private func pickerRow<Content: View>(
-            title: LocalizedStringKey,
-            width: CGFloat,
-            selection: Binding<String>,
-            @ViewBuilder content: @escaping () -> Content
-        ) -> some View {
-            OrbitSettingsRow {
-                Text(title).font(.system(size: 13, weight: .medium))
-                Spacer(minLength: 12)
-                Picker("", selection: selection, content: content).labelsHidden().frame(
-                    width: width, alignment: .trailing)
             }
         }
 
@@ -1045,7 +952,7 @@ import SwiftUI
         private func commitFocusedField(_ field: ProviderField, for provider: RemoteProviderStatus) {
             guard let activeScope = snapshotScope,
                 activeScope == settingsScope,
-                providerSnapshot?.providers.contains(where: { $0.id == provider.id }) == true,
+                providers.contains(where: { $0.id == provider.id }),
                 let patch = field.patch(from: draft[field], provider: provider)
             else { return }
             Task { await applyPatch(patch, scope: activeScope) }
@@ -1054,7 +961,7 @@ import SwiftUI
         private func commitAPIKey(for provider: RemoteProviderStatus) {
             guard let activeScope = snapshotScope,
                 activeScope == settingsScope,
-                providerSnapshot?.providers.contains(where: { $0.id == provider.id }) == true
+                providers.contains(where: { $0.id == provider.id })
             else { return }
             let trimmed = draft.trimmed(.apiKey)
             guard !trimmed.isEmpty else { return }
@@ -1108,9 +1015,9 @@ import SwiftUI
             snapshotScope = requestedScope
             providerSnapshot = result.snapshot
             scopeNotice = result.warning
-            guard let providers = result.snapshot?.providers else { return }
-            if let target = providers.first(where: { $0.id == selectedProviderID })
-                ?? providers.first(where: \.isInstalled) ?? providers.first
+            guard let loaded = result.snapshot?.providers else { return }
+            if let target = loaded.first(where: { $0.id == selectedProviderID })
+                ?? loaded.first(where: \.isInstalled) ?? loaded.first
             {
                 selectProvider(target)
             }
