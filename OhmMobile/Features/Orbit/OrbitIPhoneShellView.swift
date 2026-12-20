@@ -461,7 +461,7 @@ struct OrbitIPhoneShellView: View {
                     spaceAccess: spaceAccess,
                     onSelectSpace: { id in
                         browser.selectSpace(id)
-                        pages.select()
+                        model.synchronizeSelection()
                     },
                     onTogglePrivateBrowsing: {
                         isTabDrawerPresented = false

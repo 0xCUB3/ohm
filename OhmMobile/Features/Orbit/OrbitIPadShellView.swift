@@ -850,7 +850,7 @@ struct OrbitIPadShellView: View {
 
     private func selectSpace(_ spaceID: UUID) {
         browser.selectSpace(spaceID)
-        pages.select()
+        model.synchronizeSelection()
     }
 
     private func selectTab(_ tabID: UUID) {
