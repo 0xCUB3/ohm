@@ -229,6 +229,15 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         shell.pageActions?.movePage(to: engine)
     }
 
+    @objc private func openSiteInEngine(_ item: NSMenuItem) {
+        guard let engine = item.representedObject as? EngineKind else { return }
+        shell.pageActions?.openSite(on: engine)
+    }
+
+    @objc private func forgetSiteEngineRule(_ item: NSMenuItem) {
+        shell.pageActions?.forgetSavedSiteEngineRule()
+    }
+
     // MARK: - Actions - Read model
 
     /// Follows each command's chord and whether the device offers it.
@@ -276,15 +285,38 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         engineMoveItems = []
         let engines = shell.pageActions?.pageEngineMoves ?? []
         guard !engines.isEmpty else { return }
+        let siteOrigin = shell.pageActions?.pageEngineSiteOrigin
+        let isPrivate = shell.pageActions?.pageEngineIsPrivate ?? false
         engineMoveItems.append(.separator())
         for engine in engines {
+            let engineName = String(localized: engine.title)
             let item = NSMenuItem(
-                title: String(localized: "Open Page in \(String(localized: engine.title))"),
+                title: String(localized: "Open Page in \(engineName)"),
                 action: #selector(movePage(_:)), keyEquivalent: "")
             item.image = NSImage(systemSymbolName: "arrow.triangle.swap", accessibilityDescription: nil)
             item.target = self
             item.representedObject = engine
             engineMoveItems.append(item)
+
+            if let siteOrigin {
+                let siteItem = NSMenuItem(
+                    title: isPrivate
+                        ? String(localized: "Use \(engineName) for \(siteOrigin.shortDisplayName) This Session")
+                        : String(localized: "Always Open \(siteOrigin.shortDisplayName) in \(engineName)"),
+                    action: #selector(openSiteInEngine(_:)), keyEquivalent: "")
+                siteItem.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+                siteItem.target = self
+                siteItem.representedObject = engine
+                engineMoveItems.append(siteItem)
+            }
+        }
+        if let rule = shell.pageActions?.savedPageSiteEngineRule {
+            let resetItem = NSMenuItem(
+                title: String(localized: "Use Default Engine for \(rule.origin.shortDisplayName)"),
+                action: #selector(forgetSiteEngineRule(_:)), keyEquivalent: "")
+            resetItem.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
+            resetItem.target = self
+            engineMoveItems.append(resetItem)
         }
         for item in engineMoveItems { pageMenu.addItem(item) }
     }

@@ -278,6 +278,18 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         shownPage?.corePage.otherEngines ?? []
     }
 
+    var pageEngineSiteOrigin: SiteOrigin? {
+        shownPage?.corePage.currentSiteOrigin
+    }
+
+    var pageEngineIsPrivate: Bool {
+        shownPage?.corePage.isInPrivateWorkspace ?? false
+    }
+
+    var savedPageSiteEngineRule: SiteEngineRule? {
+        shownPage?.corePage.savedSiteEngineRule
+    }
+
     // MARK: - Chrome
 
     func toggleSidebar() {
@@ -343,6 +355,18 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// Moves the shown page to `engine`, which loads what it showed there.
     func movePage(to engine: EngineKind) {
         shownPage?.corePage.move(to: engine)
+    }
+
+    /// Remembers `engine` for the shown page's current web origin and moves
+    /// the page there.
+    func openSite(on engine: EngineKind) {
+        shownPage?.corePage.openCurrentSite(on: engine)
+    }
+
+    /// Removes any saved persistent site engine rule for the shown page's
+    /// current web origin.
+    func forgetSavedSiteEngineRule() {
+        shownPage?.corePage.forgetSavedSiteEngineRule()
     }
 
     /// Translates the whole shown page, which its translation toolbar then

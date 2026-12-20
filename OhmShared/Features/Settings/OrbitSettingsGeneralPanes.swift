@@ -70,6 +70,8 @@ struct OrbitGeneralSettingsPane: View {
     @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
     #if os(macOS)
         @State private var engineFailure: String?
+        @State private var newRuleDomain = ""
+        @State private var newRuleEngine: EngineKind?
         @State private var showsSidebarRowCustomizer = false
         @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
 
@@ -204,15 +206,53 @@ struct OrbitGeneralSettingsPane: View {
                         Button("Use Recommended Engine") { selectDefaultEngine(nil) }
                     }
 
+                    if availableEngines.count > 1 {
+                        HStack(spacing: 8) {
+                            TextField("example.com", text: $newRuleDomain)
+                                .onSubmit(addEngineRule)
+                            Picker(
+                                "Engine",
+                                selection: Binding(
+                                    get: { preferredNewRuleEngine },
+                                    set: { newRuleEngine = $0 }
+                                )
+                            ) {
+                                ForEach(availableEngines, id: \.self) { engine in
+                                    Text(engine.title).tag(engine)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 116)
+                            Button("Add Rule", action: addEngineRule)
+                                .disabled(newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+
                     if !engineRules.isEmpty {
                         ForEach(engineRules, id: \.origin) { rule in
-                            HStack {
+                            HStack(spacing: 8) {
                                 Text(rule.origin.displayName)
                                 Spacer()
-                                Text(rule.engine.title)
-                                    .foregroundStyle(.secondary)
+                                if availableEngines.count > 1 {
+                                    Picker(
+                                        "Engine",
+                                        selection: Binding(
+                                            get: { rule.engine },
+                                            set: { updateEngineRule(rule, to: $0) }
+                                        )
+                                    ) {
+                                        ForEach(availableEngines, id: \.self) { engine in
+                                            Text(engine.title).tag(engine)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 116)
+                                } else {
+                                    Text(rule.engine.title)
+                                        .foregroundStyle(.secondary)
+                                }
                                 Button("Remove", systemImage: "minus.circle") {
-                                    _ = try? browser.core.send(ForgetEngineRule(origin: rule.origin))
+                                    forgetEngineRule(rule.origin)
                                 }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)
@@ -238,9 +278,57 @@ struct OrbitGeneralSettingsPane: View {
     }
 
     #if os(macOS)
+        private var preferredNewRuleEngine: EngineKind {
+            if let newRuleEngine, availableEngines.contains(newRuleEngine) {
+                return newRuleEngine
+            }
+            return availableEngines.first { $0 != defaultEngine } ?? defaultEngine
+        }
+
         private func selectDefaultEngine(_ engine: EngineKind?) {
             do {
                 try browser.core.send(SelectDefaultEngine(engine: engine))
+                engineFailure = nil
+            } catch {
+                engineFailure = error.localizedDescription
+            }
+        }
+
+        private func addEngineRule() {
+            let raw = newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { return }
+            let candidate = raw.contains("://") ? raw : "https://\(raw)"
+            guard let url = URL(string: candidate),
+                url.webScheme != nil,
+                let origin = SiteOrigin(url: url),
+                origin.host.contains(".") || origin.host == "localhost"
+            else {
+                engineFailure = String(localized: "Enter a valid domain such as example.com.")
+                return
+            }
+            do {
+                try browser.core.send(
+                    EditEngineRule(previousOrigin: nil, origin: origin, engine: preferredNewRuleEngine))
+                newRuleDomain = ""
+                engineFailure = nil
+            } catch {
+                engineFailure = error.localizedDescription
+            }
+        }
+
+        private func updateEngineRule(_ rule: SiteEngineRule, to engine: EngineKind) {
+            guard rule.engine != engine else { return }
+            do {
+                try browser.core.send(EditEngineRule(previousOrigin: rule.origin, origin: rule.origin, engine: engine))
+                engineFailure = nil
+            } catch {
+                engineFailure = error.localizedDescription
+            }
+        }
+
+        private func forgetEngineRule(_ origin: SiteOrigin) {
+            do {
+                try browser.core.send(ForgetEngineRule(origin: origin))
                 engineFailure = nil
             } catch {
                 engineFailure = error.localizedDescription

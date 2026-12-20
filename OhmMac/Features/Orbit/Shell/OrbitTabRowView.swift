@@ -324,6 +324,10 @@ struct OrbitTabRowView: View {
         residentPage?.live.isLoading == true
     }
 
+    private var engineBadge: EngineKind? {
+        model.browser.core.state.engineBadge(forTab: tab.id)
+    }
+
     /// The tab's media session while it plays sound or is muted.
     private var audioSession: BrowserMediaSessionSnapshot? {
         guard let session = model.pages.mediaSession(matching: assignment),
@@ -370,7 +374,10 @@ struct OrbitTabRowView: View {
             .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-        .accessibilityLabel(displayTitle)
+        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: displayTitle, engineBadge: engineBadge))
+        .modifier(
+            OrbitOptionalHelpModifier(text: OrbitTabActions.engineHelp(title: displayTitle, engineBadge: engineBadge))
+        )
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
             if let audioSession {
@@ -552,6 +559,10 @@ private struct OrbitSplitMemberCell: View {
         return resolved.isEmpty ? String(localized: "Untitled") : resolved
     }
 
+    private var engineBadge: EngineKind? {
+        model.browser.core.state.engineBadge(forTab: tab.id)
+    }
+
     var body: some View {
         Button {
             model.browser.selectTab(tab.id)
@@ -587,7 +598,10 @@ private struct OrbitSplitMemberCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-        .accessibilityLabel(displayTitle)
+        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: displayTitle, engineBadge: engineBadge))
+        .modifier(
+            OrbitOptionalHelpModifier(text: OrbitTabActions.engineHelp(title: displayTitle, engineBadge: engineBadge))
+        )
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
             Button("Close Tab") {
@@ -765,16 +779,51 @@ struct OrbitTabContextMenuContent: View {
             }
         }
 
-        if !otherEngines.isEmpty, let page = residentPage {
+        if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
             Divider()
-            ForEach(otherEngines, id: \.self) { engine in
-                Button {
-                    page.corePage.move(to: engine)
-                } label: {
+            Menu {
+                Group {
                     Label(
-                        "Switch Engine to \(String(localized: engine.title))",
-                        systemImage: "arrow.triangle.2.circlepath")
+                        "Using \(String(localized: currentEngine.title))",
+                        systemImage: "checkmark"
+                    )
+                    .disabled(true)
+                    Divider()
+                    ForEach(otherEngines, id: \.self) { engine in
+                        let engineName = String(localized: engine.title)
+                        Button {
+                            page.corePage.move(to: engine)
+                        } label: {
+                            Label("Open Page in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        if let origin = page.corePage.currentSiteOrigin {
+                            Button {
+                                page.corePage.openCurrentSite(on: engine)
+                            } label: {
+                                Label(
+                                    page.corePage.isInPrivateWorkspace
+                                        ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
+                                        : "Always Open \(origin.shortDisplayName) in \(engineName)",
+                                    systemImage: "globe"
+                                )
+                            }
+                        }
+                    }
+                    if let rule = page.corePage.savedSiteEngineRule {
+                        Divider()
+                        Button {
+                            page.corePage.forgetSavedSiteEngineRule()
+                        } label: {
+                            Label(
+                                "Use Default Engine for \(rule.origin.shortDisplayName)",
+                                systemImage: "arrow.uturn.backward"
+                            )
+                        }
+                    }
                 }
+                .labelStyle(.titleAndIcon)
+            } label: {
+                Label("Engine", systemImage: "arrow.triangle.2.circlepath")
             }
         }
 
@@ -788,6 +837,16 @@ struct OrbitTabContextMenuContent: View {
 
 @MainActor
 enum OrbitTabActions {
+    static func accessibilityLabel(title: String, engineBadge: EngineKind?) -> String {
+        guard let engineBadge else { return title }
+        return String(localized: "\(title), \(String(localized: engineBadge.title))")
+    }
+
+    static func engineHelp(title: String, engineBadge: EngineKind?) -> String? {
+        guard let engineBadge else { return nil }
+        return String(localized: "\(title) (\(String(localized: engineBadge.title)))")
+    }
+
     static func close(tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         if tab.placement.isDurable {
@@ -806,6 +865,18 @@ enum OrbitTabActions {
             _ = model.browser.closeTab(tab.id, in: space.id)
             model.pages.reconcile()
             model.pages.select()
+        }
+    }
+}
+
+private struct OrbitOptionalHelpModifier: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if let text {
+            content.help(text)
+        } else {
+            content
         }
     }
 }
