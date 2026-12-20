@@ -34,19 +34,19 @@ struct OrbitAskHandoffRow: View {
 
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 13))
+                    .font(.orbitAsk(13, iOS: .footnote))
                     .foregroundStyle(.secondary)
                     .frame(width: 24, alignment: .center)
 
                 Text(isPending ? "Context handoff pending" : "Context handoff")
-                    .font(.system(size: 13))
+                    .font(.orbitAsk(13, iOS: .footnote))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
                 endpointChip(from)
 
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 10.5))
+                    .font(.orbitAsk(10.5, iOS: .caption2))
                     .foregroundStyle(.tertiary)
 
                 endpointChip(to)
@@ -161,7 +161,7 @@ struct OrbitAskHandoffRow: View {
         HStack(spacing: 5) {
             OrbitProviderIcon(providerID: endpoint.providerID, size: 14)
             Text(verbatim: endpoint.label)
-                .font(.system(size: 13, weight: .medium))
+                .font(.orbitAsk(13, weight: .medium, iOS: .footnote))
                 .foregroundStyle(Color.primary.opacity(0.88))
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -178,9 +178,9 @@ struct OrbitAskSteerEyebrow: View {
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "arrow.turn.down.right")
-                .font(.system(size: 10, weight: .medium))
+                .font(.orbitAsk(10, weight: .medium, iOS: .caption2))
             Text("Steer")
-                .font(.system(size: 11, weight: .medium))
+                .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
         }
         .foregroundStyle(color)
     }
@@ -511,13 +511,20 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 /// or `Continued for 39s ›`, muted timestamp on the right, and a single `0.5pt` hairline).
 /// Expanding interleaves clean plain thought blocks with compact collapsible tool-burst rows.
 struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
+    // MARK: - Static Variables
+
+    #if os(iOS)
+        private static var rowHitInset: CGFloat { -8 }
+    #else
+        private static var rowHitInset: CGFloat { 0 }
+    #endif
+
     // MARK: - Types
 
     private struct ToolBurst: Identifiable {
         let id: String
         let steps: [BrowserAskStep]
         let summary: OrbitAskWorkSummary
-        let timestamp: Date?
     }
 
     // MARK: - Variables
@@ -595,7 +602,7 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
                 Text(verbatim: header)
-                    .font(.system(size: 12))
+                    .font(.orbitAsk(12, iOS: .caption))
                     .foregroundStyle(secondaryTextColor)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -605,18 +612,18 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
 
             if let completedSummary {
                 toolBurstSection(
-                    ToolBurst(id: "live-completed", steps: completedSteps, summary: completedSummary, timestamp: nil)
+                    ToolBurst(id: "live-completed", steps: completedSteps, summary: completedSummary)
                 )
             }
 
             if !thought.isEmpty {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "brain")
-                        .font(.system(size: 12.5))
+                        .font(.orbitAsk(12.5, iOS: .caption))
                         .foregroundStyle(secondaryTextColor)
                         .frame(width: 20, height: 18, alignment: .center)
                     Text(verbatim: thought)
-                        .font(.system(size: 12.5))
+                        .font(.orbitAsk(12.5, iOS: .caption))
                         .foregroundStyle(secondaryTextColor)
                         .lineLimit(4)
                         .fixedSize(horizontal: false, vertical: true)
@@ -640,7 +647,7 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
     private var finishedTimeline: some View {
         let thoughts = OrbitAskWorkSummary.thoughtBlocks(from: turn.reasoning)
         let burst = OrbitAskWorkSummary.describe(steps: turn.steps).map {
-            ToolBurst(id: "finished-all", steps: turn.steps, summary: $0, timestamp: turn.finishedAt)
+            ToolBurst(id: "finished-all", steps: turn.steps, summary: $0)
         }
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -652,27 +659,29 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
             } label: {
                 HStack(spacing: 4) {
                     Text(verbatim: Self.headerLabel(for: turn, isSteered: isSteered))
-                        .font(.system(size: 12))
+                        .font(.orbitAsk(12, iOS: .caption))
                         .foregroundStyle(secondaryTextColor)
                         .monospacedDigit()
                         .lineLimit(1)
                     if hasDetails {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.orbitAsk(9, weight: .semibold, iOS: .caption2))
                             .foregroundStyle(tertiaryTextColor)
                     }
                     Spacer(minLength: 8)
                     Text(
                         verbatim: (turn.finishedAt ?? turn.startedAt).formatted(date: .omitted, time: .shortened)
                     )
-                    .font(.system(size: 11.5))
+                    .font(.orbitAsk(11.5, iOS: .caption2))
                     .foregroundStyle(tertiaryTextColor)
                     .monospacedDigit()
                 }
                 .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                .contentShape(Rectangle().inset(by: Self.rowHitInset))
             }
             .buttonStyle(.plain)
+            .disabled(!hasDetails)
+            .accessibilityValue(hasDetails ? Text(isExpanded ? "Expanded" : "Collapsed") : Text(""))
 
             if isExpanded, hasDetails {
                 VStack(alignment: .leading, spacing: 8) {
@@ -702,11 +711,11 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
     private func thoughtRow(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "brain")
-                .font(.system(size: 12))
+                .font(.orbitAsk(12, iOS: .caption))
                 .foregroundStyle(tertiaryTextColor)
                 .frame(width: 20, height: 17, alignment: .center)
             Text(verbatim: text)
-                .font(.system(size: 12.5))
+                .font(.orbitAsk(12.5, iOS: .caption))
                 .foregroundStyle(secondaryTextColor)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -731,30 +740,25 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
                         systemName: burst.summary.failedCount > 0
                             ? "exclamationmark.triangle" : "wrench.and.screwdriver"
                     )
-                    .font(.system(size: 11.5))
+                    .font(.orbitAsk(11.5, iOS: .caption))
                     .foregroundStyle(
                         burst.summary.failedCount > 0 ? errorColor.opacity(0.85) : secondaryTextColor
                     )
                     .frame(width: 20, alignment: .center)
                     Text(verbatim: burst.summary.text)
-                        .font(.system(size: 12.5))
+                        .font(.orbitAsk(12.5, iOS: .caption))
                         .foregroundStyle(secondaryTextColor)
                         .lineLimit(1)
                     Image(systemName: isBurstExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+                        .font(.orbitAsk(9, weight: .semibold, iOS: .caption2))
                         .foregroundStyle(tertiaryTextColor)
                     Spacer(minLength: 8)
-                    if let timestamp = burst.timestamp {
-                        Text(verbatim: timestamp.formatted(date: .omitted, time: .shortened))
-                            .font(.system(size: 11))
-                            .foregroundStyle(tertiaryTextColor)
-                            .monospacedDigit()
-                    }
                 }
                 .frame(minHeight: 22)
-                .contentShape(Rectangle())
+                .contentShape(Rectangle().inset(by: Self.rowHitInset))
             }
             .buttonStyle(.plain)
+            .accessibilityValue(Text(isBurstExpanded ? "Expanded" : "Collapsed"))
 
             if isBurstExpanded {
                 VStack(alignment: .leading, spacing: 3) {
@@ -777,19 +781,25 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
 
         return HStack(spacing: 6) {
             Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName))
-                .font(.system(size: 11.5))
+                .font(.orbitAsk(11.5, iOS: .caption))
                 .foregroundStyle(secondaryTextColor)
                 .frame(width: 20, alignment: .center)
 
             if isActive {
-                OrbitActivityShimmer(active: true, reduceMotion: reduceMotion) {
+                OrbitActivityShimmer(reduceMotion: reduceMotion) {
                     HStack(spacing: 5) {
                         Text(verbatim: label)
-                            .font(.system(size: 12.5))
+                            .font(.orbitAsk(12.5, iOS: .caption))
                             .lineLimit(1)
                         if let detail {
                             Text(verbatim: detail)
-                                .font(.system(size: 12.5, design: detail.hasPrefix("/") ? .monospaced : .default))
+                                .font(
+                                    .orbitAsk(
+                                        12.5,
+                                        design: detail.hasPrefix("/") ? .monospaced : .default,
+                                        iOS: .caption
+                                    )
+                                )
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -797,12 +807,18 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
                 }
             } else {
                 Text(verbatim: label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.orbitAsk(12, weight: .medium, iOS: .caption))
                     .foregroundStyle(primaryTextColor.opacity(0.86))
                     .lineLimit(1)
                 if let detail {
                     Text(verbatim: detail)
-                        .font(.system(size: 12, design: detail.hasPrefix("/") ? .monospaced : .default))
+                        .font(
+                            .orbitAsk(
+                                12,
+                                design: detail.hasPrefix("/") ? .monospaced : .default,
+                                iOS: .caption
+                            )
+                        )
                         .foregroundStyle(secondaryTextColor)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -813,12 +829,12 @@ struct OrbitAskWorkTimelineView<DetailTrailing: View>: View {
             Spacer(minLength: 4)
             if step.isError {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.orbitAsk(9, weight: .semibold, iOS: .caption2))
                     .foregroundStyle(errorColor.opacity(0.85))
                     .frame(width: 14, height: 14)
             } else if step.isFinished {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.orbitAsk(9, weight: .semibold, iOS: .caption2))
                     .foregroundStyle(tertiaryTextColor)
                     .frame(width: 14, height: 14)
             }
@@ -858,13 +874,12 @@ extension OrbitAskWorkTimelineView where DetailTrailing == EmptyView {
 struct OrbitActivityShimmer<Content: View>: View {
     // MARK: - Variables
 
-    var active: Bool = true
     let reduceMotion: Bool
     @ViewBuilder let content: () -> Content
     @State private var phase: CGFloat = -0.45
 
     var body: some View {
-        if active && !reduceMotion {
+        if !reduceMotion {
             content()
                 .foregroundStyle(.secondary)
                 .overlay {
@@ -892,7 +907,7 @@ struct OrbitActivityShimmer<Content: View>: View {
                 }
         } else {
             content()
-                .foregroundStyle(active ? Color.primary.opacity(0.82) : Color.secondary)
+                .foregroundStyle(Color.primary.opacity(0.82))
         }
     }
 }
@@ -905,15 +920,31 @@ struct OrbitAskThinkingPulseRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "brain")
-                .font(.system(size: 13.5))
+                .font(.orbitAsk(13.5, iOS: .footnote))
                 .foregroundStyle(.secondary)
                 .frame(width: 24, alignment: .center)
-            OrbitActivityShimmer(active: true, reduceMotion: reduceMotion) {
+            OrbitActivityShimmer(reduceMotion: reduceMotion) {
                 Text("Thinking")
-                    .font(.system(size: 13))
+                    .font(.orbitAsk(13, iOS: .footnote))
             }
             Spacer(minLength: 0)
         }
         .frame(minHeight: 22)
+    }
+}
+
+extension Font {
+    fileprivate static func orbitAsk(
+        _ size: CGFloat,
+        weight: Weight = .regular,
+        design: Design = .default,
+        iOS textStyle: TextStyle
+    ) -> Font {
+        #if os(iOS)
+            let base = Font.system(textStyle, design: design)
+            return weight == .regular ? base : base.weight(weight)
+        #else
+            return .system(size: size, weight: weight, design: design)
+        #endif
     }
 }

@@ -51,34 +51,47 @@ struct OrbitMobileAgentBeadsPill: View {
                 .background(
                     Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
                 )
-                .contentShape(Capsule())
+                .contentShape(Capsule().inset(by: -9))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Active agents")
+            .accessibilityLabel(
+                liveThreads.count == 1
+                    ? Text("1 active agent")
+                    : Text("\(liveThreads.count) active agents")
+            )
             .sheet(isPresented: $isSheetPresented) {
                 NavigationStack {
                     List(liveThreads) { thread in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(verbatim: thread.title)
-                                .font(.headline)
-                            if let approval = thread.pendingApproval {
-                                Text(verbatim: approval.summary)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                HStack(spacing: 10) {
-                                    Button("Allow") {
-                                        ask?.answer(approval.id, allowed: true)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button {
+                                ask?.selectThread(thread.id)
+                                isSheetPresented = false
+                                onOpenAsk()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: thread.title)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    if thread.pendingApproval == nil {
+                                        Text(verbatim: thread.shortLiveSummary)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    .buttonStyle(.borderedProminent)
-                                    Button("Skip") {
-                                        ask?.answer(approval.id, allowed: false)
-                                    }
-                                    .buttonStyle(.bordered)
                                 }
-                            } else {
-                                Text(verbatim: thread.shortLiveSummary)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if let approval = thread.pendingApproval, let ask {
+                                OrbitMobileApprovalCard(
+                                    approval: approval,
+                                    isResolving: ask.resolvingApprovalIDs.contains(approval.id),
+                                    errorMessage: ask.approvalErrorsByID[approval.id]
+                                ) { approvalID, allowed, chosenPath in
+                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: chosenPath)
+                                }
+                                .id(approval.id)
                             }
                         }
                         .padding(.vertical, 4)

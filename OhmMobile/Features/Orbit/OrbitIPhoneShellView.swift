@@ -19,7 +19,7 @@ struct OrbitIPhoneShellView: View {
     let onOpenDevicesSettings: () -> Void
     let onOpenDownloads: () -> Void
     let onTogglePrivateBrowsing: () -> Void
-    let onToggleAdBlockerForTab: (TabStateModel) -> Void
+    let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -38,6 +38,10 @@ struct OrbitIPhoneShellView: View {
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var activeSpace: SpaceModel? { browser.shownSpace }
     private var activePage: MobileBrowserPage? { model.selectedPage }
+
+    private var hasPeekOverlay: Bool {
+        transientBrowsing.peekRequests.contains { $0.isSelected(in: browser) }
+    }
 
     private var activePageURL: URL? {
         activePage?.live.displayURL ?? browser.shownTab?.url.flatMap(URL.init(string:))
@@ -86,11 +90,14 @@ struct OrbitIPhoneShellView: View {
 
             // Thumb-reachable Find-in-Page pill anchored at bottom above keyboard / home indicator.
             if let page = activePage, page.isFindPresented {
-                OrbitMobileFindPill(page: page)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .zIndex(12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                OrbitMobileFindPill(
+                    page: page,
+                    isObscuredByOverlay: isPalettePresented || isTabDrawerPresented || hasPeekOverlay
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+                .zIndex(12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Floating bottom Orbit Liquid Glass Capsule (auto-tucks on scroll down).
@@ -191,10 +198,22 @@ struct OrbitIPhoneShellView: View {
             .contextMenu { capsuleContextMenu }
             .accessibilityLabel(Text(capsuleTitle))
             .accessibilityHint(Text("Opens the command palette"))
+            .accessibilityActions {
+                Button("Previous Tab") {
+                    if switchTabBySwipe(direction: -1) {
+                        capsuleHapticCount += 1
+                    }
+                }
+                Button("Next Tab") {
+                    if switchTabBySwipe(direction: 1) {
+                        capsuleHapticCount += 1
+                    }
+                }
+            }
 
             // Trailing: borderless-safe agent beads (0 px when idle) + quiet `+` button.
             OrbitMobileAgentBeadsPill(ohm: ohm) {
-                onOpenPalette(.ask(attachingPage: false))
+                model.openAskTab()
             }
 
             Button {
@@ -260,48 +279,24 @@ struct OrbitIPhoneShellView: View {
 
     @ViewBuilder
     private var capsuleContextMenu: some View {
-        if !browser.isPrivateBrowsing, activePage != nil {
-            Button("Ask about Page", systemImage: "sparkle") {
-                onOpenPalette(.ask(attachingPage: true))
-            }
-        }
-        if let url = activePageURL {
-            let copied = browser.core.linkToCopy(url, title: activePage?.live.title ?? browser.shownTab?.displayTitle)
-            if let cleanURL = copied.url {
-                ShareLink(item: cleanURL) {
-                    Label("Share…", systemImage: "square.and.arrow.up")
+        if let tab = browser.shownTab, let space = activeSpace {
+            OrbitMobileTabMenu(
+                tab: tab,
+                space: space,
+                browser: browser,
+                pages: pages,
+                pageURL: activePageURL,
+                pageTitle: activePage?.live.title ?? tab.displayTitle,
+                isLoading: activePage?.live.isLoading == true,
+                onAskAboutPage: activePage != nil ? { onOpenPalette(.ask(attachingPage: true)) } : nil,
+                onFindOnPage: activePage.map { page in { page.presentFind() } },
+                onReloadOrStop: activePage.map { page in { page.reloadOrStop() } },
+                onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
+                onCloseTab: {
+                    _ = browser.closeTab(tab.id)
+                    pages.select()
                 }
-                Button("Copy Link", systemImage: "doc.on.doc") {
-                    BrowserPageLinkClipboard.copy(copied)
-                }
-            }
-        }
-        if let page = activePage {
-            Button("Find in Page", systemImage: "magnifyingglass") {
-                page.presentFind()
-            }
-        }
-        if let space = activeSpace,
-            let tab = browser.shownTab,
-            let url = activePageURL,
-            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url)
-        {
-            Button(
-                blockingSwitch.blocks
-                    ? "Pause Ad Blocker on \(blockingSwitch.origin.host)"
-                    : "Resume Ad Blocker on \(blockingSwitch.origin.host)",
-                systemImage: blockingSwitch.blocks ? "shield.slash" : "shield"
-            ) {
-                onToggleAdBlockerForTab(tab)
-            }
-        }
-        if let page = activePage {
-            Button(
-                page.live.isLoading ? "Stop Loading" : "Reload",
-                systemImage: page.live.isLoading ? "xmark" : "arrow.clockwise"
-            ) {
-                page.reloadOrStop()
-            }
+            )
         }
     }
 
@@ -388,8 +383,18 @@ struct OrbitIPhoneShellView: View {
                                 onOpenPalette(.newTab)
                             },
                             onSplitWithTab: { _ in },
-                            onToggleAdBlockerForTab: { tab in
-                                onToggleAdBlockerForTab(tab)
+                            onAskAboutPage: { tab in
+                                model.selectTab(tab.id)
+                                isTabDrawerPresented = false
+                                onOpenPalette(.ask(attachingPage: true))
+                            },
+                            onFindOnPage: { tab in
+                                model.selectTab(tab.id)
+                                isTabDrawerPresented = false
+                                pages.activePage?.presentFind()
+                            },
+                            onToggleAdBlockerForTab: { tab, blockingSwitch in
+                                onToggleAdBlockerForTab(tab, blockingSwitch)
                             }
                         )
                     }
@@ -411,77 +416,47 @@ struct OrbitIPhoneShellView: View {
             // Quiet bottom bar: Back/Forward/Reload + optional Downloads + Settings gear.
             HStack(spacing: 12) {
                 if let page = activePage {
-                    Button {
+                    drawerBarButton(
+                        systemImage: "arrow.left",
+                        label: "Back",
+                        isEnabled: page.live.canGoBack
+                    ) {
                         page.goBack()
-                        isTabDrawerPresented = false
-                    } label: {
-                        Image(systemName: "arrow.left")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(page.live.canGoBack ? palette.primaryText : palette.disabledIcon)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle().inset(by: -6))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!page.live.canGoBack)
-                    .accessibilityLabel(Text("Back"))
-
-                    Button {
+                    drawerBarButton(
+                        systemImage: "arrow.right",
+                        label: "Forward",
+                        isEnabled: page.live.canGoForward
+                    ) {
                         page.goForward()
-                        isTabDrawerPresented = false
-                    } label: {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(page.live.canGoForward ? palette.primaryText : palette.disabledIcon)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle().inset(by: -6))
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!page.live.canGoForward)
-                    .accessibilityLabel(Text("Forward"))
-
-                    Button {
+                    drawerBarButton(
+                        systemImage: page.live.isLoading ? "xmark" : "arrow.clockwise",
+                        label: page.live.isLoading ? "Stop" : "Reload"
+                    ) {
                         page.reloadOrStop()
-                        isTabDrawerPresented = false
-                    } label: {
-                        Image(systemName: page.live.isLoading ? "xmark" : "arrow.clockwise")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle().inset(by: -6))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(page.live.isLoading ? "Stop" : "Reload"))
                 }
 
                 Spacer(minLength: 0)
 
                 if hasActiveDownloads {
-                    Button {
-                        isTabDrawerPresented = false
-                        onOpenDownloads()
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle().inset(by: -6))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Downloads"))
+                    drawerBarButton(
+                        systemImage: "arrow.down.circle",
+                        label: "Downloads",
+                        fontSize: 15,
+                        tint: palette.secondaryText,
+                        action: onOpenDownloads
+                    )
                 }
 
-                Button {
-                    isTabDrawerPresented = false
-                    onOpenSettings()
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle().inset(by: -6))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("Settings"))
+                drawerBarButton(
+                    systemImage: "gearshape",
+                    label: "Settings",
+                    fontSize: 15,
+                    tint: palette.secondaryText,
+                    action: onOpenSettings
+                )
             }
             .padding(.horizontal, 16)
             .frame(height: 48)
@@ -489,6 +464,29 @@ struct OrbitIPhoneShellView: View {
     }
 
     // MARK: - Helpers & Computed Titles
+
+    private func drawerBarButton(
+        systemImage: String,
+        label: LocalizedStringKey,
+        fontSize: CGFloat = 14,
+        tint: Color? = nil,
+        isEnabled: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            action()
+            isTabDrawerPresented = false
+        } label: {
+            Image(systemName: systemImage)
+                .font(.system(size: fontSize, weight: .medium))
+                .foregroundStyle(isEnabled ? (tint ?? palette.primaryText) : palette.disabledIcon)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle().inset(by: -6))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(Text(label))
+    }
 
     @discardableResult
     private func switchTabBySwipe(direction: Int) -> Bool {

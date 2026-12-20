@@ -131,13 +131,16 @@ struct OrbitMobileShellView: View {
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab in toggleAdBlocker(for: tab) }
+                    onToggleAdBlockerForTab: { tab, blockingSwitch in
+                        Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
+                    }
                 )
             } else {
                 OrbitIPadShellView(
                     model: model,
                     transientBrowsing: transientBrowsing,
                     hasActiveDownloads: hasActiveOrRecentDownloads,
+                    isPalettePresented: paletteRequest != nil,
                     layoutMode: ipadLayoutMode,
                     onToggleLayout: { toggleIPadLayout() },
                     onOpenPalette: { paletteRequest = $0 },
@@ -145,7 +148,9 @@ struct OrbitMobileShellView: View {
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab in toggleAdBlocker(for: tab) }
+                    onToggleAdBlockerForTab: { tab, blockingSwitch in
+                        Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
+                    }
                 )
             }
 
@@ -162,7 +167,9 @@ struct OrbitMobileShellView: View {
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onToggleLayout: isCompact ? nil : { toggleIPadLayout() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlocker: { await toggleAdBlockerForActivePage() },
+                    onToggleAdBlocker: { blockingSwitch in
+                        await toggleAdBlocker(blockingSwitch, for: browser.shownTab?.id)
+                    },
                     onDidNavigate: { model.activateSelectedTab() },
                     onPromoteAskToTab: { model.openAskTab() },
                     onPromoteAskToSplit: { promoteAskToSplit() }
@@ -213,27 +220,34 @@ struct OrbitMobileShellView: View {
         downloadsAssignment = BrowserSpaceRuntimeAssignment(space: space)
     }
 
-    private func toggleAdBlockerForActivePage() async {
+    private func toggleAdBlocker(_ blockingSwitch: SiteContentBlockingSwitch, for tabID: UUID?) async {
         guard let space = browser.shownSpace,
-            let url = pages.activePage?.live.documentURL ?? browser.shownTab?.url.flatMap(URL.init(string:)),
-            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url),
+            space.id == blockingSwitch.spaceID,
+            !spaceAccess.isLocked(space),
+            let targetID = tabID ?? browser.shownTab?.id,
+            let tab = space.shownTab(targetID),
+            tab.surface == .webPage
+        else { return }
+        let livePage =
+            pages.activePage?.tabID == targetID
+            ? pages.activePage
+            : pages.residentPage(
+                matching: BrowserTabRuntimeAssignment(
+                    tabID: targetID,
+                    spaceID: space.id,
+                    profileID: space.profileID
+                )
+            )
+        let currentURL = livePage != nil ? livePage?.live.documentURL : tab.url.flatMap(URL.init(string:))
+        guard let currentURL,
+            SiteOrigin(url: currentURL) == blockingSwitch.origin,
             (try? browser.core.send(blockingSwitch.intent)) != nil
         else { return }
         await pages.reconcileContentBlocking()
-        pages.activePage?.reload()
-    }
-
-    private func toggleAdBlocker(for tab: TabStateModel) {
-        guard let space = browser.shownSpace,
-            let url = tab.url.flatMap(URL.init(string:)),
-            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url),
-            (try? browser.core.send(blockingSwitch.intent)) != nil
-        else { return }
-        Task {
-            await pages.reconcileContentBlocking()
-            if browser.shownTab?.id == tab.id {
-                pages.activePage?.reload()
-            }
+        if pages.activePage?.tabID == targetID {
+            pages.activePage?.reload()
+        } else {
+            livePage?.reload()
         }
     }
 
