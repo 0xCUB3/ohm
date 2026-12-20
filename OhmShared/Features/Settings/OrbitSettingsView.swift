@@ -1365,20 +1365,32 @@ private struct OrbitAIMemorySettingsPane: View {
     private func memorySections(_ memory: MemorySessionStore) -> some View {
         Section("Memory Vault") {
             if let summary = memory.summary {
-                LabeledContent("Notes", value: "\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
                 #if os(macOS)
+                    LabeledContent("Notes", value: "\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
                     if let vaultURL = summary.vaultURL {
                         Button("Reveal in Finder", systemImage: "folder") {
                             OrbitSettingsPlatform.revealInFinder(vaultURL)
                         }
                     }
+                #else
+                    LabeledContent("Shared Notes", value: "\(summary.sharedNotes)")
+                    LabeledContent("Space Notes", value: "\(summary.spaceNotes)")
                 #endif
             }
 
-            TextField("Filter memory notes…", text: $memoryQuery)
-                .onChange(of: memoryQuery) { _, query in
-                    Task { memoryNotes = await memory.blocks(matching: query) }
-                }
+            #if os(macOS)
+                TextField("Filter", text: $memoryQuery, prompt: Text("Filter memory notes…"))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: memoryQuery) { _, query in
+                        Task { memoryNotes = await memory.blocks(matching: query) }
+                    }
+            #else
+                TextField("Filter memory notes…", text: $memoryQuery)
+                    .onChange(of: memoryQuery) { _, query in
+                        Task { memoryNotes = await memory.blocks(matching: query) }
+                    }
+            #endif
 
             if memoryNotes.isEmpty {
                 Text("No saved memory notes")

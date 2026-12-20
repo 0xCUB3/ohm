@@ -203,10 +203,18 @@ import SwiftUI
         // MARK: - Actions - Scope
 
         private func scopeSection(deviceLink: DeviceLinkSessionStore) -> some View {
-            Section {
+            let validScope: ProviderSettingsScope = {
+                if case .linkedMac(let id) = settingsScope,
+                    !deviceLink.pairedMacs.contains(where: { $0.id == id })
+                {
+                    return .thisMac
+                }
+                return settingsScope
+            }()
+            return Section {
                 Picker(
                     "Applying settings on",
-                    selection: Binding(get: { settingsScope }, set: { selectScope($0) })
+                    selection: Binding(get: { validScope }, set: { selectScope($0) })
                 ) {
                     Label("This Mac", systemImage: "laptopcomputer")
                         .tag(ProviderSettingsScope.thisMac)
@@ -721,12 +729,17 @@ import SwiftUI
                 if isBusyHere && authController.acceptsInput {
                     HStack(spacing: 8) {
                         Group {
+                            let placeholder =
+                                authController.inputPrompt
+                                ?? (authController.inputKind == .apiKey
+                                    ? String(localized: "API key") : String(localized: "Paste code"))
                             if authController.inputKind == .apiKey {
-                                SecureField(authController.inputPrompt ?? "API key", text: $draft.authCode)
+                                SecureField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
                             } else {
-                                TextField(authController.inputPrompt ?? "Paste code", text: $draft.authCode)
+                                TextField(placeholder, text: $draft.authCode, prompt: Text(placeholder))
                             }
                         }
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.callout.monospaced())
                         .onSubmit { authController.submitInput(draft.takeAuthCode()) }
