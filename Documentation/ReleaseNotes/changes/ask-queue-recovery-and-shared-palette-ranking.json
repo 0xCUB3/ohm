@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-queue-recovery",
+      "category": "fixed",
+      "message": "Restore queued Ask follow-ups, files, and unlocked attached pages back into the composer when a turn is stopped, fails, redirects, or cannot auto-dispatch.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-shared-palette-ranking",
+      "category": "improved",
+      "message": "Use Ohm's shared palette ranking and search suggestions in the iPhone and iPad address bar so results rank tabs and history you use most, include tabs from your other Spaces, and show live search suggestions.",
+      "platforms": ["ios"]
+    }
+  ]
+}

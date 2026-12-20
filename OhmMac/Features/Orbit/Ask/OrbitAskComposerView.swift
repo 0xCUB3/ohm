@@ -991,9 +991,12 @@ struct OrbitAskComposerView: View {
         let active = ensureActiveThread()
         let prompt = typedPrompt.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
         let page = ask.attachedPage(for: active.id)
+        let restoredQueued = steer && !ask.queuedFollowUps(in: active.id).isEmpty
         if ask.submit(prompt: prompt, steer: steer, in: active.id, page: page, attachments: files) {
-            ask.setDraft("", for: active.id)
-            ask.setAttachments([], for: pendingID)
+            if !restoredQueued {
+                ask.setDraft("", for: active.id)
+                ask.setAttachments([], for: pendingID)
+            }
         }
     }
 }

@@ -741,6 +741,104 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testQueuedFollowUpsRestoreOnStopFailSteerAndSkipLockedPage() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+        await store.refreshProviders()
+
+        let openSpaceID = UUID()
+        let lockedSpaceID = UUID()
+        var lockedSpaces: Set<UUID> = []
+        store.isSpaceLocked = { lockedSpaces.contains($0) }
+
+        let fileA = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/a.txt"))
+        let fileB = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/b.txt"))
+        let unlockedPage = BrowserAskPageContext(link: nil, title: "Open Page", spaceID: openSpaceID)
+        let lockedPage = BrowserAskPageContext(link: nil, title: "Vault Page", spaceID: lockedSpaceID)
+
+        let thread = store.startThread()
+
+        // 1. Stopping restores queued prompts (prepended before draft), unlocked page, and unique attachments.
+        //    A stale turn ID leaves the queue untouched.
+        store.send("Turn 1", in: thread.id)
+        await backend.waitForRun()
+        XCTAssertTrue(store.enqueue("Follow 1", in: thread.id, page: unlockedPage, attachments: [fileA]))
+        XCTAssertTrue(store.enqueue("Follow 2", in: thread.id, attachments: [fileA, fileB]))
+        store.setDraft("Existing draft", for: thread.id)
+        store.setAttachments([fileA], for: thread.id)
+
+        store.stop(thread.id, turn: UUID())
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).count, 2)
+        XCTAssertEqual(store.draft(for: thread.id), "Existing draft")
+
+        store.stop(thread.id)
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        XCTAssertEqual(store.draft(for: thread.id), "Follow 1\n\nFollow 2\n\nExisting draft")
+        XCTAssertEqual(store.attachedPage(for: thread.id), unlockedPage)
+        XCTAssertEqual(store.attachments(for: thread.id), [fileA, fileB])
+        backend.finishStream()
+
+        // 2. Failing restores queued text/files, and refuses to restore a locked Space's attached page.
+        store.setDraft("", for: thread.id)
+        store.setAttachedPage(nil, for: thread.id)
+        store.setAttachments([], for: thread.id)
+        store.send("Turn 2", in: thread.id)
+        let failTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        XCTAssertTrue(store.enqueue("After fail", in: thread.id, page: lockedPage, attachments: [fileB]))
+        lockedSpaces.insert(lockedSpaceID)
+        backend.emit(.failed("boom"), for: failTurnID)
+        backend.finishStream(for: failTurnID)
+        await waitUntil { store.thread(thread.id)?.isRunning == false }
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        XCTAssertEqual(store.draft(for: thread.id), "After fail")
+        XCTAssertNil(store.attachedPage(for: thread.id))
+        XCTAssertFalse(store.hasLockedAttachedPage(for: thread.id))
+        XCTAssertEqual(store.attachments(for: thread.id), [fileB])
+
+        // 3. Steering clears the matching steering draft before restoring queued follow-ups.
+        store.setDraft("", for: thread.id)
+        store.setAttachments([], for: thread.id)
+        store.send("Turn 3", in: thread.id)
+        await backend.waitForRun()
+        XCTAssertTrue(store.enqueue("Queued during steer", in: thread.id, page: unlockedPage, attachments: [fileA]))
+        store.setDraft("Redirect now", for: thread.id)
+        store.send("Redirect now", in: thread.id)
+        let steerTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        XCTAssertEqual(store.draft(for: thread.id), "Queued during steer")
+        XCTAssertEqual(store.attachedPage(for: thread.id), unlockedPage)
+        XCTAssertEqual(store.attachments(for: thread.id), [fileA])
+        backend.emit(.completed("done"), for: steerTurnID)
+        backend.finishStream(for: steerTurnID)
+        await waitUntil { store.thread(thread.id)?.isRunning == false }
+
+        // 4. Blocked auto-dispatch (locked page Space) empties the queue and does not restore the locked page.
+        store.setDraft("", for: thread.id)
+        store.setAttachedPage(nil, for: thread.id)
+        store.setAttachments([], for: thread.id)
+        store.send("Turn 4", in: thread.id)
+        let blockedTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        XCTAssertTrue(store.enqueue("Blocked follow-up", in: thread.id, page: lockedPage, attachments: [fileB]))
+        backend.emit(.completed("done"), for: blockedTurnID)
+        backend.finishStream(for: blockedTurnID)
+        await waitUntil { store.queuedFollowUps(in: thread.id).isEmpty }
+        XCTAssertEqual(store.draft(for: thread.id), "Blocked follow-up")
+        XCTAssertNil(store.attachedPage(for: thread.id))
+        XCTAssertFalse(store.hasLockedAttachedPage(for: thread.id))
+        XCTAssertEqual(store.attachments(for: thread.id), [fileB])
+    }
+
+    @MainActor
     func testSubmitRefusesLockedSpaceAndAttachedPageWithoutMutatingBindings() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

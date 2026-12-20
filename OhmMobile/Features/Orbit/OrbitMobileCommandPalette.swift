@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Mode in which Orbit's unified Command Palette opens.
 enum OrbitCommandPaletteRequest: Equatable, Identifiable, Sendable {
@@ -120,6 +121,7 @@ struct OrbitMobileCommandPalette: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
+    @State private var searchEngine = OrbitPaletteSearchEngine()
     @State private var scrollToBottomTrigger = 0
     @FocusState private var isInputFocused: Bool
 
@@ -149,6 +151,7 @@ struct OrbitMobileCommandPalette: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                     .onAppear {
+                        searchEngine.clear()
                         session.clearSensitiveContent()
                         isInputFocused = false
                     }
@@ -158,6 +161,7 @@ struct OrbitMobileCommandPalette: View {
         }
         .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, locked in
             if locked {
+                searchEngine.clear()
                 session.clearSensitiveContent()
                 isInputFocused = false
             }
@@ -167,6 +171,7 @@ struct OrbitMobileCommandPalette: View {
                 session.isAskExpanded = false
                 session.askThreadID = nil
             }
+            refreshSearch()
         }
     }
 
@@ -193,10 +198,21 @@ struct OrbitMobileCommandPalette: View {
             moveSelection(delta: 1)
             return .handled
         }
-        .onChange(of: session.query) { _, _ in session.selectedIndex = nil }
-        .onChange(of: session.isAskExpanded) { _, _ in session.selectedIndex = nil }
+        .onChange(of: session.query) { _, _ in
+            session.selectedIndex = nil
+            refreshSearch()
+        }
+        .onChange(of: session.isAskExpanded) { _, _ in
+            session.selectedIndex = nil
+            refreshSearch()
+            adoptInlineAskDraftIfNeeded()
+        }
+        .onChange(of: inlineAskRestoredDraft) { _, _ in
+            adoptInlineAskDraftIfNeeded()
+        }
         .onAppear {
             guard !model.selectedSpaceIsLocked else {
+                searchEngine.clear()
                 session.clearSensitiveContent()
                 isInputFocused = false
                 return
@@ -208,6 +224,8 @@ struct OrbitMobileCommandPalette: View {
             )
             if session.isAskExpanded {
                 _ = ohm?.activate()
+            } else {
+                refreshSearch()
             }
             isInputFocused = true
             Task { @MainActor in
@@ -215,6 +233,7 @@ struct OrbitMobileCommandPalette: View {
                 isInputFocused = true
             }
         }
+        .onDisappear { searchEngine.cancel() }
         .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: isAskExpandedAndAllowed)
     }
 
@@ -526,10 +545,51 @@ struct OrbitMobileCommandPalette: View {
         let icon: String
         let title: String
         let tab: TabStateModel?
+        let faviconData: Data?
         let action: @MainActor () -> Void
+
+        init(
+            id: String,
+            icon: String,
+            title: String,
+            tab: TabStateModel? = nil,
+            faviconData: Data? = nil,
+            action: @escaping @MainActor () -> Void
+        ) {
+            self.id = id
+            self.icon = icon
+            self.title = title
+            self.tab = tab
+            self.faviconData = faviconData
+            self.action = action
+        }
+    }
+
+    private func refreshSearch() {
+        let raw = trimmedQuery
+        guard !model.selectedSpaceIsLocked,
+            !isAskExpandedAndAllowed,
+            !raw.hasPrefix(">"),
+            !raw.hasPrefix("?"),
+            let space = activeUnlockedSpace
+        else {
+            searchEngine.clear()
+            return
+        }
+        searchEngine.queryLocation(
+            text: session.query,
+            windowID: browser.windowID,
+            spaceID: space.id,
+            tabID: browser.shownTab?.id,
+            pageID: pages.activePage?.corePage.id,
+            core: browser.core,
+            allowsCompletion: false,
+            allowsRemoteSuggestions: !browser.isPrivateBrowsing
+        )
     }
 
     private var suggestionRows: [SuggestionRow] {
+        guard !model.selectedSpaceIsLocked else { return [] }
         let raw = trimmedQuery
 
         // Explicit `>` command mode.
@@ -546,7 +606,6 @@ struct OrbitMobileCommandPalette: View {
                         id: "primary-nav",
                         icon: "magnifyingglass",
                         title: raw,
-                        tab: nil,
                         action: { navigate(to: raw) }
                     )
                 ]
@@ -557,17 +616,29 @@ struct OrbitMobileCommandPalette: View {
                     id: "ask-explicit",
                     icon: "sparkles",
                     title: prompt.isEmpty ? String(localized: "Ask Ohm…") : String(localized: "Ask \"\(prompt)\""),
-                    tab: nil,
                     action: { launchInlineAsk(prompt: prompt) }
                 )
             ]
+        }
+
+        let rankedItems = searchEngine.mappedNavigationItems(
+            favicons: browser.core.state.favicons,
+            includeFolders: false,
+            limit: 5
+        )
+        .filter {
+            $0.isAllowed(
+                spaces: browser.spaceModels,
+                shownSpace: browser.shownSpace,
+                isSpaceLocked: model.spaceAccess.isLocked
+            )
         }
 
         var rows: [SuggestionRow] = []
 
         if raw.isEmpty {
             // Empty query: quiet "Ask about <page>" first when a webpage is active,
-            // followed by other visible open tabs (excluding currently shown tab).
+            // followed by core-ranked or open tabs (excluding currently shown tab).
             if !browser.isPrivateBrowsing, pages.activePage != nil || unlockedPageContext != nil {
                 let pageTitle = activePageAskTitle
                 rows.append(
@@ -575,24 +646,42 @@ struct OrbitMobileCommandPalette: View {
                         id: "ask-active-page",
                         icon: "sparkle",
                         title: String(localized: "Ask about \(pageTitle)"),
-                        tab: nil,
                         action: { launchInlineAsk(prompt: "") }
                     )
                 )
             }
-            if let space = activeUnlockedSpace {
-                let shownID = browser.shownTab?.id
+            let shownID = browser.shownTab?.id
+            for item in rankedItems where rows.count < 5 {
+                if case .switchToTab(let tabID) = item.action, tabID == shownID { continue }
+                rows.append(
+                    SuggestionRow(
+                        id: item.id,
+                        icon: item.symbol,
+                        title: item.title,
+                        faviconData: item.faviconData,
+                        action: { execute(item.action) }
+                    )
+                )
+            }
+            if rows.count < 5, let space = activeUnlockedSpace {
+                let rankedTabIDs = Set(
+                    rankedItems.compactMap { item -> UUID? in
+                        if case .switchToTab(let tabID) = item.action { return tabID }
+                        return nil
+                    }
+                )
                 let openTabs = OrbitUnboxedTabListView.orderedTabs(in: space)
-                    .filter { $0.id != shownID && !OrbitMobileTokens.isStartSurface($0) }
-                    .prefix(max(0, 5 - rows.count))
-                for tab in openTabs {
+                    .filter {
+                        $0.id != shownID && !rankedTabIDs.contains($0.id) && !OrbitMobileTokens.isStartSurface($0)
+                    }
+                for tab in openTabs where rows.count < 5 {
                     rows.append(
                         SuggestionRow(
                             id: "tab-\(tab.id.uuidString)",
                             icon: "globe",
                             title: tab.displayTitle.isEmpty ? (tab.url ?? String(localized: "Tab")) : tab.displayTitle,
                             tab: tab,
-                            action: { selectTab(tab.id) }
+                            action: { switchToUnlockedTab(tab.id) }
                         )
                     )
                 }
@@ -600,66 +689,41 @@ struct OrbitMobileCommandPalette: View {
             return rows
         }
 
-        // 1. Primary navigate / search row.
+        // Core-ranked navigation, tab, history, calculation, and remote search suggestions.
+        // Reserve the 5th slot for the inline Ask row when typing a non-URL phrase.
         let looksLikeURL = Self.looksLikeURL(raw)
-        rows.append(
-            SuggestionRow(
-                id: "primary-nav",
-                icon: looksLikeURL ? "arrow.up.right" : "magnifyingglass",
-                title: raw,
-                tab: nil,
-                action: { navigate(to: raw) }
+        let showsAskRow = !browser.isPrivateBrowsing && !looksLikeURL && raw.count >= 3
+        let maxRankedRows = showsAskRow ? 4 : 5
+        for item in rankedItems where rows.count < maxRankedRows {
+            rows.append(
+                SuggestionRow(
+                    id: item.id,
+                    icon: item.symbol,
+                    title: item.title,
+                    faviconData: item.faviconData,
+                    action: { execute(item.action) }
+                )
             )
-        )
-
-        // 2. Matching open tabs and history in the active unlocked Space.
-        let needle = raw.lowercased()
-        if let space = activeUnlockedSpace {
-            for tab in OrbitUnboxedTabListView.orderedTabs(in: space) where !OrbitMobileTokens.isStartSurface(tab) {
-                if rows.count >= 4 { break }
-                let titleMatch = tab.displayTitle.lowercased().contains(needle)
-                let urlMatch = (tab.url ?? "").lowercased().contains(needle)
-                if titleMatch || urlMatch {
-                    rows.append(
-                        SuggestionRow(
-                            id: "open-\(tab.id.uuidString)",
-                            icon: "globe",
-                            title: tab.displayTitle.isEmpty ? (tab.url ?? raw) : tab.displayTitle,
-                            tab: tab,
-                            action: { selectTab(tab.id) }
-                        )
-                    )
-                }
-            }
-
-            // 3. Matching Space history entries.
-            for entry in space.groupHistory {
-                if rows.count >= 4 { break }
-                if entry.title.lowercased().contains(needle) || entry.url.lowercased().contains(needle) {
-                    let display = entry.title.isEmpty ? entry.url : entry.title
-                    if !rows.contains(where: { $0.title == display }) {
-                        rows.append(
-                            SuggestionRow(
-                                id: "hist-\(entry.id.uuidString)",
-                                icon: "clock",
-                                title: display,
-                                tab: nil,
-                                action: { navigate(to: entry.url) }
-                            )
-                        )
-                    }
-                }
-            }
         }
 
-        // 4. Single quiet Ask row when typing a phrase or question (keeping total <= 5).
-        if !browser.isPrivateBrowsing, !looksLikeURL, raw.count >= 3, rows.count < 5 {
+        if rows.isEmpty {
+            rows.append(
+                SuggestionRow(
+                    id: "primary-nav",
+                    icon: looksLikeURL ? "arrow.up.right" : "magnifyingglass",
+                    title: raw,
+                    action: { navigate(to: raw) }
+                )
+            )
+        }
+
+        // Single quiet Ask row when typing a phrase or question (keeping total <= 5).
+        if showsAskRow, rows.count < 5 {
             rows.append(
                 SuggestionRow(
                     id: "ask-inline",
                     icon: "sparkles",
                     title: String(localized: "Ask \"\(raw)\""),
-                    tab: nil,
                     action: { launchInlineAsk(prompt: raw) }
                 )
             )
@@ -825,6 +889,14 @@ struct OrbitMobileCommandPalette: View {
                         cornerRadius: 4
                     )
                     .frame(width: 18)
+                } else if let data = row.faviconData, let image = OrbitFaviconCache.shared.image(for: data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 16, height: 16)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .frame(width: 18)
                 } else {
                     Image(systemName: row.icon)
                         .font(.system(size: 13))
@@ -981,10 +1053,100 @@ struct OrbitMobileCommandPalette: View {
         }
     }
 
-    private func selectTab(_ tabID: UUID) {
-        guard activeUnlockedSpace?.shownTab(tabID) != nil else {
+    private var inlineAskRestoredDraft: String {
+        guard isAskExpandedAndAllowed,
+            let threadID = session.askThreadID,
+            let ask = ohm?.intelligence?.ask
+        else { return "" }
+        return ask.draft(for: threadID)
+    }
+
+    private func adoptInlineAskDraftIfNeeded() {
+        guard isAskExpandedAndAllowed,
+            let threadID = session.askThreadID,
+            let ask = ohm?.intelligence?.ask
+        else { return }
+        let restored = ask.draft(for: threadID).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !restored.isEmpty else { return }
+        let existing = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.query = existing.isEmpty ? restored : "\(restored)\n\n\(existing)"
+        ask.setDraft("", for: threadID)
+    }
+
+    private func execute(_ action: OrbitPaletteNavigationAction) {
+        guard !model.selectedSpaceIsLocked else {
             onDismiss()
             return
+        }
+        switch action {
+        case .copyText(let text):
+            UIPasteboard.general.string = text
+            onDismiss()
+        case .switchToTab(let tabID):
+            switchToUnlockedTab(tabID)
+        case .switchToSpace(let spaceID, let commit):
+            guard !isSpaceLocked(spaceID) else {
+                onDismiss()
+                return
+            }
+            if (try? browser.core.send(commit)) == nil {
+                model.selectSpace(spaceID)
+            } else {
+                pages.select()
+            }
+            onDidNavigate()
+            onDismiss()
+        case .commitDirect(let commit):
+            guard !isSpaceLocked(commit.origin.spaceID) else {
+                onDismiss()
+                return
+            }
+            if (try? browser.core.send(commit)) != nil {
+                pages.select()
+                onDidNavigate()
+            }
+            onDismiss()
+        case .commitPick(let commit, let fallbackInput):
+            guard !isSpaceLocked(commit.origin.spaceID) else {
+                onDismiss()
+                return
+            }
+            let opening: PaletteOpening = request.replacesCurrentTab && browser.shownTab != nil ? .here : .newTab
+            let effective = CommitPalettePick(
+                origin: commit.origin,
+                text: commit.text,
+                target: commit.target,
+                opening: opening,
+                remember: commit.remember
+            )
+            if (try? browser.core.send(effective)) != nil {
+                pages.select()
+                onDidNavigate()
+                onDismiss()
+                return
+            }
+            navigate(to: fallbackInput)
+        case .openAddress(let input):
+            navigate(to: input)
+        }
+    }
+
+    private func isSpaceLocked(_ spaceID: UUID) -> Bool {
+        guard let space = browser.spaceModels.first(where: { $0.id == spaceID }) else { return true }
+        return model.spaceAccess.isLocked(space)
+    }
+
+    private func switchToUnlockedTab(_ tabID: UUID) {
+        guard
+            let space = browser.spaceModels.first(where: {
+                !model.spaceAccess.isLocked($0) && $0.shownTab(tabID) != nil
+            })
+        else {
+            onDismiss()
+            return
+        }
+        if browser.selectedSpaceID != space.id {
+            model.selectSpace(space.id)
         }
         model.selectTab(tabID)
         onDismiss()

@@ -726,7 +726,12 @@ final class AskSessionStore {
         }
         let replaced = thread.runningTurn
         if let replaced {
-            queuedFollowUpsByThreadID.removeValue(forKey: id)
+            if clearsPendingAttachments,
+                draftsByThreadID[id]?.trimmingCharacters(in: .whitespacesAndNewlines) == prompt
+            {
+                draftsByThreadID[id] = nil
+            }
+            restoreQueuedFollowUps(in: id)
             running.removeValue(forKey: replaced.id)?.cancel()
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             setTurn(replaced.id, in: id) {
@@ -956,6 +961,35 @@ final class AskSessionStore {
         return next
     }
 
+    /// Moves any queued follow-ups back into `threadID`'s composer so typed prompts,
+    /// files, and authorized attached pages are never silently discarded.
+    private func restoreQueuedFollowUps(in threadID: UUID) {
+        guard let queued = queuedFollowUpsByThreadID.removeValue(forKey: threadID), !queued.isEmpty else {
+            return
+        }
+        let combinedPrompts = queued.map(\.prompt).joined(separator: "\n\n")
+        if let existing = draftsByThreadID[threadID],
+            !existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            draftsByThreadID[threadID] = "\(combinedPrompts)\n\n\(existing)"
+        } else {
+            draftsByThreadID[threadID] = combinedPrompts
+        }
+        if attachedPagesByThreadID[threadID] == nil,
+            let page = queued.compactMap(\.page).first(where: { hasAuthorizedPage($0) })
+        {
+            attachedPagesByThreadID[threadID] = page
+        }
+        let queuedAttachments = queued.flatMap(\.attachments)
+        if !queuedAttachments.isEmpty {
+            var merged = attachmentsByThreadID[threadID] ?? []
+            for attachment in queuedAttachments where !merged.contains(attachment) {
+                merged.append(attachment)
+            }
+            attachmentsByThreadID[threadID] = merged
+        }
+    }
+
     /// Stops thread `id`'s running turn, or turn `turnID` when given and
     /// still running. A stop that arrives after a redirect never reaches the
     /// turn that replaced it.
@@ -963,7 +997,7 @@ final class AskSessionStore {
         guard let thread = thread(id), let turn = thread.runningTurn, turnID == nil || turn.id == turnID else {
             return
         }
-        queuedFollowUpsByThreadID[id] = nil
+        restoreQueuedFollowUps(in: id)
         running.removeValue(forKey: turn.id)?.cancel()
         activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
         setTurn(turn.id, in: id) {
@@ -1517,7 +1551,7 @@ final class AskSessionStore {
                 Self.settleUnfinishedSteps(of: &$0, asError: true)
             }
             if thread(id)?.turns.last?.id == turnID {
-                queuedFollowUpsByThreadID.removeValue(forKey: id)
+                restoreQueuedFollowUps(in: id)
             }
             markUnreadIfUnseen(id)
         case .stopped:
@@ -1528,7 +1562,7 @@ final class AskSessionStore {
                 Self.settleUnfinishedSteps(of: &$0, asError: true)
             }
             if thread(id)?.turns.last?.id == turnID {
-                queuedFollowUpsByThreadID.removeValue(forKey: id)
+                restoreQueuedFollowUps(in: id)
             }
         }
         onTurnEvent?(id, turnID, event)
@@ -1551,7 +1585,7 @@ final class AskSessionStore {
         }
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
             if turnState != .done {
-                queuedFollowUpsByThreadID.removeValue(forKey: id)
+                restoreQueuedFollowUps(in: id)
             } else if let next = queuedFollowUpsByThreadID[id]?.first {
                 if canAutoDispatchQueued(next, in: currentThread) {
                     _ = dequeueNextFollowUp(in: id)
@@ -1562,7 +1596,7 @@ final class AskSessionStore {
                         clearsPendingAttachments: false)
                     return
                 }
-                queuedFollowUpsByThreadID.removeValue(forKey: id)
+                restoreQueuedFollowUps(in: id)
             }
         }
         if completedImplicitly, markUnreadIfUnseen(id) {
