@@ -1,51 +1,60 @@
 import SwiftUI
 
-/// Native Space Picker pill (`Space Name ⌄`) menu for switching isolated Spaces/profiles.
-struct OrbitSpacePickerButton: View {
-    let browser: BrowserStore
-    let spaceAccess: BrowserSpaceAccessController
-    let onSelectSpace: (UUID) -> Void
-    var onOpenSettings: (() -> Void)? = nil
-    var onTogglePrivateBrowsing: (() -> Void)? = nil
+/// Native SwiftUI `Picker` of Spaces with Space symbol (or lock icon when locked) and checkmark.
+struct OrbitSpacePicker: View {
+    let model: MobileBrowserRootModel
 
-    @Environment(\.colorScheme) private var colorScheme
+    init(model: MobileBrowserRootModel) {
+        self.model = model
+    }
 
-    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
-    private var currentSpace: SpaceModel? { browser.shownSpace }
-
-    private var spaceSelection: Binding<UUID> {
+    private var selection: Binding<UUID> {
         Binding(
-            get: { browser.shownSpace?.id ?? browser.selectedSpaceID },
+            get: { model.browser.shownSpace?.id ?? model.browser.selectedSpaceID },
             set: { id in
-                guard id != (browser.shownSpace?.id ?? browser.selectedSpaceID) else { return }
-                onSelectSpace(id)
+                guard id != (model.browser.shownSpace?.id ?? model.browser.selectedSpaceID) else { return }
+                model.selectSpace(id)
             }
         )
     }
 
     var body: some View {
-        Menu {
-            Picker("Spaces", selection: spaceSelection) {
-                ForEach(browser.spaceModels) { space in
-                    Label {
-                        Text(space.settings.name)
-                    } icon: {
-                        Image(
-                            systemName: spaceAccess.isLocked(space)
-                                ? "lock.fill"
-                                : (space.settings.symbol.isEmpty ? "circle.fill" : space.settings.symbol)
-                        )
-                    }
-                    .tag(space.id)
+        Picker("Spaces", selection: selection) {
+            ForEach(model.browser.spaceModels) { space in
+                Label {
+                    Text(space.settings.name)
+                } icon: {
+                    Image(
+                        systemName: model.spaceAccess.isLocked(space)
+                            ? "lock.fill"
+                            : (space.settings.symbol.isEmpty ? "circle.fill" : space.settings.symbol)
+                    )
                 }
+                .tag(space.id)
             }
+        }
+    }
+}
+
+/// Native Space Picker pill (`Space Name ⌄`) menu for switching isolated Spaces/profiles.
+struct OrbitSpacePickerButton: View {
+    let model: MobileBrowserRootModel
+    var compact: Bool = false
+    var onOpenSettings: (() -> Void)? = nil
+    var onTogglePrivateBrowsing: (() -> Void)? = nil
+
+    private var currentSpace: SpaceModel? { model.browser.shownSpace }
+
+    var body: some View {
+        Menu {
+            OrbitSpacePicker(model: model)
 
             if onTogglePrivateBrowsing != nil || onOpenSettings != nil {
                 Section {
                     if let onTogglePrivateBrowsing {
                         Button(
-                            browser.isPrivateBrowsing ? "Exit Private Browsing" : "Private Browsing",
-                            systemImage: browser.isPrivateBrowsing ? "xmark.circle" : "hand.raised",
+                            model.browser.isPrivateBrowsing ? "Exit Private Browsing" : "Private Browsing",
+                            systemImage: model.browser.isPrivateBrowsing ? "xmark.circle" : "hand.raised",
                             action: onTogglePrivateBrowsing
                         )
                     }
@@ -55,30 +64,29 @@ struct OrbitSpacePickerButton: View {
                 }
             }
         } label: {
-            HStack(spacing: 5) {
-                if browser.isPrivateBrowsing {
+            HStack(spacing: compact ? 4 : 5) {
+                if model.browser.isPrivateBrowsing {
                     Image(systemName: "hand.raised.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(.secondary)
                 } else if let symbol = currentSpace?.settings.symbol, !symbol.isEmpty {
                     Image(systemName: symbol)
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(.secondary)
                 }
-                Text(currentSpace?.settings.name ?? String(localized: "Space"))
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
+                if !compact {
+                    Text(currentSpace?.settings.name ?? String(localized: "Space"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, compact ? 8 : 10)
             .frame(height: OrbitMobileTokens.ipadTabHeight)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(palette.spacePickerFill)
-            )
+            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .accessibilityLabel(Text("Switch Space"))
     }
@@ -88,56 +96,10 @@ struct OrbitSpacePickerButton: View {
 /// All copied and shared URLs pass through Super Copy (`browser.core.linkToCopy(_:title:)`).
 struct OrbitMobileTabMenu: View {
     let tab: TabStateModel
-    let space: SpaceModel
-    let browser: BrowserStore
-    let pages: MobileBrowserPageStore
-    var pageURL: URL? = nil
-    var pageTitle: String? = nil
-    var isLoading: Bool = false
+    let model: MobileBrowserRootModel
     var onAskAboutPage: (() -> Void)? = nil
     var onFindOnPage: (() -> Void)? = nil
-    var onReloadOrStop: (() -> Void)? = nil
-    var onSplitWithTab: (() -> Void)? = nil
-    let onToggleAdBlocker: (SiteContentBlockingSwitch) -> Void
-    var onCloseTab: (() -> Void)? = nil
-
-    private var resolvedPageURL: URL? {
-        guard tab.surface == .webPage else { return nil }
-        if let pageURL { return pageURL }
-        if tab.id == browser.shownTab?.id, let live = pages.activePage?.live.displayURL {
-            return live
-        }
-        return tab.url.flatMap(URL.init(string:))
-    }
-
-    private var liveDocumentURL: URL? {
-        guard tab.surface == .webPage else { return nil }
-        if let page = pages.activePage, page.tabID == tab.id {
-            return page.live.documentURL
-        }
-        let assignment = BrowserTabRuntimeAssignment(
-            tabID: tab.id,
-            spaceID: space.id,
-            profileID: space.profileID
-        )
-        if let page = pages.residentPage(matching: assignment) {
-            return page.live.documentURL
-        }
-        return tab.url.flatMap(URL.init(string:))
-    }
-
-    private var resolvedPageTitle: String? {
-        if let pageTitle { return pageTitle }
-        if tab.id == browser.shownTab?.id, let live = pages.activePage?.live.title {
-            return live
-        }
-        return tab.displayTitle
-    }
-
-    private var copiedLink: BrowserCopiedLink? {
-        guard tab.surface == .webPage, let resolvedPageURL else { return nil }
-        return browser.core.linkToCopy(resolvedPageURL, title: resolvedPageTitle)
-    }
+    var onSplitWithTab: ((UUID) -> Void)? = nil
 
     static func adBlockerAction(for blockingSwitch: SiteContentBlockingSwitch) -> (title: String, systemImage: String) {
         if blockingSwitch.blocks {
@@ -148,6 +110,80 @@ struct OrbitMobileTabMenu: View {
     }
 
     var body: some View {
+        if let space = model.browser.shownSpace {
+            Self.menuItems(
+                tab: tab,
+                space: space,
+                browser: model.browser,
+                pages: model.pages,
+                onAskAboutPage: onAskAboutPage,
+                onFindOnPage: onFindOnPage,
+                onReloadOrStop: {
+                    if tab.id == model.browser.shownTab?.id, let activePage = model.pages.activePage {
+                        activePage.reloadOrStop()
+                    } else {
+                        model.reloadTab(tab.id)
+                    }
+                },
+                onSplitWithTab: onSplitWithTab.map { action in { action(tab.id) } },
+                onSeparateSplit: {
+                    _ = model.separateSplit(containing: tab.id)
+                },
+                onToggleAdBlocker: { blockingSwitch in
+                    Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
+                },
+                onCloseTab: {
+                    model.closeTab(tab.id)
+                }
+            )
+        }
+    }
+
+    @ViewBuilder
+    fileprivate static func menuItems(
+        tab: TabStateModel,
+        space: SpaceModel,
+        browser: BrowserStore,
+        pages: MobileBrowserPageStore,
+        onAskAboutPage: (() -> Void)?,
+        onFindOnPage: (() -> Void)?,
+        onReloadOrStop: (() -> Void)?,
+        onSplitWithTab: (() -> Void)?,
+        onSeparateSplit: @escaping () -> Void,
+        onToggleAdBlocker: @escaping (SiteContentBlockingSwitch) -> Void,
+        onCloseTab: (() -> Void)?
+    ) -> some View {
+        let isShownTab = tab.id == browser.shownTab?.id
+        let isLoading = isShownTab && pages.activePage?.live.isLoading == true
+        let resolvedPageURL: URL? = {
+            guard tab.surface == .webPage else { return nil }
+            if isShownTab, let live = pages.activePage?.live.displayURL {
+                return live
+            }
+            return tab.url.flatMap(URL.init(string:))
+        }()
+        let liveDocumentURL: URL? = {
+            guard tab.surface == .webPage else { return nil }
+            if let page = pages.activePage, page.tabID == tab.id {
+                return page.live.documentURL
+            }
+            let assignment = BrowserTabRuntimeAssignment(
+                tabID: tab.id,
+                spaceID: space.id,
+                profileID: space.profileID
+            )
+            if let page = pages.residentPage(matching: assignment) {
+                return page.live.documentURL
+            }
+            return tab.url.flatMap(URL.init(string:))
+        }()
+        let resolvedPageTitle: String? =
+            isShownTab ? (pages.activePage?.live.title ?? tab.displayTitle) : tab.displayTitle
+        let copiedLink: BrowserCopiedLink? = {
+            guard tab.surface == .webPage, let resolvedPageURL else { return nil }
+            return browser.core.linkToCopy(resolvedPageURL, title: resolvedPageTitle)
+        }()
+
         Button(
             tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
             systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
@@ -179,7 +215,7 @@ struct OrbitMobileTabMenu: View {
             let liveDocumentURL,
             let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: liveDocumentURL)
         {
-            let action = Self.adBlockerAction(for: blockingSwitch)
+            let action = adBlockerAction(for: blockingSwitch)
             Button(action.title, systemImage: action.systemImage) {
                 onToggleAdBlocker(blockingSwitch)
             }
@@ -205,19 +241,9 @@ struct OrbitMobileTabMenu: View {
 
         if tab.splitGroupID != nil,
             !OrbitMobileTokens.isSpaceLocked(space, in: browser.core),
-            tab.id != browser.shownTab?.id || browser.allows(.separateSplitTabs)
+            !isShownTab || browser.allows(.separateSplitTabs)
         {
-            Button("Separate Tabs", systemImage: "rectangle.split.2x1.slash") {
-                guard !OrbitMobileTokens.isSpaceLocked(space, in: browser.core),
-                    tab.id != browser.shownTab?.id || browser.allows(.separateSplitTabs),
-                    browser.dissolveSplit(
-                        containing: tab.id,
-                        matching: BrowserSpaceRuntimeAssignment(space: space)
-                    )
-                else { return }
-                pages.reconcile()
-                pages.select()
-            }
+            Button("Separate Tabs", systemImage: "rectangle.split.2x1.slash", action: onSeparateSplit)
         }
 
         if !tab.placement.isDurable, let onCloseTab {
@@ -234,16 +260,13 @@ struct OrbitFavoritesGridView: View {
     let favicons: FaviconAssets
     let onSelect: (UUID) -> Void
     let onUnpin: (UUID) -> Void
+    var columnCount: Int = 2
 
-    @Environment(\.colorScheme) private var colorScheme
-
-    private let columns = [
-        GridItem(.flexible(), spacing: 6),
-        GridItem(.flexible(), spacing: 6),
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 6), count: max(1, columnCount))
+    }
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         if !favorites.isEmpty {
             LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(favorites) { tab in
@@ -260,8 +283,10 @@ struct OrbitFavoritesGridView: View {
                         .orbitSidebarFavoriteTileChrome(
                             cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
                             height: OrbitMobileTokens.ipadFavoriteTileHeight,
-                            fill: isSelected ? palette.activeTabFill : palette.subtleControlFill,
-                            activeRim: isSelected ? palette.specularRim : nil
+                            fill: isSelected
+                                ? Color(uiColor: .secondarySystemFill)
+                                : Color(uiColor: .tertiarySystemFill),
+                            activeRim: isSelected ? Color(uiColor: .separator) : nil
                         )
                     }
                     .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
@@ -277,181 +302,295 @@ struct OrbitFavoritesGridView: View {
     }
 }
 
-/// Shared unboxed Orbit vertical tab list used by both the iPad Left Sidebar (30 pt rows)
-/// and the iPhone frosted Tab & Space Drawer (36 pt rows).
+/// Shared native vertical tab list used by both the iPad Left Sidebar (`.sidebar` style)
+/// and the iPhone frosted Tab & Space Drawer (`.plain` style) with native swipe actions
+/// and `DisclosureGroup` folders.
 struct OrbitUnboxedTabListView: View {
-    let browser: BrowserStore
-    let pages: MobileBrowserPageStore
+    let model: MobileBrowserRootModel
     let space: SpaceModel
     let rowHeight: CGFloat
-    let supportsSplit: Bool
+    var isSidebar: Bool = false
+    var pinnedTabs: [TabStateModel] = []
+    var favoritesColumns: Int = 3
     var tabNamespace: Namespace.ID? = nil
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
     let onNewTab: () -> Void
-    let onSplitWithTab: (UUID) -> Void
+    var onSplitWithTab: ((UUID) -> Void)? = nil
     var onAskAboutPage: ((TabStateModel) -> Void)? = nil
     var onFindOnPage: ((TabStateModel) -> Void)? = nil
     let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
-    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
+    private var browser: BrowserStore { model.browser }
+    private var pages: MobileBrowserPageStore { model.pages }
+
     private var favicons: FaviconAssets { browser.core.state.favicons }
     private var selectedTabID: UUID? { browser.shownTab?.id }
-
     private var savedRows: [SidebarRow] { space.sidebar.section(.saved).rows }
     private var currentRows: [SidebarRow] { space.sidebar.section(.current).rows }
 
-    private enum FlattenedSidebarEntry: Identifiable {
-        case folder(FolderStateModel, depth: Int)
-        case split(id: UUID, members: [TabStateModel], depth: Int)
-        case tab(TabStateModel, depth: Int)
-
-        var id: UUID {
-            switch self {
-            case .folder(let folder, _): folder.id
-            case .split(let id, _, _): id
-            case .tab(let tab, _): tab.id
+    var body: some View {
+        let list = List {
+            if !pinnedTabs.isEmpty && !OrbitMobileTokens.isSpaceLocked(space, in: browser.core) {
+                Section {
+                    OrbitFavoritesGridView(
+                        favorites: pinnedTabs,
+                        selectedTabID: selectedTabID,
+                        favicons: favicons,
+                        onSelect: onSelectTab,
+                        onUnpin: { id in _ = try? browser.togglePin(id) },
+                        columnCount: favoritesColumns
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 6, trailing: 6))
+                }
             }
+
+            if !savedRows.isEmpty {
+                Section {
+                    ForEach(savedRows) { row in
+                        sidebarRowView(row, in: space)
+                    }
+                }
+            }
+
+            Section {
+                Button(action: onNewTab) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        Text("New Tab")
+                            .font(.system(size: rowHeight > 32 ? 14 : 13))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: rowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(rowInsets)
+
+                ForEach(currentRows) { row in
+                    sidebarRowView(row, in: space)
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, rowHeight)
+
+        if isSidebar {
+            list.listStyle(.sidebar)
+        } else {
+            list.listStyle(.plain)
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if !savedRows.isEmpty {
-                ForEach(Self.flattenRows(savedRows, in: space, depth: 0)) { entry in
-                    flattenedEntryView(entry, in: space)
-                }
+    private var rowInsets: EdgeInsets {
+        EdgeInsets(top: 1, leading: 6, bottom: 1, trailing: 6)
+    }
 
-                Rectangle()
-                    .fill(palette.hairline)
-                    .frame(height: 0.5)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 4)
-            }
-
-            // Quiet "+ New Tab" row (transparent at rest, zero border).
-            Button(action: onNewTab) {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(palette.secondaryText)
-                        .frame(width: 18)
-                    Text("New Tab")
-                        .font(.system(size: rowHeight > 32 ? 14 : 13))
-                        .foregroundStyle(palette.secondaryText)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: rowHeight)
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            ForEach(Self.flattenRows(currentRows, in: space, depth: 0)) { entry in
-                flattenedEntryView(entry, in: space)
-            }
-        }
+    /// Flattens a Space's visible sidebar rows in display order (saved, then current).
+    static func flattenRows(in space: SpaceModel) -> [SidebarRow] {
+        flattenSidebarRows(space.sidebar.section(.saved).rows, in: space, includeCollapsedFolders: true)
+            + flattenSidebarRows(space.sidebar.section(.current).rows, in: space, includeCollapsedFolders: true)
     }
 
     /// Sidebar-order non-pinned visible tabs (saved followed by current), including tabs inside collapsed folders.
     static func orderedTabs(in space: SpaceModel) -> [TabStateModel] {
-        let entries =
-            flattenRows(space.sidebar.section(.saved).rows, in: space, depth: 0, includeCollapsedFolders: true)
-            + flattenRows(space.sidebar.section(.current).rows, in: space, depth: 0, includeCollapsedFolders: true)
-        return entries.flatMap { entry -> [TabStateModel] in
-            switch entry {
-            case .folder: []
-            case .split(_, let members, _): members.filter { $0.placement != .pinned }
-            case .tab(let tab, _): tab.placement == .pinned ? [] : [tab]
+        visibleTabs(from: flattenRows(in: space), in: space)
+    }
+
+    /// Sidebar-order non-pinned visible tabs inside a folder (including nested folders).
+    static func tabsInside(folder folderID: UUID, in space: SpaceModel) -> [TabStateModel] {
+        visibleTabs(
+            from: flattenSidebarRows(space.sidebar.inside(folderID).rows, in: space, includeCollapsedFolders: true),
+            in: space
+        )
+    }
+
+    static func visibleTabs(from rows: [SidebarRow], in space: SpaceModel) -> [TabStateModel] {
+        rows.flatMap { row -> [TabStateModel] in
+            let ids = row.members.isEmpty ? [row.id] : row.members
+            return ids.compactMap { id -> TabStateModel? in
+                guard let tab = space.shownTab(id),
+                    OrbitMobileTokens.isVisibleMobileTab(tab),
+                    tab.placement != .pinned
+                else { return nil }
+                return tab
             }
         }
     }
 
-    private static func flattenRows(
+    private static func flattenSidebarRows(
         _ rows: [SidebarRow],
         in space: SpaceModel,
-        depth: Int,
-        includeCollapsedFolders: Bool = false
-    ) -> [FlattenedSidebarEntry] {
-        var result: [FlattenedSidebarEntry] = []
+        includeCollapsedFolders: Bool
+    ) -> [SidebarRow] {
+        var result: [SidebarRow] = []
         for row in rows {
             if row.kind.opensList, let folder = space.folders.model(row.id) {
-                result.append(.folder(folder, depth: depth))
                 if includeCollapsedFolders || !folder.isCollapsed {
-                    let children = space.sidebar.inside(folder.id).rows
                     result.append(
-                        contentsOf: flattenRows(
-                            children,
+                        contentsOf: flattenSidebarRows(
+                            space.sidebar.inside(folder.id).rows,
                             in: space,
-                            depth: depth + 1,
                             includeCollapsedFolders: includeCollapsedFolders
                         )
                     )
                 }
-            } else if row.kind.groupsTabs {
-                let members = row.members.compactMap { space.shownTab($0) }.filter(OrbitMobileTokens.isVisibleMobileTab)
-                if members.count > 1 {
-                    result.append(.split(id: row.id, members: members, depth: depth))
-                } else if let sole = members.first {
-                    result.append(.tab(sole, depth: depth))
-                }
-            } else if let tabID = row.members.first ?? Optional(row.id),
-                let tab = space.shownTab(tabID),
-                OrbitMobileTokens.isVisibleMobileTab(tab)
-            {
-                result.append(.tab(tab, depth: depth))
+            } else {
+                result.append(row)
             }
         }
         return result
     }
 
     @ViewBuilder
-    private func flattenedEntryView(_ entry: FlattenedSidebarEntry, in space: SpaceModel) -> some View {
-        switch entry {
-        case .folder(let folder, let depth):
-            folderHeaderRow(folder: folder, space: space, depth: depth)
-        case .split(_, let members, let depth):
-            inlineSplitRow(members: members, depth: depth)
-        case .tab(let tab, let depth):
-            tabRow(tab, depth: depth)
+    private func sidebarRowView(_ row: SidebarRow, in space: SpaceModel) -> some View {
+        if row.kind.opensList, let folder = space.folders.model(row.id) {
+            folderDisclosure(folder, in: space)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(rowInsets)
+        } else {
+            leafRowView(row, in: space, depth: 0)
         }
     }
 
-    private func folderHeaderRow(folder: FolderStateModel, space: SpaceModel, depth: Int) -> some View {
+    private func folderDisclosure(_ folder: FolderStateModel, in space: SpaceModel) -> some View {
+        let isExpanded = Binding(
+            get: { !folder.isCollapsed },
+            set: { expanded in
+                withAnimation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring) {
+                    browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !expanded)
+                }
+            }
+        )
+        let children = Self.flattenedEntries(
+            space.sidebar.inside(folder.id).rows,
+            in: space,
+            depth: 0,
+            includeCollapsedFolders: false
+        )
+
+        return DisclosureGroup(isExpanded: isExpanded) {
+            ForEach(children) { entry in
+                if entry.row.kind.opensList, let nestedFolder = space.folders.model(entry.row.id) {
+                    nestedFolderHeader(nestedFolder, in: space, depth: entry.depth)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(rowInsets)
+                } else {
+                    leafRowView(entry.row, in: space, depth: entry.depth)
+                }
+            }
+        } label: {
+            folderLabel(folder)
+        }
+        .tint(.secondary)
+    }
+
+    private func nestedFolderHeader(_ folder: FolderStateModel, in space: SpaceModel, depth: Int) -> some View {
         Button {
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0)) {
+            withAnimation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring) {
                 browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
             }
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.secondaryText)
-                    .frame(width: 18)
-                Text(folder.title.isEmpty ? String(localized: "Folder") : folder.title)
-                    .font(.system(size: rowHeight > 32 ? 14 : 13, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                    .lineLimit(1)
+                folderLabel(folder)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
             }
-            .padding(.leading, 8 + CGFloat(depth) * 14)
-            .padding(.trailing, 8)
-            .frame(height: rowHeight)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .padding(.leading, CGFloat(depth) * 14)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityValue(folder.isCollapsed ? Text("Collapsed") : Text("Expanded"))
     }
 
-    /// Inline split-tab row (`[fav] A | [fav] B`) sharing one row height with a subtle 0.5 pt inner hairline.
-    private func inlineSplitRow(members: [TabStateModel], depth: Int) -> some View {
+    private func folderLabel(_ folder: FolderStateModel) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            Text(folder.title.isEmpty ? String(localized: "Folder") : folder.title)
+                .font(.system(size: rowHeight > 32 ? 14 : 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+        }
+        .frame(minHeight: rowHeight)
+    }
+
+    private struct FlattenedEntry: Identifiable {
+        let row: SidebarRow
+        let depth: Int
+        var id: UUID { row.id }
+    }
+
+    private static func flattenedEntries(
+        _ rows: [SidebarRow],
+        in space: SpaceModel,
+        depth: Int,
+        includeCollapsedFolders: Bool
+    ) -> [FlattenedEntry] {
+        var result: [FlattenedEntry] = []
+        for row in rows {
+            if row.kind.opensList, let folder = space.folders.model(row.id) {
+                result.append(FlattenedEntry(row: row, depth: depth))
+                if includeCollapsedFolders || !folder.isCollapsed {
+                    result.append(
+                        contentsOf: flattenedEntries(
+                            space.sidebar.inside(folder.id).rows,
+                            in: space,
+                            depth: depth + 1,
+                            includeCollapsedFolders: includeCollapsedFolders
+                        )
+                    )
+                }
+            } else {
+                result.append(FlattenedEntry(row: row, depth: depth))
+            }
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func leafRowView(_ row: SidebarRow, in space: SpaceModel, depth: Int) -> some View {
+        if row.kind.groupsTabs {
+            let members = row.members.compactMap { space.shownTab($0) }.filter(OrbitMobileTokens.isVisibleMobileTab)
+            if members.count > 1 {
+                inlineSplitRow(members: members)
+                    .padding(.leading, CGFloat(depth) * 14)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(rowInsets)
+            } else if let sole = members.first {
+                tabRow(sole)
+                    .padding(.leading, CGFloat(depth) * 14)
+            }
+        } else if let tabID = row.members.first ?? Optional(row.id),
+            let tab = space.shownTab(tabID),
+            OrbitMobileTokens.isVisibleMobileTab(tab)
+        {
+            tabRow(tab)
+                .padding(.leading, CGFloat(depth) * 14)
+        }
+    }
+
+    /// Inline split-tab row (`[fav] A | [fav] B`) sharing one row height with a subtle inner hairline.
+    private func inlineSplitRow(members: [TabStateModel]) -> some View {
         let isGroupActive = members.contains { $0.id == selectedTabID }
         return HStack(spacing: 0) {
             ForEach(Array(members.enumerated()), id: \.element.id) { idx, member in
@@ -468,7 +607,7 @@ struct OrbitUnboxedTabListView: View {
                         )
                         Text(tabTitle(member))
                             .font(.system(size: rowHeight > 32 ? 13 : 12.5, weight: isFocused ? .medium : .regular))
-                            .foregroundStyle(isFocused ? palette.primaryText : palette.secondaryText)
+                            .foregroundStyle(isFocused ? .primary : .secondary)
                             .lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -482,222 +621,119 @@ struct OrbitUnboxedTabListView: View {
 
                 if idx < members.count - 1 {
                     Rectangle()
-                        .fill(palette.hairline)
+                        .fill(Color(uiColor: .separator))
                         .frame(width: 0.5, height: rowHeight * 0.55)
                 }
             }
         }
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isGroupActive ? palette.activeTabFill : Color.clear)
+                .fill(isGroupActive ? Color(uiColor: .tertiarySystemFill) : Color.clear)
         )
-        .padding(.leading, CGFloat(depth) * 14)
     }
 
     @ViewBuilder
-    private func tabRow(_ tab: TabStateModel, depth: Int) -> some View {
+    private func tabRow(_ tab: TabStateModel) -> some View {
         let isActive = tab.id == selectedTabID
-        let rowContent = OrbitSwipeableTabRow(
-            tab: tab,
-            title: tabTitle(tab),
-            favicons: favicons,
-            isActive: isActive,
-            rowHeight: rowHeight,
-            indent: CGFloat(depth) * 14,
-            canClose: !tab.placement.isDurable,
-            onSelect: { onSelectTab(tab.id) },
-            onClose: { onCloseTab(tab.id) }
+        let canClose = !tab.placement.isDurable
+        let title = tabTitle(tab)
+
+        let rowButton = HStack(spacing: 8) {
+            Button {
+                onSelectTab(tab.id)
+            } label: {
+                HStack(spacing: 8) {
+                    OrbitMobileTabFavicon(
+                        tab: tab,
+                        favicons: favicons,
+                        size: 18,
+                        cornerRadius: 4
+                    )
+                    Text(title)
+                        .font(.system(size: rowHeight > 32 ? 14 : 13, weight: isActive ? .medium : .regular))
+                        .foregroundStyle(isActive ? .primary : .secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+                .frame(minHeight: rowHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+
+            if isActive, canClose {
+                Button {
+                    onCloseTab(tab.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle().inset(by: -11))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Close \(title)"))
+            }
+        }
+        .padding(.horizontal, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isActive ? Color(uiColor: .tertiarySystemFill) : Color.clear)
         )
         .contextMenu { tabContextMenu(for: tab) }
+        .swipeActions(edge: .trailing, allowsFullSwipe: canClose) {
+            if canClose {
+                Button("Close", systemImage: "xmark", role: .destructive) {
+                    onCloseTab(tab.id)
+                }
+            }
+            Button(
+                tab.placement == .pinned ? "Unpin" : "Pin",
+                systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
+            ) {
+                _ = try? browser.togglePin(tab.id)
+            }
+            .tint(Color.accentColor)
+        }
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(rowInsets)
 
         if let tabNamespace {
-            rowContent
+            rowButton
                 .matchedGeometryEffect(id: tab.id, in: tabNamespace)
         } else {
-            rowContent
+            rowButton
         }
     }
 
     private func tabContextMenu(for tab: TabStateModel) -> some View {
         let isActive = tab.id == selectedTabID
-        return OrbitMobileTabMenu(
+        return OrbitMobileTabMenu.menuItems(
             tab: tab,
             space: space,
             browser: browser,
             pages: pages,
-            isLoading: isActive && pages.activePage?.live.isLoading == true,
             onAskAboutPage: onAskAboutPage.map { action in { action(tab) } },
             onFindOnPage: isActive ? onFindOnPage.map { action in { action(tab) } } : nil,
             onReloadOrStop: {
                 if isActive {
                     pages.activePage?.reloadOrStop()
                 } else {
-                    onSelectTab(tab.id)
-                    if pages.activePage?.tabID == tab.id {
-                        pages.activePage?.reload()
-                    }
+                    model.reloadTab(tab.id)
                 }
             },
-            onSplitWithTab: supportsSplit ? { onSplitWithTab(tab.id) } : nil,
+            onSplitWithTab: onSplitWithTab.map { action in { action(tab.id) } },
+            onSeparateSplit: {
+                model.separateSplit(containing: tab.id)
+            },
             onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
             onCloseTab: { onCloseTab(tab.id) }
         )
     }
 
     private func tabTitle(_ tab: TabStateModel) -> String {
-        if tab.nativeView == .ask {
-            let locked = OrbitMobileTokens.lockedSpaceIDs(in: browser.core)
-            return ohm?.intelligence?.ask.visibleSelectedThread(
-                isSpaceLocked: { locked.contains($0) },
-                spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: browser.core) }
-            )?.title ?? String(localized: "Ask")
-        }
-        if !tab.displayTitle.isEmpty { return tab.displayTitle }
-        if let host = tab.url.flatMap(URL.init(string:))?.host(), !host.isEmpty { return host }
-        return String(localized: "New Tab")
-    }
-}
-
-/// Unboxed single tab row: 100% transparent idle, soft translucent fill ONLY when active,
-/// `×` shown only on active row, plus smooth left-swipe-to-close on touch devices.
-private struct OrbitSwipeableTabRow: View {
-    let tab: TabStateModel
-    let title: String
-    let favicons: FaviconAssets
-    let isActive: Bool
-    let rowHeight: CGFloat
-    let indent: CGFloat
-    let canClose: Bool
-    let onSelect: () -> Void
-    let onClose: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var dragOffset: CGFloat = 0
-    @State private var closingOffset: CGFloat = 0
-    @State private var didCrossCloseThreshold = false
-    @State private var closeHapticCount = 0
-
-    private static let closeThreshold: CGFloat = -68
-    private static let predictedCloseThreshold: CGFloat = -220
-
-    private func isHorizontalLeftDrag(_ value: DragGesture.Value) -> Bool {
-        canClose
-            && value.translation.width < 0
-            && abs(value.translation.width) > abs(value.translation.height) * 1.5
-    }
-
-    private func rubberBandLeftDrag(_ value: DragGesture.Value) -> CGFloat? {
-        guard isHorizontalLeftDrag(value) else { return nil }
-        let distance = abs(value.translation.width)
-        let threshold = abs(Self.closeThreshold)
-        if distance <= threshold {
-            return -distance
-        }
-        return Self.closeThreshold - 28 * tanh((distance - threshold) / 60)
-    }
-
-    var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
-        ZStack(alignment: .trailing) {
-            if canClose, dragOffset + closingOffset < -18 {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.red.opacity(0.85))
-                    .padding(.trailing, 12)
-                    .opacity(min(1, Double(-(dragOffset + closingOffset) - 18) / 36))
-            }
-
-            HStack(spacing: 8) {
-                OrbitMobileTabFavicon(
-                    tab: tab,
-                    favicons: favicons,
-                    size: 18,
-                    cornerRadius: 4
-                )
-                Text(title)
-                    .font(.system(size: rowHeight > 32 ? 14 : 13, weight: isActive ? .medium : .regular))
-                    .foregroundStyle(isActive ? palette.primaryText : palette.primaryText.opacity(0.78))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if isActive, canClose {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.secondaryText)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Rectangle().inset(by: -11))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text("Close \(title)"))
-                }
-            }
-            .padding(.leading, 8 + indent)
-            .padding(.trailing, 6)
-            .frame(height: rowHeight)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isActive ? palette.activeTabFill : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .offset(x: dragOffset + closingOffset)
-            .onTapGesture(perform: onSelect)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(Text(title))
-            .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
-            .accessibilityActions {
-                if canClose {
-                    Button("Close Tab", action: onClose)
-                }
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 16)
-                    .updating($dragOffset) { value, state, transaction in
-                        guard let offset = rubberBandLeftDrag(value) else { return }
-                        transaction.disablesAnimations = true
-                        state = offset
-                    }
-                    .onChanged { value in
-                        guard let offset = rubberBandLeftDrag(value) else {
-                            didCrossCloseThreshold = false
-                            return
-                        }
-                        let crossed = offset <= Self.closeThreshold
-                        if crossed, !didCrossCloseThreshold {
-                            closeHapticCount += 1
-                        }
-                        didCrossCloseThreshold = crossed
-                    }
-                    .onEnded { value in
-                        let crossedDistance = (rubberBandLeftDrag(value) ?? 0) <= Self.closeThreshold
-                        let crossedVelocity =
-                            isHorizontalLeftDrag(value)
-                            && value.predictedEndTranslation.width <= Self.predictedCloseThreshold
-                        defer { didCrossCloseThreshold = false }
-                        guard canClose, closingOffset == 0, crossedDistance || crossedVelocity else {
-                            return
-                        }
-                        if !crossedDistance {
-                            closeHapticCount += 1
-                        }
-                        if reduceMotion {
-                            onClose()
-                        } else {
-                            withAnimation(OrbitMobileTokens.drawerSpring, completionCriteria: .logicallyComplete) {
-                                closingOffset = -120
-                            } completion: {
-                                onClose()
-                                closingOffset = 0
-                            }
-                        }
-                    }
-            )
-            .sensoryFeedback(.impact(weight: .light), trigger: closeHapticCount)
-        }
-        .animation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring, value: dragOffset)
-        .onChange(of: dragOffset) { _, offset in
-            if offset == 0 { didCrossCloseThreshold = false }
-        }
+        OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
     }
 }
 
@@ -727,7 +763,7 @@ private struct OrbitSpaceHeaderSwipeModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .offset(x: reduceMotion ? 0 : dragOffset)
-            .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: dragOffset)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.pillSpring, value: dragOffset)
             .contentShape(Rectangle())
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)

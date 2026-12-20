@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// Natural thumb-zone Orbit Browser analog for iPhone (`.compact` width).
 ///
@@ -18,6 +17,7 @@ struct OrbitIPhoneShellView: View {
     let onOpenSettings: () -> Void
     let onOpenDevicesSettings: () -> Void
     let onOpenDownloads: () -> Void
+    let onPresentAgents: () -> Void
     let onTogglePrivateBrowsing: () -> Void
     let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
@@ -33,19 +33,21 @@ struct OrbitIPhoneShellView: View {
 
     private static let capsuleCommitThreshold: CGFloat = 36
     private static let capsulePredictedThreshold: CGFloat = 84
+    private static let keyboardInsetThreshold: CGFloat = 40
 
+    @Namespace private var capsuleNamespace
     @State private var isTabDrawerPresented = false
     @State private var pendingPaletteRequest: OrbitCommandPaletteRequest?
     @State private var scrollObserver = OrbitWebViewScrollObserver()
     @State private var isKeyboardVisible = false
-    @State private var bottomSafeAreaInset: CGFloat = 0
+    @State private var restingBottomSafeArea: CGFloat = 0
+    @State private var keyboardAwareBottomSafeArea: CGFloat = 0
     @GestureState private var capsuleDrag = CapsuleDragState()
     @State private var capsuleHapticCount = 0
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
-    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var activeSpace: SpaceModel? { browser.shownSpace }
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var activePage: MobileBrowserPage? { isSpaceLocked ? nil : model.selectedPage }
@@ -78,6 +80,9 @@ struct OrbitIPhoneShellView: View {
     }
 
     var body: some View {
+        let tabs =
+            activeSpace.flatMap { spaceAccess.isLocked($0) ? nil : OrbitUnboxedTabListView.orderedTabs(in: $0) } ?? []
+
         ZStack(alignment: .bottom) {
             OrbitAtmosphericBackdrop(
                 space: activeSpace,
@@ -96,12 +101,9 @@ struct OrbitIPhoneShellView: View {
                 bottomCornerRadius: OrbitMobileTokens.iphoneWebViewBottomCornerRadius,
                 emptyEmblemSize: 74,
                 bottomOverlayInset: cardBottomOverlayInset,
-                systemSafeAreaBottom: hidesCapsuleForKeyboard ? 0 : bottomSafeAreaInset,
+                systemSafeAreaBottom: hidesCapsuleForKeyboard ? 0 : restingBottomSafeArea,
                 askPageContext: isSpaceLocked ? nil : model.askPageContext,
-                onOpenPalette: {
-                    guard !isSpaceLocked else { return }
-                    onOpenPalette(.newTab)
-                },
+                onOpenPalette: { onOpenPalette(.newTab) },
                 onOpenSettings: onOpenSettings,
                 onOpenDevicesSettings: onOpenDevicesSettings
             )
@@ -122,13 +124,13 @@ struct OrbitIPhoneShellView: View {
 
             // Floating bottom Orbit Liquid Glass Capsule (auto-tucks on scroll down).
             if !hidesCapsuleForKeyboard, !isPalettePresented, activePage?.isFindPresented != true {
-                Group {
+                GlassEffectContainer {
                     if isCapsuleTucked {
-                        tuckedCapsulePill
-                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                        tuckedCapsulePill(tabs: tabs)
+                            .glassEffectID("orbit-capsule", in: capsuleNamespace)
                     } else {
-                        liquidGlassCapsule
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        liquidGlassCapsule(tabs: tabs)
+                            .glassEffectID("orbit-capsule", in: capsuleNamespace)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -147,13 +149,27 @@ struct OrbitIPhoneShellView: View {
             )
             .zIndex(20)
         }
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.safeAreaInsets.bottom
-        } action: { bottom in
-            bottomSafeAreaInset = bottom
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.safeAreaInsets.bottom
+                } action: { bottom in
+                    keyboardAwareBottomSafeArea = bottom
+                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.pillSpring) {
+                        isKeyboardVisible = bottom > restingBottomSafeArea + Self.keyboardInsetThreshold
+                    }
+                }
+            Color.clear
+                .ignoresSafeArea(.keyboard)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.safeAreaInsets.bottom
+                } action: { bottom in
+                    restingBottomSafeArea = bottom
+                    isKeyboardVisible = keyboardAwareBottomSafeArea > bottom + Self.keyboardInsetThreshold
+                }
         }
-        .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: isCapsuleTucked)
-        .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: hidesCapsuleForKeyboard)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pillSpring, value: isCapsuleTucked)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pillSpring, value: hidesCapsuleForKeyboard)
         .sensoryFeedback(.selection, trigger: capsuleHapticCount)
         .sensoryFeedback(.selection, trigger: capsuleDrag.armedDirection) { old, new in
             new != 0 && old != new
@@ -161,27 +177,16 @@ struct OrbitIPhoneShellView: View {
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            withAnimation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring) {
-                isKeyboardVisible = true
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring) {
-                isKeyboardVisible = false
-            }
-        }
         .sheet(isPresented: $isTabDrawerPresented, onDismiss: flushPendingPaletteRequest) {
             tabDrawerSheetContent
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground(.ultraThinMaterial)
         }
     }
 
     // MARK: - Floating Bottom Orbit Liquid Glass Capsule (44 pt Tall, 22 pt Radius)
 
-    private var liquidGlassCapsule: some View {
+    private func liquidGlassCapsule(tabs: [TabStateModel]) -> some View {
         HStack(spacing: 8) {
             // Leading: Tabs / Space pill (Space dot + count).
             Button {
@@ -189,26 +194,29 @@ struct OrbitIPhoneShellView: View {
             } label: {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(OrbitAtmosphericBackdrop.spaceTintColor(for: activeSpace, isDark: palette.isDark))
+                        .fill(OrbitAtmosphericBackdrop.spaceTintColor(for: activeSpace, isDark: colorScheme == .dark))
                         .frame(width: 7, height: 7)
-                    if openTabCount > 0 {
-                        Text("\(openTabCount)")
+                    if !tabs.isEmpty {
+                        Text("\(tabs.count)")
                             .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(palette.primaryText)
+                            .foregroundStyle(.primary)
                     }
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 30)
-                .background(palette.subtleControlFill, in: Capsule())
+                .background(.fill.tertiary, in: Capsule())
                 .contentShape(Rectangle().inset(by: -7))
             }
             .buttonStyle(.plain)
-            .contextMenu { spacesContextMenu }
+            .contextMenu { OrbitSpacePicker(model: model) }
             .accessibilityLabel(Text("Tabs and Spaces"))
 
-            // Center: clean host/domain — tap for Command Palette, long-press for quick actions and Space switching.
+            // Center: clean host/domain — tap for Command Palette (or unlock when locked), long-press for quick actions and Space switching.
             Button {
-                guard !isSpaceLocked else { return }
+                if isSpaceLocked {
+                    Task { await model.unlockSelectedSpace() }
+                    return
+                }
                 let currentURL = activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
                 if browser.shownTab?.surface == .webPage, !currentURL.isEmpty {
                     onOpenPalette(.editLocation(currentURL))
@@ -220,7 +228,8 @@ struct OrbitIPhoneShellView: View {
                     title: capsuleTitle,
                     fontSize: 14,
                     isMuted: isShowingEmptyState || isSpaceLocked,
-                    showsLock: isSpaceLocked
+                    showsLock: isSpaceLocked,
+                    tabs: tabs
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: OrbitMobileTokens.iphoneCapsuleHeight)
@@ -229,35 +238,18 @@ struct OrbitIPhoneShellView: View {
             .buttonStyle(.plain)
             .contextMenu { capsuleContextMenu }
             .accessibilityLabel(Text(capsuleTitle))
-            .accessibilityHint(isSpaceLocked ? Text("Space is locked") : Text("Opens the command palette"))
-            .accessibilityActions {
-                if !isSpaceLocked {
-                    Button("Previous Tab") {
-                        if switchTabBySwipe(direction: -1) {
-                            capsuleHapticCount += 1
-                        }
-                    }
-                    Button("Next Tab") {
-                        if switchTabBySwipe(direction: 1) {
-                            capsuleHapticCount += 1
-                        }
-                    }
-                }
-            }
+            .accessibilityHint(isSpaceLocked ? Text("Unlocks Space") : Text("Opens the command palette"))
+            .accessibilityActions { capsuleAccessibilityActions(tabs: tabs) }
 
-            // Trailing: borderless-safe agent beads (0 px when idle/blocked, kept mounted so `.onChange(of: isBlocked)` dismisses sheet) + quiet `+` button.
-            OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
-                guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
-                model.openAskTab()
-            }
+            // Trailing: borderless-safe agent beads (0 px when idle/blocked) + quiet `+` button.
+            OrbitMobileAgentBeadsPill(model: model, onPresentAgents: onPresentAgents)
 
             Button {
-                guard !isSpaceLocked else { return }
                 onOpenPalette(.newTab)
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(isSpaceLocked ? palette.disabledIcon : palette.primaryText)
+                    .foregroundStyle(isSpaceLocked ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
                     .frame(width: 32, height: 32)
                     .contentShape(Circle().inset(by: -6))
             }
@@ -271,7 +263,7 @@ struct OrbitIPhoneShellView: View {
             if let page = activePage, page.live.isLoading {
                 GeometryReader { proxy in
                     Capsule()
-                        .fill(palette.primaryText.opacity(0.45))
+                        .fill(Color.primary.opacity(0.45))
                         .frame(width: max(24, proxy.size.width * max(0.08, page.estimatedProgress)), height: 2)
                 }
                 .frame(height: 2)
@@ -279,10 +271,9 @@ struct OrbitIPhoneShellView: View {
             }
         }
         .glassEffect(.regular.interactive(), in: .capsule)
-        .shadow(color: palette.paletteShadow.opacity(0.65), radius: 14, x: 0, y: 6)
         .offset(reduceMotion ? .zero : capsuleDrag.offset)
-        .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: capsuleDrag.offset)
-        .gesture(capsuleSwipeGesture)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pillSpring, value: capsuleDrag.offset)
+        .gesture(capsuleSwipeGesture(tabs: tabs))
     }
 
     private func capsuleCenterLabel(
@@ -290,11 +281,12 @@ struct OrbitIPhoneShellView: View {
         fontSize: CGFloat,
         isMuted: Bool,
         showsLock: Bool,
+        tabs: [TabStateModel],
         expandsWidth: Bool = true
     ) -> some View {
         let dx = capsuleDrag.horizontalDelta
         let dragDirection = dx < 0 ? 1 : -1
-        let neighbor = dx == 0 ? nil : adjacentSwipeTab(direction: dragDirection)
+        let neighbor = dx == 0 ? nil : adjacentSwipeTab(direction: dragDirection, in: tabs)
         let progress = neighbor == nil ? 0 : min(1, abs(dx) / Self.capsuleCommitThreshold)
 
         return HStack(spacing: 5) {
@@ -307,7 +299,7 @@ struct OrbitIPhoneShellView: View {
                 .font(.system(size: fontSize, weight: isMuted ? .regular : .medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(isMuted ? palette.secondaryText : palette.primaryText)
+        .foregroundStyle(isMuted ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
         .opacity(max(0.22, 1 - Double(progress) * 0.78))
         .offset(x: reduceMotion ? 0 : (neighbor == nil ? 0 : dx * 0.22))
         .frame(maxWidth: expandsWidth ? .infinity : nil)
@@ -318,7 +310,9 @@ struct OrbitIPhoneShellView: View {
                         .system(
                             size: max(11, fontSize - 2), weight: capsuleDrag.armedDirection != 0 ? .medium : .regular)
                     )
-                    .foregroundStyle(capsuleDrag.armedDirection != 0 ? palette.primaryText : palette.secondaryText)
+                    .foregroundStyle(
+                        capsuleDrag.armedDirection != 0 ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
+                    )
                     .lineLimit(1)
                     .opacity(Double(progress) * 0.9)
                     .offset(x: reduceMotion ? 0 : (dragDirection > 0 ? (1 - progress) * 14 : -(1 - progress) * 14))
@@ -327,7 +321,23 @@ struct OrbitIPhoneShellView: View {
         .clipped()
     }
 
-    private var capsuleSwipeGesture: some Gesture {
+    @ViewBuilder
+    private func capsuleAccessibilityActions(tabs: [TabStateModel]) -> some View {
+        if !isSpaceLocked {
+            Button("Previous Tab") {
+                if switchTabBySwipe(direction: -1, in: tabs) {
+                    capsuleHapticCount += 1
+                }
+            }
+            Button("Next Tab") {
+                if switchTabBySwipe(direction: 1, in: tabs) {
+                    capsuleHapticCount += 1
+                }
+            }
+        }
+    }
+
+    private func capsuleSwipeGesture(tabs: [TabStateModel]) -> some Gesture {
         DragGesture(minimumDistance: 14)
             .updating($capsuleDrag) { value, state, transaction in
                 transaction.disablesAnimations = true
@@ -335,7 +345,7 @@ struct OrbitIPhoneShellView: View {
                 let dy = value.translation.height
                 if abs(dx) > abs(dy) {
                     let direction = dx < 0 ? 1 : -1
-                    let hasNeighbor = adjacentSwipeTab(direction: direction) != nil
+                    let hasNeighbor = adjacentSwipeTab(direction: direction, in: tabs) != nil
                     let clampedX: CGFloat =
                         hasNeighbor
                         ? max(-36, min(36, dx * 0.45))
@@ -369,7 +379,7 @@ struct OrbitIPhoneShellView: View {
                 {
                     let delta = (abs(pdx) > abs(dx) ? pdx : dx) < 0 ? 1 : -1
                     let crossedDistance = abs(dx) >= Self.capsuleCommitThreshold
-                    if switchTabBySwipe(direction: delta), !crossedDistance {
+                    if switchTabBySwipe(direction: delta, in: tabs), !crossedDistance {
                         capsuleHapticCount += 1
                     }
                 }
@@ -377,56 +387,25 @@ struct OrbitIPhoneShellView: View {
     }
 
     @ViewBuilder
-    private var spacesContextMenu: some View {
-        let currentSpaceID = browser.shownSpace?.id ?? browser.selectedSpaceID
-        ForEach(browser.spaceModels) { space in
-            let isLocked = spaceAccess.isLocked(space)
-            let isCurrent = space.id == currentSpaceID
-            let symbol =
-                isLocked
-                ? "lock.fill"
-                : (isCurrent ? "checkmark" : (space.settings.symbol.isEmpty ? "circle.fill" : space.settings.symbol))
-            Button {
-                guard space.id != currentSpaceID else { return }
-                browser.selectSpace(space.id)
-                model.synchronizeSelection()
-            } label: {
-                Label(space.settings.name, systemImage: symbol)
-            }
-        }
-    }
-
-    @ViewBuilder
     private var capsuleContextMenu: some View {
-        if !isSpaceLocked, let tab = browser.shownTab, let space = activeSpace {
+        if !isSpaceLocked, let tab = browser.shownTab {
             OrbitMobileTabMenu(
                 tab: tab,
-                space: space,
-                browser: browser,
-                pages: pages,
-                pageURL: activePageURL,
-                pageTitle: activePage?.live.title ?? tab.displayTitle,
-                isLoading: activePage?.live.isLoading == true,
+                model: model,
                 onAskAboutPage: activePage != nil ? { onOpenPalette(.ask(attachingPage: true)) } : nil,
-                onFindOnPage: activePage.map { page in { page.presentFind() } },
-                onReloadOrStop: activePage.map { page in { page.reloadOrStop() } },
-                onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
-                onCloseTab: {
-                    _ = browser.closeTab(tab.id)
-                    pages.select()
-                }
+                onFindOnPage: activePage.map { page in { page.presentFind() } }
             )
         }
         if !browser.spaceModels.isEmpty {
             Section("Spaces") {
-                spacesContextMenu
+                OrbitSpacePicker(model: model)
             }
         }
     }
 
     /// Minimal tucked indicator when reading/scrolling down; tapping reveals the full capsule,
     /// and swiping horizontally steps between tabs with the same physics as the expanded capsule.
-    private var tuckedCapsulePill: some View {
+    private func tuckedCapsulePill(tabs: [TabStateModel]) -> some View {
         Button {
             scrollObserver.reveal()
         } label: {
@@ -435,6 +414,7 @@ struct OrbitIPhoneShellView: View {
                 fontSize: 11.5,
                 isMuted: true,
                 showsLock: false,
+                tabs: tabs,
                 expandsWidth: false
             )
             .padding(.horizontal, 14)
@@ -445,9 +425,11 @@ struct OrbitIPhoneShellView: View {
         }
         .buttonStyle(.plain)
         .offset(reduceMotion ? .zero : capsuleDrag.offset)
-        .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: capsuleDrag.offset)
-        .gesture(capsuleSwipeGesture)
-        .accessibilityLabel(Text("Show navigation bar"))
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pillSpring, value: capsuleDrag.offset)
+        .gesture(capsuleSwipeGesture(tabs: tabs))
+        .accessibilityLabel(Text(tuckedHostTitle))
+        .accessibilityHint(Text("Shows navigation bar"))
+        .accessibilityActions { capsuleAccessibilityActions(tabs: tabs) }
     }
 
     // MARK: - Native Frosted Sheet Tab & Space Drawer
@@ -457,12 +439,7 @@ struct OrbitIPhoneShellView: View {
             // Top row: Space Picker pill.
             HStack(spacing: 8) {
                 OrbitSpacePickerButton(
-                    browser: browser,
-                    spaceAccess: spaceAccess,
-                    onSelectSpace: { id in
-                        browser.selectSpace(id)
-                        model.synchronizeSelection()
-                    },
+                    model: model,
                     onTogglePrivateBrowsing: {
                         isTabDrawerPresented = false
                         onTogglePrivateBrowsing()
@@ -474,72 +451,51 @@ struct OrbitIPhoneShellView: View {
             .padding(.top, 16)
             .padding(.bottom, 10)
             .orbitSpaceHeaderSwipe(browser: browser) { id in
-                browser.selectSpace(id)
-                model.synchronizeSelection()
+                model.selectSpace(id)
             }
 
             Rectangle()
-                .fill(palette.hairline)
+                .fill(Color(.separator))
                 .frame(height: 0.5)
 
-            // Scrollable Favorites + Unboxed 36 pt Tab Rows.
+            // Favorites + Native Swipeable Tab List.
             if let space = activeSpace, !spaceAccess.isLocked(space) {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
-                        if !pins.isEmpty {
-                            OrbitFavoritesGridView(
-                                favorites: pins,
-                                selectedTabID: browser.shownTab?.id,
-                                favicons: browser.core.state.favicons,
-                                onSelect: { tabID in
-                                    model.selectTab(tabID)
-                                    isTabDrawerPresented = false
-                                },
-                                onUnpin: { id in _ = try? browser.togglePin(id) }
-                            )
-                        }
-
-                        OrbitUnboxedTabListView(
-                            browser: browser,
-                            pages: pages,
-                            space: space,
-                            rowHeight: OrbitMobileTokens.iphoneDrawerTabHeight,
-                            supportsSplit: false,
-                            onSelectTab: { tabID in
-                                model.selectTab(tabID)
-                                isTabDrawerPresented = false
-                            },
-                            onCloseTab: { tabID in
-                                _ = browser.closeTab(tabID)
-                                pages.select()
-                            },
-                            onNewTab: {
-                                if !isSpaceLocked {
-                                    pendingPaletteRequest = .newTab
-                                }
-                                isTabDrawerPresented = false
-                            },
-                            onSplitWithTab: { _ in },
-                            onAskAboutPage: { tab in
-                                guard !isSpaceLocked, !browser.isPrivateBrowsing else { return }
-                                model.selectTab(tab.id)
-                                pendingPaletteRequest = .ask(attachingPage: true)
-                                isTabDrawerPresented = false
-                            },
-                            onFindOnPage: { tab in
-                                model.selectTab(tab.id)
-                                isTabDrawerPresented = false
-                                pages.activePage?.presentFind()
-                            },
-                            onToggleAdBlockerForTab: { tab, blockingSwitch in
-                                onToggleAdBlockerForTab(tab, blockingSwitch)
-                            }
-                        )
+                let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
+                OrbitUnboxedTabListView(
+                    model: model,
+                    space: space,
+                    rowHeight: OrbitMobileTokens.iphoneDrawerTabHeight,
+                    isSidebar: false,
+                    pinnedTabs: pins,
+                    favoritesColumns: 3,
+                    onSelectTab: { tabID in
+                        model.selectTab(tabID)
+                        isTabDrawerPresented = false
+                    },
+                    onCloseTab: { tabID in
+                        model.closeTab(tabID)
+                    },
+                    onNewTab: {
+                        pendingPaletteRequest = .newTab
+                        isTabDrawerPresented = false
+                    },
+                    onSplitWithTab: nil,
+                    onAskAboutPage: { tab in
+                        guard !browser.isPrivateBrowsing else { return }
+                        model.selectTab(tab.id)
+                        pendingPaletteRequest = .ask(attachingPage: true)
+                        isTabDrawerPresented = false
+                    },
+                    onFindOnPage: { tab in
+                        model.selectTab(tab.id)
+                        isTabDrawerPresented = false
+                        pages.activePage?.presentFind()
+                    },
+                    onToggleAdBlockerForTab: { tab, blockingSwitch in
+                        onToggleAdBlockerForTab(tab, blockingSwitch)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 12)
-                }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let space = activeSpace {
                 OrbitMobileLockedSpaceView(space: space, spaceAccess: spaceAccess, cornerRadius: 12)
                     .padding(16)
@@ -549,7 +505,7 @@ struct OrbitIPhoneShellView: View {
             }
 
             Rectangle()
-                .fill(palette.hairline)
+                .fill(Color(.separator))
                 .frame(height: 0.5)
 
             // Quiet bottom bar: Back/Forward/Reload + optional Downloads + Settings gear.
@@ -583,8 +539,7 @@ struct OrbitIPhoneShellView: View {
                     drawerBarButton(
                         systemImage: "arrow.down.circle",
                         label: "Downloads",
-                        fontSize: 15,
-                        tint: palette.secondaryText,
+                        tint: .secondary,
                         action: onOpenDownloads
                     )
                 }
@@ -592,8 +547,7 @@ struct OrbitIPhoneShellView: View {
                 drawerBarButton(
                     systemImage: "gearshape",
                     label: "Settings",
-                    fontSize: 15,
-                    tint: palette.secondaryText,
+                    tint: .secondary,
                     action: onOpenSettings
                 )
             }
@@ -607,41 +561,30 @@ struct OrbitIPhoneShellView: View {
     private func drawerBarButton(
         systemImage: String,
         label: LocalizedStringKey,
-        fontSize: CGFloat = 14,
-        tint: Color? = nil,
+        tint: Color = .primary,
         isEnabled: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
-        Button {
+        Button(label, systemImage: systemImage) {
             action()
             isTabDrawerPresented = false
-        } label: {
-            Image(systemName: systemImage)
-                .font(.system(size: fontSize, weight: .medium))
-                .foregroundStyle(isEnabled ? (tint ?? palette.primaryText) : palette.disabledIcon)
-                .frame(width: 32, height: 32)
-                .contentShape(Rectangle().inset(by: -6))
         }
-        .buttonStyle(.plain)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .foregroundStyle(isEnabled ? AnyShapeStyle(tint) : AnyShapeStyle(.tertiary))
+        .frame(width: 32, height: 32)
+        .contentShape(Rectangle().inset(by: -6))
         .disabled(!isEnabled)
-        .accessibilityLabel(Text(label))
     }
 
     private func flushPendingPaletteRequest() {
         guard let request = pendingPaletteRequest else { return }
         pendingPaletteRequest = nil
-        guard !isSpaceLocked else { return }
         if case .ask = request, browser.isPrivateBrowsing { return }
         onOpenPalette(request)
     }
 
-    private var swipeTabs: [TabStateModel] {
-        guard let space = activeSpace, !spaceAccess.isLocked(space) else { return [] }
-        return OrbitUnboxedTabListView.orderedTabs(in: space)
-    }
-
-    private func adjacentSwipeTab(direction: Int) -> TabStateModel? {
-        let tabs = swipeTabs
+    private func adjacentSwipeTab(direction: Int, in tabs: [TabStateModel]) -> TabStateModel? {
         guard !tabs.isEmpty else { return nil }
         guard let currentID = browser.shownTab?.id,
             let currentIndex = tabs.firstIndex(where: { $0.id == currentID })
@@ -654,34 +597,26 @@ struct OrbitIPhoneShellView: View {
     }
 
     @discardableResult
-    private func switchTabBySwipe(direction: Int) -> Bool {
-        guard let target = adjacentSwipeTab(direction: direction) else { return false }
+    private func switchTabBySwipe(direction: Int, in tabs: [TabStateModel]) -> Bool {
+        guard let target = adjacentSwipeTab(direction: direction, in: tabs) else { return false }
         model.showSwipedTab(target.id)
         return true
     }
 
     private func neighborPreviewTitle(for tab: TabStateModel) -> String {
-        if tab.surface == .startPage || tab.nativeView == .gettingStarted {
-            return String(localized: "New Tab")
-        }
-        if tab.nativeView == .ask {
-            return String(localized: "Ask")
-        }
-        if let url = tab.url.flatMap(URL.init(string:)),
+        if !OrbitMobileTokens.isStartSurface(tab),
+            tab.nativeView != .ask,
+            let url = tab.url.flatMap(URL.init(string:)),
             let host = OrbitMobileTokens.displayHost(for: url)
         {
             return host
         }
-        return tab.displayTitle.isEmpty ? String(localized: "New Tab") : tab.displayTitle
-    }
-
-    private var openTabCount: Int {
-        swipeTabs.count
+        return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
     }
 
     private var isShowingEmptyState: Bool {
         guard let tab = browser.shownTab else { return true }
-        return tab.surface == .startPage || tab.nativeView == .gettingStarted
+        return OrbitMobileTokens.isStartSurface(tab)
     }
 
     private var capsuleTitle: String {
@@ -689,11 +624,11 @@ struct OrbitIPhoneShellView: View {
             return String(localized: "Locked Space")
         }
         if let tab = browser.shownTab {
-            if tab.surface == .startPage || tab.nativeView == .gettingStarted {
+            if OrbitMobileTokens.isStartSurface(tab) {
                 return String(localized: "Search or enter address")
             }
             if tab.nativeView == .ask {
-                return String(localized: "Ask")
+                return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
             }
             if let host = OrbitMobileTokens.displayHost(for: activePageURL) {
                 return host
@@ -701,9 +636,7 @@ struct OrbitIPhoneShellView: View {
             if let liveTitle = activePage?.live.title, !liveTitle.isEmpty {
                 return liveTitle
             }
-            if !tab.displayTitle.isEmpty {
-                return tab.displayTitle
-            }
+            return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
         }
         return String(localized: "Search or enter address")
     }

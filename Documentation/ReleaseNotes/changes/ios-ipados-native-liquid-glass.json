@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "id": "ios-agents-sheet-stays-open-with-keyboard",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Keep the Agents sheet open on iPhone and iPad when the keyboard appears inside an approval card."
+    },
+    {
+      "id": "ipad-split-tap-focuses-non-web-panes",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Tap an Ask, Start Page, or empty split pane on iPad to focus it and type immediately."
+    },
+    {
+      "id": "ipad-split-divider-precision",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Tighten the iPad split-view divider grab area so taps near the seam reach the page instead of dragging the split."
+    },
+    {
+      "id": "iphone-locked-bar-unlocks-space",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Tap the locked address bar on iPhone to unlock the current Space directly."
+    },
+    {
+      "id": "iphone-tucked-pill-voiceover",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Announce the active site and tab switching actions when using VoiceOver with the collapsed iPhone address pill."
+    },
+    {
+      "id": "ios-native-liquid-glass-chrome",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Refine the iPhone and iPad browser bars, Command Palette, Space picker, and tab drawer with native iOS 26 materials, sheets, and swipeable lists."
+    }
+  ]
+}
