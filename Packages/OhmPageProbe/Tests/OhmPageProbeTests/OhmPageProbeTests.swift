@@ -2093,6 +2093,71 @@ struct ChallengeDetectionTests {
                 staleCount == 0,
                 "Expected 0 stale entries for generation \(firstGen), got \(String(describing: staleCount))")
         }
+
+        @Test(
+            "XHTML uses full DOM extraction without leaking hidden, script, sensitive, or mixed-case javascript links; plain XML keeps raw text"
+        )
+        func xhtmlDomExtractionAndPlainXmlRawText() async {
+            let box =
+                "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='40'%3E%3C/svg%3E"
+            let xhtml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <head>
+                    <title>XHTML Test</title>
+                    <script type="text/javascript">window.__marker = "script-secret-marker";</script>
+                    <style type="text/css">.hidden { display: none; }</style>
+                  </head>
+                  <body>
+                    <nav><a href="https://example.com/nav">Nav chrome</a></nav>
+                    <main>
+                      <h1>Heading</h1>
+                      <p>Body copy that provides enough readable text so extraction stays focused on the main article content without falling back to page chrome.</p>
+                      <p>Additional paragraph ensuring the main element easily clears the fallback character threshold in XHTML mode.</p>
+                      <div style="display:none">hidden-secret</div>
+                      <span data-ohm-sensitive="true">sensitive-token</span>
+                      <img src="\(box)" width="120" height="40" alt="Diagram"/>
+                      <a href="JavaScript:alert(1)">Bad</a>
+                      <a href="https://example.com/safe">Safe link</a>
+                    </main>
+                  </body>
+                </html>
+                """
+            let xhtmlPage = await LiveProbePage(html: xhtml, mimeType: "application/xhtml+xml")
+            let raw = await xhtmlPage.run(ProbeScript.readableContentScript()) as? [String: Any]
+            let blocks = ((raw?["blocks"] as? [String]) ?? []).joined(separator: "\n")
+            let links = (raw?["links"] as? [[String: String]]) ?? []
+
+            #expect(blocks.contains("# Heading"), "\(blocks)")
+            #expect(blocks.contains("Body copy"), "\(blocks)")
+            #expect(blocks.contains("Diagram"), "\(blocks)")
+            for excluded in ["script-secret-marker", "hidden-secret", "sensitive-token", "Nav chrome"] {
+                #expect(!blocks.contains(excluded), "Unexpectedly included \(excluded) in:\n\(blocks)")
+            }
+            #expect(!links.contains { ($0["url"] ?? "").lowercased().hasPrefix("javascript:") }, "\(links)")
+            #expect(!links.contains { $0["text"] == "Bad" }, "\(links)")
+            #expect(links.contains { $0["url"] == "https://example.com/safe" && $0["text"] == "Safe link" }, "\(links)")
+
+            let xml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <feed><entry><title>XML Entry</title><summary>Raw XML summary</summary></entry></feed>
+                """
+            let xmlPage = await LiveProbePage(html: xml, mimeType: "application/xml")
+            let xmlBlocks = await xmlPage.readBlocks()
+            #expect(xmlBlocks.contains("XML Entry"), "\(xmlBlocks)")
+            #expect(xmlBlocks.contains("Raw XML summary"), "\(xmlBlocks)")
+
+            let sitemap = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+                  <url><loc>https://example.com/page-one</loc></url>
+                </urlset>
+                """
+            let sitemapPage = await LiveProbePage(html: sitemap, mimeType: "application/xml")
+            let sitemapBlocks = await sitemapPage.readBlocks()
+            #expect(sitemapBlocks.contains("XML sitemap (1 entries):"), "\(sitemapBlocks)")
+            #expect(sitemapBlocks.contains("https://example.com/page-one"), "\(sitemapBlocks)")
+        }
     }
 
     /// The short ref (`e3`) on the first snapshot line containing `needle`.
