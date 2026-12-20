@@ -103,7 +103,11 @@ final class AskSessionStore {
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
     @ObservationIgnored private var providerSettingsSyncGeneration = 0
+    /// Monotonic counter ensuring concurrent provider scans never commit stale snapshots.
+    @ObservationIgnored private var providerRefreshGeneration = 0
+    @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
     /// Active delta batchers keyed by thread ID so stop/redirect flushes
     /// buffered text and reasoning synchronously before changing turn state.
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
@@ -172,17 +176,38 @@ final class AskSessionStore {
 
     /// Asks this Mac which agents are installed and what they offer.
     func refreshProviders() async {
-        guard let local, !isRefreshingProviders else { return }
-        isRefreshingProviders = true
-        providers = await local.providers()
-        isRefreshingProviders = false
-        hasFoundProviders = true
-        if defaultProviderID == nil || !providers.contains(where: { $0.id == defaultProviderID }) {
-            let provider = providers.first(where: \.isReady) ?? providers.first
-            defaultProviderID = provider?.id
-            defaultModelID = provider?.defaultModel?.id
-            defaultEffortID = provider?.defaultModel?.defaultEffortID
+        guard let local else { return }
+        providerRefreshGeneration += 1
+        if let existing = providerRefreshTask {
+            await existing.value
+            return
         }
+        isRefreshingProviders = true
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isRefreshingProviders = false
+                self.providerRefreshTask = nil
+            }
+            var scannedGeneration = 0
+            while scannedGeneration != self.providerRefreshGeneration {
+                scannedGeneration = self.providerRefreshGeneration
+                let refreshed = await local.providers()
+                guard scannedGeneration == self.providerRefreshGeneration else { continue }
+                self.providers = refreshed
+                self.hasFoundProviders = true
+                if self.defaultProviderID == nil
+                    || !self.providers.contains(where: { $0.id == self.defaultProviderID })
+                {
+                    let provider = self.providers.first(where: \.isReady) ?? self.providers.first
+                    self.defaultProviderID = provider?.id
+                    self.defaultModelID = provider?.defaultModel?.id
+                    self.defaultEffortID = provider?.defaultModel?.defaultEffortID
+                }
+            }
+        }
+        providerRefreshTask = task
+        await task.value
     }
 
     /// Reads the CLI provider status/configuration snapshot for `scope` (This Mac, a linked Mac, or All Macs).
