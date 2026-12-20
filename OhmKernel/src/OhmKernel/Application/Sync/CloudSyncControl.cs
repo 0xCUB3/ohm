@@ -116,7 +116,7 @@ internal sealed class CloudSyncControl {
     /// The transport starts over once this device took content; a start
     /// that is no longer current starts no transport.
     internal List<CloudSyncStep> ResetThenStart(long start, bool overwritesCloud) {
-        if (!Reset(overwritesCloud, start) || !Current(start)) return Finish();
+        if (!Current(start) || !Reset(overwritesCloud, start) || !Current(start)) return Finish();
         return StartTransport();
     }
 
