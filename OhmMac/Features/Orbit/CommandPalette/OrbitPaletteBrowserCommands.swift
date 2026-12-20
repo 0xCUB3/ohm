@@ -175,17 +175,17 @@ enum OrbitPaletteBrowserCommands {
                 let engineKeyword = engineName.lowercased()
                 list.append(
                     OrbitPaletteBrowserCommand(
-                        id: "cmd-switch-engine-page-\(engineKeyword)",
-                        title: "Open Tab in \(engineName)",
+                        id: "cmd-switch-engine-page-\(otherEngine.name)",
+                        title: "Open Page in \(engineName)",
                         symbol: "arrow.triangle.2.circlepath",
-                        keywords: ["engine", "switch engine", "tab", "webkit", "chromium", engineKeyword],
+                        keywords: ["engine", "switch engine", "tab", "page", "webkit", "chromium", engineKeyword],
                         action: { page.corePage.move(to: otherEngine) }
                     ))
                 if let siteOrigin {
                     let siteName = siteOrigin.shortDisplayName
                     list.append(
                         OrbitPaletteBrowserCommand(
-                            id: "cmd-switch-engine-site-\(engineKeyword)",
+                            id: "cmd-switch-engine-site-\(otherEngine.name)",
                             title: isPrivate
                                 ? "Use \(engineName) for \(siteName) This Session"
                                 : "Always Open \(siteName) in \(engineName)",

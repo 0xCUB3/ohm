@@ -76,12 +76,7 @@ struct OrbitGeneralSettingsPane: View {
         @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
 
         private var defaultEngine: EngineKind {
-            if let preferred = browser.core.state.enginePreferences.defaultEngine,
-                availableEngines.contains(preferred)
-            {
-                return preferred
-            }
-            return browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
+            browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
                 ?? BrowserEngineRegistration.current.kind
         }
 

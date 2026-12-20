@@ -67,21 +67,6 @@ final class CorePage {
         return core?.state.enginePreferences.rules.first { $0.origin == origin }
     }
 
-    /// The non-default engine hosting this page, or nil while it uses the
-    /// effective default engine.
-    var nonDefaultEngine: EngineKind? {
-        guard let current = currentEngine, let engines else { return nil }
-        let preferred = core?.state.enginePreferences.defaultEngine
-        let effectiveDefault: EngineKind? =
-            if let preferred, engines.engines.contains(where: { $0.kind == preferred }) {
-                preferred
-            } else {
-                engines.engines.first(where: \.isDefault)?.kind
-            }
-        guard let effectiveDefault, current != effectiveDefault else { return nil }
-        return current
-    }
-
     // MARK: - Initializers
 
     init(id: UUID = UUID(), core: OhmKernel) {
