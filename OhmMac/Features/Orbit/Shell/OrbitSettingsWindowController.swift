@@ -63,7 +63,8 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
             sectionStore: sectionStore,
             browser: resolvedBrowser,
             spaceAccess: application.spaceAccess,
-            dataDeleter: application.pagePoolRegistry
+            dataDeleter: application.pagePoolRegistry,
+            shortcuts: application.shortcuts
         )
         .environment(application.ohm)
         .environment(application.vault)
@@ -100,6 +101,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         let browser: BrowserStore
         let spaceAccess: BrowserSpaceAccessController
         let dataDeleter: any BrowserSpaceDataDeleting
+        let shortcuts: BrowserShortcutStore
 
         @Environment(\.colorScheme) private var colorScheme
         @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -109,6 +111,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
                 browser: browser,
                 spaceAccess: spaceAccess,
                 dataDeleter: dataDeleter,
+                shortcuts: shortcuts,
                 initialSection: sectionStore.section
             )
             .background {
