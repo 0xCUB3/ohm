@@ -45,12 +45,6 @@ final class BrowserPeekModel {
         browser.spaceModel(matching: request.assignment)
     }
 
-    /// The Spaces the Peek may move to or unlock: none being deleted, and
-    /// none locked but its own.
-    var availableSpaceModels: [SpaceModel] {
-        browser.transientSpaces(forRequestIn: request.spaceID, isLocked: spaceAccess.isLocked)
-    }
-
     var page: BrowserPage? {
         pageLease?.page
     }
@@ -59,24 +53,12 @@ final class BrowserPeekModel {
         coordinator.motionState(for: request)
     }
 
-    var isPullStaged: Bool {
-        motionState != nil && coordinator.presentationPhase(for: request) == .staged
-    }
-
     /// Removes a card that has returned into its link: a pull let go short
     /// of opening, or a Peek closing.
     func finishReturningPull() {
         guard motionState?.returnsToSource == true else { return }
         releaseLease()
         coordinator.dismissPeek(request)
-    }
-
-    /// Closes the Peek back into the link it grew out of, handing focus back
-    /// at once; `finishReturningPull` removes it once the card has landed.
-    /// False when the card is not shown.
-    func closeIntoSource() -> Bool {
-        returnFocus()
-        return coordinator.closePeekIntoSource(request)
     }
 
     @discardableResult
@@ -154,14 +136,6 @@ final class BrowserPeekModel {
         coordinator.dismissPeek(request)
     }
 
-    func selectLockedSpace(_ assignment: BrowserSpaceRuntimeAssignment) {
-        guard let candidate = browser.spaceModel(matching: assignment),
-            !spaceAccess.isLocked(candidate),
-            coordinator.dismissPeek(request)
-        else { return }
-        browser.selectSpace(assignment.spaceID)
-    }
-
     func setActive(_ isActive: Bool) {
         guard sourceDisposition.space != nil else {
             // Release inaccessible content without changing the window's presentation.
@@ -174,11 +148,6 @@ final class BrowserPeekModel {
     func setSourceLocked(_ isLocked: Bool) {
         guard isLocked else { return }
         releaseLease()
-    }
-
-    func setSourceAvailable(_ isAvailable: Bool) {
-        guard !isAvailable else { return }
-        dismissUnavailableRequest()
     }
 
     func releaseForDisappearance() {

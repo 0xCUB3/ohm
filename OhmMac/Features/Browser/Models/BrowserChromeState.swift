@@ -51,12 +51,6 @@ final class BrowserChromeState {
     }
     @ObservationIgnored private var columnVisibilityStorage: NavigationSplitViewVisibility
 
-    var isFloatingSidebarPresented: Bool {
-        get { observed(\.isFloatingSidebarPresentedStorage, as: \.isFloatingSidebarPresented) }
-        set { publish(newValue, into: \.isFloatingSidebarPresentedStorage, as: \.isFloatingSidebarPresented) }
-    }
-    @ObservationIgnored private var isFloatingSidebarPresentedStorage = false
-
     private(set) var commandPaletteMode: BrowserCommandPaletteMode? {
         get { observed(\.commandPaletteModeStorage, as: \.commandPaletteMode) }
         set { publish(newValue, into: \.commandPaletteModeStorage, as: \.commandPaletteMode) }
@@ -77,10 +71,6 @@ final class BrowserChromeState {
         return true
     }
 
-    var isAsking: Bool {
-        isCommandPalettePresented && isPaletteInAskMode
-    }
-
     init(sidebarIsPresented: Bool = true) {
         columnVisibilityStorage = sidebarIsPresented ? .all : .detailOnly
     }
@@ -97,9 +87,7 @@ final class BrowserChromeState {
         askDrawerToggleRequest &+= 1
     }
 
-    func presentUtility(_ surface: BrowserUtilitySurface) {}
     func toggleUtility(_ surface: BrowserUtilitySurface) {}
-    func handleWebContentInteraction() {}
 
     func openLocation(_ address: String = "") {
         open(.editLocation(address))
@@ -134,14 +122,6 @@ final class BrowserChromeState {
             return
         }
         open(.ask(attachingPage: attachingPage))
-    }
-
-    func toggleAsk(attachingPage: Bool) {
-        if isAsking {
-            dismissCommandPalette()
-        } else {
-            openAsk(attachingPage: attachingPage)
-        }
     }
 
     func setPaletteAskMode(_ isAsk: Bool) {
@@ -180,12 +160,6 @@ final class BrowserChromeState {
 
     func requestSiteControls(_ destination: SiteControlsPage, for page: BrowserPage) {
         siteControlsRequest = BrowserSiteControlsRequest(page: ObjectIdentifier(page), destination: destination)
-    }
-
-    func takeSiteControlsRequest(for page: BrowserPage) -> SiteControlsPage? {
-        guard let request = siteControlsRequest, request.page == ObjectIdentifier(page) else { return nil }
-        siteControlsRequest = nil
-        return request.destination
     }
 
     func showNotice(_ notice: BrowserNotice) {

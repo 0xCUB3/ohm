@@ -6,15 +6,6 @@ import Observation
 @Observable
 @MainActor
 final class BrowserMacWindowCoordinator {
-    /// How long a tab torn off into a new window waits for that window before
-    /// the transfer is called off.
-    private static let pendingTransferLifetime: Duration = .seconds(10)
-
-    private struct PendingTransfer {
-        let sourceWindowID: UUID
-        let item: BrowserTabDragItem
-    }
-
     let browser: BrowserStore
     private let pages: BrowserPagePool
     let spaceAccess: BrowserSpaceAccessController
@@ -27,8 +18,6 @@ final class BrowserMacWindowCoordinator {
     /// SwiftUI does while it tears a window down, gets nothing instead of a
     /// new workspace.
     @ObservationIgnored private var retiredTemporaryWindows: Set<UUID> = []
-    @ObservationIgnored private var pendingTransfers: [UUID: PendingTransfer] = [:]
-    @ObservationIgnored private var transferExpirations: [UUID: Task<Void, Never>] = [:]
 
     init(
         browser: BrowserStore, pages: BrowserPagePool, spaceAccess: BrowserSpaceAccessController,
@@ -114,16 +103,11 @@ final class BrowserMacWindowCoordinator {
         }
         model.window = window
         model.pages.bindNativeWindow(window)
-        _ = completePendingTransfer(to: id)
         return windows[id] === model
     }
 
     func closeWindow(_ id: UUID) {
         guard let model = windows.removeValue(forKey: id) else { return }
-        cancelPendingTransfer(to: id)
-        for destination in pendingTransfers.keys.filter({ pendingTransfers[$0]?.sourceWindowID == id }) {
-            cancelPendingTransfer(to: destination)
-        }
         if model.isTemporary {
             model.pages.closeWindowWorkspace()
             model.windowState.removePersistedState()
@@ -153,51 +137,6 @@ final class BrowserMacWindowCoordinator {
         }
     }
 
-    /// Preparing a destination is reversible. The shared workspace changes only
-    /// after the new scene has a native window and has accepted the transfer.
-    func prepareTearOff(
-        _ item: BrowserTabDragItem, from sourceID: UUID,
-        at point: CGPoint? = nil, grabFraction: CGPoint = CGPoint(x: 0.5, y: 0.5)
-    ) -> BrowserMacWindowRequest? {
-        guard let source = windows[sourceID], canTearOff(item, from: source) else { return nil }
-        let request = BrowserMacWindowRequest.temporary(
-            sourceWindowID: sourceID, assignment: item.spaceAssignment)
-        guard model(for: request) != nil else { return nil }
-        pendingTransfers[request.id] = PendingTransfer(sourceWindowID: sourceID, item: item)
-        transferExpirations[request.id] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.pendingTransferLifetime)
-            guard !Task.isCancelled else { return }
-            self?.cancelPendingTransfer(to: request.id)
-        }
-        return request
-    }
-
-    @discardableResult
-    func completePendingTransfer(to destinationID: UUID) -> Bool {
-        guard let pending = pendingTransfers[destinationID],
-            let source = windows[pending.sourceWindowID], let destination = windows[destinationID],
-            transfer(pending.item, from: source, to: destination)
-        else {
-            if pendingTransfers[destinationID] != nil { cancelPendingTransfer(to: destinationID) }
-            return false
-        }
-        pendingTransfers.removeValue(forKey: destinationID)
-        transferExpirations.removeValue(forKey: destinationID)?.cancel()
-        return true
-    }
-
-    func cancelPendingTransfer(to id: UUID) {
-        transferExpirations.removeValue(forKey: id)?.cancel()
-        guard pendingTransfers.removeValue(forKey: id) != nil else { return }
-        retiredTemporaryWindows.insert(id)
-        guard let destination = windows.removeValue(forKey: id) else { return }
-        destination.pages.closeWindowWorkspace()
-        destination.browser.family.temporarySettingsBrowser?.close()
-        destination.browser.close()
-        destination.browser.family.close()
-        destination.window?.close()
-    }
-
     @discardableResult
     func move(_ item: BrowserTabDragItem, from sourceID: UUID, to destinationID: UUID) -> Bool {
         guard sourceID != destinationID, let source = windows[sourceID], let destination = windows[destinationID]
@@ -214,10 +153,6 @@ final class BrowserMacWindowCoordinator {
             return nil
         }
         return windows.values.first(where: { $0.window === window && $0.id != sourceID })?.id
-    }
-
-    func isInsideAnyWindow(screenPoint: CGPoint) -> Bool {
-        NSApp.orderedWindows.contains { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(screenPoint) }
     }
 
     func isInsideWindow(_ id: UUID, screenPoint: CGPoint) -> Bool {

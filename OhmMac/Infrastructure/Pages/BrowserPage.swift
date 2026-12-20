@@ -36,11 +36,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private static let firstPaintWaitLimit: Duration = .milliseconds(800)
     /// The Spaces this launch already told an extension handles passwords in.
     @ObservationIgnored private static var spacesToldOfPasswordExtension: Set<UUID> = []
-    /// The engine's settings pages for passwords, payment methods and
-    /// addresses, under its `settings` host.
-    @ObservationIgnored private static let engineAutofillSettingsPaths = [
-        "/passwords", "/autofill", "/payments", "/addresses", "/contactInfo",
-    ]
     /// The largest PDF document a page hands over to print or export as
     /// itself, which its script passes as text a third larger.
     @ObservationIgnored private static let maximumShownPDFDocumentBytes = 256 * 1024 * 1024
@@ -151,10 +146,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var sharedTabPageIDs: Set<UUID> = []
     /// The bars the person hid until they come back to the page.
     var minimizedInfoBarIDs: Set<Int> = []
-    /// The engine's bars the page shows now.
-    var visibleEngineInfoBars: [BrowserEngineInfoBar] {
-        engineInfoBars.filter { !minimizedInfoBarIDs.contains($0.id) }
-    }
     var pendingServerTrustIdentity: BrowserServerTrustIdentity?
     /// Why the page's engine couldn't create it, which the page shows in
     /// place of its content.
@@ -330,18 +321,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             blue: Double(color.blueComponent)
         )
     }
-
-    /// Whether the page shows one of the engine's own pages for passwords,
-    /// payment methods or addresses, which Settings › Autofill stands in for.
-    var showsEngineAutofillPage: Bool {
-        guard let url = live.documentURL, url.scheme == "ohm" else { return false }
-        if url.host() == "password-manager" { return true }
-        guard url.host() == "settings" else { return false }
-        return Self.engineAutofillSettingsPaths.contains { url.path().hasPrefix($0) }
-    }
-
-    /// Whether the page is already on its way off an engine autofill page.
-    @ObservationIgnored private var isLeavingEngineAutofillPage = false
 
     // MARK: - Initializers
 
@@ -783,53 +762,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
-    func copyFullPageCapture() {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let image = try await fullPageSnapshot()
-                guard Self.copyImageToPasteboard(image) else {
-                    throw BrowserDeveloperCaptureError.encodingFailed
-                }
-                presentDeveloperCaptureFeedback("Full Page Capture Copied")
-            } catch {
-                presentDeveloperCaptureFeedback("Couldn’t Capture Full Page")
-            }
-        }
-    }
-
-    func savePortraitCapture() {
-        Task { [weak self] in
-            guard let self, let window = nativeView.window else { return }
-            do {
-                let snapshot = try await fullPageSnapshot(snapshotWidth: 720)
-                let portrait = Self.portraitImage(from: snapshot)
-                guard let data = Self.pngData(from: portrait) else {
-                    throw BrowserDeveloperCaptureError.encodingFailed
-                }
-                let panel = NSSavePanel()
-                panel.allowedContentTypes = [.png]
-                panel.canCreateDirectories = true
-                panel.nameFieldStringValue = live.suggestedFilename(pathExtension: "png")
-                panel.title = String(localized: "Save Portrait Capture")
-                panel.prompt = String(localized: "Save")
-                guard await panel.beginSheetModal(for: window) == .OK,
-                    let destinationURL = panel.url
-                else { return }
-                try await Task.detached(priority: .userInitiated) {
-                    try data.write(to: destinationURL, options: .atomic)
-                }.value
-                presentDeveloperCaptureFeedback("Portrait Capture Saved")
-            } catch {
-                presentDeveloperCaptureFeedback("Couldn’t Save Portrait Capture")
-            }
-        }
-    }
-
-    func dismissDeveloperCaptureFeedback() {
-        developerCaptureFeedback = nil
-    }
-
     private var findExecutor: any BrowserFindExecuting {
         enginePage
     }
@@ -896,20 +828,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func toggleReaderMode() {
         readerModeSession?.toggle()
-    }
-
-    func respond(to bar: BrowserEngineInfoBar, with response: BrowserEngineInfoBar.Response) {
-        // The engine withdraws the bar itself once it has taken the answer.
-        if !enginePage.answerInfoBar(bar.id, with: InfoBarAnswer(response)) {
-            engineInfoBars.removeAll { $0.id == bar.id }
-        }
-    }
-
-    /// Hides a bar that reports something lasting until the person comes back
-    /// to the page.
-    func minimize(_ bar: BrowserEngineInfoBar) {
-        guard bar.isMinimizable else { return }
-        minimizedInfoBarIDs.insert(bar.id)
     }
 
     /// The page left the screen: the bars the person hid show again when they
@@ -1005,25 +923,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
-    /// Leaves one of the engine's own autofill pages, which Settings stands
-    /// in for: back to the page before it, or, for a tab opened on it alone,
-    /// `closeTab`. The engine reports the tab's history a moment after its
-    /// address, and may rewrite the address, so the page decides once both
-    /// have arrived. Answers false when it was already leaving.
-    @discardableResult
-    func leaveEngineAutofillPage(closeTab: @escaping @MainActor () -> Void) -> Bool {
-        guard !isLeavingEngineAutofillPage else { return false }
-        isLeavingEngineAutofillPage = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard let self else { return }
-            isLeavingEngineAutofillPage = false
-            guard showsEngineAutofillPage else { return }
-            if live.canGoBack { goBack() } else { closeTab() }
-        }
-        return true
-    }
-
     /// Fills go back through the channel the credential bridge came in on.
     var credentialEvaluator: BrowserCredentialSession.Evaluate? {
         guard let scripting = pageEngine.contentScripting else { return engineAdapter.credentialEvaluator }
@@ -1046,36 +945,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var translationDocument: BrowserTranslationDocument? { engineAdapter.translationDocument }
 
     // MARK: - Actions - Sharing and export
-
-    func copyDeveloperPageLink() {
-        if copyPageLink() {
-            presentDeveloperCaptureFeedback("URL Copied")
-        }
-    }
-
-    /// The whole page as an image `snapshotWidth` points wide, or as wide in
-    /// points as the engine drew it on this screen. A page that shows its
-    /// failure is pictured as Ohm shows it.
-    private func fullPageSnapshot(snapshotWidth: CGFloat? = nil) async throws -> NSImage {
-        if showsFailure {
-            guard let snapshot = failureSnapshot() else { throw BrowserDeveloperCaptureError.pageUnavailable }
-            if let snapshotWidth {
-                snapshot.size = NSSize(
-                    width: snapshotWidth, height: snapshot.size.height * snapshotWidth / snapshot.size.width)
-            }
-            return snapshot
-        }
-        guard live.url != nil else { throw BrowserDeveloperCaptureError.pageUnavailable }
-        let backingScale = nativeView.window?.backingScaleFactor ?? 1
-        let data = try await enginePage.export(.png, width: snapshotWidth)
-        guard let image = NSImage(data: data), let bitmap = image.representations.first,
-            bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0
-        else { throw BrowserDeveloperCaptureError.pageUnavailable }
-        // Engines draw in device pixels; AppKit composes the capture in points.
-        let width = snapshotWidth ?? CGFloat(bitmap.pixelsWide) / backingScale
-        image.size = NSSize(width: width, height: CGFloat(bitmap.pixelsHigh) * width / CGFloat(bitmap.pixelsWide))
-        return image
-    }
 
     /// What the window draws over the page's surface, sized in points: the
     /// view Ohm shows in place of a page that failed, which no engine
@@ -1120,55 +989,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         else { return nil }
         let representation = NSBitmapImageRep(cgImage: cgImage)
         return representation.representation(using: .png, properties: [:])
-    }
-
-    private static func portraitImage(from snapshot: NSImage) -> NSImage {
-        let horizontalInset: CGFloat = 64
-        let verticalInset: CGFloat = 72
-        let canvasSize = CGSize(
-            width: snapshot.size.width + horizontalInset * 2,
-            height: snapshot.size.height + verticalInset * 2
-        )
-        let imageRect = CGRect(
-            x: horizontalInset,
-            y: verticalInset,
-            width: snapshot.size.width,
-            height: snapshot.size.height
-        )
-
-        return NSImage(size: canvasSize, flipped: false) { canvasRect in
-            let gradient = NSGradient(colors: [
-                NSColor(calibratedRed: 0.16, green: 0.20, blue: 0.34, alpha: 1),
-                NSColor(calibratedRed: 0.48, green: 0.25, blue: 0.52, alpha: 1),
-                NSColor(calibratedRed: 0.14, green: 0.54, blue: 0.62, alpha: 1),
-            ])
-            gradient?.draw(in: canvasRect, angle: -35)
-
-            let context = NSGraphicsContext.current
-            context?.saveGraphicsState()
-            let shadow = NSShadow()
-            shadow.shadowColor = .black.withAlphaComponent(0.38)
-            shadow.shadowBlurRadius = 30
-            shadow.shadowOffset = CGSize(width: 0, height: -14)
-            shadow.set()
-            NSColor.black.withAlphaComponent(0.18).setFill()
-            NSBezierPath(
-                roundedRect: imageRect.insetBy(dx: -2, dy: -2),
-                xRadius: 14,
-                yRadius: 14
-            ).fill()
-            context?.restoreGraphicsState()
-
-            context?.saveGraphicsState()
-            NSBezierPath(
-                roundedRect: imageRect,
-                xRadius: 12,
-                yRadius: 12
-            ).addClip()
-            snapshot.draw(in: imageRect)
-            context?.restoreGraphicsState()
-            return true
-        }
     }
 
     private func presentDeveloperCaptureFeedback(_ message: String) {

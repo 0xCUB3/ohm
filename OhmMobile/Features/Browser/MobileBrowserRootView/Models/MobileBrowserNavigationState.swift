@@ -27,7 +27,6 @@ final class MobileBrowserNavigationState {
     private(set) var presentation: MobileBrowserPresentation = .compact
     private var compactPagePresentationPhase: MobileCompactPagePresentationPhase
     private(set) var regularSidebarPresentation: BrowserSidebarPresentation
-    private(set) var compactToolbarIsHidden = false
 
     /// Whether a narrow window may float its sidebar over the page. When it
     /// may not, the full-screen tab viewer is its only sidebar, and the
@@ -44,8 +43,6 @@ final class MobileBrowserNavigationState {
     @ObservationIgnored
     private var transientSidebarDismissalTask: Task<Void, Never>?
     @ObservationIgnored
-    private var transientSidebarDismissalIsPaused = false
-    @ObservationIgnored
     private var lockedSpaceKeepsSidebarVisible = false
     /// The window has measured itself, so `presentation` is its own.
     @ObservationIgnored
@@ -54,10 +51,6 @@ final class MobileBrowserNavigationState {
     /// regular width, which hides again once the window widens.
     @ObservationIgnored
     private var dockedHiddenSidebarWhileNarrow = false
-    /// Whether the window put its docked sidebar away because a fold divides
-    /// a split's pages. It docks again once the fold no longer does, and the
-    /// window's saved state never hears of it.
-    private(set) var hidSidebarForFoldedSplit = false
 
     init(
         regularSidebarIsPresented: Bool = true,
@@ -83,18 +76,6 @@ final class MobileBrowserNavigationState {
 
     var compactShowsPage: Bool {
         compactPagePresentationPhase.showsPage
-    }
-
-    var compactPageIsFullyPresented: Bool {
-        compactPagePresentationPhase == .page
-    }
-
-    var compactTabViewerChromeIsVisible: Bool {
-        compactPagePresentationPhase == .tabViewer
-    }
-
-    var regularSidebarIsPresented: Bool {
-        regularSidebarPresentation.showsSidebar
     }
 
     var regularSidebarIsDocked: Bool {
@@ -127,7 +108,6 @@ final class MobileBrowserNavigationState {
             // toggleCompactSidebar path and keeps the floating mode.
             dockRegularSidebar()
         }
-        compactToolbarIsHidden = false
         compactPagePresentationPhase = .presentingPage
     }
 
@@ -135,18 +115,12 @@ final class MobileBrowserNavigationState {
     /// Retain the requested page even if the previous presentation was regular.
     func presentSelectedTabAfterSetup() {
         dockRegularSidebar()
-        compactToolbarIsHidden = false
         compactPagePresentationPhase = .presentingPage
     }
 
     func showTabViewer() {
-        compactToolbarIsHidden = false
         compactPagePresentationPhase = .tabViewer
         presentation.placeSidebarForTabViewer(on: self)
-    }
-
-    func prepareForSpaceSwitch() {
-        showTabViewer()
     }
 
     /// A lock is a privacy-state change inside the selected Space, not a new
@@ -156,7 +130,6 @@ final class MobileBrowserNavigationState {
     /// the existing window.
     func prepareForLockedSpace() {
         lockedSpaceKeepsSidebarVisible = true
-        compactToolbarIsHidden = false
         presentation.prepareForLockedSpace(on: self)
     }
 
@@ -185,28 +158,10 @@ final class MobileBrowserNavigationState {
         return presentation.presentsPageOverTabViewer && !compactShowsPage ? .tabViewer : .page
     }
 
-    func hideCompactToolbar() {
-        guard presentation.presentsPageOverTabViewer, compactShowsPage else { return }
-        compactToolbarIsHidden = true
-    }
-
-    func showCompactToolbar() {
-        compactToolbarIsHidden = false
-    }
-
-    func completePagePresentation() {
-        guard compactPagePresentationPhase == .presentingPage else { return }
-        compactPagePresentationPhase = .page
-    }
-
     /// The stable view state changes
     /// immediately while SwiftUI supplies only the visual morph between it and
     /// the selected tab row. There is no modal dismissal phase to stall in.
     func dismissPageToTabViewer() {
-        showTabViewer()
-    }
-
-    func showSidebar() {
         showTabViewer()
     }
 
@@ -241,30 +196,9 @@ final class MobileBrowserNavigationState {
         }
     }
 
-    /// Brings the page up over a narrow window's tab viewer, with its toolbar.
+    /// Brings the page up over a narrow window's tab viewer.
     func presentCompactPage() {
-        compactToolbarIsHidden = false
         compactPagePresentationPhase = .presentingPage
-    }
-
-    func handleRegularSidebarInteraction() {
-        scheduleTransientSidebarDismissal()
-    }
-
-    func handleRegularPageInteraction() {
-        guard regularSidebarPresentation == .floating else { return }
-        hideRegularSidebar()
-    }
-
-    func setTransientSidebarDismissalPaused(_ isPaused: Bool) {
-        guard transientSidebarDismissalIsPaused != isPaused else { return }
-        transientSidebarDismissalIsPaused = isPaused
-        if isPaused {
-            transientSidebarDismissalTask?.cancel()
-            transientSidebarDismissalTask = nil
-        } else {
-            scheduleTransientSidebarDismissal()
-        }
     }
 
     func adapt(to presentation: MobileBrowserPresentation) {
@@ -274,30 +208,9 @@ final class MobileBrowserNavigationState {
         dockIfFloatingIsNotAllowed()
     }
 
-    /// Puts a docked sidebar away while a fold divides a split's pages, so the
-    /// pages take a side each and the sidebar floats over them when called,
-    /// and docks it again when the fold no longer does.
-    func adaptToFoldedSplit(_ splitsPagesAtFold: Bool) {
-        if splitsPagesAtFold {
-            guard regularSidebarPresentation == .docked else { return }
-            hidSidebarForFoldedSplit = true
-            hideRegularSidebar()
-        } else if hidSidebarForFoldedSplit {
-            hidSidebarForFoldedSplit = false
-            // The sidebar was docked before the fold put it away, so a narrow
-            // window that docked it again meanwhile must not hide it on
-            // widening.
-            dockedHiddenSidebarWhileNarrow = false
-            if regularSidebarPresentation != .docked {
-                dockRegularSidebar()
-            }
-        }
-    }
-
-    /// A window that widens shows its toolbar, and hides again a sidebar it
-    /// docked only because it was narrow.
+    /// A window that widens hides again a sidebar it docked only because it
+    /// was narrow.
     func leaveNarrowWidth() {
-        compactToolbarIsHidden = false
         if dockedHiddenSidebarWhileNarrow, regularSidebarPresentation == .docked {
             hideRegularSidebar()
         }
@@ -319,7 +232,6 @@ final class MobileBrowserNavigationState {
 
     private func scheduleTransientSidebarDismissal() {
         guard regularSidebarPresentation == .floating,
-            !transientSidebarDismissalIsPaused,
             !lockedSpaceKeepsSidebarVisible
         else { return }
         transientSidebarDismissalTask?.cancel()
@@ -338,6 +250,5 @@ final class MobileBrowserNavigationState {
     private func cancelTransientSidebarDismissal() {
         transientSidebarDismissalTask?.cancel()
         transientSidebarDismissalTask = nil
-        transientSidebarDismissalIsPaused = false
     }
 }

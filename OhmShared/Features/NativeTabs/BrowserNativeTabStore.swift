@@ -1,5 +1,5 @@
+import Foundation
 import Observation
-import SwiftUI
 
 /// Workspace-owned, memory-only state for loaded native tabs. Views may disappear
 /// without ending this lifetime; unloading or changing the assignment ends it.
@@ -11,17 +11,6 @@ final class BrowserNativeTabStore {
     var tabIDs: Set<UUID> {
         _ = residencyRevision
         return Set(runtimes.keys)
-    }
-
-    func runtime(
-        matching assignment: BrowserTabRuntimeAssignment,
-        content: BrowserNativeTabContent
-    ) -> BrowserNativeTabRuntime? {
-        _ = residencyRevision
-        guard let runtime = runtimes[assignment.tabID],
-            runtime.assignment == assignment, runtime.content == content
-        else { return nil }
-        return runtime
     }
 
     func contains(_ assignment: BrowserTabRuntimeAssignment) -> Bool {
@@ -75,17 +64,6 @@ final class BrowserNativeTabStore {
 
     func remove(_ tabID: UUID) {
         if runtimes.removeValue(forKey: tabID) != nil { residencyRevision &+= 1 }
-    }
-
-    @discardableResult
-    func remove(tabID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
-        guard
-            contains(
-                BrowserTabRuntimeAssignment(
-                    tabID: tabID, spaceID: assignment.spaceID, profileID: assignment.profileID))
-        else { return false }
-        remove(tabID)
-        return true
     }
 
     func remove(in spaceID: UUID) {
@@ -146,32 +124,10 @@ final class BrowserNativeTabRuntime: Identifiable {
     fileprivate(set) var assignment: BrowserTabRuntimeAssignment
     let content: BrowserNativeTabContent
     var lastPresented: Date
-    private var models: [ObjectIdentifier: AnyObject] = [:]
 
     init(assignment: BrowserTabRuntimeAssignment, content: BrowserNativeTabContent, at time: Date = .now) {
         self.assignment = assignment
         self.content = content
         lastPresented = time
-    }
-
-    /// Content owns its typed model. The host owns only the loaded lifetime.
-    /// Lazy creation does not publish an observation change during rendering.
-    func model<Model: AnyObject>(_ type: Model.Type, make: () -> Model) -> Model {
-        let key = ObjectIdentifier(type)
-        if let model = models[key] as? Model { return model }
-        let model = make()
-        models[key] = model
-        return model
-    }
-}
-
-private struct BrowserNativeTabStoreKey: EnvironmentKey {
-    static let defaultValue: BrowserNativeTabStore? = nil
-}
-
-extension EnvironmentValues {
-    var browserNativeTabs: BrowserNativeTabStore? {
-        get { self[BrowserNativeTabStoreKey.self] }
-        set { self[BrowserNativeTabStoreKey.self] = newValue }
     }
 }

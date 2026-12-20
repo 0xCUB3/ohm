@@ -84,10 +84,4 @@ struct BrowserMacCustomAppIcon: Codable, Hashable, Sendable {
         guard let data = try? JSONEncoder().encode(self) else { return }
         defaults.set(data, forKey: Self.preferenceKey)
     }
-
-    /// Forgets the icon kept in `defaults`, so the next one starts from
-    /// Ohm's own colors.
-    static func forget(in defaults: UserDefaults) {
-        defaults.removeObject(forKey: preferenceKey)
-    }
 }

@@ -28,10 +28,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let inputTimeout: Duration = .seconds(10)
     private static let untrustedNote =
         "The page's engine took the input as script events, which some pages ignore. If nothing changed, try another way."
-    /// Input types a person fills through a picker, which typed keys miss.
-    private static let pickerInputs: Set<String> = [
-        "date", "datetime-local", "time", "month", "week", "color", "range", "file",
-    ]
 
     // MARK: - Variables
 

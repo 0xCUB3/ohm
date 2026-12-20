@@ -11,22 +11,6 @@ enum BrowserReaderModeController {
 
     // MARK: - Actions - WebKit
 
-    static func isAvailable(in webView: WKWebView) async throws -> Bool {
-        try await BrowserContentReaderModeDocument.isAvailable(evaluate: evaluator(in: webView))
-    }
-
-    static func activate(in webView: WKWebView) async throws {
-        try await BrowserContentReaderModeDocument.activate(evaluate: evaluator(in: webView))
-    }
-
-    static func deactivate(in webView: WKWebView) async throws {
-        try await BrowserContentReaderModeDocument.deactivate(evaluate: evaluator(in: webView))
-    }
-
-    static func snapshot(in webView: WKWebView) async throws -> BrowserReaderModeSnapshot {
-        try await BrowserContentReaderModeDocument.snapshot(evaluate: evaluator(in: webView))
-    }
-
     fileprivate static func evaluator(in webView: WKWebView) -> BrowserContentReaderModeDocument.Evaluate {
         { [weak webView] body, arguments in
             try await webView?.callAsyncJavaScript(

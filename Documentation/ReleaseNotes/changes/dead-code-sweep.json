@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "orbit-dead-code-sweep",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Removed unreferenced legacy Swift files, dead view/model helpers, and unused constants across OhmMac, OhmShared, and OhmMobile."
+    }
+  ]
+}

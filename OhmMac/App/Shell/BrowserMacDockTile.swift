@@ -17,9 +17,6 @@ final class BrowserMacDockTile {
     /// The application's one Dock tile.
     static let shared = BrowserMacDockTile()
 
-    private static let systemDockIdentifier = "com.apple.dock"
-    private static let systemDockPath = "/System/Library/CoreServices/Dock.app"
-
     // MARK: - Types
 
     /// What the tile shows, which it redraws only when it changes.
@@ -74,15 +71,6 @@ final class BrowserMacDockTile {
         return true
     }
 
-    /// Picks Ohm's own icon again and forgets the custom icon's colors, so
-    /// a later custom icon starts from Ohm's own banners. The choice goes
-    /// first, so a reset cut short never leaves the custom icon picked
-    /// without its colors.
-    func resetIcon() {
-        select("")
-        BrowserMacCustomAppIcon.forget(in: defaults)
-    }
-
     /// Keeps every icon to `appearance`, or lets it follow the system's, and
     /// tells the Dock tile plug-in.
     func keep(_ appearance: BrowserAppearanceMode) {
@@ -96,13 +84,6 @@ final class BrowserMacDockTile {
     func wear(_ icon: BrowserMacCustomAppIcon) -> Bool {
         icon.store(in: defaults)
         return select(BrowserMacCustomAppIcon.name)
-    }
-
-    /// Lets launchd relaunch the system Dock so it loads the installed plug-in.
-    func refreshDock() {
-        let dock = NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemDockIdentifier)
-            .first { $0.bundleURL?.path == Self.systemDockPath }
-        _ = dock?.forceTerminate()
     }
 
     /// Redraws the icon from the choice just kept, and tells the Dock tile

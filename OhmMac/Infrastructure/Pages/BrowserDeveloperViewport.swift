@@ -56,14 +56,6 @@ struct BrowserDeveloperViewport: Hashable, Identifiable, Sendable {
             name: "custom", title: "Custom", symbol: "ruler", width: width, height: height, isCustom: true)
     }
 
-    static func customSize(width: String, height: String) -> BrowserDeveloperViewport? {
-        guard let width = Int(width.trimmingCharacters(in: .whitespacesAndNewlines)),
-            let height = Int(height.trimmingCharacters(in: .whitespacesAndNewlines)),
-            (1...8192).contains(width), (1...8192).contains(height)
-        else { return nil }
-        return .custom(width: width, height: height)
-    }
-
     // MARK: - Actions - Identity
 
     /// A custom viewport is equal to another only at the same size.
@@ -75,22 +67,5 @@ struct BrowserDeveloperViewport: Hashable, Identifiable, Sendable {
         hasher.combine(name)
         hasher.combine(size.width)
         hasher.combine(size.height)
-    }
-}
-
-/// Preserve the CSS layout size while fitting its presentation into the Space.
-/// Preview uses 100% content zoom; only its presentation scales down.
-struct BrowserDeveloperViewportLayout {
-    let contentSize: CGSize
-    let scale: CGFloat
-
-    init(viewport: BrowserDeveloperViewport?, available: CGSize) {
-        guard let viewport else {
-            contentSize = available
-            scale = 1
-            return
-        }
-        contentSize = viewport.size
-        scale = max(0, min(1, available.width / contentSize.width, available.height / contentSize.height))
     }
 }

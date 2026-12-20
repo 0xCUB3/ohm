@@ -7,10 +7,6 @@ struct BrowserSidebarWidthTransaction: Equatable {
     private(set) var width: CGFloat
     private(set) var persistedWidth: CGFloat
 
-    /// Whether a resize is under way: from its first update until it commits,
-    /// even while the width it proposes is the one it started from.
-    private(set) var isResizing = false
-
     // MARK: - Initializers
 
     init(persistedWidth: CGFloat) {
@@ -23,11 +19,9 @@ struct BrowserSidebarWidthTransaction: Equatable {
 
     mutating func resize(to proposedWidth: CGFloat) {
         width = BrowserChromeLayout.clampedSidebarWidth(proposedWidth)
-        isResizing = true
     }
 
     mutating func commit() -> CGFloat? {
-        isResizing = false
         guard width != persistedWidth else { return nil }
         persistedWidth = width
         return width
@@ -37,6 +31,5 @@ struct BrowserSidebarWidthTransaction: Equatable {
         let width = BrowserChromeLayout.clampedSidebarWidth(persistedWidth)
         self.width = width
         self.persistedWidth = width
-        isResizing = false
     }
 }

@@ -233,15 +233,6 @@ final class BrowserPagePool:
         return runtime.presentationWindowID != nil && runtime.presentationWindowID != windowID
     }
 
-    func mirroredPageSnapshot(for tabID: UUID) -> NSImage? {
-        _ = host.residentTabIDs.contains(tabID)
-        return tabRuntimes[tabID]?.snapshot
-    }
-
-    func claimPresentedPage(for tabID: UUID) {
-        runtimeStore.claim(tabID, for: self)
-    }
-
     func removeTransferredPresentation(_ tabID: UUID) {
         presentedTabIDs.removeAll { $0 == tabID }
         if activeTabID == tabID { activeTabID = nil }
@@ -827,32 +818,6 @@ final class BrowserPagePool:
         return router === self
     }
 
-    /// A lease on the page the core adopted for a popup window, `pageID`, for
-    /// the Quick Window that shows it in `space`. Nil when the host keeps no
-    /// such page, or it went. The page is already heading where the window
-    /// asked, so the lease loads nothing; `url` is what it loads again after
-    /// memory pressure.
-    func makePopupWindowLease(
-        for pageID: UUID, url: URL, in space: SpaceModel, onUserActivity: @escaping () -> Void
-    ) -> BrowserTransientPageLease? {
-        guard let page = host.takePopupWindowPage(pageID) else {
-            DiagnosticLog.popups.notice("Popup page \(pageID) is gone before its Quick Window took it")
-            return nil
-        }
-        guard page.spaceID == space.id, page.profileID == space.profileID else {
-            DiagnosticLog.popups.notice("Popup page \(pageID) belongs to another Space than its Quick Window")
-            page.release(keepingState: false)
-            return nil
-        }
-        let lease = BrowserTransientPageLease(
-            page: page, url: url, contentBlockingPolicy: browser.core.state.contentBlockingPolicy,
-            balancedContentRuleLists: contentBlocking.balancedRuleLists ?? [],
-            rebuild: { [weak self] in self?.makePage(space: space, presentation: .quickWindow) },
-            userActivity: onUserActivity, loadsURL: false)
-        host.keep(lease)
-        return lease
-    }
-
     /// Brings this window and the app to the front, as the core asks when the
     /// person returns to a page from Picture in Picture. The window already
     /// shows the page's tab; selection claims its resident page and split
@@ -893,11 +858,6 @@ final class BrowserPagePool:
 
     func reloadOrStop() {
         reload(.standard)
-    }
-
-    func forceReload() {
-        guard canReloadShownPage() else { return }
-        activePage?.reload()
     }
 
     func reloadFromOrigin() {

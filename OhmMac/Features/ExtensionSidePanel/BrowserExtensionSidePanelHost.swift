@@ -7,7 +7,7 @@ import Observation
 /// split layout already reserves — and never a tab. It carries no session
 /// membership, is not persisted and is not synced, so closing the window or
 /// quitting leaves nothing behind. The engine owns each panel document; this
-/// object owns only which one the window shows and how wide it is.
+/// object owns only which one the window shows.
 ///
 /// A panel belongs to the tab it was opened for, as Chromium's does. The window
 /// shows the focused tab's own panel. Without one, the panel it was showing
@@ -42,7 +42,6 @@ final class BrowserExtensionSidePanelHost {
 
     /// The panel the window shows beside its focused tab.
     private(set) var panel: Panel?
-    private(set) var width: CGFloat = 340
     /// Each tab's own panel, by its page, whether or not the window shows it.
     @ObservationIgnored private var panels: [UUID: Panel] = [:]
     /// The page of the tab the window focuses, or nil while it shows no page.
@@ -119,11 +118,5 @@ final class BrowserExtensionSidePanelHost {
         }
         carried = nil
         panel = panels[pageID] ?? previous.flatMap { $0.follows(pageID) ? $0 : nil }
-    }
-
-    // MARK: - Mutators
-
-    func commitWidth(_ width: CGFloat) {
-        self.width = min(max(width, 280), 600)
     }
 }
