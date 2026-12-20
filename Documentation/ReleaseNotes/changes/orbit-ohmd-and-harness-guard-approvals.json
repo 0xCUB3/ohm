@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "orbit-guard-mode-remote-and-headless-approvals",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Fixed Guard Mode tool permission prompts in headless and paired-Mac Ask sessions so they ask for approval and time out safely instead of auto-declining or hanging."
+    }
+  ]
+}

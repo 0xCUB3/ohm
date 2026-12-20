@@ -1007,6 +1007,173 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await server.stopHosting()
     }
+
+    @Test("RemoteApprovalBroker resolves answers once, times out cleanly, and scopes turn cancellation")
+    func remoteApprovalBrokerResolvesTimeoutAndTurnCancellation() async throws {
+        let broker = RemoteApprovalBroker(timeout: .milliseconds(120))
+        let sessionID = UUID()
+        let turnA = UUID()
+        let turnB = UUID()
+        let messageA = UUID()
+        let messageTimeout = UUID()
+        let messageCancel = UUID()
+        let messageB = UUID()
+
+        // 1. Answering an active approval resumes once, rejects duplicate answers, and invokes cleanup.
+        let answeredID = UUID()
+        let registered = LockedBox<Set<UUID>>([])
+        let cleared = LockedBox<Set<UUID>>([])
+        let answerTask = Task<Bool, Never> {
+            await broker.request(
+                approvalID: answeredID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageA,
+                onRegistered: { registered.mutate { $0.insert(answeredID) } },
+                onCleared: { s, m in
+                    #expect(s == sessionID)
+                    cleared.mutate { $0.insert(m) }
+                }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(answeredID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(registered.value.contains(answeredID))
+
+        let first = await broker.answer(approvalID: answeredID, approved: true)
+        #expect(first.answered && first.sessionID == sessionID && first.messageID == messageA)
+        #expect(await answerTask.value == true)
+        #expect(cleared.value.contains(messageA))
+
+        let duplicate = await broker.answer(approvalID: answeredID, approved: false)
+        #expect(!duplicate.answered && duplicate.sessionID == nil && duplicate.messageID == nil)
+
+        // 2. Unanswered approval times out promptly, resumes false, and cleans up.
+        let timedOutID = UUID()
+        let timeoutTask = Task<Bool, Never> {
+            await broker.request(
+                approvalID: timedOutID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageTimeout,
+                onRegistered: { registered.mutate { $0.insert(timedOutID) } },
+                onCleared: { s, m in
+                    #expect(s == sessionID)
+                    cleared.mutate { $0.insert(m) }
+                }
+            )
+        }
+        #expect(await timeoutTask.value == false)
+        #expect(cleared.value.contains(messageTimeout))
+        #expect(await !broker.answer(approvalID: timedOutID, approved: true).answered)
+
+        // 3. denyAll(sessionID:turnID:) denies only matching turn approvals and leaves other turns pending.
+        let cancelID = UUID()
+        let keepID = UUID()
+        let cancelTask = Task<Bool, Never> {
+            await broker.request(
+                approvalID: cancelID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageCancel,
+                onRegistered: { registered.mutate { $0.insert(cancelID) } },
+                onCleared: { s, m in
+                    #expect(s == sessionID)
+                    cleared.mutate { $0.insert(m) }
+                }
+            )
+        }
+        let keepTask = Task<Bool, Never> {
+            await broker.request(
+                approvalID: keepID,
+                sessionID: sessionID,
+                turnID: turnB,
+                messageID: messageB,
+                onRegistered: { registered.mutate { $0.insert(keepID) } },
+                onCleared: { s, m in
+                    #expect(s == sessionID)
+                    cleared.mutate { $0.insert(m) }
+                }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(cancelID) && registered.value.contains(keepID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(registered.value.contains(cancelID) && registered.value.contains(keepID))
+
+        await broker.denyAll(sessionID: sessionID, turnID: turnA)
+        #expect(await cancelTask.value == false)
+        #expect(cleared.value.contains(messageCancel))
+        #expect(!cleared.value.contains(messageB))
+        let keptAnswer = await broker.answer(approvalID: keepID, approved: true)
+        #expect(keptAnswer.answered && keptAnswer.sessionID == sessionID && keptAnswer.messageID == messageB)
+        #expect(await keepTask.value == true)
+        #expect(cleared.value.contains(messageB))
+    }
+
+    @Test("ApprovalsLinkCapability answers active requests and rejects timed-out approvals over SecureChannel")
+    func approvalsCapabilityAnswersAndTimesOutOverSecureChannel() async throws {
+        let broker = RemoteApprovalBroker(timeout: .milliseconds(150))
+        let relay = AgentRelayCapability(
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { decision, _ in
+            await broker.answer(approvalID: decision.approvalID, approved: decision.approved).answered
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+
+        let sessionID = UUID()
+        let turnID = UUID()
+        let liveMessageID = UUID()
+        let expiredMessageID = UUID()
+        let registered = LockedBox<Set<UUID>>([])
+        let clearedMessages = LockedBox<Set<UUID>>([])
+
+        let liveID = UUID()
+        let liveTask = Task<Bool, Never> {
+            await broker.request(
+                approvalID: liveID,
+                sessionID: sessionID,
+                turnID: turnID,
+                messageID: liveMessageID,
+                onRegistered: { registered.mutate { $0.insert(liveID) } },
+                onCleared: { _, m in clearedMessages.mutate { $0.insert(m) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(liveID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        try await client.respondApproval(approvalID: liveID, approved: true)
+        #expect(await liveTask.value == true)
+        #expect(clearedMessages.value.contains(liveMessageID))
+
+        let expiredID = UUID()
+        let expiredTask = Task<Bool, Never> {
+            await broker.request(
+                approvalID: expiredID,
+                sessionID: sessionID,
+                turnID: turnID,
+                messageID: expiredMessageID,
+                onRegistered: { registered.mutate { $0.insert(expiredID) } },
+                onCleared: { _, m in clearedMessages.mutate { $0.insert(m) } }
+            )
+        }
+        #expect(await expiredTask.value == false)
+        #expect(clearedMessages.value.contains(expiredMessageID))
+
+        await #expect(throws: (any Error).self) {
+            try await client.respondApproval(approvalID: expiredID, approved: true)
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
 }
 
 private actor FaultInjectingLinkPipe: LinkPipe {

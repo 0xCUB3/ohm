@@ -248,7 +248,7 @@ public actor CodexHarness: HarnessTransport {
 
                 if var warm = activeWarm {
                     await self.setActivePID(warm.child.pid)
-                    let turnResult = Self.runAppServerTurn(
+                    let turnResult = await Self.runAppServerTurn(
                         warm: &warm,
                         request: request,
                         idleTimeout: idleTimeout,
@@ -754,13 +754,57 @@ public actor CodexHarness: HarnessTransport {
         return false
     }
 
+    private static func makeApprovalRequest(method: String, params: [String: Any]?) -> AgentApprovalRequest {
+        let lowerMethod = method.lowercased()
+        let explicitTool = ["toolName", "tool"].compactMap { key in
+            (params?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.first { !$0.isEmpty }
+        let toolName: String
+        if let explicitTool {
+            toolName = explicitTool
+        } else if lowerMethod.contains("command") {
+            toolName = "command"
+        } else if lowerMethod.contains("filechange") || lowerMethod.contains("file_change") {
+            toolName = "file_change"
+        } else {
+            toolName = method
+        }
+
+        let summaryCandidate: String = {
+            if let command = (params?["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !command.isEmpty
+            {
+                return command
+            }
+            if let args = params?["command"] as? [String], !args.isEmpty {
+                return args.joined(separator: " ")
+            }
+            for key in ["path", "filePath", "grantRoot", "reason", "description", "title"] {
+                if let value = (params?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !value.isEmpty
+                {
+                    return value
+                }
+            }
+            return method
+        }()
+        let actionSummary =
+            summaryCandidate.count > 240 ? String(summaryCandidate.prefix(240)) : summaryCandidate
+        return AgentApprovalRequest(
+            toolName: toolName,
+            domain: "",
+            actionSummary: actionSummary,
+            reversibility: .irreversible
+        )
+    }
+
     /// Runs one `app-server` turn off the actor so `stop()` / Kill Switch never blocks behind `read()`.
     private nonisolated static func runAppServerTurn(
         warm: inout WarmAppServerSession,
         request: HarnessRequest,
         idleTimeout: TimeInterval,
         continuation: AsyncStream<HarnessEvent>.Continuation
-    ) -> (didDispatch: Bool, succeeded: Bool) {
+    ) async -> (didDispatch: Bool, succeeded: Bool) {
         let rpcID = warm.nextRPCID
         warm.nextRPCID += 1
         let turnParams = appServerTurnStartParams(threadID: warm.threadID, request: request)
@@ -791,15 +835,29 @@ public actor CodexHarness: HarnessTransport {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
 
             if let reqMethod = obj["method"] as? String, let reqID = obj["id"] {
-                let reqParams = obj["params"] as? [String: Any]
-                let accept = request.effectivePermissionMode == .fullAccess || isOhmMCPApproval(reqParams)
-                let reply: [String: Any] =
-                    reqMethod.contains("requestApproval")
-                    ? ["jsonrpc": "2.0", "id": reqID, "result": ["decision": accept ? "accept" : "decline"]]
-                    : [
+                let reply: [String: Any]
+                if reqMethod.contains("requestApproval") {
+                    let reqParams = obj["params"] as? [String: Any]
+                    let accept: Bool
+                    if request.effectivePermissionMode == .fullAccess || isOhmMCPApproval(reqParams) {
+                        accept = true
+                    } else if !request.policyContext.isPrivateSpace,
+                        request.policyContext.trustDialMode != .look,
+                        let handler = request.policyContext.approvalHandler
+                    {
+                        let approval = Self.makeApprovalRequest(method: reqMethod, params: reqParams)
+                        let allowed = await clock.withWatchdogPaused { await handler(approval) }
+                        accept = allowed && !Task.isCancelled
+                    } else {
+                        accept = false
+                    }
+                    reply = ["jsonrpc": "2.0", "id": reqID, "result": ["decision": accept ? "accept" : "decline"]]
+                } else {
+                    reply = [
                         "jsonrpc": "2.0", "id": reqID,
                         "error": ["code": -32601, "message": "Unsupported: \(reqMethod)"],
                     ]
+                }
                 _ = SubprocessLifecycle.writeJSONLine(reply, to: warm.child.inWriteFD)
                 continue
             }

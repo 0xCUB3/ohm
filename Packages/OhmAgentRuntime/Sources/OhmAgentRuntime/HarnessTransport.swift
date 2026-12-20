@@ -473,24 +473,47 @@ final class LivePIDBox: Sendable {
 
 /// Thread-safe timestamp tracker shared by subprocess harness watchdogs.
 final class ActivityClock: Sendable {
-    private let lastActivity = Mutex(Date())
+    private struct State {
+        var lastActivity = Date()
+        var pausedCount = 0
+    }
+
+    private let state = Mutex(State())
 
     func touch() {
-        lastActivity.withLock { $0 = Date() }
+        state.withLock { $0.lastActivity = Date() }
     }
 
     func elapsedSinceLastActivity() -> TimeInterval {
-        lastActivity.withLock { Date().timeIntervalSince($0) }
+        state.withLock { Date().timeIntervalSince($0.lastActivity) }
+    }
+
+    /// Suspends watchdog timeout firing while awaiting an external decision (for example, user approval),
+    /// then resets the idle clock so the post-approval window starts fresh.
+    func withWatchdogPaused<T>(_ body: () async -> T) async -> T {
+        state.withLock { $0.pausedCount += 1 }
+        defer {
+            state.withLock {
+                $0.pausedCount = max(0, $0.pausedCount - 1)
+                $0.lastActivity = Date()
+            }
+        }
+        return await body()
     }
 
     func startWatchdog(
         timeoutSeconds: TimeInterval,
         onTimeout: @escaping @Sendable () -> Void
     ) -> Task<Void, Never> {
-        Task.detached {
+        let pollNanoseconds = UInt64(min(0.5, max(0.01, timeoutSeconds / 4)) * 1_000_000_000)
+        return Task.detached {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                if self.elapsedSinceLastActivity() >= timeoutSeconds {
+                try? await Task.sleep(nanoseconds: pollNanoseconds)
+                if Task.isCancelled { break }
+                let timedOut = self.state.withLock {
+                    $0.pausedCount == 0 && Date().timeIntervalSince($0.lastActivity) >= timeoutSeconds
+                }
+                if timedOut {
                     onTimeout()
                     break
                 }

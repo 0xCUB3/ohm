@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -1051,5 +1052,211 @@ struct OhmCLIErgonomicsTests {
         #expect(controller.phase == .failed)
         #expect(controller.errorMessage == "Codex sign-in process stopped accepting input.")
         #expect(failElapsed < .seconds(3))
+    }
+}
+
+@Suite("Harness approval routing and watchdog pause")
+struct HarnessApprovalRoutingTests {
+    @Test("Codex Guard Mode routes requestApproval to policyContext.approvalHandler and fails closed")
+    func codexGuardModeRoutesApprovalToPolicyHandler() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-codex-approval-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("decisions.jsonl")
+        let script = dir.appendingPathComponent("mock-codex-app-server.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        if "features" in sys.argv:
+            sys.exit(1)
+        log_path = \(String(reflecting: logURL.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "thread/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-1"}}})
+            elif method == "turn/start":
+                send({"jsonrpc": "2.0", "id": 99, "method": "item/commandExecution/requestApproval", "params": {"command": "echo hi"}})
+                reply = json.loads(sys.stdin.readline())
+                with open(log_path, "a") as f:
+                    f.write(json.dumps(reply.get("result", {})) + "\\n")
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let cases: [(mode: TrustDialMode, isPrivate: Bool, replyAllow: Bool, expected: String, expectCalls: Int)] = [
+            (.ask, false, true, "accept", 1),
+            (.ask, false, false, "decline", 1),
+            (.look, false, true, "decline", 0),
+            (.ask, true, true, "decline", 0),
+        ]
+
+        var expectedDecisions: [String] = []
+        for testCase in cases {
+            let received = Mutex<[AgentApprovalRequest]>([])
+            let policy = AgentPolicyContext(
+                isPrivateSpace: testCase.isPrivate,
+                trustDialMode: testCase.mode,
+                approvalHandler: { req in
+                    received.withLock { $0.append(req) }
+                    return testCase.replyAllow
+                }
+            )
+            let harness = CodexHarness(
+                executablePath: script.path,
+                mode: .appServer,
+                idleTimeoutSeconds: 10.0
+            )
+            let request = HarnessRequest(
+                prompt: "run echo",
+                policyContext: policy,
+                permissionMode: .guardMode
+            )
+            for await _ in await harness.start(request: request) {}
+            await harness.stop()
+
+            let captured = received.withLock { $0 }
+            #expect(captured.count == testCase.expectCalls)
+            if let first = captured.first {
+                #expect(first.reversibility == .irreversible)
+                #expect(first.domain.isEmpty)
+                #expect(first.actionSummary == "echo hi")
+            }
+            expectedDecisions.append(testCase.expected)
+        }
+
+        let decisions = try String(contentsOf: logURL, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { line in
+                (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["decision"] as? String
+            }
+        #expect(decisions == expectedDecisions)
+    }
+
+    @Test("ACP Guard Mode routes execute permission requests to policyContext.approvalHandler and fails closed")
+    func acpGuardModeRoutesPermissionToPolicyHandler() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-acp-approval-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("outcomes.jsonl")
+        let script = dir.appendingPathComponent("mock-acp-approval.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        log_path = \(String(reflecting: logURL.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-perm-1"}})
+            elif method == "session/prompt":
+                send({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "session/request_permission",
+                    "params": {
+                        "toolCall": {"kind": "execute", "name": "bash", "title": "Run echo"},
+                        "options": [
+                            {"optionId": "allow-1", "kind": "allow_once"},
+                            {"optionId": "reject-1", "kind": "reject_once"}
+                        ]
+                    }
+                })
+                reply = json.loads(sys.stdin.readline())
+                with open(log_path, "a") as f:
+                    f.write(json.dumps(reply.get("result", {}).get("outcome", {})) + "\\n")
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let cases: [(mode: TrustDialMode, isPrivate: Bool, replyAllow: Bool, expected: String, expectCalls: Int)] = [
+            (.ask, false, true, "allow-1", 1),
+            (.ask, false, false, "reject-1", 1),
+            (.look, false, true, "reject-1", 0),
+            (.ask, true, true, "reject-1", 0),
+        ]
+
+        var expectedOptionIDs: [String] = []
+        for testCase in cases {
+            let received = Mutex<[AgentApprovalRequest]>([])
+            let policy = AgentPolicyContext(
+                isPrivateSpace: testCase.isPrivate,
+                trustDialMode: testCase.mode,
+                approvalHandler: { req in
+                    received.withLock { $0.append(req) }
+                    return testCase.replyAllow
+                }
+            )
+            let harness = ACPHarness(
+                executablePath: "/usr/bin/python3",
+                arguments: [script.path],
+                displayName: "MockACP",
+                idleTimeoutSeconds: 10.0
+            )
+            let request = HarnessRequest(
+                prompt: "run echo",
+                policyContext: policy,
+                permissionMode: .guardMode
+            )
+            for await _ in await harness.start(request: request) {}
+            await harness.stop()
+
+            let captured = received.withLock { $0 }
+            #expect(captured.count == testCase.expectCalls)
+            if let first = captured.first {
+                #expect(first.reversibility == .irreversible)
+                #expect(first.domain.isEmpty)
+                #expect(first.actionSummary == "Run echo")
+            }
+            expectedOptionIDs.append(testCase.expected)
+        }
+
+        let optionIDs = try String(contentsOf: logURL, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { line in
+                (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["optionId"] as? String
+            }
+        #expect(optionIDs == expectedOptionIDs)
+    }
+
+    @Test("ActivityClock pauses watchdog firing during approval and resumes with a fresh idle window")
+    func activityClockPausesWatchdogDuringApproval() async {
+        let clock = ActivityClock()
+        let fired = Mutex(false)
+        let watchdog = clock.startWatchdog(timeoutSeconds: 0.15) {
+            fired.withLock { $0 = true }
+        }
+        defer { watchdog.cancel() }
+
+        await clock.withWatchdogPaused {
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(!fired.withLock { $0 })
+        }
+
+        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(fired.withLock { $0 })
     }
 }
