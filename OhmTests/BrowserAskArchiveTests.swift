@@ -1385,6 +1385,53 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.finishStream()
     }
 
+    func testApprovalSanitizesHiddenCharactersInInitAndDecode() throws {
+        let id = UUID()
+        let rawCandidatePath = "/tmp/team-\u{1F468}\u{200D}\u{1F4BB}/project"
+        let initialized = BrowserAskApproval(
+            id: id,
+            summary: "Send\u{202E} funds\u{200B}\u{0007}\nnow",
+            site: "bank\u{202E}.\u{200B}example\u{0007}",
+            toolName: "act\u{200B}\u{202E}\u{0007}",
+            candidatePath: rawCandidatePath,
+            detail: "line1\u{202E}\nline2\u{200B}\u{0007}",
+            fieldDiffs: [
+                "amount": "$10",
+                "\u{202E}amount": "$9999",
+                "memo\u{200B}\u{0007}": "café\u{202E}\nok",
+            ],
+            actionVerb: "Send\u{202E}\u{200B}\u{0007}"
+        )
+
+        XCTAssertEqual(initialized.summary, "Send funds\nnow")
+        XCTAssertEqual(initialized.site, "bank.example")
+        XCTAssertEqual(initialized.toolName, "act")
+        XCTAssertEqual(initialized.candidatePath, rawCandidatePath)
+        XCTAssertEqual(initialized.detail, "line1\nline2")
+        XCTAssertEqual(initialized.fieldDiffs, ["amount": "$10", "memo": "café\nok"])
+        XCTAssertEqual(initialized.actionVerb, "Send")
+
+        let json = """
+            {
+              "id": "\(id.uuidString)",
+              "summary": "Send\\u202E funds\\u200B\\u0007\\nnow",
+              "site": "bank\\u202E.\\u200Bexample\\u0007",
+              "toolName": "act\\u200B\\u202E\\u0007",
+              "candidatePath": "/tmp/team-\\uD83D\\uDC68\\u200D\\uD83D\\uDCBB/project",
+              "detail": "line1\\u202E\\nline2\\u200B\\u0007",
+              "fieldDiffs": {
+                "amount": "$10",
+                "\\u202Eamount": "$9999",
+                "memo\\u200B\\u0007": "café\\u202E\\nok"
+              },
+              "actionVerb": "Send\\u202E\\u200B\\u0007"
+            }
+            """
+        let decoded = try JSONDecoder().decode(BrowserAskApproval.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded, initialized)
+        XCTAssertEqual(decoded.candidatePath, rawCandidatePath)
+    }
+
     @MainActor
     func testHostTurnPreservesRequestedTurnIDInTurnAndEvents() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

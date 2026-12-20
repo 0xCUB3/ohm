@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Synchronization
 
 /// Transport C: Standard Agent Client Protocol (ACP) JSON-RPC 2.0 stdio subprocess adapter.

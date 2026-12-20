@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Synchronization
 
 public enum CodexTransportMode: String, Sendable, Codable {

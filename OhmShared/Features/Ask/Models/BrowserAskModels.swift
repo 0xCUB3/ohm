@@ -224,29 +224,43 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
         fieldDiffs: [String: String] = [:], actionVerb: String? = nil, isUndoable: Bool = false
     ) {
         self.id = id
-        self.summary = summary
-        self.site = site
-        self.toolName = toolName
+        self.summary = ApprovalTextSanitizer.sanitize(summary)
+        self.site = ApprovalTextSanitizer.sanitize(site)
+        self.toolName = ApprovalTextSanitizer.sanitize(toolName)
         self.kind = kind
         self.candidatePath = candidatePath
-        self.detail = detail
-        self.fieldDiffs = fieldDiffs
-        self.actionVerb = actionVerb
+        self.detail = detail.map(ApprovalTextSanitizer.sanitize)
+        self.fieldDiffs = Self.sanitizeFieldDiffs(fieldDiffs)
+        self.actionVerb = actionVerb.map(ApprovalTextSanitizer.sanitize)
         self.isUndoable = isUndoable
     }
 
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(UUID.self, forKey: .id)
-        summary = try values.decode(String.self, forKey: .summary)
-        site = try values.decode(String.self, forKey: .site)
-        toolName = try values.decode(String.self, forKey: .toolName)
-        kind = try values.decodeIfPresent(Kind.self, forKey: .kind) ?? .action
-        candidatePath = try values.decodeIfPresent(String.self, forKey: .candidatePath)
-        detail = try values.decodeIfPresent(String.self, forKey: .detail)
-        fieldDiffs = try values.decodeIfPresent([String: String].self, forKey: .fieldDiffs) ?? [:]
-        actionVerb = try values.decodeIfPresent(String.self, forKey: .actionVerb)
-        isUndoable = try values.decodeIfPresent(Bool.self, forKey: .isUndoable) ?? false
+        self.init(
+            id: try values.decode(UUID.self, forKey: .id),
+            summary: try values.decode(String.self, forKey: .summary),
+            site: try values.decode(String.self, forKey: .site),
+            toolName: try values.decode(String.self, forKey: .toolName),
+            kind: try values.decodeIfPresent(Kind.self, forKey: .kind) ?? .action,
+            candidatePath: try values.decodeIfPresent(String.self, forKey: .candidatePath),
+            detail: try values.decodeIfPresent(String.self, forKey: .detail),
+            fieldDiffs: try values.decodeIfPresent([String: String].self, forKey: .fieldDiffs) ?? [:],
+            actionVerb: try values.decodeIfPresent(String.self, forKey: .actionVerb),
+            isUndoable: try values.decodeIfPresent(Bool.self, forKey: .isUndoable) ?? false
+        )
+    }
+
+    private static func sanitizeFieldDiffs(_ diffs: [String: String]) -> [String: String] {
+        var clean: [String: String] = [:]
+        clean.reserveCapacity(diffs.count)
+        for (key, value) in diffs.sorted(by: { $0.key < $1.key }) {
+            let sanitizedKey = ApprovalTextSanitizer.sanitize(key)
+            if clean[sanitizedKey] == nil || key == sanitizedKey {
+                clean[sanitizedKey] = ApprovalTextSanitizer.sanitize(value)
+            }
+        }
+        return clean
     }
 }
 
