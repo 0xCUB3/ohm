@@ -87,7 +87,7 @@ final class OrbitTabDragTracker {
 /// Lightweight NSCache decoding raw favicon bytes from `FaviconAssets` without
 /// coupling Orbit to legacy Ohm tab icon machinery.
 @MainActor
-private final class OrbitFaviconCache {
+final class OrbitFaviconCache {
     static let shared = OrbitFaviconCache()
     private let cache = NSCache<NSString, NSImage>()
 
@@ -96,11 +96,18 @@ private final class OrbitFaviconCache {
     }
 
     func image(for icon: FaviconAssets.Image) -> NSImage? {
-        let key = NSString(string: "\(icon.identity.hashValue):\(icon.data.count)")
+        image(for: icon.data, key: NSString(string: "\(icon.identity.hashValue):\(icon.data.count)"))
+    }
+
+    func image(for data: Data) -> NSImage? {
+        image(for: data, key: NSString(string: "data:\(data.hashValue):\(data.count)"))
+    }
+
+    private func image(for data: Data, key: NSString) -> NSImage? {
         if let cached = cache.object(forKey: key) {
             return cached
         }
-        guard let decoded = NSImage(data: icon.data) else { return nil }
+        guard let decoded = NSImage(data: data) else { return nil }
         cache.setObject(decoded, forKey: key)
         return decoded
     }
@@ -223,7 +230,6 @@ private struct OrbitTabAudioButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
 
     static func label(isMuted: Bool) -> LocalizedStringKey {
         isMuted ? "Unmute Tab" : "Mute Tab"
@@ -233,22 +239,10 @@ private struct OrbitTabAudioButton: View {
         Button(action: action) {
             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(
-                    isHovered
-                        ? OrbitTokens.primaryInk(for: colorScheme)
-                        : OrbitTokens.secondaryInk(for: colorScheme)
-                )
+                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
                 .frame(width: 18, height: 18)
-                .background {
-                    if isHovered {
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(OrbitTokens.hoverFill(for: colorScheme))
-                    }
-                }
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
         .help(Self.label(isMuted: isMuted))
         .accessibilityLabel(Self.label(isMuted: isMuted))
     }
@@ -282,7 +276,6 @@ struct OrbitTabRowView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
-    @State private var isCloseHovered = false
     @State private var isDropTargeted = false
 
     private var assignment: BrowserTabRuntimeAssignment {
@@ -334,18 +327,7 @@ struct OrbitTabRowView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .mask {
-                        if isHovered && audioSession == nil {
-                            HStack(spacing: 0) {
-                                Color.black
-                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 14)
-                                Color.clear.frame(width: 16)
-                            }
-                        } else {
-                            Color.black
-                        }
-                    }
+                    .orbitTrailingTitleFade(active: isHovered && audioSession == nil, fadeWidth: 14, clearWidth: 16)
             }
             .padding(.leading, 7)
             .padding(.trailing, audioSession != nil ? (isHovered ? 48 : 28) : 8)
@@ -376,22 +358,10 @@ struct OrbitTabRowView: View {
                         Button(action: closeTab) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(
-                                    isCloseHovered
-                                        ? OrbitTokens.primaryInk(for: colorScheme)
-                                        : OrbitTokens.secondaryInk(for: colorScheme)
-                                )
+                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
                                 .frame(width: 18, height: 18)
-                                .background {
-                                    if isCloseHovered {
-                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                            .fill(OrbitTokens.hoverFill(for: colorScheme))
-                                    }
-                                }
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .onHover { isCloseHovered = $0 }
+                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
                         .transition(
                             reduceMotion
                                 ? .opacity
@@ -423,9 +393,8 @@ struct OrbitTabRowView: View {
         }
         .orbitTabMorph(id: tab.id, in: tabsNamespace, isSource: isMorphSource)
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) {
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
                 isHovered = hovering
-                if !hovering { isCloseHovered = false }
             }
         }
         .draggable(BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
@@ -532,6 +501,7 @@ private struct OrbitSplitMemberCell: View {
     let isActive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var assignment: BrowserTabRuntimeAssignment {
@@ -540,6 +510,11 @@ private struct OrbitSplitMemberCell: View {
 
     private var isLoading: Bool {
         model.pages.residentPage(matching: assignment)?.live.isLoading == true
+    }
+
+    private var displayTitle: String {
+        let resolved = tab.shownTitle(in: model.browser.core.state)
+        return resolved.isEmpty ? String(localized: "Untitled") : resolved
     }
 
     var body: some View {
@@ -555,7 +530,7 @@ private struct OrbitSplitMemberCell: View {
                     cornerRadius: 4,
                     isLoading: isLoading
                 )
-                Text(verbatim: tab.shownTitle(in: model.browser.core.state))
+                Text(verbatim: displayTitle)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(
                         isActive || isHovered
@@ -565,18 +540,7 @@ private struct OrbitSplitMemberCell: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .mask {
-                        if isHovered {
-                            HStack(spacing: 0) {
-                                Color.black
-                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 12)
-                                Color.clear.frame(width: 14)
-                            }
-                        } else {
-                            Color.black
-                        }
-                    }
+                    .orbitTrailingTitleFade(active: isHovered, fadeWidth: 12, clearWidth: 14)
             }
             .padding(.horizontal, 6)
             .frame(
@@ -588,7 +552,13 @@ private struct OrbitSplitMemberCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
+        .accessibilityLabel(displayTitle)
         .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityActions {
+            Button("Close Tab") {
+                OrbitTabActions.close(tab: tab, in: space, model: model)
+            }
+        }
         .overlay(alignment: .trailing) {
             if isHovered {
                 Button {
@@ -598,9 +568,8 @@ private struct OrbitSplitMemberCell: View {
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
                         .frame(width: 16, height: 16)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
                 .padding(.trailing, 4)
                 .help(String(localized: "Close Tab"))
                 .accessibilityLabel("Close Tab")
@@ -614,7 +583,7 @@ private struct OrbitSplitMemberCell: View {
             }
         }
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
         }
         .draggable(BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
         .contextMenu {
@@ -625,6 +594,26 @@ private struct OrbitSplitMemberCell: View {
                 onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
             )
             .labelStyle(.titleAndIcon)
+        }
+    }
+}
+
+// MARK: - Title Fade Mask
+
+extension View {
+    @ViewBuilder
+    fileprivate func orbitTrailingTitleFade(active: Bool, fadeWidth: CGFloat, clearWidth: CGFloat) -> some View {
+        if active {
+            mask {
+                HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: fadeWidth)
+                    Color.clear.frame(width: clearWidth)
+                }
+            }
+        } else {
+            self
         }
     }
 }

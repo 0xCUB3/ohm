@@ -14,12 +14,16 @@ struct OrbitAskThreadSidebar: View {
     let onNewThread: (_ hostDeviceID: UUID?, _ workspacePath: String?) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var searchFieldFocused: Bool
+    @FocusState private var renamingFieldFocused: Bool
     @State private var layoutStore = AskSidebarRowLayoutStore.shared
     @State private var searchText = ""
     @State private var showsSearch = false
     @State private var showsLayoutSheet = false
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
+    @State private var threadPendingDeletion: BrowserAskThread?
     @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
@@ -59,12 +63,31 @@ struct OrbitAskThreadSidebar: View {
                     undoPill
                         .padding(.horizontal, 8)
                         .padding(.bottom, showsBottomShelves ? 44 : 8)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
                 }
             }
         }
         .background { Color.primary.opacity(colorScheme == .dark ? 0.03 : 0.022) }
         .sheet(isPresented: $showsLayoutSheet) { OrbitSidebarRowLayoutSheet(store: layoutStore) }
+        .confirmationDialog(
+            "Delete Thread?",
+            isPresented: Binding(
+                get: { threadPendingDeletion != nil },
+                set: { if !$0 { threadPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: threadPendingDeletion
+        ) { thread in
+            Button("Delete", role: .destructive) {
+                ask.deleteThread(thread.id)
+                threadPendingDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {
+                threadPendingDeletion = nil
+            }
+        } message: { thread in
+            Text("“\(thread.title)” will be permanently deleted.")
+        }
     }
 
     // MARK: - Actions - Header & Search
@@ -82,9 +105,15 @@ struct OrbitAskThreadSidebar: View {
             Spacer(minLength: 0)
 
             Button {
-                withAnimation(.easeOut(duration: 0.15)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                     showsSearch.toggle()
-                    if !showsSearch { searchText = "" }
+                    if !showsSearch {
+                        searchText = ""
+                        searchFieldFocused = false
+                    }
+                }
+                if showsSearch {
+                    DispatchQueue.main.async { searchFieldFocused = true }
                 }
             } label: {
                 Image(systemName: "magnifyingglass")
@@ -92,7 +121,8 @@ struct OrbitAskThreadSidebar: View {
                     .foregroundStyle(showsSearch ? .primary : .secondary)
                     .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
+            .accessibilityLabel("Filter threads")
             .help("Filter threads")
 
             Button {
@@ -103,7 +133,8 @@ struct OrbitAskThreadSidebar: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
+            .accessibilityLabel("Customize sidebar rows")
             .help("Customize sidebar rows")
 
             if showHost {
@@ -126,6 +157,7 @@ struct OrbitAskThreadSidebar: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .accessibilityLabel("New Thread")
                 .help("New Thread")
             } else {
                 Button {
@@ -133,7 +165,8 @@ struct OrbitAskThreadSidebar: View {
                 } label: {
                     newThreadIcon
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
+                .accessibilityLabel("New Thread")
                 .help("New Thread")
             }
         }
@@ -145,14 +178,31 @@ struct OrbitAskThreadSidebar: View {
     private var searchBar: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").font(.system(size: 10.5)).foregroundStyle(.tertiary)
-            TextField("Filter threads…", text: $searchText).textFieldStyle(.plain).font(.system(size: 12))
+            TextField("Filter threads…", text: $searchText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .focused($searchFieldFocused)
+                .onAppear {
+                    DispatchQueue.main.async {
+                        if showsSearch { searchFieldFocused = true }
+                    }
+                }
+                .onExitCommand {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+                        searchText = ""
+                        showsSearch = false
+                        searchFieldFocused = false
+                    }
+                }
             if !searchText.isEmpty {
                 Button {
                     searchText = ""
+                    searchFieldFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94))
+                .accessibilityLabel("Clear filter")
             }
         }
         .padding(.horizontal, 8)
@@ -176,7 +226,7 @@ struct OrbitAskThreadSidebar: View {
             ForEach(buckets.pinned) { threadRow($0) }
             if !buckets.active.isEmpty {
                 Rectangle()
-                    .fill(Color.primary.opacity(0.07))
+                    .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                     .frame(height: 0.5)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
@@ -236,7 +286,7 @@ struct OrbitAskThreadSidebar: View {
             isExpanded: isExpanded,
             showsLiveSpinner: showsLiveSpinner
         ) {
-            withAnimation(.easeOut(duration: 0.16)) { onToggle() }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { onToggle() }
         }
         if isExpanded {
             ScrollView(showsIndicators: false) {
@@ -265,16 +315,27 @@ struct OrbitAskThreadSidebar: View {
                 TextField("Thread title", text: $renameDraft)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
+                    .focused($renamingFieldFocused)
+                    .onAppear {
+                        DispatchQueue.main.async {
+                            if renamingThreadID == item.id { renamingFieldFocused = true }
+                        }
+                    }
                     .onSubmit {
                         ask.renameThread(item.id, to: renameDraft)
                         renamingThreadID = nil
+                        renamingFieldFocused = false
                     }
-                    .onExitCommand { renamingThreadID = nil }
+                    .onExitCommand {
+                        renamingThreadID = nil
+                        renamingFieldFocused = false
+                    }
                 Button("Save") {
                     ask.renameThread(item.id, to: renameDraft)
                     renamingThreadID = nil
+                    renamingFieldFocused = false
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
             }
@@ -318,11 +379,12 @@ struct OrbitAskThreadSidebar: View {
                 Button {
                     renameDraft = item.title
                     renamingThreadID = item.id
+                    DispatchQueue.main.async { renamingFieldFocused = true }
                 } label: {
                     Label("Rename", systemImage: "pencil")
                 }
                 Button(role: .destructive) {
-                    ask.deleteThread(item.id)
+                    threadPendingDeletion = item
                 } label: {
                     Label("Delete Thread", systemImage: "trash")
                 }
@@ -332,24 +394,16 @@ struct OrbitAskThreadSidebar: View {
 
     private var undoPill: some View {
         HStack(spacing: 8) {
-            Text("Settled thread").font(.system(size: 11.5)).foregroundStyle(.primary.opacity(0.88))
+            Text("Settled thread").font(.system(size: 11.5)).foregroundStyle(.primary)
             Spacer(minLength: 4)
             Button("Undo", action: onUndoSettle)
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96))
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
-        .background {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(colorScheme == .dark ? Color(white: 0.16) : Color.white)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
-        }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.08), radius: 8, y: 2)
+        .orbitFloatCard(cornerRadius: 9, colorScheme: colorScheme)
     }
 }
 
@@ -362,9 +416,6 @@ private struct OrbitAskShelfRowButton: View {
     let isExpanded: Bool
     let showsLiveSpinner: Bool
     let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovered = false
 
     // MARK: - Body
 
@@ -385,14 +436,9 @@ private struct OrbitAskShelfRowButton: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 30)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isHovered ? Color.primary.opacity(colorScheme == .dark ? 0.055 : 0.045) : Color.clear)
-            }
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering } }
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985, cornerRadius: 7, showsHoverFill: true))
     }
 }
 
@@ -409,6 +455,7 @@ private struct OrbitAskSidebarThreadCard: View {
     let onQuickToggleSettle: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var cardFill: Color {
@@ -447,12 +494,13 @@ private struct OrbitAskSidebarThreadCard: View {
                             RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.06))
                         }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, cornerRadius: 5, showsHoverFill: true))
                 .padding(.trailing, 5)
-                .help(snapshot.isSettled ? "Unsettle thread" : "Settle thread")
+                .accessibilityLabel(snapshot.isSettled ? "Reopen thread" : "Settle thread")
+                .help(snapshot.isSettled ? "Reopen thread" : "Settle thread")
                 .transition(.opacity)
             }
         }
-        .onHover { hovering in withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering } }
+        .onHover { hovering in withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isHovered = hovering } }
     }
 }

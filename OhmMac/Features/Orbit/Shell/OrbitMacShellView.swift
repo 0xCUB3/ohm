@@ -192,6 +192,21 @@ struct OrbitMacShellView: View {
         model.activeSpaceTint
     }
 
+    private var activePeekRequest: BrowserPeekRequest? {
+        guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return nil }
+        let spaceAssignment = BrowserSpaceRuntimeAssignment(space: space)
+        let selectedTabID = model.browser.selectedTabID(in: space.id)
+        return transientBrowsing.peekRequests.last {
+            $0.assignment == spaceAssignment && $0.sourceTabID == selectedTabID
+        }
+    }
+
+    private var activeAgentBeadsHost: OrbitAgentBeadsHost {
+        if showsSidebarChrome { return .dockedSidebar }
+        if allowsEdgePeek && isEdgePeekVisible { return .edgePeekSidebar }
+        return .topbar
+    }
+
     private var allowsEdgePeek: Bool {
         !showsSidebar && !isReaderFocusMode && !paletteController.isPresented
     }
@@ -287,9 +302,31 @@ struct OrbitMacShellView: View {
                     scheduleEdgePeekDismiss()
                 }
             }
+            .onChange(of: activeAgentBeadsHost, initial: true) { _, host in
+                agentBeads.activeHost = host
+            }
+            .onChange(of: agentBeads.isCardPresented) { _, presented in
+                if !presented && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
+                    scheduleEdgePeekDismiss()
+                }
+            }
+            .orbitEscapeMonitor(
+                isActive: activePeekRequest != nil,
+                shouldHandle: canDismissActivePeek,
+                perform: dismissActivePeek
+            )
             .onDisappear {
                 resetEdgePeekState()
             }
+    }
+
+    private func canDismissActivePeek() -> Bool {
+        !paletteController.isPresented && !selectionDot.isExpanded
+    }
+
+    private func dismissActivePeek() {
+        guard let request = activePeekRequest else { return }
+        _ = transientBrowsing.dismissPeek(request)
     }
 
     private var shellWithDrawerModifiers: some View {
@@ -332,8 +369,15 @@ struct OrbitMacShellView: View {
             }
             .onAppear {
                 syncInitialColumnVisibility()
+                agentBeads.activeHost = activeAgentBeadsHost
                 agentBeads.onSelectThread = { threadID in
                     handleStatusThreadClick(threadID: threadID)
+                }
+                agentBeads.onOpenInSplit = { threadID in
+                    openAskInDrawer(threadID: threadID)
+                }
+                agentBeads.onOpenInTab = { threadID in
+                    openAskInTab(threadID: threadID)
                 }
             }
             // Remember the last drawer thread per web tab cleanly.
@@ -407,30 +451,13 @@ struct OrbitMacShellView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .allowsHitTesting(false)
                     .transition(
-                        .orbitFluidPop(
-                            anchor: .topTrailing, appearScale: 0.86, dismissScale: 0.80, appearBlur: 4, dismissBlur: 5)
+                        reduceMotion
+                            ? .opacity
+                            : .orbitFluidPop(
+                                anchor: .topTrailing, appearScale: 0.86, dismissScale: 0.80, appearBlur: 4,
+                                dismissBlur: 5)
                     )
                     .zIndex(50)
-            }
-
-            // Borderless-safe, window-clamped Agent status overlay (hidden on Ask full tab, private windows, locked Spaces).
-            if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
-                OrbitAgentBeadsCardOverlay(
-                    ohm: ohm,
-                    controller: agentBeads,
-                    showsSidebar: showsSidebarChrome,
-                    sidebarOnRight: sidebarOnRight,
-                    sidebarWidth: effectiveSidebarWidth,
-                    askDrawerWidth: effectiveAskDrawerWidth,
-                    activeDrawerThreadID: activeDrawerThreadID,
-                    currentSpaceID: model.browser.shownSpace?.id,
-                    isAskDrawerVisible: showsAskDrawerCard,
-                    isOnAskTab: model.isShowingAskSurface,
-                    isPalettePresented: paletteController.isPresented,
-                    onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) },
-                    onOpenInTab: { threadID in openAskInTab(threadID: threadID) }
-                )
-                .zIndex(75)
             }
 
             // Held ⌃Tab recent-tab switcher (commits when Control is released).
@@ -438,8 +465,10 @@ struct OrbitMacShellView: View {
                 OrbitQuickTabSwitcherOverlay(model: model, controller: quickSwitcher)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(
-                        .orbitFluidPop(
-                            anchor: .center, appearScale: 0.92, dismissScale: 0.9, appearBlur: 4, dismissBlur: 5)
+                        reduceMotion
+                            ? .opacity
+                            : .orbitFluidPop(
+                                anchor: .center, appearScale: 0.92, dismissScale: 0.9, appearBlur: 4, dismissBlur: 5)
                     )
                     .zIndex(110)
             }
@@ -485,6 +514,7 @@ struct OrbitMacShellView: View {
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
+                .environment(\.orbitAgentBeadsHost, .dockedSidebar)
                 .frame(width: effectiveSidebarWidth)
                 .opacity(showsSidebarChrome ? 1.0 : 0.50)
                 .offset(x: showsSidebarChrome ? 0 : (sidebarOnRight ? 6 : -6))
@@ -525,7 +555,7 @@ struct OrbitMacShellView: View {
                 isPalettePresented: paletteController.isPresented,
                 isReaderFocusMode: isReaderFocusMode,
                 isEdgePeekVisible: allowsEdgePeek && isEdgePeekVisible,
-                isEscapeClaimed: selectionDot.isExpanded,
+                isEscapeClaimed: selectionDot.isExpanded || activePeekRequest != nil,
                 allowsTabSwitcher: !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked,
                 switcher: quickSwitcher,
                 recentItems: { model.browser.recentTabItems() },
@@ -566,6 +596,7 @@ struct OrbitMacShellView: View {
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
+                .environment(\.orbitAgentBeadsHost, .topbar)
                 .allowsHitTesting(!paletteController.isPresented)
                 .transition(.opacity)
             }
@@ -622,7 +653,7 @@ struct OrbitMacShellView: View {
                     boundThreadID: $drawerSelectedThreadID,
                     isPresented: isAskDrawerVisible,
                     isPalettePresented: paletteController.isPresented,
-                    isSelectionDotExpanded: selectionDot.isExpanded,
+                    isSelectionDotExpanded: selectionDot.isExpanded || activePeekRequest != nil,
                     onOpenSettings: { destination in openSettingsDestination(destination) },
                     onExpandToFullTab: { promoteDrawerToFullTab() },
                     onCloseDrawer: { closeAskDrawer() }
@@ -696,6 +727,7 @@ struct OrbitMacShellView: View {
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID
                 )
+                .environment(\.orbitAgentBeadsHost, .edgePeekSidebar)
                 .frame(width: effectiveSidebarWidth)
                 .frame(maxHeight: .infinity)
                 .background {
@@ -757,7 +789,9 @@ struct OrbitMacShellView: View {
             guard !Task.isCancelled,
                 !isEdgeTriggerHovered,
                 !isEdgePeekHovered,
-                !OrbitTabDragTracker.shared.isDragging
+                !OrbitTabDragTracker.shared.isDragging,
+                !agentBeads.isCardPresented,
+                agentBeads.urgentApprovalThreadID == nil
             else { return }
             withAnimation(edgePeekAnimation) {
                 isEdgePeekVisible = false
@@ -1133,14 +1167,13 @@ private struct OrbitAskDrawerCard: View {
     let onExpandToFullTab: () -> Void
     let onCloseDrawer: () -> Void
 
-    @State private var isSourcePickerPresented = false
+    @State private var drawerAnchor = DrawerAnchorBox()
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         OrbitAskTabView(
             boundThreadID: $boundThreadID,
             isDrawerPresented: isPresented,
-            isSourcePickerPresented: $isSourcePickerPresented,
             onOpenSettings: onOpenSettings,
             onExpandToFullTab: onExpandToFullTab,
             onCloseDrawer: onCloseDrawer
@@ -1148,19 +1181,27 @@ private struct OrbitAskDrawerCard: View {
         .frame(width: width)
         .frame(maxHeight: .infinity)
         .background {
-            OrbitDrawerEscapeMonitor(
-                isPresented: isPresented,
-                isBlocked: isPalettePresented || isSelectionDotExpanded,
-                isSourcePickerPresented: isSourcePickerPresented,
-                onDismissSourcePicker: { isSourcePickerPresented = false },
-                onClose: onCloseDrawer
-            )
-        }
-        .onChange(of: isPresented) { _, presented in
-            if !presented {
-                isSourcePickerPresented = false
+            OrbitDrawerAnchorView { view in
+                drawerAnchor.view = view
             }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
+        .orbitEscapeMonitor(
+            isActive: isPresented,
+            shouldHandle: {
+                guard !isPalettePresented, !isSelectionDotExpanded,
+                    let anchor = drawerAnchor.view,
+                    let win = anchor.window,
+                    let responderView = win.firstResponder as? NSView
+                else { return false }
+                // Verify the focused responder lies geometrically inside this Ask Drawer card
+                // so WKWebView modals, video, autocomplete, and the selection card keep Escape.
+                return anchor.convert(anchor.bounds, to: nil)
+                    .intersects(responderView.convert(responderView.bounds, to: nil))
+            },
+            perform: onCloseDrawer
+        )
         .background {
             if colorScheme == .dark {
                 OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .withinWindow, state: .active)
@@ -1170,101 +1211,33 @@ private struct OrbitAskDrawerCard: View {
         }
         // Concentric with the adjacent web card so the two read as one native surface family without shadow bleed.
         .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5)
-                .allowsHitTesting(false)
-        }
+        .orbitHairlineRim(cornerRadius: OrbitTokens.webViewCornerRadius)
         .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
         .accessibilityIdentifier("orbit-ask-drawer")
     }
 }
 
-/// Drawer-scoped Escape handler: dismisses an open source picker first (regardless of focus),
-/// otherwise closes the Ask drawer ONLY when focus (`firstResponder`) is inside the drawer's
-/// own frame, never during IME composition, and never when a webpage, modal, command palette,
-/// or selection-dot card owns Escape.
-private struct OrbitDrawerEscapeMonitor: NSViewRepresentable {
-    let isPresented: Bool
-    let isBlocked: Bool
-    let isSourcePickerPresented: Bool
-    let onDismissSourcePicker: () -> Void
-    let onClose: () -> Void
+@MainActor
+private final class DrawerAnchorBox {
+    weak var view: NSView?
+}
 
-    func makeNSView(context: Context) -> MonitorView {
-        let v = MonitorView()
-        update(v)
-        return v
+private struct OrbitDrawerAnchorView: NSViewRepresentable {
+    let onAttach: @MainActor (NSView) -> Void
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        onAttach(view)
+        return view
     }
 
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        update(nsView)
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        onAttach(nsView)
     }
 
-    private func update(_ v: MonitorView) {
-        v.isPresented = isPresented
-        v.isBlocked = isBlocked
-        v.isSourcePickerPresented = isSourcePickerPresented
-        v.onDismissSourcePicker = onDismissSourcePicker
-        v.onClose = onClose
-        v.syncMonitor()
-    }
-
-    final class MonitorView: NSView {
-        var isPresented = false
-        var isBlocked = false
-        var isSourcePickerPresented = false
-        var onDismissSourcePicker: (() -> Void)?
-        var onClose: (() -> Void)?
-        nonisolated(unsafe) private var monitor: Any?
-
+    @MainActor
+    final class AnchorView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            syncMonitor()
-        }
-
-        func syncMonitor() {
-            guard window != nil, isPresented else {
-                removeMonitor()
-                return
-            }
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let win = self.window, event.window === win else { return event }
-                guard self.isPresented, !self.isBlocked,
-                    event.keyCode == 53,
-                    event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-                else { return event }
-                if let tv = win.firstResponder as? NSTextView, tv.hasMarkedText() {
-                    return event
-                }
-                if self.isSourcePickerPresented {
-                    self.onDismissSourcePicker?()
-                    return nil
-                }
-                guard let responderView = win.firstResponder as? NSView else { return event }
-                // Verify the focused responder lies geometrically inside this Ask Drawer card
-                // so WKWebView modals, video, autocomplete, and the selection card keep Escape.
-                let drawerRectInWindow = self.convert(self.bounds, to: nil)
-                let responderRectInWindow = responderView.convert(responderView.bounds, to: nil)
-                guard drawerRectInWindow.intersects(responderRectInWindow) else { return event }
-                self.onClose?()
-                return nil
-            }
-        }
-
-        private func removeMonitor() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-        }
-
-        deinit {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-        }
     }
 }
 
@@ -1281,6 +1254,7 @@ private struct OrbitReaderFocusExitPill: View {
     let onExit: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -1303,7 +1277,7 @@ private struct OrbitReaderFocusExitPill: View {
         .buttonStyle(.plain)
         .opacity(isHovered ? 1 : 0.55)
         .onHover { hovering in
-            withAnimation(OrbitTokens.selectorSpring) { isHovered = hovering }
+            withAnimation(reduceMotion ? nil : OrbitTokens.selectorSpring) { isHovered = hovering }
         }
         .help("Exit Focus (Esc)")
         .accessibilityIdentifier("orbit-reader-focus-exit")
@@ -1407,10 +1381,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
         .orbitGlassSurface(
             in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-        }
+        .orbitHairlineRim(cornerRadius: OrbitTokens.peekCornerRadius)
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-quick-tab-switcher")
@@ -1632,7 +1603,7 @@ private struct OrbitShellKeyMonitor: NSViewRepresentable {
         }
 
         private func isComposing(in window: NSWindow) -> Bool {
-            (window.firstResponder as? NSTextView)?.hasMarkedText() == true
+            (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
         }
     }
 }

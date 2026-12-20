@@ -15,7 +15,6 @@ enum OrbitTokens {
     static let sidebarWidth: CGFloat = 236
     static let askDrawerWidth: CGFloat = 352
     static let inset: CGFloat = 16
-    static let readingWidth: CGFloat = 608
     static let prose: CGFloat = 13
     /// Uniform height for Topbar & Sidebar controls and tab pills.
     static let controlHeight: CGFloat = 30
@@ -59,7 +58,6 @@ enum OrbitTokens {
     static let floatDismissSpring = microSpring
     static let findBarAppearSpring = morphSpring
     static let findBarDismissSpring = microSpring
-    static let morphWidthSpring = morphSpring
     static let disclosureSpring = morphSpring
 
     // MARK: - Atmospheric Glass Palette
@@ -262,6 +260,122 @@ extension View {
                         .frame(height: bottom)
                 }
             }
+        }
+    }
+
+    /// Window-scoped Escape monitor that ignores IME composition, sheets, modals,
+    /// non-key windows, and modified key presses.
+    func orbitEscapeMonitor(
+        isActive: Bool,
+        shouldHandle: @escaping @MainActor () -> Bool = { true },
+        perform: @escaping @MainActor () -> Void
+    ) -> some View {
+        background {
+            OrbitEscapeMonitorRepresentable(
+                isActive: isActive,
+                shouldHandle: shouldHandle,
+                perform: perform
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// Consistent subtle hairline rim around continuous rounded floating surfaces.
+    func orbitHairlineRim(cornerRadius: CGFloat) -> some View {
+        overlay {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct OrbitEscapeMonitorRepresentable: NSViewRepresentable {
+    let isActive: Bool
+    let shouldHandle: @MainActor () -> Bool
+    let perform: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        update(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: MonitorView, context: Context) {
+        update(nsView)
+    }
+
+    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
+        nsView.stop()
+    }
+
+    private func update(_ view: MonitorView) {
+        view.isActive = isActive
+        view.shouldHandle = shouldHandle
+        view.perform = perform
+        view.syncMonitor()
+    }
+
+    @MainActor
+    final class MonitorView: NSView {
+        var isActive = false
+        var shouldHandle: () -> Bool = { true }
+        var perform: () -> Void = {}
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncMonitor()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { stop() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func syncMonitor() {
+            guard window != nil, isActive else {
+                stop()
+                return
+            }
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+                guard let self,
+                    event.keyCode == 53,
+                    event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                        .subtracting([.capsLock, .numericPad, .function]).isEmpty
+                else { return event }
+                let windowNumber = event.windowNumber
+                let handled = MainActor.assumeIsolated {
+                    self.handleEscape(windowNumber: windowNumber)
+                }
+                return handled ? nil : event
+            }
+        }
+
+        func stop() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func handleEscape(windowNumber: Int) -> Bool {
+            guard isActive,
+                let win = window,
+                win.windowNumber == windowNumber,
+                win.isKeyWindow,
+                win.attachedSheet == nil,
+                NSApp.modalWindow == nil,
+                (win.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+                shouldHandle()
+            else { return false }
+            perform()
+            return true
         }
     }
 }

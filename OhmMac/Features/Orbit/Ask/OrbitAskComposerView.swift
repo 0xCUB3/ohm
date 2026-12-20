@@ -90,7 +90,6 @@ struct OrbitAskComposerView: View {
     let isFullTab: Bool
     let showsFolderInHeader: Bool
     let readingWidth: CGFloat
-    let submitRequest: Int
     var isComposerFocused: FocusState<Bool>.Binding
     @Binding var chosen: [BrowserAskPageContext.Source]
     @Binding var sourceError: Bool
@@ -202,6 +201,13 @@ struct OrbitAskComposerView: View {
                 .onSubmit { submitOrStop(activeRow: activeRow) }
                 .onKeyPress(.upArrow) { moveHybridSelection(by: -1) }
                 .onKeyPress(.downArrow) { moveHybridSelection(by: 1) }
+                .onKeyPress(.escape) {
+                    guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                        selectedHybridRowID != nil || hybridModeOverride != nil
+                    else { return .ignored }
+                    resetHybridSelection(clearOverride: true)
+                    return .handled
+                }
                 .onKeyPress(.tab) {
                     guard showsHybridResults, !hasAskContext, !isCommandQuery,
                         (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
@@ -232,7 +238,7 @@ struct OrbitAskComposerView: View {
             .padding(.bottom, 10)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background(
-                colorScheme == .dark ? Color.white.opacity(0.055) : Color(nsColor: .textBackgroundColor),
+                colorScheme == .dark ? Color.primary.opacity(0.055) : Color(nsColor: .textBackgroundColor),
                 in: RoundedRectangle(cornerRadius: isUniversalNewTab ? 18 : 16, style: .continuous)
             )
             .overlay {
@@ -260,7 +266,7 @@ struct OrbitAskComposerView: View {
                         .keyboardShortcut("v", modifiers: .command)
                         .hidden()
                 }
-                if thread?.isRunning == true {
+                if isComposerFocused.wrappedValue && thread?.isRunning == true {
                     Button("Stop") {
                         if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
                     }
@@ -299,7 +305,6 @@ struct OrbitAskComposerView: View {
                 resetHybridSelection(clearOverride: true)
             }
         }
-        .onChange(of: submitRequest) { _, _ in submitOrStop(activeRow: highlightedHybridRow(in: hybridOmniboxRows)) }
         .onDisappear { searchEngine.cancel() }
         .task(id: thread?.runningTurn?.id) {
             showsStop = false
@@ -324,14 +329,21 @@ struct OrbitAskComposerView: View {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         if let currentPath { panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true) }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        let selectedPath = url.path
-        Task {
-            let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath)
-            await MainActor.run {
-                guard let approved else { return }
-                ask.setWorkspace(approved, for: ensureThread().id)
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            let selectedPath = url.path
+            Task {
+                let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath)
+                await MainActor.run {
+                    guard let approved else { return }
+                    ask.setWorkspace(approved, for: ensureThread().id)
+                }
             }
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            panel.begin(completionHandler: handleResponse)
         }
     }
 
@@ -462,6 +474,111 @@ struct OrbitAskComposerView: View {
         .disabled(reading || thread?.isRunning == true)
         .accessibilityLabel("Add Context")
         .help("Attach files, folder, or browser tab")
+        .popover(isPresented: $showsSourcePicker, arrowEdge: .top) {
+            sourcePickerPopover
+                .orbitPopoverSurface(colorScheme: colorScheme)
+        }
+    }
+
+    private var sourcePickerPopover: some View {
+        let openSources = model?.browser.shownSpace?.tabs.models.compactMap { model?.askSource($0.id) } ?? []
+        return VStack(alignment: .leading, spacing: 2) {
+            if chosen.isEmpty, let turn = thread?.turns.last, !turn.state.isRunning,
+                let sources = turn.attachedPage?.sources, !sources.isEmpty
+            {
+                Button {
+                    chosen = sources
+                    sourceError = false
+                    showsSourcePicker = false
+                    isComposerFocused.wrappedValue = true
+                    if trimmedPrompt.isEmpty { ask.setDraft(turn.prompt, for: thread?.id) }
+                } label: {
+                    Label("Edit Compared Tabs", systemImage: "pencil").frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+
+                Button {
+                    chosen = sources
+                    showsSourcePicker = false
+                    ask.setDraft(turn.prompt, for: thread?.id)
+                    submitAsk()
+                } label: {
+                    Label("Refresh Comparison", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .disabled(!trimmedPrompt.isEmpty || ask.sendBlocker(in: thread) != nil)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+
+                Divider().padding(.vertical, 4)
+            }
+
+            if openSources.isEmpty {
+                Text("No open web pages to compare")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            } else {
+                let sourceRows = VStack(alignment: .leading, spacing: 2) {
+                    ForEach(openSources) { source in
+                        let picked = chosen.contains { $0.id == source.id }
+                        Button {
+                            sourceError = false
+                            if picked {
+                                chosen.removeAll { $0.id == source.id }
+                            } else if chosen.count < 6 {
+                                chosen.append(source)
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: picked ? "checkmark" : "rectangle.on.rectangle")
+                                    .font(.system(size: 11, weight: picked ? .semibold : .regular))
+                                    .foregroundStyle(picked ? Color.accentColor : Color.secondary)
+                                    .frame(width: 14)
+                                Text(verbatim: source.title)
+                                    .font(.system(size: 12.5))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!picked && chosen.count >= 6)
+                    }
+                }
+                ViewThatFits(in: .vertical) {
+                    sourceRows
+                    ScrollView { sourceRows }.frame(maxHeight: 220)
+                }
+            }
+
+            if !chosen.isEmpty {
+                Divider().padding(.vertical, 4)
+                Button {
+                    chosen = []
+                    sourceError = false
+                    showsSourcePicker = false
+                } label: {
+                    Label("Clear Tabs", systemImage: "xmark")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+            }
+        }
+        .font(.system(size: 12.5))
+        .padding(8)
+        .frame(width: 260)
     }
 
     /// Slim removable chips shown above the composer when a tab, comparison source, or workspace folder is attached.
@@ -519,6 +636,7 @@ struct OrbitAskComposerView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(reading)
+                        .accessibilityLabel("Remove \(source.title) from comparison")
                         .help("Remove from comparison without closing this tab")
                     }
                 }
@@ -547,6 +665,7 @@ struct OrbitAskComposerView: View {
                     Image(systemName: "xmark").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(title)")
             }
         }
         .foregroundStyle(.secondary)
@@ -594,8 +713,15 @@ struct OrbitAskComposerView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.prompt = String(localized: "Attach")
-        guard panel.runModal() == .OK else { return }
-        attach(panel.urls)
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK else { return }
+            attach(panel.urls)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            panel.begin(completionHandler: handleResponse)
+        }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -956,9 +1082,8 @@ struct OrbitAskComposerView: View {
                 .padding(.vertical, 3)
                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .menuStyle(.button)
+            .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .buttonStyle(.plain)
             .help("Change model")
             .accessibilityLabel("Model: \(label)")
 
@@ -1024,21 +1149,17 @@ struct OrbitAskComposerView: View {
             submitOrStop(activeRow: activeRow)
         } label: {
             Image(systemName: isStop ? "stop.fill" : (activeRow?.submitSymbol ?? "arrow.up"))
-                .accessibilityLabel(isStop ? "Stop" : (activeRow?.submitAccessibilityLabel ?? "Send"))
                 .font(.system(size: isStop ? 9 : 11.5, weight: .semibold))
-                .foregroundStyle(
-                    isStop || sendEnabled ? (colorScheme == .dark ? Color.black : Color.white) : .secondary
-                )
+                .foregroundStyle(isStop || sendEnabled ? Color(nsColor: .textBackgroundColor) : .secondary)
                 .frame(width: 26, height: 26)
                 .background(
-                    isStop || sendEnabled
-                        ? (colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.86))
-                        : Color.primary.opacity(0.07),
+                    isStop || sendEnabled ? Color.primary : Color.primary.opacity(0.07),
                     in: Circle()
                 )
         }
         .buttonStyle(.plain)
         .disabled(!(sendEnabled || isStop))
+        .accessibilityLabel(isStop ? "Stop" : (activeRow?.submitAccessibilityLabel ?? "Send"))
     }
 
     private func canSend(activeRow: HybridOmniboxRow?) -> Bool {

@@ -337,6 +337,7 @@ private struct OrbitFavoritesMenuButton: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
         .fixedSize()
         .accessibilityLabel("Favorites")
         .help("Favorites")
@@ -364,7 +365,7 @@ private struct OrbitDownloadsPopoverView: View {
                             downloadCenter.clear(item.id)
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
                 }
@@ -448,6 +449,7 @@ private struct OrbitDownloadRow: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
+                .accessibilityLabel("Cancel Download")
                 .help("Cancel Download")
             } else if let url = item.destinationURL {
                 Button {
@@ -459,6 +461,7 @@ private struct OrbitDownloadRow: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
+                .accessibilityLabel("Show in Finder")
                 .help("Show in Finder")
             }
         }

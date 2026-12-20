@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "orbit-mac-escape-focus-and-ime-polish",
+      "category": "fixed",
+      "message": "Fixed Escape dismissal in Peek, Command Palette, and Ask, restored keyboard focus when closing overlays, and kept active IME input safe from shell shortcuts.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "orbit-mac-native-popovers-sheets-and-confirmations",
+      "category": "improved",
+      "message": "Switched Ask folder and attachment pickers to window sheets, moved agent and source pickers to native popovers, auto-focused thread rename and filter fields, and added delete confirmations for threads and memory notes.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "orbit-mac-accessibility-and-reduce-motion",
+      "category": "improved",
+      "message": "Added VoiceOver labels and keyboard resize actions for sidebar and split dividers, and respected Reduce Motion across Orbit shell transitions.",
+      "platforms": ["mac"]
+    }
+  ]
+}
