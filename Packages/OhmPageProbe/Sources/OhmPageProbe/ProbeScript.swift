@@ -51,6 +51,17 @@ public enum ProbeScript {
 
                   const isElementLike = (node) => Boolean(node && node.nodeType === 1);
 
+                  const hrefOf = (el) => {
+                    if (!el) return '';
+                    if (typeof el.href === 'string') return el.href;
+                    const raw = (el.href && typeof el.href.baseVal === 'string' && el.href.baseVal) ||
+                      (typeof el.getAttribute === 'function' ? el.getAttribute('href') : '') ||
+                      (typeof el.getAttributeNS === 'function' ? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : '') ||
+                      '';
+                    if (!raw) return '';
+                    try { return new URL(raw, el.baseURI || document.baseURI).href; } catch (_) { return raw; }
+                  };
+
                   const isSensitiveElement = (el) => {
                     if (!isElementLike(el)) return false;
                     if (
@@ -60,12 +71,12 @@ public enum ProbeScript {
                     ) {
                       return true;
                     }
-                    if (isSensitiveHref(el.getAttribute('href')) || isSensitiveHref(el.href)) {
+                    if (isSensitiveHref(el.getAttribute('href')) || isSensitiveHref(hrefOf(el))) {
                       return true;
                     }
                     if (typeof el.closest === 'function') {
-                      const anchor = el.closest('a[href], area[href]');
-                      if (anchor && (isSensitiveHref(anchor.getAttribute('href')) || isSensitiveHref(anchor.href))) {
+                      const anchor = el.closest('a[*|href], area[href]');
+                      if (anchor && (isSensitiveHref(anchor.getAttribute('href')) || isSensitiveHref(hrefOf(anchor)))) {
                         return true;
                       }
                     }
@@ -454,7 +465,7 @@ public enum ProbeScript {
           const isInteractiveEl = (el, win) => {
             const tag = el.tagName ? el.tagName.toLowerCase() : '';
             if (NATIVE_TARGET_TAGS.has(tag)) {
-              if (tag === 'a' && !el.hasAttribute('href')) return false;
+              if (tag === 'a' && !el.hasAttribute('href') && !el.hasAttributeNS?.('http://www.w3.org/1999/xlink', 'href')) return false;
               if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'hidden') return false;
               // Native <select> options are already listed on the combobox line; use the select action.
               if (tag === 'option' && el.closest('select')) return false;
@@ -995,7 +1006,7 @@ public enum ProbeScript {
                   const stateEl = proxied || el;
                   const choiceType = proxied ? proxied.type.toLowerCase() : typeLower;
                   const role = plainScroller ? 'scrollbox' : roleOf(stateEl);
-                  const rawHref = tag === 'a' ? (el.href || el.getAttribute('href') || null) : null;
+                  const rawHref = tag === 'a' ? (hrefOf(el) || null) : null;
                   const sensitive = isSensitiveElement(el) || isSensitiveHref(rawHref);
                   const href = (rawHref && sensitive) ? REDACTED : (rawHref ? clean(rawHref) : null);
                   const name = sensitive
@@ -1226,168 +1237,6 @@ public enum ProbeScript {
             hash = hash &* 0x0000_0100_0000_01b3
         }
         return String(hash, radix: 16)
-    }
-
-    /// Generates the isolated-world hit-testing script at viewport CSS point `(x, y)`.
-    public static func elementAtPointScript(x: Double, y: Double, generation: Int) -> String {
-        return """
-            (() => {
-              const GEN = \(generation);
-              const REDACTED = "[REDACTED]";
-              const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
-
-              if (!(globalThis.__ohmProbeMap instanceof Map)) {
-                globalThis.__ohmProbeMap = new Map();
-              }
-
-            \(sensitiveElementJSHelper)
-
-            \(resolveProbeEntryJSHelper)
-
-              let curDoc = document;
-              let curWin = window;
-              let ptX = \(x);
-              let ptY = \(y);
-              let frameID = 0;
-              const frameChain = [];
-              let el = null;
-
-              for (let depth = 0; depth < 8; depth++) {
-                el = curDoc.elementFromPoint(ptX, ptY);
-                while (el && el.shadowRoot) {
-                  const deeper = el.shadowRoot.elementFromPoint(ptX, ptY);
-                  if (!deeper || deeper === el) break;
-                  el = deeper;
-                }
-                if (!el) return null;
-                if (el.tagName && el.tagName.toLowerCase() === 'iframe') {
-                  let childDoc = null;
-                  let childWin = null;
-                  try {
-                    childDoc = el.contentDocument;
-                    childWin = el.contentWindow;
-                    if (childDoc && childWin) {
-                      void childDoc.documentElement;
-                      void childWin.location.href;
-                    }
-                  } catch (_) {
-                    childDoc = null;
-                    childWin = null;
-                  }
-                  if (childDoc && childWin) {
-                    const ir = el.getBoundingClientRect();
-                    const st = curWin.getComputedStyle(el);
-                    ptX -= ir.left + (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
-                    ptY -= ir.top + (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
-                    frameChain.push(el);
-                    frameID += 1;
-                    curDoc = childDoc;
-                    curWin = childWin;
-                    continue;
-                  }
-                }
-                break;
-              }
-              if (!el) return null;
-
-              const tag = el.tagName.toLowerCase();
-              const role = clean(el.getAttribute('role')).toLowerCase() || (tag === 'a' ? 'link' : tag);
-              const originStr = originForDocument(curDoc, originForDocument(document, 'null'));
-
-              const anchor = (tag === 'a' || tag === 'area') ? el : (typeof el.closest === 'function' ? el.closest('a[href], area[href]') : null);
-              const rawHref = anchor ? (anchor.href || anchor.getAttribute('href') || null) : null;
-              const sensitive = isSensitiveElement(el) || isSensitiveHref(rawHref);
-              const href = (rawHref && sensitive) ? REDACTED : rawHref;
-
-              const cssSelectorFor = (node) => {
-                const cssEscape = curWin.CSS?.escape || CSS.escape;
-                if (node.id) return '#' + cssEscape(node.id);
-                const parts = [];
-                let cur = node;
-                while (cur && cur.nodeType === 1 && cur !== curDoc.documentElement) {
-                  let seg = cur.tagName.toLowerCase();
-                  if (cur.id) {
-                    parts.unshift('#' + cssEscape(cur.id));
-                    break;
-                  }
-                  if (cur.parentElement) {
-                    const sameTag = Array.from(cur.parentElement.children).filter((c) => c.tagName === cur.tagName);
-                    if (sameTag.length > 1) {
-                      seg += ':nth-of-type(' + (sameTag.indexOf(cur) + 1) + ')';
-                    }
-                  }
-                  parts.unshift(seg);
-                  cur = cur.parentElement;
-                }
-                return parts.join(' > ');
-              };
-
-              const style = curWin.getComputedStyle(el);
-              const computedStyles = {
-                display: style.display,
-                position: style.position,
-                color: style.color,
-                backgroundColor: style.backgroundColor,
-                fontSize: style.fontSize,
-                fontWeight: style.fontWeight,
-                visibility: style.visibility,
-                cursor: style.cursor
-              };
-
-              let frameworkHint = null;
-              const keys = Object.keys(el);
-              if (keys.some((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$'))) {
-                frameworkHint = 'React';
-              } else if (el.__vueParentComponent || el.__vue_app__ || curDoc.querySelector('[data-v-app]')) {
-                frameworkHint = 'Vue';
-              } else if (keys.some((k) => k.startsWith('__svelte'))) {
-                frameworkHint = 'Svelte';
-              } else if (el.hasAttribute('ng-version') || keys.some((k) => k.startsWith('__ng'))) {
-                frameworkHint = 'Angular';
-              }
-
-              const rawIdx = (globalThis.__ohmPickCounter = (globalThis.__ohmPickCounter || 0) + 1);
-              const raw = 'g' + GEN + '-f' + frameID + '-p' + rawIdx;
-              const r = el.getBoundingClientRect();
-              const off = viewportOffsetForFrameChain(frameChain);
-              const absRect = { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height };
-              const name = sensitive
-                ? (clean(el.getAttribute('aria-label')) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name')) || (tag === 'a' ? 'Sensitive link' : 'Password'))
-                : (clean(el.getAttribute('aria-label')) || clean(el.innerText || el.textContent).slice(0, 120) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name')));
-              const textPreview = sensitive ? REDACTED : clean(el.innerText || el.textContent || el.value || '').slice(0, 160);
-              const val = sensitive ? REDACTED : ((tag === 'input' || tag === 'textarea' || tag === 'select') ? String(el.value ?? '').slice(0, 120) : null);
-              const editable = !el.disabled && !el.readOnly && (tag === 'textarea' || el.isContentEditable || tag === 'input');
-              const fp = [tag, role, el.id || '', el.getAttribute('name') || '', ''].join('|');
-
-              globalThis.__ohmProbeMap.set(raw, { el, fingerprint: fp, origin: originStr, frameID, frameChain });
-
-              return {
-                ref: {
-                  raw,
-                  generation: GEN,
-                  frameID,
-                  elementIndex: rawIdx,
-                  role,
-                  name,
-                  tag,
-                  rect: absRect,
-                  fingerprint: fp,
-                  origin: originStr,
-                  isSensitive: sensitive,
-                  isEditable: editable,
-                  isSubmitLike: tag === 'button' || (tag === 'input' && (el.type || '').toLowerCase() === 'submit'),
-                  href,
-                  value: val,
-                  actions: editable ? ['click', 'focus', 'hover', 'type'] : ['click', 'focus', 'hover']
-                },
-                computedStyles,
-                cssSelector: cssSelectorFor(el),
-                textPreview,
-                frameworkHint,
-                isSensitive: sensitive
-              };
-            })()
-            """
     }
 
     /// Read-only detection script for interstitial bot challenges. Returns the first matched
@@ -2142,51 +1991,6 @@ public enum ProbeScript {
             """
     }
 
-    /// Generates an isolated-world script that finds the normalized quote in the DOM and highlights it.
-    public static func highlightQuoteScript(quote: String, scroll: Bool = true) -> String {
-        let quoteJSON = encodeJSONString(quote)
-        let scrollFlag = scroll ? "true" : "false"
-
-        return """
-            (() => {
-              const RAW_QUOTE = \(quoteJSON);
-              const SHOULD_SCROLL = \(scrollFlag);
-              const normalize = (s) => (s ?? '').replace(/\\s+/g, ' ').trim().toLowerCase();
-              const target = normalize(RAW_QUOTE);
-              if (!target) return false;
-
-              if (globalThis.__ohmQuoteHighlight) {
-                globalThis.__ohmQuoteHighlight.style.backgroundColor = '';
-                globalThis.__ohmQuoteHighlight.style.outline = '';
-                globalThis.__ohmQuoteHighlight = null;
-              }
-
-              const root = document.body || document.documentElement;
-              if (!root) return false;
-
-              const blocks = [...root.querySelectorAll('p, li, blockquote, h1, h2, h3, h4, td, pre, article, section, div')];
-              let best = null;
-              let bestLen = Infinity;
-              for (const el of blocks) {
-                const norm = normalize(el.textContent);
-                if (norm.includes(target) && norm.length < bestLen) {
-                  best = el;
-                  bestLen = norm.length;
-                }
-              }
-              if (!best) return false;
-
-              globalThis.__ohmQuoteHighlight = best;
-              best.style.backgroundColor = 'rgba(255, 230, 120, 0.38)';
-              best.style.outline = '2px solid rgba(245, 158, 11, 0.65)';
-              if (SHOULD_SCROLL && typeof best.scrollIntoView === 'function') {
-                best.scrollIntoView({ block: 'center', behavior: 'smooth' });
-              }
-              return true;
-            })()
-            """
-    }
-
     /// Computes a deterministic line-level diff between two snapshot trees.
     public static func computeLineDiff(previous: String?, current: String) -> String {
         guard let previous else { return "" }
@@ -2202,345 +2006,6 @@ public enum ProbeScript {
             diffLines.append("+ \(line)")
         }
         return diffLines.joined(separator: "\n")
-    }
-
-    // MARK: - WebMCP Discovery & Invocation
-
-    /// Page-context script discovering `navigator.modelContext` tools,
-    /// `<script type="application/webmcp+json">` manifests, and declarative `<form toolname="...">` forms.
-    public static let webMCPListScript: String = """
-        (async () => {
-          const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
-          const seen = new Map();
-          const addTool = (tool, defaultSource) => {
-            if (!tool || typeof tool !== 'object') return;
-            const name = clean(tool.name);
-            if (!name || seen.has(name)) return;
-            const description = clean(tool.description || tool.tooldescription || '');
-            let schemaStr = '{"type":"object","properties":{}}';
-            if (typeof tool.inputSchemaJSON === 'string' && tool.inputSchemaJSON.trim()) {
-              schemaStr = tool.inputSchemaJSON;
-            } else if (typeof tool.inputSchema === 'string' && tool.inputSchema.trim()) {
-              schemaStr = tool.inputSchema;
-            } else if (tool.inputSchema && typeof tool.inputSchema === 'object') {
-              try { schemaStr = JSON.stringify(tool.inputSchema); } catch (_) {}
-            } else if (tool.parameters && typeof tool.parameters === 'object') {
-              try { schemaStr = JSON.stringify(tool.parameters); } catch (_) {}
-            }
-            const readOnlyHint = Boolean(
-              tool.readOnlyHint ?? tool.annotations?.readOnlyHint ?? false
-            );
-            seen.set(name, {
-              name,
-              description,
-              inputSchemaJSON: schemaStr,
-              source: String(tool.source || defaultSource),
-              readOnlyHint
-            });
-          };
-
-          // 1. navigator.modelContext
-          try {
-            const mc = navigator.modelContext;
-            if (mc) {
-              let rawTools = null;
-              if (typeof mc.getTools === 'function') {
-                rawTools = await mc.getTools();
-              } else if (typeof mc.listTools === 'function') {
-                rawTools = await mc.listTools();
-              } else if (mc.__tools) {
-                if (Array.isArray(mc.__tools)) rawTools = mc.__tools;
-                else if (mc.__tools instanceof Map) rawTools = Array.from(mc.__tools.values());
-                else if (typeof mc.__tools === 'object') rawTools = Object.values(mc.__tools);
-              }
-              if (rawTools instanceof Map) rawTools = Array.from(rawTools.values());
-              else if (rawTools && !Array.isArray(rawTools) && Array.isArray(rawTools.tools)) rawTools = rawTools.tools;
-              if (Array.isArray(rawTools)) {
-                for (const t of rawTools) addTool(t, 'modelContext');
-              }
-            }
-          } catch (_) {}
-
-          // 2. <script type="application/webmcp+json">
-          try {
-            const manifests = document.querySelectorAll('script[type="application/webmcp+json"]');
-            for (const scriptEl of manifests) {
-              const text = (scriptEl.textContent || '').trim();
-              if (!text) continue;
-              try {
-                const parsed = JSON.parse(text);
-                if (Array.isArray(parsed)) {
-                  for (const t of parsed) addTool(t, 'webmcp+json');
-                } else if (parsed && Array.isArray(parsed.tools)) {
-                  for (const t of parsed.tools) addTool(t, 'webmcp+json');
-                } else if (parsed && typeof parsed === 'object') {
-                  addTool(parsed, 'webmcp+json');
-                }
-              } catch (_) {}
-            }
-          } catch (_) {}
-
-          // 3. Declarative <form toolname="..." tooldescription="...">
-          try {
-            const forms = document.querySelectorAll('form[toolname]');
-            for (const form of forms) {
-              const name = clean(form.getAttribute('toolname'));
-              if (!name || seen.has(name)) continue;
-              const description = clean(form.getAttribute('tooldescription') || '');
-              const properties = {};
-              const required = [];
-              const controls = form.querySelectorAll('input, select, textarea');
-              for (const ctrl of controls) {
-                const fieldName = clean(ctrl.getAttribute('name'));
-                if (!fieldName) continue;
-                const tag = ctrl.tagName.toLowerCase();
-                const type = tag === 'input' ? (ctrl.getAttribute('type') || ctrl.type || 'text').toLowerCase() : tag;
-                if (['submit', 'button', 'reset', 'image'].includes(type)) continue;
-                let jsonType = 'string';
-                if (type === 'number' || type === 'range') jsonType = 'number';
-                else if (type === 'checkbox') jsonType = 'boolean';
-                const prop = { type: jsonType };
-                if (tag === 'select') {
-                  const opts = Array.from(ctrl.querySelectorAll('option'))
-                    .map((o) => o.getAttribute('value') ?? o.textContent ?? '')
-                    .filter((v) => v.length > 0);
-                  if (opts.length > 0) prop.enum = opts;
-                }
-                const fieldDesc = clean(ctrl.getAttribute('aria-label') || ctrl.getAttribute('placeholder') || '');
-                if (fieldDesc) prop.description = fieldDesc;
-                properties[fieldName] = prop;
-                if (ctrl.required || ctrl.hasAttribute('required')) {
-                  if (!required.includes(fieldName)) required.push(fieldName);
-                }
-              }
-              const schema = { type: 'object', properties };
-              if (required.length > 0) schema.required = required;
-              const method = (form.getAttribute('method') || '').toLowerCase();
-              const readOnlyAttr = form.getAttribute('toolreadonly');
-              const readOnlyHint = readOnlyAttr !== null ? readOnlyAttr !== 'false' : (method === 'get');
-              seen.set(name, {
-                name,
-                description,
-                inputSchemaJSON: JSON.stringify(schema),
-                source: 'form',
-                readOnlyHint
-              });
-            }
-          } catch (_) {}
-
-          return Array.from(seen.values());
-        })()
-        """
-
-    /// Page-context script invoking a registered `navigator.modelContext` tool or filling and submitting
-    /// a declarative `form[toolname="..."]`, redacting any `otpauth://` URIs or password values from output.
-    public static func webMCPCallScript(name: String, argumentsJSON: String) -> String {
-        let nameJSON = encodeJSONString(name)
-        let argsJSON = encodeJSONString(argumentsJSON)
-        return """
-            (async () => {
-              const TOOL_NAME = \(nameJSON);
-              const RAW_ARGS_JSON = \(argsJSON);
-              const REDACTED = "[REDACTED]";
-              const SENSITIVE_KEY = /^(password|passcode|secret|otp|cvv|cvc|ssn|token|api_?key|current.?password|new.?password)$/i;
-              const OTPAUTH_RE = /(?:apple-)?otpauth(?:-migration)?:\\/\\/[^\\s"'<>]+/gi;
-
-              let args = {};
-              if (typeof RAW_ARGS_JSON === 'string' && RAW_ARGS_JSON.trim().length > 0) {
-                try {
-                  const parsed = JSON.parse(RAW_ARGS_JSON);
-                  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                    args = parsed;
-                  }
-                } catch (e) {
-                  return { succeeded: false, outputJSON: 'null', error: 'Invalid argumentsJSON: ' + String(e) };
-                }
-              }
-
-              const secretValues = new Set();
-              try {
-                const sensitiveEls = document.querySelectorAll(
-                  'input[type="password"], input[autocomplete="current-password"], input[autocomplete="new-password"], input[autocomplete="one-time-code"]'
-                );
-                for (const el of sensitiveEls) {
-                  if (typeof el.value === 'string' && el.value.length >= 3) {
-                    secretValues.add(el.value);
-                  }
-                }
-              } catch (_) {}
-              for (const [k, v] of Object.entries(args)) {
-                if (SENSITIVE_KEY.test(k) && typeof v === 'string' && v.length >= 3) {
-                  secretValues.add(v);
-                }
-              }
-
-              const redactString = (str) => {
-                if (typeof str !== 'string') return str;
-                let out = str.replace(OTPAUTH_RE, REDACTED);
-                for (const sec of secretValues) {
-                  if (sec && out.includes(sec)) {
-                    out = out.split(sec).join(REDACTED);
-                  }
-                }
-                return out;
-              };
-
-              const redactValue = (val, depth = 0) => {
-                if (depth > 20 || val === null || val === undefined) return val;
-                if (typeof val === 'string') return redactString(val);
-                if (Array.isArray(val)) return val.map((item) => redactValue(item, depth + 1));
-                if (typeof val === 'object') {
-                  const out = {};
-                  for (const [k, v] of Object.entries(val)) {
-                    out[k] = SENSITIVE_KEY.test(k) ? REDACTED : redactValue(v, depth + 1);
-                  }
-                  return out;
-                }
-                return val;
-              };
-
-              const encodeOutput = (raw) => {
-                if (raw === undefined) return 'null';
-                try {
-                  const json = JSON.stringify(redactValue(raw));
-                  return redactString(json ?? 'null');
-                } catch (_) {
-                  return JSON.stringify(redactString(String(raw)));
-                }
-              };
-
-              try {
-                const mc = navigator.modelContext;
-                if (mc) {
-                  let tools = null;
-                  let hasToolRegistry = false;
-                  if (typeof mc.getTools === 'function') {
-                    tools = await mc.getTools();
-                    hasToolRegistry = true;
-                  } else if (typeof mc.listTools === 'function') {
-                    tools = await mc.listTools();
-                    hasToolRegistry = true;
-                  } else if (mc.__tools) {
-                    hasToolRegistry = true;
-                    if (Array.isArray(mc.__tools)) tools = mc.__tools;
-                    else if (mc.__tools instanceof Map) tools = Array.from(mc.__tools.values());
-                    else if (typeof mc.__tools === 'object') tools = Object.values(mc.__tools);
-                  }
-                  if (tools instanceof Map) tools = Array.from(tools.values());
-                  else if (tools && !Array.isArray(tools) && Array.isArray(tools.tools)) tools = tools.tools;
-
-                  const matched = Array.isArray(tools)
-                    ? tools.find((t) => t && String(t.name || '').trim() === TOOL_NAME)
-                    : null;
-
-                  const hasMatchingForm = Array.from(document.querySelectorAll('form[toolname]'))
-                    .some((f) => (f.getAttribute('toolname') || '').trim() === TOOL_NAME);
-
-                  if (matched || (!hasToolRegistry && !hasMatchingForm)) {
-                    if (matched && typeof matched.execute === 'function') {
-                      const res = await matched.execute(args);
-                      return { succeeded: true, outputJSON: encodeOutput(res), error: null };
-                    }
-                    if (matched && typeof matched.handler === 'function') {
-                      const res = await matched.handler(args);
-                      return { succeeded: true, outputJSON: encodeOutput(res), error: null };
-                    }
-                    if (typeof mc.executeTool === 'function') {
-                      const res = await mc.executeTool(TOOL_NAME, args);
-                      return { succeeded: true, outputJSON: encodeOutput(res), error: null };
-                    }
-                    if (typeof mc.callTool === 'function') {
-                      const res = await mc.callTool(TOOL_NAME, args);
-                      return { succeeded: true, outputJSON: encodeOutput(res), error: null };
-                    }
-                  }
-                }
-              } catch (err) {
-                return { succeeded: false, outputJSON: 'null', error: redactString(err?.message || String(err)) };
-              }
-
-              try {
-                const forms = Array.from(document.querySelectorAll('form[toolname]'));
-                const form = forms.find((f) => (f.getAttribute('toolname') || '').trim() === TOOL_NAME);
-                if (form) {
-                  const filled = [];
-                  for (const [key, val] of Object.entries(args)) {
-                    const matching = Array.from(form.querySelectorAll('input, select, textarea'))
-                      .filter((el) => el.getAttribute('name') === key);
-                    for (const el of matching) {
-                      const tag = el.tagName.toLowerCase();
-                      const type = tag === 'input' ? (el.getAttribute('type') || el.type || 'text').toLowerCase() : tag;
-                      if (type === 'password') {
-                        secretValues.add(String(val ?? ''));
-                      }
-                      if (type === 'checkbox') {
-                        el.checked = Boolean(val);
-                      } else if (type === 'radio') {
-                        if (el.value === String(val ?? '')) el.checked = true;
-                      } else if (tag === 'select') {
-                        el.value = String(val ?? '');
-                      } else {
-                        const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                        if (setter) setter.call(el, String(val ?? ''));
-                        else el.value = String(val ?? '');
-                      }
-                      el.dispatchEvent(new Event('input', { bubbles: true }));
-                      el.dispatchEvent(new Event('change', { bubbles: true }));
-                      if (!filled.includes(key)) filled.push(key);
-                    }
-                  }
-                  if (typeof form.requestSubmit === 'function') {
-                    form.requestSubmit();
-                  } else {
-                    const evt = new Event('submit', { bubbles: true, cancelable: true });
-                    if (form.dispatchEvent(evt)) {
-                      form.submit();
-                    }
-                  }
-                  return {
-                    succeeded: true,
-                    outputJSON: encodeOutput({ submitted: true, toolName: TOOL_NAME, filledFields: filled }),
-                    error: null
-                  };
-                }
-              } catch (err) {
-                return { succeeded: false, outputJSON: 'null', error: redactString(err?.message || String(err)) };
-              }
-
-              return { succeeded: false, outputJSON: 'null', error: 'WebMCP tool not found: ' + TOOL_NAME };
-            })()
-            """
-    }
-
-    /// Decodes an array of `WebMCPToolDescriptor` values returned by `webMCPListScript`.
-    public static func decodeWebMCPTools(from raw: Any?) -> [WebMCPToolDescriptor] {
-        guard let items = raw as? [[String: Any]] else { return [] }
-        return items.compactMap { dict in
-            guard let name = dict["name"] as? String, !name.isEmpty else { return nil }
-            let description = dict["description"] as? String ?? ""
-            let schemaJSON = dict["inputSchemaJSON"] as? String ?? #"{"type":"object","properties":{}}"#
-            let source = dict["source"] as? String ?? "unknown"
-            let readOnlyHint = dict["readOnlyHint"] as? Bool ?? false
-            return WebMCPToolDescriptor(
-                name: name,
-                description: description,
-                inputSchemaJSON: schemaJSON,
-                source: source,
-                readOnlyHint: readOnlyHint
-            )
-        }
-    }
-
-    /// Decodes a `WebMCPCallResult` returned by `webMCPCallScript`.
-    public static func decodeWebMCPCallResult(from raw: Any?) -> WebMCPCallResult {
-        guard let dict = raw as? [String: Any] else {
-            return WebMCPCallResult(succeeded: false, outputJSON: "null", error: "Invalid WebMCP response")
-        }
-        let succeeded = dict["succeeded"] as? Bool ?? false
-        let outputJSON = dict["outputJSON"] as? String ?? "null"
-        let error = dict["error"] as? String
-        return WebMCPCallResult(succeeded: succeeded, outputJSON: outputJSON, error: error)
     }
 
     // MARK: - Decoders
@@ -2653,6 +2118,20 @@ public enum ProbeScript {
                 el.closest('[data-ohm-sensitive], [data-ohm-vault-filled]') ||
                 el.querySelector('input[type="password"], input[autocomplete*="cc-"], input[autocomplete*="one-time"], [data-ohm-vault-filled]')
               );
+              const rawHrefOf = (el) => {
+                if (!el) return '';
+                const attr = typeof el.getAttribute === 'function' ? el.getAttribute('href') : '';
+                const xlink = typeof el.getAttributeNS === 'function' ? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : '';
+                const baseVal = el.href && typeof el.href.baseVal === 'string' ? el.href.baseVal : '';
+                return (attr || xlink || baseVal || '').trim();
+              };
+              const hrefOf = (el) => {
+                if (!el) return '';
+                if (typeof el.href === 'string') return el.href;
+                const raw = rawHrefOf(el);
+                if (!raw) return '';
+                try { return new URL(raw, el.baseURI || document.baseURI).href; } catch (_) { return raw; }
+              };
               const isOTPAuth = (raw) => {
                 const lower = String(raw || '').trim().toLowerCase();
                 return lower.startsWith('otpauth:') ||
@@ -2679,8 +2158,8 @@ public enum ProbeScript {
                 if (role === 'presentation' || role === 'none') return '';
                 if (el.closest(NOISE) || el.closest('[data-ohm-sensitive]')) return '';
                 if (tag === 'img') {
-                  const anchor = el.closest('a[href]');
-                  if (anchor && (isOTPAuth(anchor.getAttribute('href')) || isOTPAuth(anchor.href))) return '';
+                  const anchor = el.closest('a[*|href]');
+                  if (anchor && (isOTPAuth(rawHrefOf(anchor)) || isOTPAuth(hrefOf(anchor)))) return '';
                 }
                 const r = el.getBoundingClientRect();
                 if (r.width < 12 || r.height < 12) return '';
@@ -2778,7 +2257,7 @@ public enum ProbeScript {
                 return out;
               };
 
-              // Fast-path for XML sitemaps, RSS/Atom feeds, JSON, and plain-text documents where document.body may be absent or XSLT-wrapped.
+              // Fast-path for non-XHTML XML (sitemaps, RSS/Atom feeds), JSON, and plain-text documents where document.body may be absent.
               const docType = String(document.contentType || '').toLowerCase();
               const isNonXhtmlXml = docType.includes('xml') && document.documentElement?.namespaceURI !== 'http://www.w3.org/1999/xhtml';
               if (isNonXhtmlXml || docType.includes('json') || docType.includes('text/plain') || !document.body) {
@@ -2916,14 +2395,14 @@ public enum ProbeScript {
               const seenURLs = new Set();
               const linkRoot = mainRoot || document.body || document.documentElement;
               if (linkRoot) {
-                for (const a of linkRoot.querySelectorAll('a[href]')) {
+                for (const a of linkRoot.querySelectorAll('a[*|href]')) {
                   if (links.length >= MAX_LINKS) break;
                   if (!isVisible(a)) continue;
                   if ((mainRoot && inChrome(a)) || !fromStart(a)) continue;
-                  const rawHref = (a.getAttribute('href') || '').trim();
+                  const rawHref = rawHrefOf(a);
                   if (!rawHref || rawHref.startsWith('#cite_') || rawHref.startsWith('#')) continue;
-                  if (/^(javascript|data):$/i.test(a.protocol) || /^(javascript|data):/i.test(rawHref)) continue;
-                  const href = a.href || rawHref;
+                  const href = hrefOf(a) || rawHref;
+                  if (/^(javascript|data):$/i.test(String(a.protocol || '')) || /^(javascript|data):/i.test(rawHref) || /^(javascript|data):/i.test(href)) continue;
                   const text = clean(a.innerText || a.textContent);
                   if (!text || text.length < 2 || seenURLs.has(href)) continue;
                   seenURLs.add(href);

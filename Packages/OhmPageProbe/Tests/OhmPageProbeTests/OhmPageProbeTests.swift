@@ -59,29 +59,24 @@ struct OhmPageProbeTests {
     }
 
     @Test(
-        "ProbeScript snapshot and hit-test scripts share isSensitiveElement and redact multi-token autocomplete/OTP/names"
+        "ProbeScript snapshot script shares isSensitiveElement and redacts multi-token autocomplete/OTP/names"
     )
     func scriptIsolationAndRedaction() {
         let snapScript = ProbeScript.snapshotScript(
             generation: 3, interactiveOnly: true, previousTree: "[e1] button \"Old\"")
-        let pickScript = ProbeScript.elementAtPointScript(x: 10, y: 20, generation: 3)
-        for script in [snapScript, pickScript] {
-            #expect(script.contains("__ohmProbeMap"))
-            #expect(script.contains("isSensitiveElement"))
-            #expect(script.contains("data-ohm-sensitive"))
-            #expect(script.contains("one-time-code"))
-            #expect(script.contains("current-password"))
-            #expect(script.contains("new-password"))
-            #expect(script.contains("cc-"))
-            #expect(script.contains("card.?number"))
-            #expect(script.contains("[REDACTED]"))
-            #expect(!script.contains("el.__ohm"))
-        }
+        #expect(snapScript.contains("__ohmProbeMap"))
+        #expect(snapScript.contains("isSensitiveElement"))
+        #expect(snapScript.contains("data-ohm-sensitive"))
+        #expect(snapScript.contains("one-time-code"))
+        #expect(snapScript.contains("current-password"))
+        #expect(snapScript.contains("new-password"))
+        #expect(snapScript.contains("cc-"))
+        #expect(snapScript.contains("card.?number"))
+        #expect(snapScript.contains("[REDACTED]"))
+        #expect(!snapScript.contains("el.__ohm"))
         #expect(snapScript.contains("summaryLines"))
         #expect(snapScript.contains("otpauth:"))
         #expect(snapScript.contains("apple-otpauth:"))
-        #expect(pickScript.contains("otpauth:"))
-        #expect(pickScript.contains("apple-otpauth:"))
     }
 
     @Test("ProbeScript supports iframe f1e1 refs, rootRef scoping, otpauth redaction, and waitForSelectorScript")
@@ -136,21 +131,6 @@ struct OhmPageProbeTests {
         #expect(diff.contains("- [e2] textbox \"Name\""))
         #expect(diff.contains("+ [e2] textbox \"Name\" value=\"Ada\""))
         #expect(diff.contains("+ [e3] link \"Docs\""))
-    }
-
-    @Test("QuoteCitationMatcher survives whitespace reflow and punctuation changes")
-    func quoteCitationMatcher() {
-        let paragraphs = [
-            "Introduction to browser sandboxing and isolated execution worlds.",
-            "Ohm runs Compatibility mode\n  over anonymous POSIX pipes   without opening any local TCP server socket.",
-            "Conclusion and next steps.",
-        ]
-        let match = QuoteCitationMatcher.bestMatch(
-            quote: "over anonymous POSIX pipes without opening any local TCP server socket",
-            in: paragraphs
-        )
-        #expect(match?.paragraphIndex == 1)
-        #expect((match?.score ?? 0) >= 0.9)
     }
 
     @Test("WatchProbe handles HTTP JSON, HTML, DOM extract, needsSignin, stability, and 2-probe debounce")
@@ -388,62 +368,6 @@ struct OhmPageProbeTests {
         let okRes = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("loopback-redirect"))
         #expect(okRes.statusCode == 200)
         #expect(String(decoding: okRes.body, as: UTF8.self) == "ok")
-    }
-
-    @Test(
-        "ProbeScript WebMCP list/call scripts cover modelContext, application/webmcp+json, declarative forms, and redaction"
-    )
-    func webMCPScriptsAndDecoders() {
-        let listScript = ProbeScript.webMCPListScript
-        #expect(listScript.contains("navigator.modelContext"))
-        #expect(listScript.contains("application/webmcp+json"))
-        #expect(listScript.contains("form[toolname]"))
-        #expect(listScript.contains("tooldescription"))
-
-        let callScript = ProbeScript.webMCPCallScript(name: "checkout_pay", argumentsJSON: #"{"token":"sec-123"}"#)
-        #expect(callScript.contains("executeTool"))
-        #expect(callScript.contains("callTool"))
-        #expect(callScript.contains("requestSubmit"))
-        #expect(callScript.contains("otpauth"))
-        #expect(callScript.contains("[REDACTED]"))
-
-        let decodedTools = ProbeScript.decodeWebMCPTools(from: [
-            [
-                "name": "search_docs",
-                "description": "Search docs",
-                "inputSchemaJSON": #"{"type":"object","properties":{"q":{"type":"string"}}}"#,
-                "source": "modelContext",
-                "readOnlyHint": true,
-            ],
-            [
-                "name": "submit_order",
-                "description": "Submit order form",
-                "inputSchemaJSON": #"{"type":"object","properties":{"qty":{"type":"number"}}}"#,
-                "source": "form",
-                "readOnlyHint": false,
-            ],
-        ])
-        #expect(decodedTools.count == 2)
-        #expect(
-            decodedTools[0]
-                == WebMCPToolDescriptor(
-                    name: "search_docs",
-                    description: "Search docs",
-                    inputSchemaJSON: #"{"type":"object","properties":{"q":{"type":"string"}}}"#,
-                    source: "modelContext",
-                    readOnlyHint: true
-                ))
-        #expect(decodedTools[1].source == "form")
-        #expect(!decodedTools[1].readOnlyHint)
-
-        let decodedCall = ProbeScript.decodeWebMCPCallResult(from: [
-            "succeeded": true,
-            "outputJSON": #"{"ok":true,"secret":"[REDACTED]"}"#,
-            "error": NSNull(),
-        ])
-        #expect(
-            decodedCall
-                == WebMCPCallResult(succeeded: true, outputJSON: #"{"ok":true,"secret":"[REDACTED]"}"#, error: nil))
     }
 
     @Test(
@@ -2157,6 +2081,48 @@ struct ChallengeDetectionTests {
             let sitemapBlocks = await sitemapPage.readBlocks()
             #expect(sitemapBlocks.contains("XML sitemap (1 entries):"), "\(sitemapBlocks)")
             #expect(sitemapBlocks.contains("https://example.com/page-one"), "\(sitemapBlocks)")
+        }
+
+        @Test(
+            "Inline SVG anchors with href, xlink:href, otpauth:, and javascript: never crash snapshot or read"
+        )
+        func inlineSVGAnchorsInSnapshotAndRead() async throws {
+            let page = await LiveProbePage(
+                html: """
+                    <main>
+                      <h1>Charts</h1>
+                      <p>Readable body copy so extraction stays focused on the main element alongside the inline SVG links below.</p>
+                      <a href="https://example.com/html">HTML link</a>
+                      <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="300" height="120">
+                        <a href="https://example.com/svg-href"><text x="10" y="20">Chart</text></a>
+                        <a xlink:href="https://example.com/svg-xlink"><text x="10" y="45">Legacy</text></a>
+                        <a xlink:href="otpauth://totp/secret"><text x="10" y="70">OTP</text></a>
+                        <a href="javascript:alert(1)"><text x="10" y="95">Bad</text></a>
+                      </svg>
+                    </main>
+                    """)
+            let snapshot = try #require(await page.capture(interactiveOnly: true))
+            let svgHrefRef = snapshot.refs.first { $0.href == "https://example.com/svg-href" }
+            #expect(svgHrefRef != nil, "\(snapshot.refs)")
+            let svgXlinkRef = snapshot.refs.first { $0.href == "https://example.com/svg-xlink" }
+            #expect(svgXlinkRef != nil, "\(snapshot.refs)")
+            let redactedRef = snapshot.refs.first { $0.isSensitive && $0.href == ProbeScript.redactedPlaceholder }
+            #expect(redactedRef != nil, "\(snapshot.refs)")
+            #expect(!snapshot.tree.contains("otpauth://totp/secret"), "\(snapshot.tree)")
+
+            let raw = await page.run(ProbeScript.readableContentScript()) as? [String: Any]
+            let rawLinks = try #require(raw?["links"] as? [[String: Any]])
+            #expect(!rawLinks.isEmpty)
+            for entry in rawLinks {
+                #expect(entry["url"] is String, "Expected string url in \(entry)")
+            }
+            let urls = rawLinks.compactMap { $0["url"] as? String }
+            #expect(urls.contains("https://example.com/html"), "\(urls)")
+            #expect(urls.contains("https://example.com/svg-href"), "\(urls)")
+            #expect(urls.contains("https://example.com/svg-xlink"), "\(urls)")
+            #expect(urls.contains(ProbeScript.redactedPlaceholder), "\(urls)")
+            #expect(!urls.contains { $0.lowercased().contains("otpauth") }, "\(urls)")
+            #expect(!urls.contains { $0.lowercased().hasPrefix("javascript:") }, "\(urls)")
         }
     }
 

@@ -319,32 +319,6 @@ public struct AgentNetworkEntry: Sendable, Codable, Hashable {
     }
 }
 
-/// The element a person clicked in Ohm for `browser_pick`.
-public struct AgentPickedElement: Sendable, Codable, Hashable {
-    /// Snapshot ref (`eN`) usable with `browser_act` in the current generation, when the element has one.
-    public let ref: String?
-    /// A unique CSS selector for the element.
-    public let selector: String
-    public let role: String?
-    public let name: String?
-    public let tagName: String
-    public let text: String
-    public let url: String
-
-    public init(
-        ref: String? = nil, selector: String, role: String? = nil, name: String? = nil, tagName: String,
-        text: String = "", url: String = ""
-    ) {
-        self.ref = ref
-        self.selector = selector
-        self.role = role
-        self.name = name
-        self.tagName = tagName
-        self.text = text
-        self.url = url
-    }
-}
-
 public enum BrowserBridgeError: Error, Sendable, Equatable {
     case tabNotFound(UUID)
     case noActiveTab
@@ -595,8 +569,6 @@ public protocol OhmBrowserBridge: Sendable {
     /// Newest-last request metadata matching the filters. `clear` empties the buffer after reading.
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
-    /// Lets a person click one element in the tab; nil when they cancel (Esc) or `timeoutSeconds` passes.
-    func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement?
     /// Runs one `BrowserComputerAction` on apps outside Ohm and returns a JSON object or array as text. The dispatcher
     /// has already checked the computer use setting, Private Space, approval and `arguments`; the bridge resolves the
     /// target app, refuses a `pid` or `windowId` that isn't that app's, and applies `BrowserComputerAppProtection` to
@@ -676,10 +648,6 @@ extension OhmBrowserBridge {
         -> [AgentNetworkEntry]
     {
         throw BrowserBridgeError.unsupportedAction("networkEntries")
-    }
-
-    public func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
-        throw BrowserBridgeError.unsupportedAction("pickElement")
     }
 
     public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
