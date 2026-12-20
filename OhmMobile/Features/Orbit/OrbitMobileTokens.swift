@@ -126,7 +126,6 @@ enum OrbitMobileTokens {
     static let drawerSpring = Animation.smooth(duration: 0.26)
     static let pillSpring = Animation.snappy(duration: 0.24)
     static let paletteSpring = Animation.snappy(duration: 0.28)
-    static let capsuleSpring = Animation.snappy(duration: 0.26)
 
     // MARK: - Layout Mode
 
@@ -355,7 +354,7 @@ struct OrbitMobilePageCardView: View {
     let space: SpaceModel?
     let page: MobileBrowserPage?
     let spaceAccess: BrowserSpaceAccessController
-    var isPrivateBrowsing: Bool = false
+    let isPrivateBrowsing: Bool
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
     let emptyEmblemSize: CGFloat
@@ -436,6 +435,7 @@ struct OrbitMobilePageCardView: View {
                 isPrivateBrowsing: isPrivateBrowsing,
                 pageContext: isPrivateBrowsing ? nil : askPageContext,
                 bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
+                onComposerFocus: onFocusTap,
                 onOpenDevicesSettings: onOpenDevicesSettings ?? onOpenSettings
             )
         case .settings?:

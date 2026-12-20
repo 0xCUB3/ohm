@@ -32,6 +32,67 @@ enum OrbitCommandPaletteRequest: Equatable, Identifiable, Sendable {
     }
 }
 
+/// Transient palette state preserved across horizontal size-class transitions
+/// (for example, iPad Split View resizing between regular overlay and compact sheet).
+@MainActor
+@Observable
+final class OrbitMobilePaletteSession {
+    // MARK: - Variables
+
+    var requestID: String?
+    var query = ""
+    var textSelection: TextSelection?
+    var isAskExpanded = false
+    var askThreadID: UUID?
+    var attachesPage = true
+    var selectedMacID: UUID?
+    var selectedIndex: Int?
+
+    // MARK: - Mutators
+
+    func reset() {
+        requestID = nil
+        query = ""
+        textSelection = nil
+        isAskExpanded = false
+        askThreadID = nil
+        attachesPage = true
+        selectedMacID = nil
+        selectedIndex = nil
+    }
+
+    func clearSensitiveContent() {
+        query = ""
+        textSelection = nil
+        isAskExpanded = false
+        askThreadID = nil
+        selectedIndex = nil
+    }
+
+    func seedIfNeeded(
+        for request: OrbitCommandPaletteRequest,
+        unlockedPageContext: BrowserAskPageContext?,
+        isPrivateBrowsing: Bool
+    ) {
+        guard requestID != request.id else { return }
+        requestID = request.id
+        query = request.initialQuery
+        if case .ask(let attach) = request {
+            attachesPage = attach && unlockedPageContext != nil
+        } else {
+            attachesPage = unlockedPageContext != nil && OrbitMobileAskView.prefersAttachingPage
+        }
+        selectedMacID = OrbitMobileAskView.defaultMacID
+        textSelection =
+            request.replacesCurrentTab && !query.isEmpty
+            ? TextSelection(range: query.startIndex..<query.endIndex)
+            : nil
+        isAskExpanded = request.startsInAsk && !isPrivateBrowsing
+        askThreadID = nil
+        selectedIndex = nil
+    }
+}
+
 /// Orbit's ONLY address bar + zero-chrome feature hub for both iPadOS (centered 456 pt
 /// Liquid Glass floating card) and iOS (native iOS 26 sheet).
 ///
@@ -42,6 +103,7 @@ enum OrbitCommandPaletteRequest: Equatable, Identifiable, Sendable {
 struct OrbitMobileCommandPalette: View {
     let request: OrbitCommandPaletteRequest
     let model: MobileBrowserRootModel
+    @Bindable var session: OrbitMobilePaletteSession
     let isCompact: Bool
     let supportsSplit: Bool
     let pageContext: BrowserAskPageContext?
@@ -54,32 +116,16 @@ struct OrbitMobileCommandPalette: View {
     let onDidNavigate: () -> Void
     let onPromoteAskToTab: () -> Void
     let onPromoteAskToSplit: () -> Void
-    var onActiveInlineAskChanged: ((Bool) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
-    @State private var query = ""
-    @State private var textSelection: TextSelection?
-    @State private var isAskExpanded = false
-    @State private var askThreadID: UUID?
-    @State private var attachesPage = true
-    @State private var selectedMacID: UUID?
-    @State private var selectedIndex: Int?
     @State private var scrollToBottomTrigger = 0
     @FocusState private var isInputFocused: Bool
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
-    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private var isInlineAskRunning: Bool {
-        guard isAskExpandedAndAllowed,
-            let ask = ohm?.intelligence?.ask,
-            let thread = askThreadID.flatMap({ ask.thread($0) })
-        else { return false }
-        return thread.isRunning
-    }
+    private var trimmedQuery: String { session.query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var activeUnlockedSpace: SpaceModel? {
         guard !model.selectedSpaceIsLocked else { return nil }
@@ -92,10 +138,39 @@ struct OrbitMobileCommandPalette: View {
     }
 
     private var isAskExpandedAndAllowed: Bool {
-        isAskExpanded && !browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
+        session.isAskExpanded && !browser.isPrivateBrowsing && !model.selectedSpaceIsLocked
     }
 
     var body: some View {
+        Group {
+            if model.selectedSpaceIsLocked {
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .onAppear {
+                        session.clearSensitiveContent()
+                        isInputFocused = false
+                    }
+            } else {
+                paletteContent
+            }
+        }
+        .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, locked in
+            if locked {
+                session.clearSensitiveContent()
+                isInputFocused = false
+            }
+        }
+        .onChange(of: browser.isPrivateBrowsing) { _, isPrivate in
+            if isPrivate {
+                session.isAskExpanded = false
+                session.askThreadID = nil
+            }
+        }
+    }
+
+    private var paletteContent: some View {
         Group {
             if isCompact {
                 compactSheetContent
@@ -118,33 +193,26 @@ struct OrbitMobileCommandPalette: View {
             moveSelection(delta: 1)
             return .handled
         }
-        .onChange(of: query) { _, _ in selectedIndex = nil }
-        .onChange(of: isAskExpanded) { _, _ in selectedIndex = nil }
-        .onChange(of: isInlineAskRunning, initial: true) { _, isRunning in
-            onActiveInlineAskChanged?(isRunning)
-        }
-        .onChange(of: browser.isPrivateBrowsing) { _, isPrivate in
-            if isPrivate {
-                isAskExpanded = false
-                askThreadID = nil
-            }
-        }
+        .onChange(of: session.query) { _, _ in session.selectedIndex = nil }
+        .onChange(of: session.isAskExpanded) { _, _ in session.selectedIndex = nil }
         .onAppear {
-            query = request.initialQuery
-            if case .ask(let attach) = request {
-                attachesPage = attach && unlockedPageContext != nil
-            } else {
-                attachesPage = unlockedPageContext != nil && OrbitMobileAskView.prefersAttachingPage
+            guard !model.selectedSpaceIsLocked else {
+                session.clearSensitiveContent()
+                isInputFocused = false
+                return
             }
-            selectedMacID = OrbitMobileAskView.defaultMacID
-            if request.replacesCurrentTab, !query.isEmpty {
-                textSelection = TextSelection(range: query.startIndex..<query.endIndex)
+            session.seedIfNeeded(
+                for: request,
+                unlockedPageContext: unlockedPageContext,
+                isPrivateBrowsing: browser.isPrivateBrowsing
+            )
+            if session.isAskExpanded, let ask = ohm?.activate().ask {
+                installSpaceAuthorizationHooks(on: ask)
             }
-            if request.startsInAsk, !browser.isPrivateBrowsing {
-                isAskExpanded = true
-                if let ask = ohm?.activate().ask {
-                    installSpaceAuthorizationHooks(on: ask)
-                }
+            isInputFocused = true
+            Task { @MainActor in
+                guard !model.selectedSpaceIsLocked else { return }
+                isInputFocused = true
             }
         }
         .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: isAskExpandedAndAllowed)
@@ -225,7 +293,7 @@ struct OrbitMobileCommandPalette: View {
                 Rectangle().fill(Color(.separator)).frame(height: 0.5)
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                        suggestionRowView(row, isSelected: index == selectedIndex)
+                        suggestionRowView(row, isSelected: index == session.selectedIndex)
                     }
                 }
                 .padding(.vertical, 6)
@@ -246,8 +314,8 @@ struct OrbitMobileCommandPalette: View {
 
             TextField(
                 isAskExpandedAndAllowed ? "Ask anything…" : "Search or enter address",
-                text: $query,
-                selection: $textSelection
+                text: $session.query,
+                selection: $session.textSelection
             )
             .font(.system(size: 15, weight: .regular))
             .foregroundStyle(.primary)
@@ -257,9 +325,9 @@ struct OrbitMobileCommandPalette: View {
             .focused($isInputFocused)
             .onSubmit(handleSubmit)
 
-            if !query.isEmpty {
+            if !session.query.isEmpty {
                 Button {
-                    query = ""
+                    session.query = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 14))
@@ -285,7 +353,7 @@ struct OrbitMobileCommandPalette: View {
                     .controlSize(.small)
                     .accessibilityLabel(Text("Send"))
                 } else if let ask = ohm?.intelligence?.ask,
-                    let thread = askThreadID.flatMap({ ask.thread($0) }),
+                    let thread = session.askThreadID.flatMap({ ask.thread($0) }),
                     let runningTurn = thread.runningTurn
                 {
                     Button {
@@ -305,11 +373,11 @@ struct OrbitMobileCommandPalette: View {
             if !browser.isPrivateBrowsing {
                 Button {
                     guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
-                    isAskExpanded.toggle()
-                    if isAskExpanded {
+                    session.isAskExpanded.toggle()
+                    if session.isAskExpanded {
                         let initial = request.initialQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                         if request.replacesCurrentTab, !initial.isEmpty, trimmedQuery == initial {
-                            query = ""
+                            session.query = ""
                         }
                         if let ask = ohm?.activate().ask {
                             installSpaceAuthorizationHooks(on: ask)
@@ -343,18 +411,18 @@ struct OrbitMobileCommandPalette: View {
     private func inlineAskSheet(maxHeight: CGFloat) -> some View {
         let ask = ohm?.intelligence?.ask
         let deviceLink = ohm?.intelligence?.deviceLink
-        let thread = askThreadID.flatMap { ask?.thread($0) }
+        let thread = session.askThreadID.flatMap { ask?.thread($0) }
 
         VStack(alignment: .leading, spacing: 10) {
             // Optional quiet page context chip & paired host selector (only when applicable).
             HStack(spacing: 8) {
                 if let pageContext = unlockedPageContext {
-                    OrbitMobileAskPageChip(pageContext: pageContext, isAttached: $attachesPage, compact: true)
+                    OrbitMobileAskPageChip(pageContext: pageContext, isAttached: $session.attachesPage, compact: true)
                 }
 
                 let pairedMacs = deviceLink?.pairedMacs ?? []
                 let currentMac =
-                    pairedMacs.first { $0.id == (thread?.hostDeviceID ?? selectedMacID) }
+                    pairedMacs.first { $0.id == (thread?.hostDeviceID ?? session.selectedMacID) }
                     ?? pairedMacs.first(where: \.isReachable)
                 if let currentMac, currentMac.isReachable {
                     OrbitMobileAskHostMenu(
@@ -362,7 +430,7 @@ struct OrbitMobileCommandPalette: View {
                         currentMac: currentMac,
                         isDisabled: thread?.isRunning == true
                     ) { macID in
-                        selectedMacID = macID
+                        session.selectedMacID = macID
                         if let thread, let ask {
                             ask.setHost(macID, for: thread.id)
                         }
@@ -396,7 +464,6 @@ struct OrbitMobileCommandPalette: View {
 
             if let deviceLink, deviceLink.pairedMacs.isEmpty {
                 OrbitMobileAskPairingPrompt(compact: true) {
-                    onDismiss()
                     onOpenDevicesSettings()
                 }
                 .padding(.horizontal, 14)
@@ -428,7 +495,7 @@ struct OrbitMobileCommandPalette: View {
                                 retryBlocker: ask.sendBlocker(in: thread),
                                 allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
                                 onEditAndResend: { prompt in
-                                    query = prompt
+                                    session.query = prompt
                                     isInputFocused = true
                                 },
                                 showsShareButton: true
@@ -631,7 +698,6 @@ struct OrbitMobileCommandPalette: View {
                 title: String(localized: "Settings"),
                 tab: nil,
                 action: {
-                    onDismiss()
                     onOpenSettings()
                 }
             )
@@ -787,28 +853,28 @@ struct OrbitMobileCommandPalette: View {
     private func moveSelection(delta: Int) {
         let count = suggestionRows.count
         guard count > 0 else {
-            selectedIndex = nil
+            session.selectedIndex = nil
             return
         }
-        if let current = selectedIndex {
-            selectedIndex = (current + delta + count) % count
+        if let current = session.selectedIndex {
+            session.selectedIndex = (current + delta + count) % count
         } else {
-            selectedIndex = delta >= 0 ? 0 : count - 1
+            session.selectedIndex = delta >= 0 ? 0 : count - 1
         }
     }
 
     private func handleSubmit() {
         let raw = trimmedQuery
-        if isAskExpanded {
+        if session.isAskExpanded {
             guard !browser.isPrivateBrowsing else {
-                isAskExpanded = false
+                session.isAskExpanded = false
                 onDismiss()
                 return
             }
             sendInlineAskPrompt(raw)
             return
         }
-        if let selectedIndex {
+        if let selectedIndex = session.selectedIndex {
             let rows = suggestionRows
             if rows.indices.contains(selectedIndex) {
                 rows[selectedIndex].action()
@@ -863,7 +929,7 @@ struct OrbitMobileCommandPalette: View {
 
     private func launchInlineAsk(prompt: String) {
         guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
-        isAskExpanded = true
+        session.isAskExpanded = true
         if let ask = ohm?.activate().ask {
             installSpaceAuthorizationHooks(on: ask)
         }
@@ -908,16 +974,16 @@ struct OrbitMobileCommandPalette: View {
         guard let ask = intelligence?.ask, let deviceLink = intelligence?.deviceLink else { return }
         installSpaceAuthorizationHooks(on: ask)
         let defaultMac =
-            deviceLink.pairedMacs.first { $0.id == (selectedMacID ?? OrbitMobileAskView.defaultMacID) }?.id
+            deviceLink.pairedMacs.first { $0.id == (session.selectedMacID ?? OrbitMobileAskView.defaultMacID) }?.id
             ?? deviceLink.pairedMacs.first(where: \.isReachable)?.id
             ?? deviceLink.pairedMacs.first?.id
-        let attachedPage = attachesPage ? unlockedPageContext : nil
+        let attachedPage = session.attachesPage ? unlockedPageContext : nil
         let threadID: UUID
-        if let existing = askThreadID, ask.thread(existing) != nil {
+        if let existing = session.askThreadID, ask.thread(existing) != nil {
             threadID = existing
         } else {
             let started = ask.startThread(on: defaultMac, select: true)
-            askThreadID = started.id
+            session.askThreadID = started.id
             threadID = started.id
         }
         if ask.submit(
@@ -928,7 +994,7 @@ struct OrbitMobileCommandPalette: View {
             boundTabID: browser.shownTab?.id,
             spaceID: browser.shownSpace?.id
         ) {
-            query = ""
+            session.query = ""
             scrollToBottomTrigger &+= 1
         }
     }
@@ -947,7 +1013,7 @@ struct OrbitMobileCommandPalette: View {
             onDismiss()
             return
         }
-        if let askThreadID {
+        if let askThreadID = session.askThreadID {
             ohm?.intelligence?.ask.selectedThreadID = askThreadID
         }
         onDismiss()

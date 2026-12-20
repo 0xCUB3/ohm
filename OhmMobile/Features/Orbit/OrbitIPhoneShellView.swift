@@ -18,6 +18,7 @@ struct OrbitIPhoneShellView: View {
     let onOpenDevicesSettings: () -> Void
     let onOpenDownloads: () -> Void
     let onPresentAgents: () -> Void
+    let onTogglePrivateBrowsing: () -> Void
     let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -127,11 +128,9 @@ struct OrbitIPhoneShellView: View {
                     if isCapsuleTucked {
                         tuckedCapsulePill(tabs: tabs)
                             .glassEffectID("orbit-capsule", in: capsuleNamespace)
-                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     } else {
                         liquidGlassCapsule(tabs: tabs)
                             .glassEffectID("orbit-capsule", in: capsuleNamespace)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .padding(.horizontal, 14)
@@ -439,7 +438,13 @@ struct OrbitIPhoneShellView: View {
         VStack(alignment: .leading, spacing: 0) {
             // Top row: Space Picker pill.
             HStack(spacing: 8) {
-                OrbitSpacePickerButton(model: model)
+                OrbitSpacePickerButton(
+                    model: model,
+                    onTogglePrivateBrowsing: {
+                        isTabDrawerPresented = false
+                        onTogglePrivateBrowsing()
+                    }
+                )
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
@@ -455,58 +460,42 @@ struct OrbitIPhoneShellView: View {
 
             // Favorites + Native Swipeable Tab List.
             if let space = activeSpace, !spaceAccess.isLocked(space) {
-                VStack(alignment: .leading, spacing: 8) {
-                    let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
-                    if !pins.isEmpty {
-                        OrbitFavoritesGridView(
-                            favorites: pins,
-                            selectedTabID: browser.shownTab?.id,
-                            favicons: browser.core.state.favicons,
-                            onSelect: { tabID in
-                                model.selectTab(tabID)
-                                isTabDrawerPresented = false
-                            },
-                            onUnpin: { id in _ = try? browser.togglePin(id) }
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.top, 12)
+                let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
+                OrbitUnboxedTabListView(
+                    model: model,
+                    space: space,
+                    rowHeight: OrbitMobileTokens.iphoneDrawerTabHeight,
+                    isSidebar: false,
+                    pinnedTabs: pins,
+                    favoritesColumns: 3,
+                    onSelectTab: { tabID in
+                        model.selectTab(tabID)
+                        isTabDrawerPresented = false
+                    },
+                    onCloseTab: { tabID in
+                        model.closeTab(tabID)
+                    },
+                    onNewTab: {
+                        pendingPaletteRequest = .newTab
+                        isTabDrawerPresented = false
+                    },
+                    onSplitWithTab: nil,
+                    onAskAboutPage: { tab in
+                        guard !browser.isPrivateBrowsing else { return }
+                        model.selectTab(tab.id)
+                        pendingPaletteRequest = .ask(attachingPage: true)
+                        isTabDrawerPresented = false
+                    },
+                    onFindOnPage: { tab in
+                        model.selectTab(tab.id)
+                        isTabDrawerPresented = false
+                        pages.activePage?.presentFind()
+                    },
+                    onToggleAdBlockerForTab: { tab, blockingSwitch in
+                        onToggleAdBlockerForTab(tab, blockingSwitch)
                     }
-
-                    OrbitUnboxedTabListView(
-                        browser: browser,
-                        pages: pages,
-                        space: space,
-                        rowHeight: OrbitMobileTokens.iphoneDrawerTabHeight,
-                        isSidebar: false,
-                        onSelectTab: { tabID in
-                            model.selectTab(tabID)
-                            isTabDrawerPresented = false
-                        },
-                        onCloseTab: { tabID in
-                            model.closeTab(tabID)
-                        },
-                        onNewTab: {
-                            pendingPaletteRequest = .newTab
-                            isTabDrawerPresented = false
-                        },
-                        onSplitWithTab: nil,
-                        onAskAboutPage: { tab in
-                            guard !browser.isPrivateBrowsing else { return }
-                            model.selectTab(tab.id)
-                            pendingPaletteRequest = .ask(attachingPage: true)
-                            isTabDrawerPresented = false
-                        },
-                        onFindOnPage: { tab in
-                            model.selectTab(tab.id)
-                            isTabDrawerPresented = false
-                            pages.activePage?.presentFind()
-                        },
-                        onToggleAdBlockerForTab: { tab, blockingSwitch in
-                            onToggleAdBlockerForTab(tab, blockingSwitch)
-                        }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let space = activeSpace {
                 OrbitMobileLockedSpaceView(space: space, spaceAccess: spaceAccess, cornerRadius: 12)
                     .padding(16)
@@ -615,13 +604,9 @@ struct OrbitIPhoneShellView: View {
     }
 
     private func neighborPreviewTitle(for tab: TabStateModel) -> String {
-        if OrbitMobileTokens.isStartSurface(tab) {
-            return String(localized: "New Tab")
-        }
-        if tab.nativeView == .ask {
-            return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
-        }
-        if let url = tab.url.flatMap(URL.init(string:)),
+        if !OrbitMobileTokens.isStartSurface(tab),
+            tab.nativeView != .ask,
+            let url = tab.url.flatMap(URL.init(string:)),
             let host = OrbitMobileTokens.displayHost(for: url)
         {
             return host

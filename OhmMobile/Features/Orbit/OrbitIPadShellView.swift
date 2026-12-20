@@ -21,6 +21,7 @@ struct OrbitIPadShellView: View {
     let onOpenDevicesSettings: () -> Void
     let onOpenDownloads: () -> Void
     let onPresentAgents: () -> Void
+    let onTogglePrivateBrowsing: () -> Void
     let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,7 +52,13 @@ struct OrbitIPadShellView: View {
     private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
     private var activePage: MobileBrowserPage? { isSpaceLocked ? nil : model.selectedPage }
     private var isShowingAsk: Bool {
-        !isSpaceLocked && browser.shownTab?.nativeView == .ask
+        guard !isSpaceLocked else { return false }
+        let isAskTab: (TabStateModel) -> Bool = { $0.surface == .nativeView && $0.nativeView == .ask }
+        let members = model.presentedSplitMembers
+        if members.count > 1 {
+            return members.prefix(2).contains(where: isAskTab)
+        }
+        return browser.shownTab.map(isAskTab) ?? false
     }
     private var hasPeekOverlay: Bool {
         transientBrowsing.peekRequests.contains { $0.isSelected(in: browser) }
@@ -117,7 +124,11 @@ struct OrbitIPadShellView: View {
             }
 
             // 2. Space Picker pill (`Space Name ⌄`).
-            OrbitSpacePickerButton(model: model)
+            OrbitSpacePickerButton(
+                model: model,
+                onOpenSettings: onOpenSettings,
+                onTogglePrivateBrowsing: onTogglePrivateBrowsing
+            )
 
             // 3. Navigation controls (`←`, `→`, `↻`), dimmed when unavailable.
             navButtons(page: activePage)
@@ -289,30 +300,23 @@ struct OrbitIPadShellView: View {
 
             // 2. Favorites + Space Header + Native Sidebar Tab List (NO permanent URL bar).
             if let space = activeSpace, !spaceAccess.isLocked(space) {
+                let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
                 VStack(alignment: .leading, spacing: 8) {
-                    let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
-                    if !pins.isEmpty {
-                        OrbitFavoritesGridView(
-                            favorites: pins,
-                            selectedTabID: browser.shownTab?.id,
-                            favicons: browser.core.state.favicons,
-                            onSelect: model.selectTab,
-                            onUnpin: { id in _ = try? browser.togglePin(id) }
-                        )
-                        .padding(.horizontal, 8)
-                        .padding(.top, 4)
-                    }
-
                     // Quiet Space header row (clickable to open Space Picker).
-                    OrbitSpacePickerButton(model: model)
-                        .padding(.horizontal, 8)
+                    OrbitSpacePickerButton(
+                        model: model,
+                        onOpenSettings: onOpenSettings,
+                        onTogglePrivateBrowsing: onTogglePrivateBrowsing
+                    )
+                    .padding(.horizontal, 8)
 
                     OrbitUnboxedTabListView(
-                        browser: browser,
-                        pages: pages,
+                        model: model,
                         space: space,
                         rowHeight: OrbitMobileTokens.ipadTabHeight,
                         isSidebar: true,
+                        pinnedTabs: pins,
+                        favoritesColumns: 3,
                         tabNamespace: tabLayoutNamespace,
                         onSelectTab: model.selectTab,
                         onCloseTab: model.closeTab,
@@ -356,7 +360,12 @@ struct OrbitIPadShellView: View {
             Spacer(minLength: 0)
 
             if browser.spaceModels.count > 1 {
-                OrbitSpacePickerButton(model: model, compact: true)
+                OrbitSpacePickerButton(
+                    model: model,
+                    compact: true,
+                    onOpenSettings: onOpenSettings,
+                    onTogglePrivateBrowsing: onTogglePrivateBrowsing
+                )
             }
 
             Spacer(minLength: 0)
@@ -672,8 +681,7 @@ struct OrbitIPadShellView: View {
 
     private func topbarEntries(in space: SpaceModel) -> [TopbarEntry] {
         var result: [TopbarEntry] = []
-        let topRows = space.sidebar.section(.saved).rows + space.sidebar.section(.current).rows
-        for row in topRows {
+        for row in space.sidebar.section(.current).rows {
             if row.kind.opensList, let folder = space.folders.model(row.id) {
                 let tabs = OrbitUnboxedTabListView.tabsInside(folder: folder.id, in: space)
                 if !tabs.isEmpty {

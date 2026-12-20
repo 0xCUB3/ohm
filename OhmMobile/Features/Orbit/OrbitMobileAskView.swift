@@ -13,9 +13,10 @@ struct OrbitMobileAskView: View {
     // MARK: - Variables
 
     var space: SpaceModel? = nil
-    var isPrivateBrowsing: Bool = false
+    let isPrivateBrowsing: Bool
     var pageContext: BrowserAskPageContext? = nil
     var bottomOverlayInset: CGFloat = 0
+    var onComposerFocus: (() -> Void)? = nil
     var onOpenDevicesSettings: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -43,6 +44,7 @@ struct OrbitMobileAskView: View {
                     spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: core) },
                     pageContext: isPrivateBrowsing ? nil : pageContext,
                     bottomOverlayInset: bottomOverlayInset,
+                    onComposerFocus: onComposerFocus,
                     onOpenDevicesSettings: onOpenDevicesSettings
                 )
             } else {
@@ -73,6 +75,7 @@ private struct OrbitMobileAskContent: View {
     let spaceIDForTab: (UUID) -> UUID?
     let pageContext: BrowserAskPageContext?
     let bottomOverlayInset: CGFloat
+    let onComposerFocus: (() -> Void)?
     let onOpenDevicesSettings: (() -> Void)?
 
     private var isSpaceLocked: (UUID) -> Bool {
@@ -392,6 +395,9 @@ private struct OrbitMobileAskContent: View {
                 .foregroundStyle(.primary)
                 .focused($isComposerFocused)
                 .disabled(isPrivateBrowsing)
+                .onChange(of: isComposerFocused) { _, focused in
+                    if focused { onComposerFocus?() }
+                }
                 .onSubmit(send)
                 .padding(.vertical, 6)
                 .padding(.leading, 12)

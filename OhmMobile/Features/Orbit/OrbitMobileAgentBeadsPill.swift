@@ -162,7 +162,6 @@ struct OrbitMobileAgentsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
         .onChange(of: isBlocked) { _, blocked in
             if blocked { onDismiss() }
         }

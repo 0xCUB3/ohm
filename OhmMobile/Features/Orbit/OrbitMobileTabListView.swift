@@ -130,33 +130,7 @@ struct OrbitMobileTabMenu: View {
                     _ = model.separateSplit(containing: tab.id)
                 },
                 onToggleAdBlocker: { blockingSwitch in
-                    Task {
-                        guard let currentSpace = model.browser.shownSpace,
-                            currentSpace.id == blockingSwitch.spaceID,
-                            !model.spaceAccess.isLocked(currentSpace),
-                            let tabModel = currentSpace.shownTab(tab.id),
-                            tabModel.surface == .webPage
-                        else { return }
-                        let assignment = BrowserTabRuntimeAssignment(
-                            tabID: tab.id,
-                            spaceID: currentSpace.id,
-                            profileID: currentSpace.profileID
-                        )
-                        let livePage =
-                            model.pages.activePage?.tabID == tab.id
-                            ? model.pages.activePage
-                            : model.pages.residentPage(matching: assignment)
-                        let currentURL =
-                            livePage != nil
-                            ? livePage?.live.documentURL
-                            : tabModel.url.flatMap(URL.init(string:))
-                        guard let currentURL,
-                            SiteOrigin(url: currentURL) == blockingSwitch.origin,
-                            (try? model.browser.core.send(blockingSwitch.intent)) != nil
-                        else { return }
-                        await model.pages.reconcileContentBlocking()
-                        model.reloadTab(tab.id)
-                    }
+                    Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
                 },
                 onCloseTab: {
                     model.closeTab(tab.id)
@@ -286,11 +260,11 @@ struct OrbitFavoritesGridView: View {
     let favicons: FaviconAssets
     let onSelect: (UUID) -> Void
     let onUnpin: (UUID) -> Void
+    var columnCount: Int = 2
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 6),
-        GridItem(.flexible(), spacing: 6),
-    ]
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 6), count: max(1, columnCount))
+    }
 
     var body: some View {
         if !favorites.isEmpty {
@@ -332,11 +306,12 @@ struct OrbitFavoritesGridView: View {
 /// and the iPhone frosted Tab & Space Drawer (`.plain` style) with native swipe actions
 /// and `DisclosureGroup` folders.
 struct OrbitUnboxedTabListView: View {
-    let browser: BrowserStore
-    let pages: MobileBrowserPageStore
+    let model: MobileBrowserRootModel
     let space: SpaceModel
     let rowHeight: CGFloat
     var isSidebar: Bool = false
+    var pinnedTabs: [TabStateModel] = []
+    var favoritesColumns: Int = 3
     var tabNamespace: Namespace.ID? = nil
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
@@ -349,6 +324,9 @@ struct OrbitUnboxedTabListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
+    private var browser: BrowserStore { model.browser }
+    private var pages: MobileBrowserPageStore { model.pages }
+
     private var favicons: FaviconAssets { browser.core.state.favicons }
     private var selectedTabID: UUID? { browser.shownTab?.id }
     private var savedRows: [SidebarRow] { space.sidebar.section(.saved).rows }
@@ -356,6 +334,22 @@ struct OrbitUnboxedTabListView: View {
 
     var body: some View {
         let list = List {
+            if !pinnedTabs.isEmpty && !OrbitMobileTokens.isSpaceLocked(space, in: browser.core) {
+                Section {
+                    OrbitFavoritesGridView(
+                        favorites: pinnedTabs,
+                        selectedTabID: selectedTabID,
+                        favicons: favicons,
+                        onSelect: onSelectTab,
+                        onUnpin: { id in _ = try? browser.togglePin(id) },
+                        columnCount: favoritesColumns
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 6, trailing: 6))
+                }
+            }
+
             if !savedRows.isEmpty {
                 Section {
                     ForEach(savedRows) { row in
@@ -699,7 +693,7 @@ struct OrbitUnboxedTabListView: View {
             ) {
                 _ = try? browser.togglePin(tab.id)
             }
-            .tint(.orange)
+            .tint(Color.accentColor)
         }
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
@@ -726,23 +720,12 @@ struct OrbitUnboxedTabListView: View {
                 if isActive {
                     pages.activePage?.reloadOrStop()
                 } else {
-                    onSelectTab(tab.id)
-                    if pages.activePage?.tabID == tab.id {
-                        pages.activePage?.reload()
-                    }
+                    model.reloadTab(tab.id)
                 }
             },
             onSplitWithTab: onSplitWithTab.map { action in { action(tab.id) } },
             onSeparateSplit: {
-                guard !OrbitMobileTokens.isSpaceLocked(space, in: browser.core),
-                    !isActive || browser.allows(.separateSplitTabs),
-                    browser.dissolveSplit(
-                        containing: tab.id,
-                        matching: BrowserSpaceRuntimeAssignment(space: space)
-                    )
-                else { return }
-                pages.reconcile()
-                pages.select()
+                model.separateSplit(containing: tab.id)
             },
             onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
             onCloseTab: { onCloseTab(tab.id) }

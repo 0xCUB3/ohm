@@ -280,7 +280,46 @@ extension MobileBrowserRootModel {
             spaceID: space.id,
             profileID: space.profileID
         )
-        pages.residentPage(matching: assignment)?.reload()
+        if let page = pages.residentPage(matching: assignment) {
+            page.reload()
+            return
+        }
+        guard space.shownTab(id) != nil else { return }
+        selectTab(id)
+        if pages.activePage?.tabID == id {
+            pages.activePage?.reload()
+        }
+    }
+
+    func toggleAdBlocker(_ blockingSwitch: SiteContentBlockingSwitch, for tabID: UUID? = nil) async {
+        guard let space = browser.shownSpace,
+            space.id == blockingSwitch.spaceID,
+            !selectedSpaceIsLocked,
+            let targetID = tabID ?? browser.shownTab?.id,
+            let tab = space.shownTab(targetID),
+            tab.surface == .webPage
+        else { return }
+        let livePage =
+            pages.activePage?.tabID == targetID
+            ? pages.activePage
+            : pages.residentPage(
+                matching: BrowserTabRuntimeAssignment(
+                    tabID: targetID,
+                    spaceID: space.id,
+                    profileID: space.profileID
+                )
+            )
+        let currentURL = livePage != nil ? livePage?.live.documentURL : tab.url.flatMap(URL.init(string:))
+        guard let currentURL,
+            SiteOrigin(url: currentURL) == blockingSwitch.origin,
+            (try? browser.core.send(blockingSwitch.intent)) != nil
+        else { return }
+        await pages.reconcileContentBlocking()
+        if pages.activePage?.tabID == targetID {
+            pages.activePage?.reload()
+        } else {
+            livePage?.reload()
+        }
     }
 
     func unlockSelectedSpace() async {

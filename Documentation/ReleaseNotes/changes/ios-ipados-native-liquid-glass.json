@@ -1,28 +1,40 @@
 {
   "entries": [
     {
-      "id": "ios-agents-sheet-keyboard-fix",
+      "id": "ios-agents-sheet-stays-open-with-keyboard",
       "category": "fixed",
       "platforms": ["ios"],
-      "message": "Keep the Agents sheet open when typing in an approval folder field on iPhone and allow expanding it to full height."
+      "message": "Keep the Agents sheet open on iPhone and iPad when the keyboard appears inside an approval card."
     },
     {
-      "id": "ipad-split-pane-focus-and-divider",
+      "id": "ipad-split-tap-focuses-non-web-panes",
       "category": "fixed",
       "platforms": ["ios"],
-      "message": "Let taps focus Ask, Start Page, and empty panes in iPad split view and narrow the split divider hit zone so links near the edge stay responsive."
+      "message": "Tap an Ask, Start Page, or empty split pane on iPad to focus it and type immediately."
     },
     {
-      "id": "ios-locked-bar-unlock-and-voiceover",
-      "category": "improved",
+      "id": "ipad-split-divider-precision",
+      "category": "fixed",
       "platforms": ["ios"],
-      "message": "Tap the locked address bar on iPhone to unlock the Space directly, and announce page hosts and tab actions on the tucked navigation pill."
+      "message": "Tighten the iPad split-view divider grab area so taps near the seam reach the page instead of dragging the split."
     },
     {
-      "id": "ios-liquid-glass-morph-and-native-sheets",
+      "id": "iphone-locked-bar-unlocks-space",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Tap the locked address bar on iPhone to unlock the current Space directly."
+    },
+    {
+      "id": "iphone-tucked-pill-voiceover",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Announce the active site and tab switching actions when using VoiceOver with the collapsed iPhone address pill."
+    },
+    {
+      "id": "ios-native-liquid-glass-chrome",
       "category": "improved",
       "platforms": ["ios"],
-      "message": "Adopt native iOS 26 Liquid Glass morphs for the iPhone navigation bar, native sheet presentation for the iPhone Command Palette, native swipeable tab lists, and a unified Space picker menu on iPad."
+      "message": "Refine the iPhone and iPad browser bars, Command Palette, Space picker, and tab drawer with native iOS 26 materials, sheets, and swipeable lists."
     }
   ]
 }
