@@ -76,22 +76,91 @@ private let jscClearExecutionTimeLimit: ClearTimeLimitFn? = {
     return unsafeBitCast(sym, to: ClearTimeLimitFn.self)
 }()
 
-private final class TerminateFlag: @unchecked Sendable {
-    var shouldTerminate: Bool = false
+private final class TerminateFlag: Sendable {
+    private let state: Mutex<(shouldTerminate: Bool, deadline: Date)>
+
+    init(deadline: Date = .distantFuture) {
+        self.state = Mutex((false, deadline))
+    }
+
+    func requestTermination() {
+        state.withLock { $0.shouldTerminate = true }
+    }
+
+    func shouldStop() -> Bool {
+        state.withLock { $0.shouldTerminate || Date() >= $0.deadline }
+    }
 }
 
 private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool = { _, userData in
     guard let userData else { return true }
     let flag = Unmanaged<TerminateFlag>.fromOpaque(userData).takeUnretainedValue()
-    return flag.shouldTerminate
+    return flag.shouldStop()
 }
 
-/// Immutable per-evaluation policy token that is synchronously revoked when `evaluate(...)` returns or times out.
-/// It also holds the evaluation's logs and in-flight tool calls, readable from any thread, so a timeout can
-/// report what the script printed and what it was stuck on, and the tabs the script must not leave open.
+private final class EvaluationGate: Sendable {
+    private struct State: Sendable {
+        var isLocked = false
+        var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+    }
+
+    private let state = Mutex(State())
+
+    func acquire() async throws {
+        try Task.checkCancellation()
+        let waiterID = UUID()
+        let acquired = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let acquiredImmediately = state.withLock { s -> Bool in
+                    if !s.isLocked {
+                        s.isLocked = true
+                        return true
+                    }
+                    s.waiters.append((waiterID, continuation))
+                    return false
+                }
+                if acquiredImmediately {
+                    continuation.resume(returning: true)
+                }
+            }
+        } onCancel: {
+            let cancelledWaiter = state.withLock { s -> CheckedContinuation<Bool, Never>? in
+                guard let index = s.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
+                return s.waiters.remove(at: index).continuation
+            }
+            cancelledWaiter?.resume(returning: false)
+        }
+        guard acquired else {
+            throw CancellationError()
+        }
+        if Task.isCancelled {
+            release()
+            throw CancellationError()
+        }
+    }
+
+    func release() {
+        let next = state.withLock { s -> CheckedContinuation<Bool, Never>? in
+            if s.waiters.isEmpty {
+                s.isLocked = false
+                return nil
+            }
+            return s.waiters.removeFirst().continuation
+        }
+        next?.resume(returning: true)
+    }
+}
+
+/// Immutable per-evaluation policy token that is synchronously revoked when `evaluate(...)` returns, times out,
+/// or is cancelled. It also holds the evaluation's logs, in-flight tool calls, child bridge tasks, and owned tabs.
 public final class REPLEvaluationToken: Sendable {
+    private struct ControlState: Sendable {
+        var revoked = false
+        var childTasks: [UUID: Task<Void, Never>] = [:]
+    }
+
     public let policyContext: AgentPolicyContext
-    private let revoked = Mutex(false)
+    private let control = Mutex(ControlState())
     private let activity = Mutex<(logs: [String], pending: [(id: Int, label: String)], nextID: Int)>(([], [], 0))
     private let ownership = Mutex<(tabs: Set<UUID>, ownsEveryTab: Bool, isSettled: Bool)>(([], false, false))
 
@@ -100,11 +169,33 @@ public final class REPLEvaluationToken: Sendable {
     }
 
     public var isRevoked: Bool {
-        revoked.withLock { $0 }
+        control.withLock { $0.revoked }
     }
 
     public func revoke() {
-        revoked.withLock { $0 = true }
+        let tasks = control.withLock { state -> [Task<Void, Never>] in
+            state.revoked = true
+            let pending = Array(state.childTasks.values)
+            state.childTasks.removeAll()
+            return pending
+        }
+        for task in tasks {
+            task.cancel()
+        }
+    }
+
+    @discardableResult
+    func launchChildTask(_ operation: @escaping @Sendable () async -> Void) -> Bool {
+        let id = UUID()
+        return control.withLock { state in
+            guard !state.revoked else { return false }
+            let task = Task { [weak self] in
+                await operation()
+                self?.control.withLock { _ = $0.childTasks.removeValue(forKey: id) }
+            }
+            state.childTasks[id] = task
+            return true
+        }
     }
 
     /// `browser_open` results from here on belong to the evaluation, which closes them when it ends.
@@ -208,12 +299,13 @@ public final class REPLEvaluationToken: Sendable {
     }
 }
 
-/// Persistent sandboxed JavaScriptCore REPL (Aside++ `repl`).
+/// Persistent sandboxed JavaScriptCore REPL.
 /// Runs on a dedicated serial queue with NO Node, NO `import`/`require`, NO arbitrary filesystem/network escape,
 /// persistent top-level scope bindings across calls, Playwright-style `page`/`locator` APIs,
-/// strictly-jailed `./artifacts/` `fs`, and a 120s execution timeout.
+/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and a 120s timeout.
 public final class OhmJSREPL: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ohm.jsrepl.serial")
+    private let evaluationGate = EvaluationGate()
     private let box: JSContextBox
     private let dispatcher: AgentToolDispatcher
     private let timeoutSeconds: TimeInterval
@@ -234,122 +326,193 @@ public final class OhmJSREPL: @unchecked Sendable {
         }
     }
 
+    private final class EvaluationController: Sendable {
+        private struct State: Sendable {
+            var finished = false
+            var pendingResult: Result<JSREPLResult, Error>?
+            var continuation: CheckedContinuation<JSREPLResult, Error>?
+        }
+
+        let token: REPLEvaluationToken
+        let terminateFlag: TerminateFlag
+        let dispatcher: AgentToolDispatcher
+        let hostTimer: DispatchSourceTimer
+        private let state = Mutex(State())
+
+        init(
+            token: REPLEvaluationToken,
+            terminateFlag: TerminateFlag,
+            dispatcher: AgentToolDispatcher,
+            hostTimer: DispatchSourceTimer
+        ) {
+            self.token = token
+            self.terminateFlag = terminateFlag
+            self.dispatcher = dispatcher
+            self.hostTimer = hostTimer
+        }
+
+        func attach(_ continuation: CheckedContinuation<JSREPLResult, Error>) {
+            let immediate = state.withLock { s -> Result<JSREPLResult, Error>? in
+                if let pending = s.pendingResult {
+                    s.pendingResult = nil
+                    return pending
+                }
+                s.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                resume(continuation, with: immediate)
+            }
+        }
+
+        func complete(_ result: Result<JSREPLResult, Error>) {
+            hostTimer.cancel()
+            terminateFlag.requestTermination()
+            token.revoke()
+            let continuation = state.withLock { s -> CheckedContinuation<JSREPLResult, Error>? in
+                guard !s.finished else { return nil }
+                s.finished = true
+                if let existing = s.continuation {
+                    s.continuation = nil
+                    return existing
+                }
+                s.pendingResult = result
+                return nil
+            }
+            guard let continuation else { return }
+            resume(continuation, with: result)
+        }
+
+        private func resume(
+            _ continuation: CheckedContinuation<JSREPLResult, Error>,
+            with result: Result<JSREPLResult, Error>
+        ) {
+            let leftover = token.settleOwnership()
+            guard !leftover.isEmpty else {
+                continuation.resume(with: result)
+                return
+            }
+            // Timeouts and cancellations report immediately and then clean up; otherwise tabs are gone on return.
+            var resumeImmediately = false
+            if case .failure(OhmJSREPLError.executionTimedOut) = result { resumeImmediately = true }
+            if case .failure(is CancellationError) = result { resumeImmediately = true }
+            if resumeImmediately { continuation.resume(with: result) }
+            Task { [dispatcher, resumeImmediately] in
+                await dispatcher.closeOwnedTabs(leftover)
+                if !resumeImmediately { continuation.resume(with: result) }
+            }
+        }
+    }
+
     public func evaluate(
         _ code: String,
         context policyContext: AgentPolicyContext = AgentPolicyContext()
     ) async throws -> JSREPLResult {
+        try await evaluationGate.acquire()
+        defer { evaluationGate.release() }
+        try Task.checkCancellation()
+
         let timeout = self.timeoutSeconds
         let box = self.box
         let token = REPLEvaluationToken(policyContext: policyContext)
         let dispatcher = self.dispatcher
+        let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout))
+        let hostTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+        let controller = EvaluationController(
+            token: token, terminateFlag: terminateFlag, dispatcher: dispatcher, hostTimer: hostTimer)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let finished = Mutex(false)
-            let terminateFlag = TerminateFlag()
+        hostTimer.schedule(deadline: .now() + timeout)
+        hostTimer.setEventHandler {
+            controller.complete(.failure(token.timedOut(after: timeout)))
+        }
+        hostTimer.resume()
 
-            let complete: @Sendable (Result<JSREPLResult, Error>) -> Void = { result in
-                token.revoke()
-                let shouldResume = finished.withLock { state -> Bool in
-                    guard !state else { return false }
-                    state = true
-                    return true
-                }
-                guard shouldResume else { return }
-                let leftover = token.settleOwnership()
-                guard !leftover.isEmpty else {
-                    continuation.resume(with: result)
-                    return
-                }
-                // A timeout reports on time and then cleans up; otherwise the script's tabs are gone when it returns.
-                var isTimeout = false
-                if case .failure(OhmJSREPLError.executionTimedOut) = result { isTimeout = true }
-                if isTimeout { continuation.resume(with: result) }
-                Task { [isTimeout] in
-                    await dispatcher.closeOwnedTabs(leftover)
-                    if !isTimeout { continuation.resume(with: result) }
-                }
-            }
-
-            let hostTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
-            hostTimer.schedule(deadline: .now() + timeout)
-            hostTimer.setEventHandler {
-                terminateFlag.shouldTerminate = true
-                complete(.failure(token.timedOut(after: timeout)))
-            }
-            hostTimer.resume()
-
-            queue.async {
-                guard !token.isRevoked else {
-                    hostTimer.cancel()
-                    return
-                }
-                self.activeEvaluationToken = token
-                let jsCtx = box.context
-                jsCtx.exception = nil
-
-                let groupRef = JSContextGetGroup(jsCtx.jsGlobalContextRef)
-                let flagPtr = Unmanaged.passUnretained(terminateFlag).toOpaque()
-                terminateFlag.shouldTerminate = true
-                jscSetExecutionTimeLimit?(groupRef, timeout, jscTerminateCallback, flagPtr)
-
-                let preparedScript = Self.prepareScript(code, in: jsCtx)
-                let rawResult = jsCtx.evaluateScript(preparedScript)
-                jscClearExecutionTimeLimit?(groupRef)
-
-                if let exception = jsCtx.exception {
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                controller.attach(continuation)
+                queue.async {
+                    guard !token.isRevoked else {
+                        controller.complete(.failure(CancellationError()))
+                        return
+                    }
+                    self.activeEvaluationToken = token
+                    let jsCtx = box.context
                     jsCtx.exception = nil
-                    hostTimer.cancel()
-                    if self.activeEvaluationToken === token {
-                        self.activeEvaluationToken = nil
-                    }
-                    let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
-                    // JSC's own termination, not a script error that merely mentions "terminated".
-                    if message == Self.terminationMessage {
-                        complete(.failure(token.timedOut(after: timeout)))
-                    } else {
-                        complete(.failure(token.failed(message)))
-                    }
-                    return
-                }
 
-                if let rawResult,
-                    !rawResult.isUndefined,
-                    !rawResult.isNull,
-                    rawResult.isObject,
-                    let thenProp = rawResult.objectForKeyedSubscript("then"),
-                    !thenProp.isUndefined
-                {
-                    let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
-                        hostTimer.cancel()
+                    let groupRef = JSContextGetGroup(jsCtx.jsGlobalContextRef)
+                    let preparedScript = Self.prepareScript(code, in: jsCtx)
+                    let pollLimit = min(timeout, 0.05)
+                    let rawResult: JSValue? = withExtendedLifetime(terminateFlag) {
+                        let flagPtr = Unmanaged.passUnretained(terminateFlag).toOpaque()
+                        jscSetExecutionTimeLimit?(groupRef, pollLimit, jscTerminateCallback, flagPtr)
+                        defer { jscClearExecutionTimeLimit?(groupRef) }
+                        return jsCtx.evaluateScript(preparedScript)
+                    }
+
+                    if token.isRevoked {
+                        jsCtx.exception = nil
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                         }
-                        let rawJSON = Self.serializeJSValue(resolvedValue, in: jsCtx)
-                        complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
+                        controller.complete(.failure(CancellationError()))
+                        return
                     }
-                    let onReject: @convention(block) (JSValue) -> Void = { errValue in
-                        hostTimer.cancel()
+
+                    if let exception = jsCtx.exception {
+                        jsCtx.exception = nil
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                         }
-                        let errMsg = SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
-                        complete(.failure(token.failed(errMsg)))
+                        let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                        // JSC's own termination, not a script error that merely mentions "terminated".
+                        if message == Self.terminationMessage {
+                            controller.complete(.failure(token.timedOut(after: timeout)))
+                        } else {
+                            controller.complete(.failure(token.failed(message)))
+                        }
+                        return
                     }
-                    rawResult.invokeMethod(
-                        "then",
-                        withArguments: [
-                            unsafeBitCast(onResolve, to: AnyObject.self),
-                            unsafeBitCast(onReject, to: AnyObject.self),
-                        ])
-                } else {
-                    hostTimer.cancel()
-                    if self.activeEvaluationToken === token {
-                        self.activeEvaluationToken = nil
+
+                    if let rawResult,
+                        !rawResult.isUndefined,
+                        !rawResult.isNull,
+                        rawResult.isObject,
+                        let thenProp = rawResult.objectForKeyedSubscript("then"),
+                        !thenProp.isUndefined
+                    {
+                        let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
+                            if self.activeEvaluationToken === token {
+                                self.activeEvaluationToken = nil
+                            }
+                            guard !token.isRevoked else { return }
+                            let rawJSON = Self.serializeJSValue(resolvedValue, in: jsCtx)
+                            controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
+                        }
+                        let onReject: @convention(block) (JSValue) -> Void = { errValue in
+                            if self.activeEvaluationToken === token {
+                                self.activeEvaluationToken = nil
+                            }
+                            guard !token.isRevoked else { return }
+                            let errMsg = SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
+                            controller.complete(.failure(token.failed(errMsg)))
+                        }
+                        rawResult.invokeMethod(
+                            "then",
+                            withArguments: [
+                                unsafeBitCast(onResolve, to: AnyObject.self),
+                                unsafeBitCast(onReject, to: AnyObject.self),
+                            ])
+                    } else {
+                        if self.activeEvaluationToken === token {
+                            self.activeEvaluationToken = nil
+                        }
+                        let rawJSON = Self.serializeJSValue(rawResult, in: jsCtx)
+                        controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                     }
-                    let rawJSON = Self.serializeJSValue(rawResult, in: jsCtx)
-                    complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                 }
             }
+        } onCancel: {
+            controller.complete(.failure(CancellationError()))
         }
     }
 
@@ -1145,13 +1308,13 @@ public final class OhmJSREPL: @unchecked Sendable {
                 rejectBox.value?.call(withArguments: [errVal as Any])
                 return
             }
-            Task {
+            let launched = token.launchChildTask {
                 do {
-                    guard !token.isRevoked else {
+                    guard !Task.isCancelled, !token.isRevoked else {
                         throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                     }
                     let jsonString = try await operation()
-                    guard !token.isRevoked else {
+                    guard !Task.isCancelled, !token.isRevoked else {
                         throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                     }
                     queue.async {
@@ -1164,17 +1327,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                         resolveBox.value?.call(withArguments: [parsed])
                     }
                 } catch {
-                    let msg: String
-                    if token.isRevoked {
-                        msg = "Evaluation expired"
-                    } else {
-                        msg = "\(error)"
-                    }
+                    let msg = (token.isRevoked || Task.isCancelled) ? "Evaluation expired" : "\(error)"
                     queue.async {
                         let errVal = JSValue(newErrorFromMessage: msg, in: ctx)
                         rejectBox.value?.call(withArguments: [errVal as Any])
                     }
                 }
+            }
+            if !launched {
+                let errVal = JSValue(newErrorFromMessage: "Evaluation expired", in: ctx)
+                rejectBox.value?.call(withArguments: [errVal as Any])
             }
         }
     }

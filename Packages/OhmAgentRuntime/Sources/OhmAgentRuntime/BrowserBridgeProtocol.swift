@@ -855,6 +855,10 @@ public protocol OhmBrowserBridge: Sendable {
     /// `inPageWorld` runs the script among the page's own scripts, which editors such as CodeMirror need, rather than
     /// in the isolated agent world.
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String
+    /// Same as `evaluateScript(tabID:expression:inPageWorld:)`, failing closed if the tab's live committed origin
+    /// no longer equals `expectedOrigin` when non-nil.
+    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
+        -> String
     /// Fetches `url` from the tab's page with its cookies, up to `maxBytes`.
     func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource
     /// Newest-first pages from the person's history whose address or title holds every word of `query`, on `domain`
@@ -947,6 +951,12 @@ extension OhmBrowserBridge {
     public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
         guard !inPageWorld else { throw BrowserBridgeError.unsupportedAction("evaluateScript(world: page)") }
         return try await evaluateScript(tabID: tabID, expression: expression)
+    }
+
+    public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?)
+        async throws -> String
+    {
+        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
     }
 
     public func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {

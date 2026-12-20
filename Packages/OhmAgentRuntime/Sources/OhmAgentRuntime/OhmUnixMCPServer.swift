@@ -547,7 +547,7 @@ public actor OhmUnixMCPServer {
         if flags >= 0 {
             _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
         }
-        SubprocessLifecycle.disableSigpipe(fd: clientFD)
+        SubprocessLifecycle.configureBoundedSocket(fd: clientFD)
         let inFlight = DispatchGroup()
         defer {
             session.cancelAllInFlight()
@@ -684,8 +684,13 @@ public actor OhmUnixMCPServer {
                 let paramsData: Data =
                     params.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data("{}".utf8)
                 inFlight.enter()
-                session.launch(id: rpcID, method: method, useContentLength: useContentLength) {
-                    defer { inFlight.leave() }
+                let launchedToken = session.launch(
+                    id: rpcID, method: method, useContentLength: useContentLength
+                ) { token in
+                    defer {
+                        _ = session.finish(rpcID, token: token)
+                        inFlight.leave()
+                    }
                     let response = await handleMCPMethod(
                         method: method,
                         id: rpcID.foundationValue,
@@ -694,9 +699,16 @@ public actor OhmUnixMCPServer {
                         context: context
                     )
                     // A cancelled or revoked request was already settled; per MCP, cancelled ones get no reply.
-                    if session.finish(rpcID) {
+                    if session.finish(rpcID, token: token) {
                         session.send(response, useContentLength: useContentLength)
                     }
+                }
+                if launchedToken == nil {
+                    inFlight.leave()
+                    session.send(
+                        OhmMCPProtocol.error(
+                            id: rpcID.foundationValue, code: -32600, message: "Duplicate active request id"),
+                        useContentLength: useContentLength)
                 }
             }
         }
@@ -851,17 +863,24 @@ private struct ServeContext: Sendable {
     }
 }
 
-/// One accepted socket. Owns its descriptor (closed exactly once), its lazily created dispatcher, and the tasks of
-/// its in-flight requests, so cancellation and Stop can settle each request exactly once.
-private final class ClientSession: Sendable {
+/// One accepted socket. Owns its descriptor (closed exactly once after active writers drain), its lazily created
+/// dispatcher, and the tasks of its in-flight requests, so cancellation and Stop can settle each request exactly once.
+final class ClientSession: Sendable {
     let id = UUID()
     let fd: Int32
     let peerPID: pid_t
     let connectedAt = Date()
-    private let isClosed = Mutex(false)
+    private let socketState = Mutex(SocketState())
     private let state = Mutex(State())
 
+    private struct SocketState: Sendable {
+        var closed = false
+        var shutdown = false
+        var activeWriters = 0
+    }
+
     private struct InFlight: Sendable {
+        let token: UUID
         let task: Task<Void, Never>
         let method: String
         let useContentLength: Bool
@@ -876,6 +895,7 @@ private final class ClientSession: Sendable {
     init(fd: Int32, peerPID: pid_t) {
         self.fd = fd
         self.peerPID = peerPID
+        SubprocessLifecycle.configureBoundedSocket(fd: fd)
     }
 
     var identity: MCPClientIdentity? { state.withLock { $0.identity } }
@@ -884,32 +904,63 @@ private final class ClientSession: Sendable {
         state.withLock { $0.identity = identity }
     }
 
+    private func beginWrite() -> Int32? {
+        socketState.withLock { s in
+            guard !s.closed, !s.shutdown else { return nil }
+            s.activeWriters += 1
+            return fd
+        }
+    }
+
+    private func endWrite() {
+        let shouldClose = socketState.withLock { s -> Bool in
+            s.activeWriters -= 1
+            return s.closed && s.activeWriters == 0
+        }
+        if shouldClose {
+            _ = Darwin.close(fd)
+        }
+    }
+
     func send(_ object: [String: Any], useContentLength: Bool) {
         guard let body = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
             return
         }
         let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: useContentLength)
-        isClosed.withLock { closed in
-            guard !closed else { return }
-            _ = OhmMCPStdioBridge.writeAll(fd: fd, data: frame)
-        }
+        guard let targetFD = beginWrite() else { return }
+        defer { endWrite() }
+        _ = OhmMCPStdioBridge.writeAll(fd: targetFD, data: frame)
     }
 
     func shutdownSocket() {
-        isClosed.withLock { closed in
-            if !closed { _ = Darwin.shutdown(fd, SHUT_RDWR) }
+        let shouldShutdown = socketState.withLock { s -> Bool in
+            guard !s.closed, !s.shutdown else { return false }
+            s.shutdown = true
+            return true
+        }
+        if shouldShutdown {
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
         }
     }
 
     func closeSocket() {
-        isClosed.withLock { closed in
-            guard !closed else { return }
-            closed = true
+        let action = socketState.withLock { s -> (shouldShutdown: Bool, shouldClose: Bool)? in
+            guard !s.closed else { return nil }
+            s.closed = true
+            let shouldShutdown = !s.shutdown
+            s.shutdown = true
+            return (shouldShutdown, s.activeWriters == 0)
+        }
+        guard let action else { return }
+        if action.shouldShutdown {
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
+        }
+        if action.shouldClose {
             _ = Darwin.close(fd)
         }
     }
 
-    func dispatcher(from source: DispatcherSource) async -> AgentToolDispatcher {
+    fileprivate func dispatcher(from source: DispatcherSource) async -> AgentToolDispatcher {
         switch source {
         case .shared(let dispatcher):
             return dispatcher
@@ -925,18 +976,32 @@ private final class ClientSession: Sendable {
         }
     }
 
+    @discardableResult
     func launch(
-        id: MCPRequestID, method: String, useContentLength: Bool, operation: @escaping @Sendable () async -> Void
-    ) {
-        state.withLock { s in
+        id: MCPRequestID,
+        method: String,
+        useContentLength: Bool,
+        operation: @escaping @Sendable (UUID) async -> Void
+    ) -> UUID? {
+        let token = UUID()
+        return state.withLock { s in
+            guard s.inFlight[id] == nil else { return nil }
             s.inFlight[id] = InFlight(
-                task: Task.detached(operation: operation), method: method, useContentLength: useContentLength)
+                token: token,
+                task: Task.detached { await operation(token) },
+                method: method,
+                useContentLength: useContentLength)
+            return token
         }
     }
 
-    /// True when the request is still owed a reply (it wasn't cancelled or settled by Stop).
-    func finish(_ id: MCPRequestID) -> Bool {
-        state.withLock { $0.inFlight.removeValue(forKey: id) != nil }
+    /// True when this specific request token is still owed a reply (it wasn't cancelled, replaced, or settled by Stop).
+    func finish(_ id: MCPRequestID, token: UUID) -> Bool {
+        state.withLock { s in
+            guard s.inFlight[id]?.token == token else { return false }
+            s.inFlight.removeValue(forKey: id)
+            return true
+        }
     }
 
     /// `notifications/cancelled`: stops the request's task; it gets no reply.

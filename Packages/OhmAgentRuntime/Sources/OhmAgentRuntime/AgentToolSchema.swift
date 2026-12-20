@@ -882,6 +882,11 @@ public actor AgentToolDispatcher {
                             from: ["tabID": parsed.uuidString], bridge: bridge)
                         let page = try await bridge.readPage(tabID: authorized)
                         scopeTaintGate.markReadUntrusted()
+                        if Self.isCredentialedContent(
+                            urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
+                        {
+                            scopeTaintGate.markReadCredentialed()
+                        }
                         outputs.append([
                             "tabID": authorized.uuidString,
                             "url": page.url,
@@ -956,9 +961,14 @@ public actor AgentToolDispatcher {
                 guard world == "agent" || world == "page" else {
                     throw AgentDispatchError.invalidArguments("`world` must be agent or page")
                 }
+                let approvedOrigin = ProbeScript.originString(for: URL(string: tabURL))
                 try await authorizeScriptEvaluation(tabID: tabID, tabURL: tabURL, context: context)
                 output = try await bridge.evaluateScript(
-                    tabID: tabID, expression: expression, inPageWorld: world == "page")
+                    tabID: tabID,
+                    expression: expression,
+                    inPageWorld: world == "page",
+                    expectedOrigin: approvedOrigin
+                )
                 payload["world"] = world
                 invalidatePendingGrantsOnMutation()
             }
@@ -1182,20 +1192,22 @@ public actor AgentToolDispatcher {
         } else {
             throw AgentDispatchError.invalidArguments("browser_search requires 'query' or non-empty 'queries'")
         }
-        let limit = Self.intArg(args["limit"]) ?? 8
-        let fetchTop = Self.intArg(args["fetchTop"]) ?? (queries.count > 1 ? 2 : 3)
+        try authorizeOutboundSearch()
+        let limit = min(max(Self.intArg(args["limit"]) ?? 8, 1), 25)
+        let fetchTop = min(max(Self.intArg(args["fetchTop"]) ?? (queries.count > 1 ? 2 : 3), 0), 10)
         let grep = (args["grep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let maxChars = Self.intArg(args["maxChars"]) ?? (fetchTop > 1 ? 3_800 : 10_000)
+        let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (fetchTop > 1 ? 3_800 : 10_000), 1), 100_000)
         var responses = await BrowserFetchService.searchMany(
             queries: queries, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
-        if let bridge, !context.isPrivateSpace {
+        if let bridge, !context.isPrivateSpace, context.trustDialMode != .look {
             for rIdx in responses.indices {
                 guard var fetched = responses[rIdx].fetched else { continue }
                 let blocked = fetched.enumerated().compactMap { idx, page -> (Int, String)? in
                     (page.needsBrowserFallback == true || [403, 429, 503].contains(page.status)) ? (idx, page.url) : nil
                 }
                 if !blocked.isEmpty {
-                    let recovered = await recoverBlockedPages(blocked, bridge: bridge, maxChars: maxChars, maxLinks: 12)
+                    let recovered = await recoverBlockedPages(
+                        blocked, bridge: bridge, context: context, maxChars: maxChars, maxLinks: 12)
                     for (idx, fixed) in recovered { if let fixed { fetched[idx] = fixed } }
                     let orig = responses[rIdx]
                     responses[rIdx] = BrowserFetchService.SearchResponse(
@@ -1204,7 +1216,7 @@ public actor AgentToolDispatcher {
             }
         }
         scopeTaintGate.markReadUntrusted()
-        if !context.isPrivateSpace {
+        if !context.isPrivateSpace && !scopeTaintGate.readCredentialed {
             for resp in responses {
                 for hit in resp.hits {
                     if let u = URL(string: hit.url), let origin = Self.canonicalOrigin(for: u) {
@@ -1225,24 +1237,29 @@ public actor AgentToolDispatcher {
         } else {
             throw AgentDispatchError.invalidArguments("browser_fetch requires 'url' or non-empty 'urls'")
         }
+        for raw in rawURLs {
+            if let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                try authorizeOutboundURL(url)
+            }
+        }
         let isBatch = rawURLs.count > 1
-        let maxChars = Self.intArg(args["maxChars"]) ?? (isBatch ? 4_500 : 12_000)
-        let maxLinks = Self.intArg(args["maxLinks"]) ?? (isBatch ? 12 : 40)
+        let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (isBatch ? 4_500 : 12_000), 1), 100_000)
+        let maxLinks = min(max(Self.intArg(args["maxLinks"]) ?? (isBatch ? 12 : 40), 0), 200)
         let grepPattern = (args["grep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         var pages = await BrowserFetchService.fetchMany(
             urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern)
-        if let bridge, !context.isPrivateSpace {
+        if let bridge, !context.isPrivateSpace, context.trustDialMode != .look {
             let blocked = pages.enumerated().compactMap { idx, page -> (Int, String)? in
                 (page.needsBrowserFallback == true || [403, 429, 503].contains(page.status)) ? (idx, page.url) : nil
             }
             if !blocked.isEmpty {
                 let recovered = await recoverBlockedPages(
-                    blocked, bridge: bridge, maxChars: max(maxChars, 18_000), maxLinks: maxLinks)
+                    blocked, bridge: bridge, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks)
                 for (idx, fixed) in recovered { if let fixed { pages[idx] = fixed } }
             }
         }
         scopeTaintGate.markReadUntrusted()
-        if !context.isPrivateSpace {
+        if !context.isPrivateSpace && !scopeTaintGate.readCredentialed {
             for p in pages {
                 if let u = URL(string: p.finalURL), let origin = Self.canonicalOrigin(for: u) {
                     inScopeOrigins.insert(origin)
@@ -1255,10 +1272,19 @@ public actor AgentToolDispatcher {
     private func recoverBlockedPages(
         _ blocked: [(Int, String)],
         bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext,
         maxChars: Int,
         maxLinks: Int
     ) async -> [(Int, BrowserFetchService.FetchedPage?)] {
-        await blocked.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?) in
+        guard context.trustDialMode != .look, !context.isPrivateSpace else { return [] }
+        let allowed = blocked.filter { _, rawURL in
+            guard let url = URL(string: rawURL) else { return false }
+            return (try? authorizeOutboundURL(url)) != nil
+        }
+        guard !allowed.isEmpty else { return [] }
+        let safeMaxChars = max(0, maxChars)
+        let safeMaxLinks = max(0, maxLinks)
+        return await allowed.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?) in
             let (idx, rawURL) = item
             guard let url = URL(string: rawURL) else { return (idx, nil) }
             do {
@@ -1266,7 +1292,7 @@ public actor AgentToolDispatcher {
                 defer { Task { _ = await bridge.closeTab(id: tab.id) } }
                 let read = try await bridge.readPage(tabID: tab.id)
                 let joined = read.paragraphs.joined(separator: "\n")
-                let capped = joined.count > maxChars ? String(joined.prefix(maxChars)) + "…" : joined
+                let capped = joined.count > safeMaxChars ? String(joined.prefix(safeMaxChars)) + "…" : joined
                 if !capped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return (
                         idx,
@@ -1274,8 +1300,8 @@ public actor AgentToolDispatcher {
                             url: rawURL, finalURL: read.url.isEmpty ? rawURL : read.url,
                             status: 200, contentType: "text/html (browser-fallback)",
                             title: read.title, text: capped,
-                            links: Array(read.links.prefix(maxLinks)),
-                            truncated: joined.count > maxChars, error: nil
+                            links: Array(read.links.prefix(safeMaxLinks)),
+                            truncated: joined.count > safeMaxChars, error: nil
                         )
                     )
                 }
@@ -1837,15 +1863,27 @@ public actor AgentToolDispatcher {
         return refs.contains { Self.refMatches($0, target: ref) }
     }
 
-    private func authorizeOpening(_ url: URL, toolName: String, context: AgentPolicyContext) async throws {
+    private func authorizeOutboundSearch() throws {
+        guard scopeTaintGate.readUntrusted && scopeTaintGate.readCredentialed else { return }
+        scopeTaintGate.requestOutOfScopeEgress(approved: false)
+        if !scopeTaintGate.egressAllowed {
+            throw AgentDispatchError.outOfScopeEgressBlocked(origin: "search")
+        }
+    }
+
+    private func authorizeOutboundURL(_ url: URL) throws {
         let targetOrigin = Self.canonicalOrigin(for: url) ?? url.absoluteString.lowercased()
-        let isExternalOrigin = !inScopeOrigins.isEmpty && !inScopeOrigins.contains(targetOrigin)
+        let isExternalOrigin = inScopeOrigins.isEmpty || !inScopeOrigins.contains(targetOrigin)
         if isExternalOrigin && scopeTaintGate.readUntrusted && scopeTaintGate.readCredentialed {
             scopeTaintGate.requestOutOfScopeEgress(approved: false)
             if !scopeTaintGate.egressAllowed {
                 throw AgentDispatchError.outOfScopeEgressBlocked(origin: targetOrigin)
             }
         }
+    }
+
+    private func authorizeOpening(_ url: URL, toolName: String, context: AgentPolicyContext) async throws {
+        try authorizeOutboundURL(url)
         if Self.isSensitiveURL(url) {
             try await requireHighImpactGrant(
                 AgentApprovalRequest(
@@ -2045,14 +2083,20 @@ public actor AgentToolDispatcher {
         if matchedRef?.isSensitive == true { scopeTaintGate.markReadCredentialed() }
 
         let mutates = !["hover", "focus", "scroll"].contains(action)
-        let buttonName = matchedRef.flatMap { $0.isSubmitLike || $0.role == "button" ? $0.name : nil } ?? ""
+        let actionRoles: Set<String> = ["button", "link", "menuitem", "option", "tab"]
+        let buttonName =
+            matchedRef.flatMap {
+                $0.isSubmitLike || actionRoles.contains($0.role.lowercased()) ? $0.name : nil
+            } ?? ""
+        let targetName = (action == "click" || action == "press") ? (matchedRef?.name ?? "") : buttonName
         let isIrreversible =
             mutates
             && Self.requiresCheckoutOrSubmitApproval(
                 action: action, ref: "\(ref) \(buttonName)", text: text, domain: domain)
         let isReversibleSubmit =
             mutates
-            && (Self.isSubmitSendOrDelete(action: action, ref: ref, text: text) || matchedRef?.isSubmitLike == true)
+            && (Self.isSubmitSendOrDelete(action: action, ref: ref, targetName: targetName, text: text)
+                || matchedRef?.isSubmitLike == true)
         let allowPurchaseBypass =
             context.trustDialMode == .handsFree && context.allowUnattendedPurchases && !context.isPrivateSpace
         if (isIrreversible && !allowPurchaseBypass) || (isReversibleSubmit && context.trustDialMode != .handsFree) {
@@ -2259,9 +2303,10 @@ public actor AgentToolDispatcher {
         return candidate.frameID > 0 && "f\(candidate.frameID)e\(candidate.elementIndex)" == target
     }
 
-    private static func isSubmitSendOrDelete(action: String, ref: String, text: String?) -> Bool {
-        let combined = "\(action) \(ref) \(text ?? "")".lowercased()
-        return ["submit", "send", "delete", "post"].contains { combined.contains($0) }
+    static func isSubmitSendOrDelete(action: String, ref: String, targetName: String? = nil, text: String?) -> Bool {
+        let words = wordBoundaryText("\(action) \(ref) \(targetName ?? "") \(text ?? "")")
+        let verbs = ["submit", "send", "post", "publish", "delete", "remove", "confirm", "pay", "buy"]
+        return verbs.contains { words.contains(" \($0)") }
     }
 
     private static func isCredentialedContent(urlString: String, title: String, body: String) -> Bool {
@@ -2286,23 +2331,49 @@ public actor AgentToolDispatcher {
         return url.host?.lowercased()
     }
 
-    private static func intArg(_ value: Any?) -> Int? {
+    private static func isJSONBoolean(_ value: Any?) -> Bool {
+        guard let value else { return false }
+        if type(of: value) == Bool.self { return true }
+        if let number = value as? NSNumber {
+            return CFGetTypeID(number) == CFBooleanGetTypeID()
+        }
+        return false
+    }
+
+    static func intArg(_ value: Any?) -> Int? {
+        if isJSONBoolean(value) { return nil }
         if let i = value as? Int { return i }
-        if let d = value as? Double { return Int(d) }
-        if let n = value as? NSNumber { return n.intValue }
-        if let s = value as? String { return Int(s) }
+        if let d = value as? Double {
+            guard d.isFinite, d >= Double(Int.min), d < Double(Int.max) else { return nil }
+            return Int(d)
+        }
+        if let n = value as? NSNumber {
+            let d = n.doubleValue
+            guard d.isFinite, d >= Double(Int.min), d < Double(Int.max) else { return nil }
+            return Int(d)
+        }
+        if let s = value as? String {
+            return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
         return nil
     }
 
-    private static func doubleArg(_ value: Any?) -> Double? {
-        if let d = value as? Double { return d }
+    static func doubleArg(_ value: Any?) -> Double? {
+        if isJSONBoolean(value) { return nil }
+        if let d = value as? Double { return d.isFinite ? d : nil }
         if let i = value as? Int { return Double(i) }
-        if let n = value as? NSNumber { return n.doubleValue }
-        if let s = value as? String { return Double(s) }
+        if let n = value as? NSNumber {
+            let d = n.doubleValue
+            return d.isFinite ? d : nil
+        }
+        if let s = value as? String {
+            guard let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)), d.isFinite else { return nil }
+            return d
+        }
         return nil
     }
 
-    private static func listLimit(_ value: Any?) -> Int {
+    static func listLimit(_ value: Any?) -> Int {
         min(max(intArg(value) ?? 50, 1), 500)
     }
 

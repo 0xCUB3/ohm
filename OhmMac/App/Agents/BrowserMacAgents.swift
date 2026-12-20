@@ -69,6 +69,7 @@ final class BrowserMacAgents {
     private let commandLine: OhmMacExternalAgentHost
 
     var core: OhmKernel { application.browser.core }
+    var vault: OhmAgentVaultController { application.vault }
 
     // MARK: - Initializers
 

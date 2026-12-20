@@ -148,14 +148,25 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
                 // 1. Reuse a warm persistent stream-json session, or spawn one on Turn 1 when `persistSession` is on.
                 var persistentCandidate = resumed
-                if persistentCandidate == nil, request.persistSession,
-                    let spawned = Self.spawnPersistentSession(
+                if persistentCandidate == nil, request.persistSession {
+                    switch Self.spawnPersistentSession(
                         execPath: execPath, ohmPath: ohmPath, baseMCPArgs: baseMCPArgs,
                         request: request, key: requestedKey, extraEnvironment: extraEnv,
                         overrideResumeID: effectiveResumeID)
-                {
-                    await self.recordSpawn(pid: spawned.child.pid)
-                    persistentCandidate = spawned
+                    {
+                    case .success(let spawned):
+                        if let spawned {
+                            await self.recordSpawn(pid: spawned.child.pid)
+                            persistentCandidate = spawned
+                        }
+                    case .failure(let error):
+                        continuation.yield(
+                            .failed(message: "Failed to configure Claude MCP access: \(error.localizedDescription)"))
+                        continuation.finish()
+                        await self.clearProcessState(ifPID: nil)
+                        await self.clearStreamTask(generation: generation)
+                        return
+                    }
                 }
 
                 if var warm = persistentCandidate {
@@ -198,6 +209,11 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         if !Task.isCancelled {
                             if let failureEvent = state.failureEvent {
                                 continuation.yield(failureEvent)
+                            } else if warm.readBuffer.didExceedLimit {
+                                continuation.yield(
+                                    .failed(
+                                        message:
+                                            "claude output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes"))
                             } else if sawResult {
                                 continuation.yield(.completed(finalText: state.finalText))
                             } else {
@@ -221,8 +237,19 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 }
 
                 // 2. Cold one-shot spawn path.
-                let (tempConfigDir, mcpConfigPath) = Self.makeMCPConfig(
-                    ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
+                let tempConfigDir: URL?
+                let mcpConfigPath: String?
+                do {
+                    (tempConfigDir, mcpConfigPath) = try Self.makeMCPConfig(
+                        ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
+                } catch {
+                    continuation.yield(
+                        .failed(message: "Failed to configure Claude MCP access: \(error.localizedDescription)"))
+                    continuation.finish()
+                    await self.clearProcessState(ifPID: nil)
+                    await self.clearStreamTask(generation: generation)
+                    return
+                }
                 let args = Self.buildArguments(
                     executablePath: execPath, request: request,
                     mcpConfigPath: mcpConfigPath, inputFormatStreamJSON: false)
@@ -251,18 +278,28 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
-                let sawResult = SubprocessLifecycle.pumpLines(from: handle, clock: lastActivity) { line in
+                var overflowBytes: Int?
+                let sawResult = SubprocessLifecycle.pumpLines(
+                    from: handle,
+                    clock: lastActivity,
+                    onOverflow: { overflowBytes = $0 }
+                ) { line in
                     Self.processLine(
                         line, request: request, state: &state, deferFailure: false, continuation: continuation)
                 }
                 watchdog.cancel()
 
                 if !Task.isCancelled, !state.sawFailure {
-                    continuation.yield(
-                        sawResult
-                            ? .completed(finalText: state.finalText)
-                            : .failed(message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail)
-                    )
+                    if let overflowBytes {
+                        continuation.yield(.failed(message: "claude output line exceeded \(overflowBytes) bytes"))
+                    } else {
+                        continuation.yield(
+                            sawResult
+                                ? .completed(finalText: state.finalText)
+                                : .failed(
+                                    message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail)
+                        )
+                    }
                 }
                 continuation.finish()
                 if sawResult && !Task.isCancelled {
@@ -349,15 +386,21 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
     // MARK: - Actions - Spawning & Arguments
 
-    private static func makeMCPConfig(
+    static func makeMCPConfig(
         ohmPath: String,
         baseMCPArgs: [String],
-        request: HarnessRequest
-    ) -> (URL?, String?) {
-        guard let socketPath = request.mcpSocketPath, !socketPath.isEmpty,
-            let (dir, configFile) = try? writeMCPConfig(
-                ohmBinaryPath: ohmPath, ohmMCPBaseArgs: baseMCPArgs, socketPath: socketPath, nonce: request.mcpNonce)
-        else { return (nil, nil) }
+        request: HarnessRequest,
+        writer: (String, [String], String, String?) throws -> (URL, URL) = writeMCPConfig
+    ) throws -> (URL?, String?) {
+        guard let socketPath = request.mcpSocketPath else {
+            return (nil, nil)
+        }
+        guard !socketPath.isEmpty else {
+            throw CocoaError(
+                .fileWriteInvalidFileName,
+                userInfo: [NSLocalizedDescriptionKey: "Ohm MCP socket path is empty"])
+        }
+        let (dir, configFile) = try writer(ohmPath, baseMCPArgs, socketPath, request.mcpNonce)
         return (dir, configFile.path)
     }
 
@@ -369,8 +412,15 @@ public actor ClaudeCodeHarness: HarnessTransport {
         key: WarmKey,
         extraEnvironment: [String: String] = [:],
         overrideResumeID: String? = nil
-    ) -> WarmSession? {
-        let (tempDir, mcpConfigPath) = makeMCPConfig(ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
+    ) -> Result<WarmSession?, Error> {
+        let tempDir: URL?
+        let mcpConfigPath: String?
+        do {
+            (tempDir, mcpConfigPath) = try makeMCPConfig(
+                ohmPath: ohmPath, baseMCPArgs: baseMCPArgs, request: request)
+        } catch {
+            return .failure(error)
+        }
         let args = buildArguments(
             executablePath: execPath, request: request, mcpConfigPath: mcpConfigPath,
             inputFormatStreamJSON: true, overrideResumeID: overrideResumeID)
@@ -380,12 +430,13 @@ public actor ClaudeCodeHarness: HarnessTransport {
             workingDirectory: request.spawnDirectory
         ) {
         case .success(let child):
-            return WarmSession(
-                child: child, readBuffer: LineBuffer(), mcpConfigTempDir: tempDir,
-                sessionID: request.sessionID, key: key)
+            return .success(
+                WarmSession(
+                    child: child, readBuffer: LineBuffer(), mcpConfigTempDir: tempDir,
+                    sessionID: request.sessionID, key: key))
         case .failure:
             if let tempDir { SubprocessLifecycle.removePrivateTempDir(tempDir) }
-            return nil
+            return .success(nil)
         }
     }
 

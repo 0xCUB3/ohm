@@ -208,6 +208,9 @@ public enum BrowserFetchService {
             in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: template)
     }
 
+    public static let maxBatchConcurrency = 4
+    public static let maxResponseBodyBytes = 2 * 1024 * 1024
+
     public static func fetchMany(
         urls: [String],
         maxChars: Int = 12_000,
@@ -215,8 +218,33 @@ public enum BrowserFetchService {
         grep: String? = nil
     ) async -> [FetchedPage] {
         let capped = Array(urls.prefix(10))
-        return await capped.concurrentMap { raw in
-            await fetchOne(rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep)
+        guard !capped.isEmpty else { return [] }
+        let limit = min(maxBatchConcurrency, capped.count)
+        return await withTaskGroup(of: (Int, FetchedPage).self) { group in
+            var nextIndex = 0
+            while nextIndex < limit {
+                let index = nextIndex
+                let raw = capped[index]
+                group.addTask {
+                    let page = await fetchOne(rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep)
+                    return (index, page)
+                }
+                nextIndex += 1
+            }
+            var results = [FetchedPage?](repeating: nil, count: capped.count)
+            for await (index, page) in group {
+                results[index] = page
+                if nextIndex < capped.count {
+                    let spawnIndex = nextIndex
+                    let raw = capped[spawnIndex]
+                    group.addTask {
+                        let nextPage = await fetchOne(rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep)
+                        return (spawnIndex, nextPage)
+                    }
+                    nextIndex += 1
+                }
+            }
+            return results.compactMap { $0 }
         }
     }
 
@@ -264,7 +292,7 @@ public enum BrowserFetchService {
 
         let redirectGuard = FetchRedirectGuard(initialURL: url)
         do {
-            let (data, response) = try await sharedSession.data(for: req, delegate: redirectGuard)
+            let (bytes, response) = try await sharedSession.bytes(for: req, delegate: redirectGuard)
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 200
             let finalURL = http?.url ?? url
@@ -285,6 +313,19 @@ public enum BrowserFetchService {
             let linkCap = max(5, min(maxLinks, 120))
             let grepTerms = parseGrepTerms(grep)
 
+            var data = Data()
+            if response.expectedContentLength > 0 {
+                data.reserveCapacity(min(Int(response.expectedContentLength), maxResponseBodyBytes + 1))
+            }
+            var bodyTruncated = false
+            for try await byte in bytes {
+                if data.count >= maxResponseBodyBytes {
+                    bodyTruncated = true
+                    break
+                }
+                data.append(byte)
+            }
+
             if status >= 400 {
                 let rawErr = String(decoding: data.prefix(800), as: UTF8.self)
                 let challenged = isBotChallenge(
@@ -293,7 +334,7 @@ public enum BrowserFetchService {
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: "",
                     text: rawErr,
-                    links: [], truncated: data.count > 800,
+                    links: [], truncated: data.count > 800 || bodyTruncated,
                     error: "HTTP \(status)", needsBrowserFallback: challenged ? true : nil
                 )
             }
@@ -303,6 +344,12 @@ public enum BrowserFetchService {
             if contentType.contains("application/pdf") || rawURL.lowercased().hasSuffix(".pdf")
                 || url.path.lowercased().hasSuffix(".pdf") || data.starts(with: Data("%PDF-".utf8))
             {
+                if bodyTruncated {
+                    return FetchedPage(
+                        url: rawURL, finalURL: finalURL.absoluteString, status: status,
+                        contentType: contentType, title: "", text: "", links: [],
+                        truncated: true, error: "PDF exceeded \(maxResponseBodyBytes / (1024 * 1024)) MB size limit")
+                }
                 return extractPDF(
                     data: data, rawURL: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, pages: pdfPages(fragment: url.fragment), budget: budget,
@@ -312,6 +359,13 @@ public enum BrowserFetchService {
             // Procurement bundles, datasets and attachment packs: inventory + bounded text previews, never written to disk.
             if isZipPayload(contentType: contentType, paths: [url.path, finalURL.path], data: data) {
                 let title = finalURL.lastPathComponent.isEmpty ? "ZIP archive" : finalURL.lastPathComponent
+                if bodyTruncated {
+                    return FetchedPage(
+                        url: rawURL, finalURL: finalURL.absoluteString, status: status,
+                        contentType: contentType, title: title, text: "", links: [],
+                        truncated: true,
+                        error: "ZIP archive exceeded \(maxResponseBodyBytes / (1024 * 1024)) MB size limit")
+                }
                 guard let inspection = inspectZipArchive(data: data, budget: budget, grepTerms: grepTerms) else {
                     return FetchedPage(
                         url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
@@ -333,7 +387,7 @@ public enum BrowserFetchService {
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: "",
                     text: finalBody.text,
-                    links: [], truncated: finalBody.truncated, error: nil
+                    links: [], truncated: finalBody.truncated || bodyTruncated || data.count > 768_000, error: nil
                 )
             }
 
@@ -345,7 +399,7 @@ public enum BrowserFetchService {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: title, text: body,
-                    links: links, truncated: trunc, error: nil
+                    links: links, truncated: trunc || bodyTruncated || data.count > 768_000, error: nil
                 )
             }
 
@@ -354,7 +408,7 @@ public enum BrowserFetchService {
             return FetchedPage(
                 url: rawURL, finalURL: finalURL.absoluteString, status: status,
                 contentType: contentType, title: title, text: body,
-                links: links, truncated: trunc, error: nil
+                links: links, truncated: trunc || bodyTruncated || data.count > 768_000, error: nil
             )
         } catch {
             if redirectGuard.wasBlocked {

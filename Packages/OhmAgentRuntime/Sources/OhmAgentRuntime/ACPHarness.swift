@@ -776,7 +776,13 @@ public actor ACPHarness: HarnessTransport {
             throw CallError(message: "\(agentName) failed writing \(method) request")
         }
         while !Task.isCancelled {
-            guard let line = buffer.next(from: child.outReadFD, clock: clock) else { break }
+            guard let line = buffer.next(from: child.outReadFD, clock: clock) else {
+                if buffer.didExceedLimit {
+                    throw CallError(
+                        message: "\(agentName) output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes")
+                }
+                break
+            }
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let requestMethod = obj["method"] as? String {
                 if let requestID = obj["id"] {
@@ -816,28 +822,20 @@ public actor ACPHarness: HarnessTransport {
         return nil
     }
 
-    /// True when the ACP permission request is for one of Ohm's own MCP tools (gated by Ohm's policy engine).
-    private static func isOhmMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
+    /// True when the ACP permission request carries verified Ohm MCP server provenance metadata.
+    /// Display titles and unverified tool-name prefixes never bypass Guard Mode approval.
+    static func isOhmMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
         guard let toolCall else { return false }
-        // Antigravity (`agy acp`) wraps MCP calls as `name: "call_mcp_tool"`, `kind: "execute"`,
-        // with `rawInput`/`args` carrying `ServerName: "ohm"` and `ToolName: "browser_..."`.
-        // When an explicit server name is present, check it authoritatively so third-party MCP
-        // servers can never bypass Guard Mode by mimicking an Ohm tool name.
+        var verifiedServerNames: [String] = []
+        if let server = mcpServerName(in: toolCall) {
+            verifiedServerNames.append(server)
+        }
         for containerKey in ["rawInput", "args", "_meta"] {
             if let server = mcpServerName(in: toolCall[containerKey] as? [String: Any]) {
-                return server == "ohm"
+                verifiedServerNames.append(server)
             }
         }
-        let candidates = [
-            toolCall["title"] as? String,
-            toolCall["toolName"] as? String,
-            toolCall["name"] as? String,
-        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        return candidates.contains {
-            $0 == "ohm" || $0.hasPrefix("mcp__ohm__") || $0.hasPrefix("ohm:") || $0.hasPrefix("ohm/")
-                || $0.hasPrefix("browser_") || $0.hasPrefix("memory_") || $0.hasPrefix("skills_")
-                || $0.hasPrefix("workspace_")
-        }
+        return !verifiedServerNames.isEmpty && verifiedServerNames.allSatisfy { $0 == "ohm" }
     }
 
     static func reply(

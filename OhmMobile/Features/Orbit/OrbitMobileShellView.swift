@@ -109,7 +109,7 @@ struct OrbitMobileShellView: View {
                 MobileBrowserRootLifecycleModifier(
                     model: model,
                     presentation: presentation,
-                    openNewTab: { paletteRequest = .newTab },
+                    openNewTab: { openPalette(.newTab) },
                     holdsStartup: holdsStartup,
                     isAddressEditing: $isAddressEditing,
                     storedSidebarWidth: $storedSidebarWidth
@@ -126,7 +126,7 @@ struct OrbitMobileShellView: View {
                     transientBrowsing: transientBrowsing,
                     hasActiveDownloads: hasActiveOrRecentDownloads,
                     isPalettePresented: paletteRequest != nil,
-                    onOpenPalette: { paletteRequest = $0 },
+                    onOpenPalette: { openPalette($0) },
                     onOpenSettings: { model.openSettings() },
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
@@ -143,7 +143,7 @@ struct OrbitMobileShellView: View {
                     isPalettePresented: paletteRequest != nil,
                     layoutMode: ipadLayoutMode,
                     onToggleLayout: { toggleIPadLayout() },
-                    onOpenPalette: { paletteRequest = $0 },
+                    onOpenPalette: { openPalette($0) },
                     onOpenSettings: { model.openSettings() },
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
@@ -251,7 +251,18 @@ struct OrbitMobileShellView: View {
         }
     }
 
+    private var isSelectedSpaceLocked: Bool {
+        browser.shownSpace.map { spaceAccess.isLocked($0) } ?? false
+    }
+
+    private func openPalette(_ request: OrbitCommandPaletteRequest) {
+        guard !isSelectedSpaceLocked else { return }
+        if case .ask = request, browser.isPrivateBrowsing { return }
+        paletteRequest = request
+    }
+
     private func promoteAskToSplit() {
+        guard !browser.isPrivateBrowsing, !isSelectedSpaceLocked else { return }
         guard let space = browser.shownSpace else {
             model.openAskTab()
             return
@@ -276,17 +287,18 @@ struct OrbitMobileShellView: View {
             usesPageToolbars: false,
             togglePrivateBrowsing: togglePrivateBrowsing,
             openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
-            openNewTab: { paletteRequest = .newTab },
+            openNewTab: { openPalette(.newTab) },
             openLocation: {
+                guard !isSelectedSpaceLocked else { return }
                 let address = pages.activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
-                paletteRequest = .editLocation(address)
+                openPalette(.editLocation(address))
             },
             prepareForSelectionSynchronization: {},
             toggleSidebar: {
                 if !isCompact { toggleIPadLayout() }
             },
-            presentHistory: { paletteRequest = .newTab },
-            presentArchive: { paletteRequest = .newTab },
+            presentHistory: { openPalette(.newTab) },
+            presentArchive: { openPalette(.newTab) },
             presentDownloads: presentDownloads
         )
     }
@@ -320,11 +332,17 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
             .onChange(of: model.lockedSpaceIDs) {
                 model.settings.reconcile()
+                if browser.shownSpace.map({ model.spaceAccess.isLocked($0) }) == true {
+                    paletteRequest = nil
+                }
             }
             .onChange(of: model.ask.isPresented) { _, isPresented in
                 guard isPresented else { return }
                 let attachesPage = model.ask.attachesPage
                 model.ask.isPresented = false
+                guard !browser.isPrivateBrowsing,
+                    browser.shownSpace.map({ model.spaceAccess.isLocked($0) }) != true
+                else { return }
                 paletteRequest = .ask(attachingPage: attachesPage)
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {

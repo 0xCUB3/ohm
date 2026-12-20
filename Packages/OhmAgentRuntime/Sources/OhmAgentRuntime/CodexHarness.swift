@@ -335,7 +335,12 @@ public actor CodexHarness: HarnessTransport {
                 let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
-                let sawTurnCompleted = SubprocessLifecycle.pumpLines(from: outHandle, clock: lastActivity) { line in
+                var overflowBytes: Int?
+                let sawTurnCompleted = SubprocessLifecycle.pumpLines(
+                    from: outHandle,
+                    clock: lastActivity,
+                    onOverflow: { overflowBytes = $0 }
+                ) { line in
                     guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
                         if let raw = String(data: line, encoding: .utf8)?.trimmingCharacters(
                             in: .whitespacesAndNewlines),
@@ -362,29 +367,42 @@ public actor CodexHarness: HarnessTransport {
                     }
                     return (obj["type"] as? String) == "turn.completed"
                 }
-                watchdog.cancel()
-                await self.recordThread(
-                    sessionID: request.sessionID, persist: request.persistSession,
-                    id: threadID ?? effectiveResumeID, usage: threadUsage ?? usageBaseline)
 
-                if sawTurnCompleted && !Task.isCancelled {
+                if let overflowBytes, !Task.isCancelled, !sawFailure {
+                    sawFailure = true
+                    continuation.yield(.failed(message: "codex output line exceeded \(overflowBytes) bytes"))
+                }
+
+                if sawTurnCompleted && !Task.isCancelled && !sawFailure {
+                    watchdog.cancel()
+                    await self.recordThread(
+                        sessionID: request.sessionID, persist: request.persistSession,
+                        id: threadID ?? effectiveResumeID, usage: threadUsage ?? usageBaseline)
                     continuation.yield(.completed(finalText: finalText))
                     continuation.finish()
                     SubprocessLifecycle.reapAfterGrace(pid: childPID)
                 } else {
                     if !Task.isCancelled, !sawFailure {
                         var status: Int32 = 0
-                        _ = waitpid(childPID, &status, 0)
-                        let exitedNonZero = ((status & 0x7f) == 0) && (((status >> 8) & 0xff) != 0)
-                        if exitedNonZero && finalText.isEmpty {
-                            let detail =
-                                stderrOrRawTail.isEmpty
-                                ? "codex exited with status \((status >> 8) & 0xff)" : stderrOrRawTail
-                            continuation.yield(.failed(message: detail))
+                        var waitRes: pid_t
+                        repeat {
+                            waitRes = waitpid(childPID, &status, 0)
+                        } while waitRes < 0 && errno == EINTR
+                        let waitErrno = errno
+                        watchdog.cancel()
+                        if let message = Self.exitFailureMessage(
+                            waitResult: waitRes, status: status, waitErrno: waitErrno, stderrTail: stderrOrRawTail)
+                        {
+                            continuation.yield(.failed(message: message))
                         } else {
                             continuation.yield(.completed(finalText: finalText))
                         }
+                    } else {
+                        watchdog.cancel()
                     }
+                    await self.recordThread(
+                        sessionID: request.sessionID, persist: request.persistSession,
+                        id: threadID ?? effectiveResumeID, usage: threadUsage ?? usageBaseline)
                     continuation.finish()
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                     SubprocessLifecycle.reap(pid: childPID)
@@ -411,6 +429,30 @@ public actor CodexHarness: HarnessTransport {
         }
         await priorStream?.value
         cleanupTempDir()
+    }
+
+    static func exitFailureMessage(
+        waitResult: pid_t,
+        status: Int32,
+        waitErrno: Int32,
+        stderrTail: String
+    ) -> String? {
+        if waitResult < 0 {
+            return stderrTail.isEmpty ? "codex waitpid failed (errno \(waitErrno))" : stderrTail
+        }
+        let signal = status & 0x7f
+        let exitedNormally = signal == 0
+        let signaled = signal != 0 && signal != 0x7f
+        if signaled {
+            return stderrTail.isEmpty ? "codex terminated by signal \(signal)" : stderrTail
+        }
+        if exitedNormally {
+            let code = (status >> 8) & 0xff
+            if code != 0 {
+                return stderrTail.isEmpty ? "codex exited with status \(code)" : stderrTail
+            }
+        }
+        return nil
     }
 
     // MARK: - Mutators

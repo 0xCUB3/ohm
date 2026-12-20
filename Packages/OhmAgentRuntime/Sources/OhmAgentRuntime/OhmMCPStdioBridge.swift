@@ -326,6 +326,7 @@ public enum OhmMCPStdioBridge {
             Darwin.close(fd)
             return nil
         }
+        SubprocessLifecycle.configureBoundedSocket(fd: fd)
         return fd
     }
 

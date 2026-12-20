@@ -37,14 +37,16 @@ struct OrbitIPhoneShellView: View {
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var activeSpace: SpaceModel? { browser.shownSpace }
-    private var activePage: MobileBrowserPage? { model.selectedPage }
+    private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
+    private var activePage: MobileBrowserPage? { isSpaceLocked ? nil : model.selectedPage }
 
     private var hasPeekOverlay: Bool {
         transientBrowsing.peekRequests.contains { $0.isSelected(in: browser) }
     }
 
     private var activePageURL: URL? {
-        activePage?.live.displayURL ?? browser.shownTab?.url.flatMap(URL.init(string:))
+        guard !isSpaceLocked else { return nil }
+        return activePage?.live.displayURL ?? browser.shownTab?.url.flatMap(URL.init(string:))
     }
 
     private var hidesCapsuleForKeyboard: Bool {
@@ -80,8 +82,11 @@ struct OrbitIPhoneShellView: View {
                 emptyEmblemSize: 74,
                 bottomOverlayInset: cardBottomOverlayInset,
                 systemSafeAreaBottom: hidesCapsuleForKeyboard ? 0 : bottomSafeAreaInset,
-                askPageContext: model.askPageContext,
-                onOpenPalette: { onOpenPalette(.newTab) },
+                askPageContext: isSpaceLocked ? nil : model.askPageContext,
+                onOpenPalette: {
+                    guard !isSpaceLocked else { return }
+                    onOpenPalette(.newTab)
+                },
                 onOpenSettings: onOpenSettings,
                 onOpenDevicesSettings: onOpenDevicesSettings
             )
@@ -89,7 +94,7 @@ struct OrbitIPhoneShellView: View {
             .ignoresSafeArea(edges: .bottom)
 
             // Thumb-reachable Find-in-Page pill anchored at bottom above keyboard / home indicator.
-            if let page = activePage, page.isFindPresented {
+            if !isSpaceLocked, let page = activePage, page.isFindPresented {
                 OrbitMobileFindPill(
                     page: page,
                     isObscuredByOverlay: isPalettePresented || isTabDrawerPresented || hasPeekOverlay
@@ -179,6 +184,7 @@ struct OrbitIPhoneShellView: View {
 
             // Center: clean host/domain — tap for Command Palette, long-press for quick actions.
             Button {
+                guard !isSpaceLocked else { return }
                 let currentURL = activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
                 if browser.shownTab?.surface == .webPage, !currentURL.isEmpty {
                     onOpenPalette(.editLocation(currentURL))
@@ -186,46 +192,59 @@ struct OrbitIPhoneShellView: View {
                     onOpenPalette(.newTab)
                 }
             } label: {
-                Text(capsuleTitle)
-                    .font(.system(size: 14, weight: isShowingEmptyState ? .regular : .medium))
-                    .foregroundStyle(isShowingEmptyState ? palette.secondaryText : palette.primaryText)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: OrbitMobileTokens.iphoneCapsuleHeight)
-                    .contentShape(Rectangle())
+                HStack(spacing: 5) {
+                    if isSpaceLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .accessibilityHidden(true)
+                    }
+                    Text(capsuleTitle)
+                        .font(.system(size: 14, weight: isShowingEmptyState || isSpaceLocked ? .regular : .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(isShowingEmptyState || isSpaceLocked ? palette.secondaryText : palette.primaryText)
+                .frame(maxWidth: .infinity)
+                .frame(height: OrbitMobileTokens.iphoneCapsuleHeight)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(isSpaceLocked)
             .contextMenu { capsuleContextMenu }
             .accessibilityLabel(Text(capsuleTitle))
-            .accessibilityHint(Text("Opens the command palette"))
+            .accessibilityHint(isSpaceLocked ? Text("Space is locked") : Text("Opens the command palette"))
             .accessibilityActions {
-                Button("Previous Tab") {
-                    if switchTabBySwipe(direction: -1) {
-                        capsuleHapticCount += 1
+                if !isSpaceLocked {
+                    Button("Previous Tab") {
+                        if switchTabBySwipe(direction: -1) {
+                            capsuleHapticCount += 1
+                        }
                     }
-                }
-                Button("Next Tab") {
-                    if switchTabBySwipe(direction: 1) {
-                        capsuleHapticCount += 1
+                    Button("Next Tab") {
+                        if switchTabBySwipe(direction: 1) {
+                            capsuleHapticCount += 1
+                        }
                     }
                 }
             }
 
             // Trailing: borderless-safe agent beads (0 px when idle) + quiet `+` button.
             OrbitMobileAgentBeadsPill(ohm: ohm) {
+                guard !isSpaceLocked else { return }
                 model.openAskTab()
             }
 
             Button {
+                guard !isSpaceLocked else { return }
                 onOpenPalette(.newTab)
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
+                    .foregroundStyle(isSpaceLocked ? palette.disabledIcon : palette.primaryText)
                     .frame(width: 32, height: 32)
                     .contentShape(Circle().inset(by: -6))
             }
             .buttonStyle(.plain)
+            .disabled(isSpaceLocked)
             .accessibilityLabel(Text("New Tab"))
         }
         .padding(.horizontal, 8)
@@ -279,7 +298,7 @@ struct OrbitIPhoneShellView: View {
 
     @ViewBuilder
     private var capsuleContextMenu: some View {
-        if let tab = browser.shownTab, let space = activeSpace {
+        if !isSpaceLocked, let tab = browser.shownTab, let space = activeSpace {
             OrbitMobileTabMenu(
                 tab: tab,
                 space: space,
@@ -380,10 +399,12 @@ struct OrbitIPhoneShellView: View {
                             },
                             onNewTab: {
                                 isTabDrawerPresented = false
+                                guard !isSpaceLocked else { return }
                                 onOpenPalette(.newTab)
                             },
                             onSplitWithTab: { _ in },
                             onAskAboutPage: { tab in
+                                guard !isSpaceLocked, !browser.isPrivateBrowsing else { return }
                                 model.selectTab(tab.id)
                                 isTabDrawerPresented = false
                                 onOpenPalette(.ask(attachingPage: true))
@@ -516,6 +537,9 @@ struct OrbitIPhoneShellView: View {
     }
 
     private var capsuleTitle: String {
+        if isSpaceLocked {
+            return String(localized: "Locked Space")
+        }
         if let tab = browser.shownTab {
             if tab.surface == .startPage || tab.nativeView == .gettingStarted {
                 return String(localized: "Search or enter address")
@@ -537,6 +561,9 @@ struct OrbitIPhoneShellView: View {
     }
 
     private var tuckedHostTitle: String {
-        OrbitMobileTokens.displayHost(for: activePageURL) ?? capsuleTitle
+        if isSpaceLocked {
+            return String(localized: "Locked Space")
+        }
+        return OrbitMobileTokens.displayHost(for: activePageURL) ?? capsuleTitle
     }
 }

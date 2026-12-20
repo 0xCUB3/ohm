@@ -1113,7 +1113,7 @@ public actor OhmWorkspaceService {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// The `origin` remote's url, else the first remote url in a git config.
+    /// The `origin` remote's url, else the first remote url in a git config, with credentials and tokens stripped.
     static func originURL(inGitConfig config: String) -> String? {
         var section = ""
         var first: String?
@@ -1126,11 +1126,66 @@ public actor OhmWorkspaceService {
             guard section.hasPrefix("[remote "), line.hasPrefix("url") else { continue }
             let parts = line.split(separator: "=", maxSplits: 1)
             guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == "url" else { continue }
-            let url = parts[1].trimmingCharacters(in: .whitespaces)
+            let url = sanitizeRemoteURL(parts[1].trimmingCharacters(in: .whitespaces))
             if section == #"[remote "origin"]"# { return url }
             first = first ?? url
         }
         return first
+    }
+
+    /// Removes embedded userinfo (`user:pass@`, `token@`), query parameters, and fragments from a Git remote URL.
+    static func sanitizeRemoteURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+
+        if trimmed.contains("://"),
+            var components = URLComponents(string: trimmed),
+            let scheme = components.scheme?.lowercased(),
+            ["http", "https", "ssh", "git", "git+http", "git+https", "git+ssh"].contains(scheme)
+        {
+            components.user = nil
+            components.password = nil
+            components.query = nil
+            components.fragment = nil
+            if let sanitized = components.string {
+                return sanitized
+            }
+        }
+
+        // Handle non-standard URL syntax (such as unescaped '@' in passwords) and SCP-style remotes.
+        var working = trimmed
+        if let queryStart = working.firstIndex(of: "?") {
+            working = String(working[..<queryStart])
+        }
+        if let fragmentStart = working.firstIndex(of: "#") {
+            working = String(working[..<fragmentStart])
+        }
+        if let schemeRange = working.range(of: "://") {
+            let prefix = String(working[..<schemeRange.upperBound])
+            let remainder = String(working[schemeRange.upperBound...])
+            let authorityEnd = remainder.firstIndex(of: "/") ?? remainder.endIndex
+            let authority = remainder[..<authorityEnd]
+            let path = remainder[authorityEnd...]
+            if let lastAt = authority.lastIndex(of: "@") {
+                return prefix + String(authority[authority.index(after: lastAt)...]) + String(path)
+            }
+            return prefix + remainder
+        }
+        let firstSlash = working.firstIndex(of: "/") ?? working.endIndex
+        let beforeSlash = working[..<firstSlash]
+        if let lastAt = beforeSlash.lastIndex(of: "@") {
+            let userinfo = working[..<lastAt]
+            let afterAt = working[working.index(after: lastAt)...]
+            let afterAtSlash = afterAt.firstIndex(of: "/") ?? afterAt.endIndex
+            let afterAtColon = afterAt.firstIndex(of: ":")
+            // Preserve the standard public `git@host:org/repo.git` SCP syntax while stripping
+            // tokens, passwords, or non-standard usernames embedded before `@`.
+            if userinfo.lowercased() == "git", let afterAtColon, afterAtColon < afterAtSlash {
+                return working
+            }
+            return String(afterAt)
+        }
+        return working
     }
 
     /// `git@github.com:Owner/Repo.git`, `https://github.com/owner/repo` → `github.com/owner/repo`.

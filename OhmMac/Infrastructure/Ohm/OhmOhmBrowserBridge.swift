@@ -1122,19 +1122,53 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false)
+        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false, expectedOrigin: nil)
     }
 
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
+        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld, expectedOrigin: nil)
+    }
+
+    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
+        -> String
+    {
+        guard !browser.isPrivateBrowsing else {
+            throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+        }
+        guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
+            throw BrowserBridgeError.tabNotFound(tabID)
+        }
         let blocked = BrowserBridgeError.scriptError(
             "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
         if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
         let targetPage = try page(tabID)
+        guard !targetPage.isPrivateBrowsing else {
+            throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+        }
+        func verifyExpectedOrigin() throws {
+            guard let expectedOrigin else { return }
+            let liveOrigin = ProbeScript.originString(for: targetPage.live.documentURL)?.lowercased()
+            guard liveOrigin == expectedOrigin.lowercased() else {
+                throw BrowserBridgeError.scriptError(
+                    "The page navigated to a different origin during approval. Request approval again.")
+            }
+        }
+        try verifyExpectedOrigin()
         if application.vault.isVaultFilledDocument(forTab: tabID, documentToken: targetPage.committedNavigationCount) {
             throw blocked
         }
         let hasVaultFilledField =
             (try await probe(targetPage, world: .agent).evaluateJSON(Self.vaultFilledDOMCheckScript)) as? Bool
+        guard !browser.isPrivateBrowsing, !targetPage.isPrivateBrowsing else {
+            throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+        }
+        guard let (currentSpace, _) = locate(tabID),
+            currentSpace.id == space.id,
+            !application.spaceAccess.isLocked(currentSpace)
+        else {
+            throw BrowserBridgeError.tabNotFound(tabID)
+        }
+        try verifyExpectedOrigin()
         if hasVaultFilledField != false
             || application.vault.isVaultFilledDocument(
                 forTab: tabID, documentToken: targetPage.committedNavigationCount)
@@ -1149,6 +1183,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let stamped =
             (try await probe(targetPage, world: .agent).evaluateJSON(Self.markCustomScriptDocumentScript)) as? Bool
         guard stamped == true else { throw blocked }
+        try verifyExpectedOrigin()
         let wrapped = ProbeScript.redactedEvaluateScript(expression)
         let raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluate(wrapped)
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1597,7 +1632,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Checks whether the document holds an immutable Vault-fill marker (on unforgeable `window`)
     /// or any Vault-filled input across open shadow roots and same-origin iframes.
-    private static let vaultFilledDOMCheckScript = """
+    static let vaultFilledDOMCheckScript = """
         (() => {
           if (window.__ohmVaultDocumentFilled === true) return true;
           const hasFilled = (root) => {
@@ -1617,7 +1652,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         })()
         """
 
-    private static let markCustomScriptDocumentScript = """
+    static let markCustomScriptDocumentScript = """
         (() => {
           if (window.__ohmVaultDocumentFilled === true) return false;
           if (window.__ohmCustomScriptRan !== true) {

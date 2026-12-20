@@ -1,4 +1,5 @@
 import AppKit
+import OhmCore
 
 /// What an agent may do with the page of a tab it uses: read it as an
 /// outline, capture it, click, hover, fill, type, press keys and scroll, wait
@@ -468,13 +469,48 @@ extension BrowserMacAgents {
         let script = try call.arguments(Script.self)
         guard core.state.agentPreferences.runsScripts else { throw .scriptsOff }
         return try await serially(on: script.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+            let blocked = BrowserAgentFailure.refused(
+                "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
+            let vault = self.vault
+            if vault.hasTrackedSecrets(forTab: script.tab) { throw blocked }
             let page = try await self.settledPage(for: script.tab, call)
+            let documentToken = page.committedNavigationCount
+            if vault.isVaultFilledDocument(forTab: script.tab, documentToken: documentToken) { throw blocked }
+            let domCheck = await page.enginePage.evaluate(
+                "return await (\(OhmOhmBrowserBridge.vaultFilledDOMCheckScript));",
+                in: .agent,
+                timeout: Self.scriptTimeout
+            )
+            let hasVaultFilledField = domCheck?.json.flatMap {
+                try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) as? Bool
+            }
+            if domCheck?.error != nil
+                || hasVaultFilledField != false
+                || vault.isVaultFilledDocument(forTab: script.tab, documentToken: page.committedNavigationCount)
+                || vault.hasTrackedSecrets(forTab: script.tab)
+            {
+                throw blocked
+            }
+            vault.beginCustomEvaluation(forTab: script.tab, documentToken: page.committedNavigationCount)
+            defer { vault.endCustomEvaluation(forTab: script.tab) }
+            // Stamp an immutable window flag before running custom JS so pushState, hash changes, and
+            // BFCache restores preserve the isolation boundary against subsequent Vault autofill.
+            let stampCheck = await page.enginePage.evaluate(
+                "return await (\(OhmOhmBrowserBridge.markCustomScriptDocumentScript));",
+                in: .agent,
+                timeout: Self.scriptTimeout
+            )
+            let stamped = stampCheck?.json.flatMap {
+                try? JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) as? Bool
+            }
+            guard stampCheck?.error == nil, stamped == true else { throw blocked }
             guard
                 let evaluated = await page.enginePage.evaluate(script.function, in: .page, timeout: Self.scriptTimeout)
             else { throw .timedOut }
             self.note(.ranScript, page.live.url ?? "", call)
-            if let error = evaluated.error { throw .script(error) }
-            return .message(evaluated.json ?? "null")
+            let knownSecrets = vault.recentSecrets(forTab: script.tab)
+            if let error = evaluated.error { throw .script(SecretRedactor.redact(error, knownSecrets: knownSecrets)) }
+            return .message(SecretRedactor.redact(evaluated.json ?? "null", knownSecrets: knownSecrets))
         }
     }
 
