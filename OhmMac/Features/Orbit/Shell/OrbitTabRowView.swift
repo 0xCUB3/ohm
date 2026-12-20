@@ -53,9 +53,26 @@ final class OrbitTabDragTracker {
     func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
         activeItem = item
         if localMonitor == nil {
-            localMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                MainActor.assumeIsolated {
-                    self?.endDrag()
+            localMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseUp, .leftMouseDown, .rightMouseDown, .keyDown, .mouseMoved]
+            ) { [weak self] event in
+                let eventType = event.type
+                let keyCode = eventType == .keyDown ? event.keyCode : 0
+                let shouldEnd: Bool
+                switch eventType {
+                case .leftMouseUp, .leftMouseDown, .rightMouseDown:
+                    shouldEnd = true
+                case .keyDown:
+                    shouldEnd = keyCode == 53
+                case .mouseMoved:
+                    shouldEnd = NSEvent.pressedMouseButtons & 1 == 0
+                default:
+                    shouldEnd = false
+                }
+                if shouldEnd {
+                    MainActor.assumeIsolated {
+                        self?.endDrag()
+                    }
                 }
                 return event
             }
@@ -416,6 +433,7 @@ struct OrbitTabRowView: View {
             )
         )
         .dropDestination(for: BrowserTabDragItem.self) { items, _ in
+            OrbitTabDragTracker.shared.endDrag()
             guard let item = items.first, item.tabID != tab.id else { return false }
             return model.browser.moveTab(
                 item,

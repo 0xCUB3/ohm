@@ -3,7 +3,7 @@
     {
       "id": "orbit-reader-focus-core-shortcut",
       "category": "improved",
-      "message": "Reader Focus (⌃⌘R) is now in the View menu and can be customized in Shortcuts settings.",
+      "message": "Reader Focus (⌃⌘R) is now in the View menu and respects custom shortcut overrides.",
       "platforms": ["mac"]
     },
     {

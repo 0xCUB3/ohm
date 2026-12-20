@@ -16,6 +16,7 @@ public sealed partial class ShortcutCommand {
         shortcuts: [new(DevicePlatform.Desktop, Character("r", Command | Control), YieldsToOverrides: true)],
         searchTerms: "reader focus distraction free hide chrome zen",
         whenPageUsesKeys: ShortcutPreference.PreferOhm, offersInPalette: false,
+        supportedOn: platform => platform == DevicePlatform.Desktop,
         perform: _ => { });
 
     // Ctrl+Y is Redo on Windows, which shows history on Ctrl+H.

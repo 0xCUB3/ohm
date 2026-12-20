@@ -422,7 +422,11 @@ struct OrbitPrivacySettingsPane: View {
             clearOutcome = String(localized: "Couldn’t clear everything")
             return
         }
-        let erased = await browser.core.deleteData(clear)
+        let erased = await browser.core.deleteData(clear) { error in
+            if let failed = error.saveFailed {
+                browser.localSyncErrorDescription = CoreState.description(of: failed.reason)
+            }
+        }
         clearOutcome = erased ? String(localized: "Cleared") : String(localized: "Couldn’t clear everything")
         await websiteData?.read()
     }

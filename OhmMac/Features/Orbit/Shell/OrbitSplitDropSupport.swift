@@ -132,10 +132,12 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard isEnabled,
-                let activeItem = OrbitTabDragTracker.shared.activeItem,
-                canJoin?(activeItem) == true
-            else { return nil }
+            guard isEnabled, let activeItem = OrbitTabDragTracker.shared.activeItem else { return nil }
+            guard NSEvent.pressedMouseButtons & 1 != 0 else {
+                OrbitTabDragTracker.shared.endDrag()
+                return nil
+            }
+            guard canJoin?(activeItem) == true else { return nil }
             let local = convert(point, from: superview)
             guard bounds.contains(local) else { return nil }
             if local.x <= Self.stripWidth || local.x >= bounds.width - Self.stripWidth {

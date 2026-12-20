@@ -72,6 +72,13 @@ public sealed class ShortcutCatalogTests {
         ShortcutCommand.All.Select(command => command.DefaultShortcut(DevicePlatform.Windows)).OfType<ShortcutDefault>(),
         shortcut => Assert.False(shortcut.Keys.Modifiers.HasFlag(ShortcutModifiers.Control)));
 
+    [Fact]
+    public void ReaderFocusIsOfferedOnlyOnDesktop() {
+        Assert.True(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Desktop));
+        Assert.False(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Windows));
+        Assert.False(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Mobile));
+    }
+
     [Theory]
     [InlineData("newQuickWindow", "newBlankWindow", "n", ShortcutChord.Command | ShortcutChord.Option)]
     [InlineData("newTab", "newQuickWindow", "n", ShortcutChord.Command | ShortcutChord.Option | ShortcutChord.Shift)]
