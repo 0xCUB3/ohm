@@ -412,13 +412,25 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             thread.hostDeviceID == nil,
             isShareableThread(thread)
         else { return false }
-        if let chosen = decision.chosenWorkspacePath {
-            guard let candidate = approval.candidatePath, chosen == candidate else {
-                Self.logger.warning("Rejected remote approval with non-matching workspace path")
+        let effectiveWorkspacePath: String?
+        if !decision.approved {
+            effectiveWorkspacePath = nil
+        } else if let chosen = decision.chosenWorkspacePath {
+            switch approval.kind {
+            case .action:
+                Self.logger.warning("Rejected remote action approval carrying a workspace path")
                 return false
+            case .workspaceWrite, .workspaceMissing:
+                guard let validated = OhmWorkspaceService.validatedWorkspaceDirectory(chosen) else {
+                    Self.logger.warning("Rejected remote approval with disallowed workspace path")
+                    return false
+                }
+                effectiveWorkspacePath = validated
             }
+        } else {
+            effectiveWorkspacePath = nil
         }
-        ask.answer(decision.approvalID, allowed: decision.approved, chosenWorkspacePath: decision.chosenWorkspacePath)
+        ask.answer(decision.approvalID, allowed: decision.approved, chosenWorkspacePath: effectiveWorkspacePath)
         return true
     }
 

@@ -614,13 +614,33 @@ public actor DeviceLinkHostServer {
     /// Number of currently connected, authenticated peers.
     public var connectedPeerCount: Int { activeSessions.count }
 
-    /// Pushes a live streaming event frame to all connected peers whose `DeviceLinkGate` authorizes `requiredScope`.
+    /// Pushes a live streaming event frame to all connected peers whose live paired record and
+    /// host Trust Dial still authorize `requiredScope`.
     public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .approve) async {
         let entries = Array(activeSessions.values)
         guard !entries.isEmpty else { return }
+        let liveTrustDial = await lookupTrustDial()
+        let ceiling = Self.scopeCeiling(for: liveTrustDial)
+        var authorized: [ActivePeerSession] = []
+        authorized.reserveCapacity(entries.count)
+        for entry in entries {
+            guard activeSessions[entry.fingerprint]?.sessionID == entry.sessionID else { continue }
+            guard let peer = await lookupPeer(entry.fingerprint) else {
+                if let removed = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID) {
+                    await removed.session.revokeAndClose()
+                }
+                continue
+            }
+            guard activeSessions[entry.fingerprint]?.sessionID == entry.sessionID else { continue }
+            await entry.session.updateScope(peer.grantedScope, hostTrustDial: liveTrustDial)
+            let effectiveScope = min(peer.grantedScope, ceiling)
+            guard requiredScope.rank <= effectiveScope.rank else { continue }
+            authorized.append(entry)
+        }
+        guard !authorized.isEmpty else { return }
         let timeout = Self.broadcastTimeout
         await withTaskGroup(of: Void.self) { group in
-            for entry in entries {
+            for entry in authorized {
                 let closeStalled: @Sendable () async -> Void = { [weak self] in
                     await self?.closeSessionIfCurrent(
                         fingerprint: entry.fingerprint,
@@ -753,12 +773,8 @@ public actor DeviceLinkHostServer {
             }
 
             let peer = channel.peer
-            let isNewPairing: Bool
-            let authoritativePeerID: UUID
             let grantedScope: DeviceLinkScope
             if let existing = await lookupPeer(peer.fingerprint) {
-                isNewPairing = false
-                authoritativePeerID = existing.id
                 grantedScope = existing.grantedScope
             } else if pairingSecret != nil,
                 let pairingID,
@@ -767,7 +783,6 @@ public actor DeviceLinkHostServer {
                 hostingGeneration == expectedGeneration,
                 listenerTask != nil
             {
-                isNewPairing = true
                 // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
                 activePairing = nil
                 activePairingID = nil
@@ -783,7 +798,6 @@ public actor DeviceLinkHostServer {
                     routes: []
                 )
                 await onPeerPaired(linked)
-                authoritativePeerID = linked.id
                 grantedScope = defaultScope
             } else {
                 await channel.close()
@@ -811,17 +825,18 @@ public actor DeviceLinkHostServer {
             }
             let watchStream = await session.subscribeEvents(capability: Self.lifecycleEventCapability)
 
-            let recheckedPeer: LinkedDevice?
-            if isNewPairing {
-                recheckedPeer = nil
-            } else {
-                recheckedPeer = await lookupPeer(peer.fingerprint)
+            // Re-verify persisted pairing, live scope, and Trust Dial for both new pairings
+            // (guarding failed `onPeerPaired` persistence) and reconnects before admitting the session.
+            let recheckedPeer = await lookupPeer(peer.fingerprint)
+            let finalTrust = await lookupTrustDial()
+            if let currentPeer = recheckedPeer {
+                await session.updateScope(currentPeer.grantedScope, hostTrustDial: finalTrust)
             }
 
             guard !Task.isCancelled,
                 hostingGeneration == expectedGeneration,
                 listenerTask != nil,
-                isNewPairing || recheckedPeer != nil
+                let currentPeer = recheckedPeer
             else {
                 await session.close()
                 return
@@ -829,7 +844,7 @@ public actor DeviceLinkHostServer {
 
             let entry = ActivePeerSession(
                 sessionID: sessionID,
-                peerID: recheckedPeer?.id ?? authoritativePeerID,
+                peerID: currentPeer.id,
                 fingerprint: peer.fingerprint,
                 session: session
             )

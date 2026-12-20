@@ -1027,48 +1027,7 @@ private actor HeadlessAgentRunner {
     }
 
     private static func validatedWorkspaceDirectory(_ rawPath: String) -> String? {
-        guard !rawPath.contains("\0") else { return nil }
-        let expanded = (rawPath as NSString).expandingTildeInPath
-        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
-        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().standardizedFileURL.path
-        let segments = canonical.split(separator: "/").map(String.init)
-        let isHidden = segments.contains { $0.hasPrefix(".") }
-        let systemRoots = [
-            "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library",
-            "/var/db", "/private/var/db", "/cores", "/Applications",
-        ]
-        let sharedRoots: Set<String> = [
-            "/private", "/private/var", "/private/tmp", "/private/var/folders", "/tmp", "/var",
-            "/Volumes", "/Users",
-        ]
-        let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
-        let isOhmRuntimeTemp =
-            (isInside(canonical, root: "/tmp") || isInside(canonical, root: "/private/tmp")
-                || isInside(canonical, root: "/var/folders") || isInside(canonical, root: "/private/var/folders"))
-            && segments.contains { seg in
-                let lower = seg.lowercased()
-                return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
-                    || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
-            }
-        guard canonical.hasPrefix("/"),
-            canonical != "/",
-            !isHidden,
-            !isSystem,
-            !isOhmRuntimeTemp,
-            !sharedRoots.contains(canonical),
-            !isInside(home, root: canonical),
-            !isInside(canonical, root: home + "/Library")
-        else { return nil }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else {
-            return nil
-        }
-        return canonical
-    }
-
-    private static func isInside(_ path: String, root: String) -> Bool {
-        if root == "/" { return path.hasPrefix("/") }
-        return path == root || path.hasPrefix(root + "/")
+        OhmWorkspaceService.validatedWorkspaceDirectory(rawPath)
     }
 
     private func pickHarness(from harnesses: [DiscoveredHarness], defaultProviderID: String?) -> DiscoveredHarness? {

@@ -130,10 +130,11 @@ final class OhmDeviceLinkBridge {
         return Task { await link.session.close() }
     }
 
-    func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) {
+    @discardableResult
+    func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) -> Bool {
         guard FileManager.default.fileExists(atPath: archive.url.path) else {
             devices = []
-            return
+            return false
         }
         var updated = false
         do {
@@ -151,10 +152,12 @@ final class OhmDeviceLinkBridge {
             lastError = nil
         } catch {
             recordPersistenceError(error, action: "update access for")
+            return false
         }
         if updated {
             onChange?()
         }
+        return updated
     }
 
     static func scope(for access: BrowserDeviceLinkAccess) -> DeviceLinkScope {
