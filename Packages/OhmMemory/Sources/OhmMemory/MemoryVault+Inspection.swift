@@ -55,6 +55,24 @@ extension MemoryVault {
         }
     }
 
+    /// Searches approved v2 notes first, then fills any remaining slots up to `limit` with legacy v1 hits.
+    /// Zero I/O in a Private Space.
+    public func searchWithLegacyFallback(
+        query: String, context: MemoryAccessContext, limit: Int = 10
+    ) async throws -> [MemorySearchHit] {
+        guard !context.isPrivateSpace, limit > 0 else { return [] }
+        let notes = (try? await recall(query: query, context: context, limit: limit)) ?? []
+        var hits = notes.map {
+            MemorySearchHit(
+                relativePath: $0.pathOrURL, section: $0.title,
+                blockID: String($0.id.dropFirst("memory:".count)), snippet: $0.snippet, rank: -$0.score)
+        }
+        if hits.count < limit {
+            hits += try await search(query: query, limit: limit - hits.count, isPrivateSpace: false)
+        }
+        return Array(hits.prefix(limit))
+    }
+
     /// Returns unique candidate paths whose on-disk stamp no longer matches the indexed revision.
     nonisolated func staleCandidatePaths(in candidates: [MemoryRouteCandidate]) -> [String] {
         let rootPath = rootDirectory.path

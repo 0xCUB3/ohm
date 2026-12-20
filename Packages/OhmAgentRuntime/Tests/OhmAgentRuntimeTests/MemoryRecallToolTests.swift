@@ -112,6 +112,31 @@ struct MemoryRecallToolTests {
         #expect(onlyMemory.map(\.id) == ["memory:b-thesis"])
     }
 
+    @Test("memory_search prioritizes v2 notes ahead of legacy v1 cards when limit truncates")
+    func memorySearchPrioritizesV2Notes() async throws {
+        let fixture = Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try await fixture.seed()
+        _ = try await fixture.vault.rememberDirect(
+            text: "Legacy thesis note from v1 vault", isPrivateSpace: false)
+
+        let truncated = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_search", argumentsJSON: #"{"query":"thesis","limit":1}"#),
+            context: Fixture.turn("space-a"))
+        #expect(!truncated.isError)
+        let first = try JSONDecoder().decode([MemorySearchHit].self, from: Data(truncated.contentJSON.utf8))
+        #expect(first.map(\.blockID) == ["overleaf-source"])
+
+        let expanded = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_search", argumentsJSON: #"{"query":"thesis","limit":5}"#),
+            context: Fixture.turn("space-a"))
+        #expect(!expanded.isError)
+        let both = try JSONDecoder().decode([MemorySearchHit].self, from: Data(expanded.contentJSON.utf8))
+        #expect(both.first?.blockID == "overleaf-source")
+        #expect(both.contains { $0.relativePath == "MEMORY.md" })
+        #expect(!expanded.contentJSON.contains("SPACE B"))
+    }
+
     @Test("A Private Space recalls nothing and never reaches the bridge or SQLite")
     func privateRecallIsZeroAccess() async throws {
         let fixture = Fixture()

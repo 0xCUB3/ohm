@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ohm-memory-cli-v2-and-prune-v1",
+      "category": "fixed",
+      "message": "Show saved memory notes in the ohm memory CLI and prioritize current notes in memory search.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

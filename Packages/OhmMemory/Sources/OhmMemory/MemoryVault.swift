@@ -35,34 +35,6 @@ public struct QuarantineProposal: Sendable, Equatable, Codable, Identifiable {
     public let expiresAt: Date
     public let riskReport: MemoryRiskReport
     public let relativePath: String
-
-    public var isExpired: Bool { Date() >= expiresAt }
-
-    public func isExpired(at date: Date) -> Bool {
-        date >= expiresAt
-    }
-}
-
-public struct ManifestFileEntry: Sendable, Equatable, Codable {
-    public let sha256: String
-    public let byteCount: Int
-    public let updatedAt: Date
-
-    public init(sha256: String, byteCount: Int, updatedAt: Date) {
-        self.sha256 = sha256
-        self.byteCount = byteCount
-        self.updatedAt = updatedAt
-    }
-}
-
-public struct MemoryManifest: Sendable, Equatable, Codable {
-    public var version: Int
-    public var files: [String: ManifestFileEntry]
-
-    public init(version: Int = 1, files: [String: ManifestFileEntry] = [:]) {
-        self.version = version
-        self.files = files
-    }
 }
 
 public struct MemorySearchHit: Sendable, Equatable, Codable {
@@ -85,10 +57,6 @@ public enum MemoryVaultError: Error, Sendable, Equatable {
     case missingHostForSiteCategory
     case invalidSlug(String)
     case invalidRelativePath(String)
-    case proposalNotFound(taskID: String, proposalID: String)
-    case proposalExpired(taskID: String, proposalID: String)
-    case hashMismatch(expected: String, actual: String)
-    case corruptProposalFile(String)
 }
 
 /// Abstracted I/O backend so tests can inject a storage spy verifying zero I/O in Private Space.
@@ -158,11 +126,13 @@ public struct DiskMemoryVaultIO: MemoryVaultIO {
     public func listFiles(under root: URL) throws -> [URL] {
         try validateNoSymlinks(at: root)
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
-        guard let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return []
         }
         var results: [URL] = []
@@ -216,9 +186,12 @@ public actor MemoryVault {
     public static let quarantineRetentionSeconds: TimeInterval = 14 * 24 * 60 * 60
 
     public static var defaultRootDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return base
+        let base =
+            FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
+                "Library/Application Support", isDirectory: true)
+        return
+            base
             .appendingPathComponent("Ohm", isDirectory: true)
             .appendingPathComponent("memory", isDirectory: true)
     }
@@ -287,7 +260,6 @@ public actor MemoryVault {
         let data = try io.readData(at: fileURL)
         let patched = try MemoryBlockParser.patchBlock(in: data, id: blockID, newContent: normalizeCardText(scrubbed))
         try io.writeData(patched, to: fileURL)
-        try updateManifest(for: safePath, data: patched)
         try await reindex(safePath, patched)
         return true
     }
@@ -307,7 +279,6 @@ public actor MemoryVault {
         let data = try io.readData(at: fileURL)
         let updated = try MemoryBlockParser.removeBlock(in: data, id: blockID)
         try io.writeData(updated, to: fileURL)
-        try updateManifest(for: safePath, data: updated)
         try await reindex(safePath, updated)
         return true
     }
@@ -391,149 +362,6 @@ public actor MemoryVault {
         return quarantineGates[key]
     }
 
-    public func listQuarantineProposals(
-        taskID: String? = nil,
-        includeExpired: Bool = false,
-        isPrivateSpace: Bool
-    ) throws -> [QuarantineProposal] {
-        guard !isPrivateSpace else { return [] }
-        let quarantineRoot: URL
-        if let taskID {
-            let safeTask = sanitizeComponent(taskID)
-            guard !safeTask.isEmpty else { return [] }
-            quarantineRoot = rootDirectory
-                .appendingPathComponent("quarantine", isDirectory: true)
-                .appendingPathComponent(safeTask, isDirectory: true)
-        } else {
-            quarantineRoot = rootDirectory.appendingPathComponent("quarantine", isDirectory: true)
-        }
-        try Self.assertNoSymlinks(under: rootDirectory, to: quarantineRoot)
-        let files = try io.listFiles(under: quarantineRoot)
-        let now = nowProvider()
-        var proposals: [QuarantineProposal] = []
-        for url in files where url.pathExtension == "md" {
-            try Self.assertNoSymlinks(under: rootDirectory, to: url)
-            let data = try io.readData(at: url)
-            if let proposal = try? decodeProposalMarkdown(data, relativePath: relativePath(for: url)) {
-                if includeExpired || !proposal.isExpired(at: now) {
-                    proposals.append(proposal)
-                }
-            }
-        }
-        return proposals.sorted { $0.createdAt < $1.createdAt }
-    }
-
-    /// Accepts a quarantined proposal ONLY if it is unexpired and matches `expectedSHA256` exactly.
-    /// Removes the proposal file and derives a deterministic block ID before FTS indexing so
-    /// concurrent acceptance or retries can never publish duplicate cards.
-    public func acceptQuarantineProposal(
-        taskID: String,
-        proposalID: String,
-        expectedSHA256: String,
-        isPrivateSpace: Bool
-    ) async throws -> MemoryWriteUndo? {
-        guard !isPrivateSpace else { return nil }
-        let safeTask = sanitizeComponent(taskID)
-        let safeProposal = sanitizeComponent(proposalID)
-        guard !safeTask.isEmpty, !safeProposal.isEmpty else {
-            throw MemoryVaultError.proposalNotFound(taskID: safeTask, proposalID: safeProposal)
-        }
-        let rel = "quarantine/\(safeTask)/\(safeProposal).md"
-        let url = rootDirectory.appendingPathComponent(rel)
-        try Self.assertNoSymlinks(under: rootDirectory, to: url)
-        guard io.fileExists(at: url) else {
-            throw MemoryVaultError.proposalNotFound(taskID: safeTask, proposalID: safeProposal)
-        }
-        let data = try io.readData(at: url)
-        let proposal = try decodeProposalMarkdown(data, relativePath: rel)
-        let now = nowProvider()
-        if proposal.isExpired(at: now) {
-            throw MemoryVaultError.proposalExpired(taskID: safeTask, proposalID: safeProposal)
-        }
-        let actualHash = try Self.proposalApprovalDigest(
-            id: proposal.id,
-            taskID: proposal.taskID,
-            sourceURL: proposal.sourceURL,
-            host: proposal.host,
-            category: proposal.category,
-            expiresAt: proposal.expiresAt,
-            content: proposal.content
-        )
-        guard actualHash == proposal.contentSHA256, actualHash == expectedSHA256 else {
-            throw MemoryVaultError.hashMismatch(expected: expectedSHA256, actual: actualHash)
-        }
-
-        let key = gateKey(taskID: safeTask, proposalID: safeProposal)
-        var gate = quarantineGates[key] ?? reconstructedGate(for: proposal, isPrivateSpace: false)
-        gate.acceptExactHash()
-        gate.indexIfPublished()
-        quarantineGates[key] = gate
-
-        guard gate.publishedReadable else {
-            return nil
-        }
-
-        let cleanProposalID = proposal.id.lowercased().replacingOccurrences(of: "-", with: "")
-        let deterministicBlockID = "mem-prop-\(cleanProposalID.prefix(12))"
-        let (undo, updatedData) = try writeVerifiedCardSync(
-            text: proposal.content,
-            category: proposal.category,
-            host: proposal.host,
-            fixedBlockID: deterministicBlockID
-        )
-        try io.removeItem(at: url)
-
-        if gate.indexedInFTS {
-            try await reindex(undo.relativePath, updatedData)
-        }
-        return undo
-    }
-
-    public func rejectQuarantineProposal(
-        taskID: String,
-        proposalID: String,
-        isPrivateSpace: Bool
-    ) throws {
-        guard !isPrivateSpace else { return }
-        let safeTask = sanitizeComponent(taskID)
-        let safeProposal = sanitizeComponent(proposalID)
-        guard !safeTask.isEmpty, !safeProposal.isEmpty else { return }
-        let key = gateKey(taskID: safeTask, proposalID: safeProposal)
-        var gate = quarantineGates[key] ?? {
-            var g = MemoryQuarantineGate()
-            g.propose(isPrivate: false, webDerived: true, riskChip: false)
-            return g
-        }()
-        gate.reject()
-        quarantineGates[key] = gate
-        let url = rootDirectory
-            .appendingPathComponent("quarantine", isDirectory: true)
-            .appendingPathComponent(safeTask, isDirectory: true)
-            .appendingPathComponent("\(safeProposal).md")
-        try Self.assertNoSymlinks(under: rootDirectory, to: url)
-        try io.removeItem(at: url)
-    }
-
-    @discardableResult
-    public func purgeExpiredQuarantine(isPrivateSpace: Bool) throws -> Int {
-        guard !isPrivateSpace else { return 0 }
-        let quarantineRoot = rootDirectory.appendingPathComponent("quarantine", isDirectory: true)
-        try Self.assertNoSymlinks(under: rootDirectory, to: quarantineRoot)
-        let files = try io.listFiles(under: quarantineRoot)
-        let now = nowProvider()
-        var removed = 0
-        for url in files where url.pathExtension == "md" {
-            try Self.assertNoSymlinks(under: rootDirectory, to: url)
-            let data = try io.readData(at: url)
-            if let proposal = try? decodeProposalMarkdown(data, relativePath: relativePath(for: url)),
-               proposal.isExpired(at: now) {
-                try io.removeItem(at: url)
-                removed += 1
-            }
-        }
-        return removed
-    }
-
     // MARK: - Reading & Searching Verified Memories
 
     /// Lists accepted Markdown files (never `quarantine/`, `routines/`, or `.index/`).
@@ -572,17 +400,6 @@ public actor MemoryVault {
         return MemoryBlockParser.parse(data).filter { $0.hostSection == normalizedHost }
     }
 
-    public func readManifest(isPrivateSpace: Bool) throws -> MemoryManifest? {
-        guard !isPrivateSpace else { return nil }
-        let url = rootDirectory.appendingPathComponent("manifest.sig.json")
-        try Self.assertNoSymlinks(under: rootDirectory, to: url)
-        guard io.fileExists(at: url) else { return nil }
-        let data = try io.readData(at: url)
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try decoder.decode(MemoryManifest.self, from: data)
-    }
-
     public func search(query: String, limit: Int = 10, isPrivateSpace: Bool) async throws -> [MemorySearchHit] {
         guard !isPrivateSpace else { return [] }
         guard let searchIndex else { return [] }
@@ -599,11 +416,6 @@ public actor MemoryVault {
             documents.append((rel, MemoryBlockParser.parse(data)))
         }
         try await serializedIndex { [documents] in try await $0.rebuild(documents: documents, isPrivateSpace: false) }
-    }
-
-    public func eraseAllIndex(isPrivateSpace: Bool) async throws {
-        guard !isPrivateSpace else { return }
-        try await serializedIndex { try await $0.eraseAll(isPrivateSpace: false) }
     }
 
     // MARK: - Internal Helpers
@@ -629,12 +441,15 @@ public actor MemoryVault {
 
     private func reindex(_ relativePath: String, _ data: Data) async throws {
         let blocks = MemoryBlockParser.parse(data)
-        try await serializedIndex { try await $0.indexDocument(relativePath: relativePath, blocks: blocks, isPrivateSpace: false) }
+        try await serializedIndex {
+            try await $0.indexDocument(relativePath: relativePath, blocks: blocks, isPrivateSpace: false)
+        }
     }
 
     /// Applies index updates in file-write order. Each write suspends at `await`, and actor queues run by
     /// priority, so without this chain an older snapshot could land after a newer one and leave FTS stale.
-    private func serializedIndex(_ operation: @escaping @Sendable (MemorySearchIndex) async throws -> Void) async throws {
+    private func serializedIndex(_ operation: @escaping @Sendable (MemorySearchIndex) async throws -> Void) async throws
+    {
         guard let searchIndex else { return }
         let previous = indexTail
         let task = Task {
@@ -660,7 +475,8 @@ public actor MemoryVault {
 
         let existingData: Data = io.fileExists(at: fileURL) ? try io.readData(at: fileURL) : Data()
         if let fixedBlockID,
-           MemoryBlockParser.parse(existingData).contains(where: { $0.id == fixedBlockID }) {
+            MemoryBlockParser.parse(existingData).contains(where: { $0.id == fixedBlockID })
+        {
             return (MemoryWriteUndo(blockID: fixedBlockID, relativePath: relativePath), existingData)
         }
         let updatedData = appendCard(
@@ -672,22 +488,11 @@ public actor MemoryVault {
         )
 
         try io.writeData(updatedData, to: fileURL)
-        try updateManifest(for: relativePath, data: updatedData)
         return (MemoryWriteUndo(blockID: blockID, relativePath: relativePath), updatedData)
     }
 
     private func gateKey(taskID: String, proposalID: String) -> String {
         "\(taskID)/\(proposalID)"
-    }
-
-    private func reconstructedGate(for proposal: QuarantineProposal, isPrivateSpace: Bool) -> MemoryQuarantineGate {
-        var gate = MemoryQuarantineGate()
-        gate.propose(
-            isPrivate: isPrivateSpace,
-            webDerived: true,
-            riskChip: !proposal.riskReport.chips.isEmpty
-        )
-        return gate
     }
 
     public static func isExcludedPath(_ relativePath: String) -> Bool {
@@ -703,10 +508,8 @@ public actor MemoryVault {
         }
         guard let first = normalized.first else { return true }
         if MemoryNotePath.isV2Layout(normalized) { return true }
-        return first == "quarantine" ||
-            first == "routines" ||
-            first == ".index" ||
-            (normalized.count == 1 && first == "manifest.sig.json")
+        return first == "quarantine" || first == "routines" || first == ".index"
+            || (normalized.count == 1 && first == "manifest.sig.json")
     }
 
     /// Drops URL userinfo and secret-looking query values so quarantine files never persist credentials.
@@ -717,7 +520,9 @@ public actor MemoryVault {
             return ["token", "secret", "password"].contains(where: name.contains)
                 || ["key", "apikey", "api_key", "sig", "signature", "code"].contains(name)
         }
-        guard parts.user != nil || parts.password != nil || parts.queryItems?.contains(where: isSecret) == true else { return url }
+        guard parts.user != nil || parts.password != nil || parts.queryItems?.contains(where: isSecret) == true else {
+            return url
+        }
         parts.user = nil
         parts.password = nil
         parts.queryItems = parts.queryItems?.map { isSecret($0) ? URLQueryItem(name: $0.name, value: "REDACTED") : $0 }
@@ -859,12 +664,15 @@ public actor MemoryVault {
             existingText.append("\(cr)\n")
         }
         if let hostSection {
-            let lines = existingText.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let lines = existingText.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map(
+                String.init)
             let isBlank = { (line: String) in line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             var foundSectionIndex: Int?
             var insertLineIndex: Int?
             for (idx, line) in lines.enumerated() {
-                if let parsedHost = MemoryBlockParser.parseHostHeader(line.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                if let parsedHost = MemoryBlockParser.parseHostHeader(
+                    line.trimmingCharacters(in: .whitespacesAndNewlines))
+                {
                     if parsedHost == hostSection {
                         foundSectionIndex = idx
                     } else if foundSectionIndex != nil {
@@ -914,33 +722,11 @@ public actor MemoryVault {
         }
     }
 
-    private func updateManifest(for relativePath: String, data: Data) throws {
-        let manifestURL = rootDirectory.appendingPathComponent("manifest.sig.json")
-        var manifest: MemoryManifest
-        if io.fileExists(at: manifestURL) {
-            let existing = try io.readData(at: manifestURL)
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            manifest = (try? decoder.decode(MemoryManifest.self, from: existing)) ?? MemoryManifest()
-        } else {
-            manifest = MemoryManifest()
-        }
-        manifest.files[relativePath] = ManifestFileEntry(
-            sha256: Self.sha256Hex(data),
-            byteCount: data.count,
-            updatedAt: nowProvider()
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let encoded = try encoder.encode(manifest)
-        try io.writeData(encoded, to: manifestURL)
-    }
-
     public static func canonicalizeRelativePath(_ relativePath: String) throws -> String {
         guard !relativePath.contains("\0"),
-              !relativePath.contains("\\"),
-              !relativePath.hasPrefix("/") else {
+            !relativePath.contains("\\"),
+            !relativePath.hasPrefix("/")
+        else {
             throw MemoryVaultError.invalidRelativePath(relativePath)
         }
         let trimmed = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -978,14 +764,16 @@ public actor MemoryVault {
                 throw MemoryVaultError.invalidRelativePath(relativePath)
             }
         case 2:
-            guard (components[0] == "sites" || components[0] == "episodic"),
-                  isValidFilename(components[1]) else {
+            guard components[0] == "sites" || components[0] == "episodic",
+                isValidFilename(components[1])
+            else {
                 throw MemoryVaultError.invalidRelativePath(relativePath)
             }
         case 3:
             guard components[0] == "entities",
-                  ["people", "projects", "orgs"].contains(components[1]),
-                  isValidFilename(components[2]) else {
+                ["people", "projects", "orgs"].contains(components[1]),
+                isValidFilename(components[2])
+            else {
                 throw MemoryVaultError.invalidRelativePath(relativePath)
             }
         default:
@@ -1056,7 +844,9 @@ public actor MemoryVault {
         let quarantineGate: MemoryQuarantineGate?
     }
 
-    private func encodeProposalMarkdown(_ proposal: QuarantineProposal, gate: MemoryQuarantineGate? = nil) throws -> Data {
+    private func encodeProposalMarkdown(_ proposal: QuarantineProposal, gate: MemoryQuarantineGate? = nil) throws
+        -> Data
+    {
         let frontmatter = ProposalFrontmatter(
             id: proposal.id,
             taskID: proposal.taskID,
@@ -1078,42 +868,5 @@ public actor MemoryVault {
         let metaJSON = String(decoding: try encoder.encode(frontmatter), as: UTF8.self)
         let doc = "---\n\(metaJSON)\n---\n\n\(proposal.content)\n"
         return Data(doc.utf8)
-    }
-
-    private func decodeProposalMarkdown(_ data: Data, relativePath: String) throws -> QuarantineProposal {
-        let text = String(decoding: data, as: UTF8.self)
-        guard text.hasPrefix("---\n"),
-              let closingRange = text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 4)..<text.endIndex) else {
-            throw MemoryVaultError.corruptProposalFile(relativePath)
-        }
-        let metaSlice = String(text[text.index(text.startIndex, offsetBy: 4)..<closingRange.lowerBound])
-        let body = String(text[closingRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let meta = try decoder.decode(ProposalFrontmatter.self, from: Data(metaSlice.utf8))
-        guard let url = URL(string: meta.sourceURL) else {
-            throw MemoryVaultError.corruptProposalFile(relativePath)
-        }
-        let report = MemoryRiskReport(
-            chips: meta.riskChips,
-            scrubbedText: body,
-            bulkKeepAllowed: meta.bulkKeepAllowed,
-            reasons: meta.reasons,
-            scrubbedSecretKinds: meta.scrubbedSecretKinds
-        )
-        return QuarantineProposal(
-            id: meta.id,
-            taskID: meta.taskID,
-            sourceURL: url,
-            host: meta.host,
-            category: meta.category,
-            content: body,
-            contentSHA256: meta.contentSHA256,
-            createdAt: meta.createdAt,
-            expiresAt: meta.expiresAt,
-            riskReport: report,
-            relativePath: relativePath
-        )
     }
 }

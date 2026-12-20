@@ -90,7 +90,7 @@ struct OhmCLI {
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
                       [--scope user|project] [--binary <path>] [--json]
           ohm session list|resume|steer|queue|stop|archive|delete [args]
-          ohm memory search|list|show|path [args]
+          ohm memory search|list|show|path [--space <id>] [--json] [--incognito] [args]
           ohm doctor
           ohm guide [repl]
 
@@ -730,12 +730,32 @@ struct OhmCLI {
     }
 
     private static func handleMemory(_ args: [String]) async {
-        let memoryUsage = "Usage: ohm memory search <query> | list | show <file> | path"
+        let memoryUsage =
+            "Usage: ohm memory search <query> | list | show <file-or-id> | path [--space <id>] [--json] [--incognito]"
         guard let action = args.first else { fail(memoryUsage, code: 2) }
+        var isPrivate = false
+        var asJSON = false
+        var spaceID: String?
+        var positional: [String] = []
         let rest = Array(args.dropFirst())
-        let isPrivate = rest.contains("--incognito")
-        let asJSON = rest.contains("--json")
-        let positional = rest.filter { $0 != "--incognito" && $0 != "--json" }
+        var i = 0
+        while i < rest.count {
+            switch rest[i] {
+            case "--incognito":
+                isPrivate = true
+                i += 1
+            case "--json":
+                asJSON = true
+                i += 1
+            case "--space":
+                guard i + 1 < rest.count else { fail("ohm memory: --space requires a value.", code: 2) }
+                spaceID = rest[i + 1]
+                i += 2
+            default:
+                positional.append(rest[i])
+                i += 1
+            }
+        }
 
         let root = MemoryVault.defaultRootDirectory
         if action == "path" {
@@ -745,29 +765,51 @@ struct OhmCLI {
 
         let index = MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite"))
         let vault = MemoryVault(rootDirectory: root, searchIndex: index)
+        let context = MemoryAccessContext(spaceID: spaceID, isPrivateSpace: isPrivate)
 
         do {
             switch action {
             case "list":
-                let files = try await vault.listFiles(isPrivateSpace: isPrivate)
+                if !isPrivate {
+                    _ = try? await vault.refreshIndex(context: context)
+                }
+                let notes = try await vault.noteSummaries(context: context)
+                    .filter { $0.isApproved && !$0.isMuted }
+                    .map(\.relativePath)
+                let legacy = try await vault.listFiles(isPrivateSpace: isPrivate)
+                let files = notes + legacy
                 if asJSON {
                     printJSON(files)
                 } else {
                     for file in files { print(file) }
                 }
             case "show":
-                guard let file = positional.first else { fail("Usage: ohm memory show <file>", code: 2) }
-                guard let text = try? await vault.readFile(relativePath: file, isPrivateSpace: isPrivate) else {
-                    fail(
-                        isPrivate
-                            ? "ohm memory: memory is off with --incognito."
-                            : "ohm memory: no memory file '\(file)'. Run `ohm memory list` to see them.")
+                guard let target = positional.first else { fail("Usage: ohm memory show <file-or-id>", code: 2) }
+                if isPrivate {
+                    fail("ohm memory: memory is off with --incognito.")
+                }
+                _ = try? await vault.refreshIndex(context: context)
+                let text: String?
+                if let notePath = MemoryNotePath(relativePath: target) {
+                    text = try await vault.readApprovedNote(at: notePath.relativePath, context: context)
+                        .map { String(decoding: $0.data, as: UTF8.self) }
+                } else if let canonical = try? MemoryVault.canonicalizeRelativePath(target) {
+                    text = try await vault.readFile(relativePath: canonical, isPrivateSpace: false)
+                } else {
+                    text = try await vault.readApprovedNote(blockID: target, context: context)
+                        .map { String(decoding: $0.data, as: UTF8.self) }
+                }
+                guard let text else {
+                    fail("ohm memory: no memory note '\(target)'. Run `ohm memory list` to see them.")
                 }
                 print(text)
             case "search":
                 let query = positional.joined(separator: " ")
                 guard !query.isEmpty else { fail("Usage: ohm memory search <query>", code: 2) }
-                let hits = try await vault.search(query: query, isPrivateSpace: isPrivate)
+                if !isPrivate {
+                    _ = try? await vault.refreshIndex(context: context)
+                }
+                let hits = try await vault.searchWithLegacyFallback(query: query, context: context)
                 if asJSON {
                     printJSON(hits)
                 } else {
