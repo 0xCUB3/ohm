@@ -372,16 +372,20 @@ public enum SubprocessLifecycle {
         return env
     }
 
-    /// `kill(pid, 0)` succeeds for zombies; `waitpid(..., WNOHANG) == 0` checks actual liveness.
-    /// Records `exited` (`reapedPIDs`) as soon as a child is reaped so `terminateProcessGroup` never signals a recycled PGID.
+    /// Checks liveness without reaping an exited leader (`WNOWAIT`), so a zombie still returns `false` while
+    /// leaving reaping and group termination to `terminateProcessGroup` / `reap`.
     static func isRunning(_ pid: pid_t) -> Bool {
         guard pid > 0 else { return false }
         if reapedPIDs.withLock({ $0.contains(pid) }) { return false }
-        var status: Int32 = 0
-        let res = waitpid(pid, &status, WNOHANG)
-        if res == 0 { return true }
-        markExited(pid)
-        return false
+        while true {
+            var info = siginfo_t()
+            let res = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            if res == 0 {
+                return info.si_pid == 0
+            }
+            if errno == EINTR { continue }
+            return false
+        }
     }
 }
 

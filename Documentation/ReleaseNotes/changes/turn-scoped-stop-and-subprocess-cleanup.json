@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "device-link-turn-scoped-stop",
+      "category": "fixed",
+      "message": "A delayed Stop request from an earlier Ask turn on a linked device no longer cancels a newer turn or marks a finished reply as stopped.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agent-subprocess-cleanup-after-leader-exit",
+      "category": "fixed",
+      "message": "Background child processes started by an agent session are still cleaned up when the session's leader process exits first.",
+      "platforms": ["mac"]
+    }
+  ]
+}

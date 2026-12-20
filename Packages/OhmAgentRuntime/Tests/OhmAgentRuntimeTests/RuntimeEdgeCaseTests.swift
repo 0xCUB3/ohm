@@ -93,6 +93,31 @@ struct RuntimeEdgeCaseTests {
         #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
     }
 
+    @Test("isRunning after leader exit leaves the zombie unreaped so terminateProcessGroup kills grandchildren")
+    func isRunningPreservesProcessGroupCleanupAfterLeaderExit() throws {
+        let child = try SubprocessLifecycle.spawnChild(
+            arguments: ["/bin/sh", "-c", "(trap '' TERM; exec sleep 30) & echo $!"],
+            environment: [:],
+            workingDirectory: nil
+        ).get()
+        defer { close(child.stdout) }
+        var lines = LineBuffer()
+        let first = lines.next(from: child.stdout, clock: ActivityClock())
+        let line = try #require(first)
+        let grandchild = try #require(pid_t(String(decoding: line, as: UTF8.self)))
+        defer { kill(grandchild, SIGKILL) }
+        var info = siginfo_t()
+        #expect(waitid(P_PID, id_t(child.pid), &info, WEXITED | WNOWAIT) == 0, "leader exited, not yet reaped")
+
+        #expect(!SubprocessLifecycle.isRunning(child.pid))
+        SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+
+        let deadline = ContinuousClock.now + .seconds(5)
+        while kill(grandchild, 0) == 0, ContinuousClock.now < deadline { usleep(10_000) }
+        #expect(kill(grandchild, 0) != 0, "grandchild \(grandchild) survived after isRunning probed exited leader")
+        #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
+    }
+
     @Test("ohm mcp outlives Ohm hanging up: the call gets a tool error, and the next call reconnects")
     func bridgeSurvivesOhmRestart() async throws {
         let dir = URL(fileURLWithPath: "/tmp/ohm-hup-\(UUID().uuidString.prefix(8))", isDirectory: true)

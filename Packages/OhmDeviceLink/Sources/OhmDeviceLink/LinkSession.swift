@@ -701,9 +701,11 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
 
 public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID
+    public let turnID: String?
 
-    public init(sessionID: UUID) {
+    public init(sessionID: UUID, turnID: String? = nil) {
         self.sessionID = sessionID
+        self.turnID = turnID
     }
 }
 
@@ -954,8 +956,8 @@ public struct DeviceLinkClient: Sendable {
         return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
     }
 
-    public func stopChatSession(_ sessionID: UUID) async throws -> Bool {
-        let data = try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID))
+    public func stopChatSession(_ sessionID: UUID, turnID: String? = nil) async throws -> Bool {
+        let data = try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID, turnID: turnID))
         let reply = try await session.invoke(capability: "agents", method: "stop", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.stop failed") }
         return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true

@@ -91,7 +91,7 @@ struct OhmDaemonMain {
                 onListChatSessions: { await runner.listSessions() },
                 onFetchChatSession: { id in await runner.fetchSession(id) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
-                onStopChatSession: { id, _ in await runner.stop(id) },
+                onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
                         providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
@@ -702,8 +702,11 @@ private actor HeadlessAgentRunner {
         return detail
     }
 
-    func stop(_ id: UUID) async -> Bool {
+    func stop(_ id: UUID, turnID: String? = nil) async -> Bool {
         guard var state = sessions[id] else { return false }
+        if let turnID, state.activeTurnWireID != turnID {
+            return true
+        }
         let stoppedTurnID = state.activeTurnID
         let stoppedTurnWireID = state.activeTurnWireID
         let sequence = nextSequence(for: id, turnID: stoppedTurnID)
