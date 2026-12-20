@@ -58,7 +58,8 @@ final class OhmAgentVaultController {
     @ObservationIgnored private var armedPasskeysByTab: [UUID: ArmedPasskeyRequest] = [:]
     /// Shared across all browser-agent bridges (Ask and every external MCP client) so two-way
     /// custom-script / Vault isolation cannot be bypassed across separate connections.
-    @ObservationIgnored private var customEvalDocumentByTab: [UUID: Int] = [:]
+    @ObservationIgnored private var customEvalDocumentsByTab: [UUID: Set<Int>] = [:]
+    @ObservationIgnored private var taintedEvalTabs: Set<UUID> = []
     @ObservationIgnored private var inFlightEvalCountByTab: [UUID: Int] = [:]
     @ObservationIgnored private var vaultFilledDocumentByTab: [UUID: Int] = [:]
 
@@ -199,7 +200,36 @@ final class OhmAgentVaultController {
 
     func beginCustomEvaluation(forTab tabID: UUID, documentToken: Int) {
         inFlightEvalCountByTab[tabID, default: 0] += 1
-        customEvalDocumentByTab[tabID] = documentToken
+        customEvalDocumentsByTab[tabID, default: []].insert(documentToken)
+    }
+
+    func recordCustomEvaluationDocument(forTab tabID: UUID, documentToken: Int) {
+        customEvalDocumentsByTab[tabID, default: []].insert(documentToken)
+    }
+
+    func markCustomEvaluationTainted(forTab tabID: UUID) {
+        taintedEvalTabs.insert(tabID)
+    }
+
+    /// Finalizes a `.page`-world script evaluation before `endCustomEvaluation` releases the Vault
+    /// exclusion lock. Fails closed by tainting the tab whenever the post-eval `.agent` stamp failed
+    /// or the document token changed across evaluation or post-stamping (meaning document identity
+    /// across the async engine hops is uncertain).
+    func finalizePageWorldEvaluation(
+        forTab tabID: UUID,
+        expectedDocumentToken: Int,
+        postEvalDocumentToken: Int,
+        postStampDocumentToken: Int,
+        postStampSucceeded: Bool
+    ) {
+        recordCustomEvaluationDocument(forTab: tabID, documentToken: postEvalDocumentToken)
+        recordCustomEvaluationDocument(forTab: tabID, documentToken: postStampDocumentToken)
+        if !postStampSucceeded
+            || postEvalDocumentToken != expectedDocumentToken
+            || postStampDocumentToken != expectedDocumentToken
+        {
+            markCustomEvaluationTainted(forTab: tabID)
+        }
     }
 
     func endCustomEvaluation(forTab tabID: UUID) {
@@ -208,7 +238,9 @@ final class OhmAgentVaultController {
     }
 
     func hasCustomEvaluationConflict(forTab tabID: UUID, documentToken: Int) -> Bool {
-        (inFlightEvalCountByTab[tabID] ?? 0) > 0 || customEvalDocumentByTab[tabID] == documentToken
+        (inFlightEvalCountByTab[tabID] ?? 0) > 0
+            || taintedEvalTabs.contains(tabID)
+            || customEvalDocumentsByTab[tabID]?.contains(documentToken) == true
     }
 
     func markVaultFilled(forTab tabID: UUID, documentToken: Int) {
@@ -223,13 +255,15 @@ final class OhmAgentVaultController {
         if let tabID {
             recentSecretsByTab[tabID] = nil
             armedPasskeysByTab[tabID] = nil
-            customEvalDocumentByTab[tabID] = nil
+            customEvalDocumentsByTab[tabID] = nil
+            taintedEvalTabs.remove(tabID)
             inFlightEvalCountByTab[tabID] = nil
             vaultFilledDocumentByTab[tabID] = nil
         } else {
             recentSecretsByTab.removeAll()
             armedPasskeysByTab.removeAll()
-            customEvalDocumentByTab.removeAll()
+            customEvalDocumentsByTab.removeAll()
+            taintedEvalTabs.removeAll()
             inFlightEvalCountByTab.removeAll()
             vaultFilledDocumentByTab.removeAll()
         }

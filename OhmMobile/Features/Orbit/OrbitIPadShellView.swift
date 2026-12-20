@@ -43,7 +43,8 @@ struct OrbitIPadShellView: View {
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var activeSpace: SpaceModel? { browser.shownSpace }
-    private var activePage: MobileBrowserPage? { model.selectedPage }
+    private var isSpaceLocked: Bool { model.selectedSpaceIsLocked }
+    private var activePage: MobileBrowserPage? { isSpaceLocked ? nil : model.selectedPage }
     private var hasPeekOverlay: Bool {
         transientBrowsing.peekRequests.contains { $0.isSelected(in: browser) }
     }
@@ -194,10 +195,13 @@ struct OrbitIPadShellView: View {
 
             // 6. Trailing controls: borderless-safe agent beads (0 px when idle), optional downloads, settings, and quiet `+`.
             HStack(spacing: 4) {
-                OrbitMobileAgentBeadsPill(ohm: ohm) {
-                    model.openAskTab()
+                if !browser.isPrivateBrowsing, !isSpaceLocked {
+                    OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
+                        guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
+                        model.openAskTab()
+                    }
+                    .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
                 }
-                .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
 
                 if hasActiveDownloads {
                     topbarIconButton("arrow.down.circle", label: "Downloads", isEnabled: true) {
@@ -207,7 +211,8 @@ struct OrbitIPadShellView: View {
                 topbarIconButton("gearshape", label: "Settings", isEnabled: true) {
                     onOpenSettings()
                 }
-                topbarIconButton("plus", label: "New Tab", isEnabled: true) {
+                topbarIconButton("plus", label: "New Tab", isEnabled: !isSpaceLocked) {
+                    guard !isSpaceLocked else { return }
                     onOpenPalette(.newTab)
                 }
             }
@@ -224,6 +229,7 @@ struct OrbitIPadShellView: View {
         let title = displayTitle(for: tab)
 
         return Button {
+            guard !isSpaceLocked else { return }
             if isActive {
                 onOpenPalette(.editLocation(activePage?.live.displayURL?.absoluteString ?? tab.url ?? ""))
             } else {
@@ -284,6 +290,7 @@ struct OrbitIPadShellView: View {
                 pages: pages,
                 isLoading: isActive && activePage?.live.isLoading == true,
                 onAskAboutPage: {
+                    guard !isSpaceLocked, !browser.isPrivateBrowsing else { return }
                     if !isActive { selectTab(tab.id) }
                     onOpenPalette(.ask(attachingPage: true))
                 },
@@ -365,9 +372,13 @@ struct OrbitIPadShellView: View {
                             tabNamespace: tabLayoutNamespace,
                             onSelectTab: selectTab,
                             onCloseTab: closeTab,
-                            onNewTab: { onOpenPalette(.newTab) },
+                            onNewTab: {
+                                guard !isSpaceLocked else { return }
+                                onOpenPalette(.newTab)
+                            },
                             onSplitWithTab: splitWithTab,
                             onAskAboutPage: { tab in
+                                guard !isSpaceLocked, !browser.isPrivateBrowsing else { return }
                                 selectTab(tab.id)
                                 onOpenPalette(.ask(attachingPage: true))
                             },
@@ -428,12 +439,16 @@ struct OrbitIPadShellView: View {
 
             Spacer(minLength: 0)
 
-            OrbitMobileAgentBeadsPill(ohm: ohm) {
-                model.openAskTab()
+            if !browser.isPrivateBrowsing, !isSpaceLocked {
+                OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
+                    guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
+                    model.openAskTab()
+                }
+                .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
             }
-            .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
 
-            topbarIconButton("plus", label: "New Tab", isEnabled: true) {
+            topbarIconButton("plus", label: "New Tab", isEnabled: !isSpaceLocked) {
+                guard !isSpaceLocked else { return }
                 onOpenPalette(.newTab)
             }
         }
@@ -455,17 +470,21 @@ struct OrbitIPadShellView: View {
                     space: activeSpace,
                     page: activePage,
                     spaceAccess: spaceAccess,
+                    isPrivateBrowsing: browser.isPrivateBrowsing,
                     cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius,
                     emptyEmblemSize: 92,
-                    askPageContext: model.askPageContext,
-                    onOpenPalette: { onOpenPalette(.newTab) },
+                    askPageContext: isSpaceLocked ? nil : model.askPageContext,
+                    onOpenPalette: {
+                        guard !isSpaceLocked else { return }
+                        onOpenPalette(.newTab)
+                    },
                     onOpenSettings: onOpenSettings,
                     onOpenDevicesSettings: onOpenDevicesSettings
                 )
             }
 
             // Minimal floating Find-in-Page pill tucked 8 pt from top-right of active WebView.
-            if let page = activePage, page.isFindPresented {
+            if !isSpaceLocked, let page = activePage, page.isFindPresented {
                 OrbitMobileFindPill(
                     page: page,
                     isObscuredByOverlay: isPalettePresented || hasPeekOverlay
@@ -563,6 +582,7 @@ struct OrbitIPadShellView: View {
             space: space,
             page: page,
             spaceAccess: spaceAccess,
+            isPrivateBrowsing: browser.isPrivateBrowsing,
             cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius,
             emptyEmblemSize: 72,
             askPageContext: splitAskPageContext(excluding: member.id, in: space),

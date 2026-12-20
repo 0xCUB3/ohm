@@ -60,6 +60,13 @@ enum OrbitMobileTokens {
         }
     }
 
+    /// Returns whether `space` requires authentication and lacks an unlock grant in `core`.
+    @MainActor
+    static func isSpaceLocked(_ space: SpaceModel, in core: OhmKernel) -> Bool {
+        guard space.settings.requiresAuthentication else { return false }
+        return core.state.spaceAccess.first { $0.key.spaceID == space.id }?.value.isUnlocked != true
+    }
+
     /// Clean host/domain string (stripping `www.`) for consistent iPhone capsule titles.
     static func displayHost(for url: URL?) -> String? {
         guard let host = url?.host(), !host.isEmpty else { return nil }
@@ -358,6 +365,7 @@ struct OrbitMobilePageCardView: View {
     let space: SpaceModel?
     let page: MobileBrowserPage?
     let spaceAccess: BrowserSpaceAccessController
+    var isPrivateBrowsing: Bool = false
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
     let emptyEmblemSize: CGFloat
@@ -424,7 +432,9 @@ struct OrbitMobilePageCardView: View {
         case .ask?:
             OrbitMobileAskView(
                 showsHeader: true,
-                pageContext: askPageContext,
+                space: space,
+                isPrivateBrowsing: isPrivateBrowsing,
+                pageContext: isPrivateBrowsing ? nil : askPageContext,
                 bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
                 onOpenDevicesSettings: onOpenDevicesSettings ?? onOpenSettings
             )

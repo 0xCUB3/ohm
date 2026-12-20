@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 import OhmCore
+import OhmPageProbe
+import WebKit
 import XCTest
 
 @testable import Ohm
@@ -451,6 +453,138 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         controller.clearTrackedSecrets(forTab: tabID)
         XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
         XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
+    }
+
+    func testAgentWorldPreflightBlocksVaultFillAfterPageWorldScriptAndPushState() async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let delegate = NavigationFinishedDelegate()
+        webView.navigationDelegate = delegate
+        let html = """
+            <!doctype html><html><body>
+              <form><input id="u" type="email"><input id="p" type="password"></form>
+            </body></html>
+            """
+        let baseURL = try XCTUnwrap(URL(string: "https://login.example.com/sign-in"))
+        try await delegate.load(html: html, baseURL: baseURL, in: webView)
+
+        let preflightBody = OhmOhmBrowserBridge.agentWorldPreflightBody(expectedOrigin: "https://login.example.com")
+        let preflightResult =
+            try await webView.callAsyncJavaScript(
+                preflightBody, arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? [String: Any]
+        XCTAssertEqual(preflightResult?["ok"] as? Bool, true)
+
+        let pageScript = OhmOhmBrowserBridge.atomicEvaluateBody(
+            expectedOrigin: "https://login.example.com",
+            scriptBody: "history.pushState({}, '', '/next'); return location.pathname;",
+            isExpression: false
+        )
+        let pageResult =
+            try await webView.callAsyncJavaScript(
+                pageScript, arguments: [:], in: nil, contentWorld: .page
+            ) as? [String: Any]
+        XCTAssertEqual(pageResult?["ok"] as? Bool, true)
+        XCTAssertEqual(pageResult?["value"] as? String, "/next")
+
+        let fillScript = ProbeScript.vaultFillLoginScript(
+            username: "alice@example.com",
+            password: "s3cr3t-password",
+            expectedOrigin: "https://login.example.com"
+        )
+        let fillResult =
+            try await webView.callAsyncJavaScript(
+                "return (\(fillScript));", arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? [String: Any]
+        XCTAssertEqual(fillResult?["ok"] as? Bool, false)
+        XCTAssertEqual(fillResult?["error"] as? String, "custom_script_ran")
+
+        let values =
+            try await webView.callAsyncJavaScript(
+                "return [document.getElementById('u').value, document.getElementById('p').value];",
+                arguments: [:], in: nil, contentWorld: .page
+            ) as? [String]
+        XCTAssertEqual(values, ["", ""])
+
+        // If a same-origin document replaces the preflighted document before `.page` executes,
+        // the post-eval `.agent` stamp marks the replacement document before Vault exclusion lifts,
+        // and fallback tab taint blocks all document tokens when post-stamping fails.
+        try await delegate.load(html: html, baseURL: baseURL, in: webView)
+        _ = try await webView.callAsyncJavaScript(
+            OhmOhmBrowserBridge.atomicEvaluateBody(
+                expectedOrigin: "https://login.example.com",
+                scriptBody: "return 'ran-on-replaced';",
+                isExpression: false
+            ),
+            arguments: [:], in: nil, contentWorld: .page
+        )
+        let postStamped =
+            try await webView.callAsyncJavaScript(
+                OhmOhmBrowserBridge.agentWorldPostStampBody,
+                arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? Bool
+        XCTAssertEqual(postStamped, true)
+
+        let replacedFill =
+            try await webView.callAsyncJavaScript(
+                "return (\(fillScript));", arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? [String: Any]
+        XCTAssertEqual(replacedFill?["ok"] as? Bool, false)
+        XCTAssertEqual(replacedFill?["error"] as? String, "custom_script_ran")
+
+        let controller = OhmAgentVaultController(isolated: true)
+        let stableTab = UUID()
+        controller.beginCustomEvaluation(forTab: stableTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: stableTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 1,
+            postStampDocumentToken: 1,
+            postStampSucceeded: true
+        )
+        controller.endCustomEvaluation(forTab: stableTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: stableTab, documentToken: 1))
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: stableTab, documentToken: 2))
+
+        // Even when the post-stamp reports true, a navigation during eval or post-stamping makes
+        // document identity uncertain and must taint the entire tab until confirmed removal.
+        let shiftedEvalTab = UUID()
+        controller.beginCustomEvaluation(forTab: shiftedEvalTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: shiftedEvalTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 2,
+            postStampDocumentToken: 2,
+            postStampSucceeded: true
+        )
+        controller.endCustomEvaluation(forTab: shiftedEvalTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: shiftedEvalTab, documentToken: 99))
+
+        let shiftedPostStampTab = UUID()
+        controller.beginCustomEvaluation(forTab: shiftedPostStampTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: shiftedPostStampTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 1,
+            postStampDocumentToken: 2,
+            postStampSucceeded: true
+        )
+        controller.endCustomEvaluation(forTab: shiftedPostStampTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: shiftedPostStampTab, documentToken: 99))
+
+        let failedStampTab = UUID()
+        controller.beginCustomEvaluation(forTab: failedStampTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: failedStampTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 1,
+            postStampDocumentToken: 1,
+            postStampSucceeded: false
+        )
+        controller.endCustomEvaluation(forTab: failedStampTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: failedStampTab, documentToken: 99))
+
+        controller.clearTrackedSecrets(forTab: failedStampTab)
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: failedStampTab, documentToken: 99))
     }
 
     func testSpaceVaultCopyAndDeleteTransfersPasskeysAndClearsSourcePolicy() async throws {
@@ -938,5 +1072,32 @@ private actor FailingOnceCredentialVault: CredentialVault {
         async throws
     {
         try await base.saveExtras(extras, for: descriptor, in: spaceID)
+    }
+}
+
+@MainActor
+private final class NavigationFinishedDelegate: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func load(html: String, baseURL: URL, in webView: WKWebView) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
     }
 }

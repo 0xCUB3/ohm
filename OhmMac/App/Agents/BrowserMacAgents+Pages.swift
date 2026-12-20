@@ -1,4 +1,6 @@
 import AppKit
+import OhmCore
+import OhmPageProbe
 
 /// What an agent may do with the page of a tab it uses: read it as an
 /// outline, capture it, click, hover, fill, type, press keys and scroll, wait
@@ -468,14 +470,137 @@ extension BrowserMacAgents {
         let script = try call.arguments(Script.self)
         guard core.state.agentPreferences.runsScripts else { throw .scriptsOff }
         return try await serially(on: script.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+            let blocked = BrowserAgentFailure.refused(
+                "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
+            let originMismatch = BrowserAgentFailure.refused(
+                "The page navigated to a different origin during approval. Request approval again.")
+            let vault = self.vault
+            if vault.hasTrackedSecrets(forTab: script.tab) { throw blocked }
             let page = try await self.settledPage(for: script.tab, call)
+            let (space, _) = try self.claim(script.tab, call)
+            let isPrivate =
+                self.core.state.workspaces.values.first { $0.spaces.model(space.id) != nil }?.kind.isPrivate ?? true
+            guard !isPrivate, !page.isPrivateBrowsing, !self.application.spaceAccess.isLocked(space) else {
+                throw .refused("Custom JavaScript evaluation is blocked in Private or locked Spaces.")
+            }
+            let documentToken = page.committedNavigationCount
+            if vault.isVaultFilledDocument(forTab: script.tab, documentToken: documentToken)
+                || vault.hasTrackedSecrets(forTab: script.tab)
+            {
+                throw blocked
+            }
+            guard let documentURL = page.live.documentURL,
+                let expectedOrigin = ProbeScript.originString(for: documentURL),
+                expectedOrigin != "null"
+            else {
+                throw originMismatch
+            }
+            vault.beginCustomEvaluation(forTab: script.tab, documentToken: documentToken)
+            defer { vault.endCustomEvaluation(forTab: script.tab) }
+
+            // Stamp `window.__ohmCustomScriptRan` and verify untamperable Vault markers in `.agent`
+            // before executing in `.page`. Vault fills remain blocked until `endCustomEvaluation`, and
+            // the post-eval `.agent` stamp covers any same-origin document replacement before `.page`.
+            let preflightSource = OhmOhmBrowserBridge.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
             guard
-                let evaluated = await page.enginePage.evaluate(script.function, in: .page, timeout: Self.scriptTimeout)
+                let preflight = await page.enginePage.evaluate(preflightSource, in: .agent, timeout: Self.scriptTimeout)
             else { throw .timedOut }
-            self.note(.ranScript, page.live.url ?? "", call)
-            if let error = evaluated.error { throw .script(error) }
-            return .message(evaluated.json ?? "null")
+            let knownSecretsBefore = vault.recentSecrets(forTab: script.tab)
+            if let error = preflight.error {
+                throw .script(SecretRedactor.redact(error, knownSecrets: knownSecretsBefore))
+            }
+            guard let preflightJSON = preflight.json,
+                let preflightDict = try? JSONSerialization.jsonObject(with: Data(preflightJSON.utf8)) as? [String: Any]
+            else {
+                throw blocked
+            }
+            if preflightDict["ok"] as? Bool != true {
+                if preflightDict["error"] as? String == "origin_mismatch" { throw originMismatch }
+                throw blocked
+            }
+
+            // Re-validate privacy, Space lock, document identity, Vault state, and canonical origin after preflight.
+            let (recheckedSpace, _) = try self.claim(script.tab, call)
+            let recheckedPrivate =
+                self.core.state.workspaces.values.first { $0.spaces.model(recheckedSpace.id) != nil }?.kind.isPrivate
+                ?? true
+            guard !recheckedPrivate, !page.isPrivateBrowsing, !self.application.spaceAccess.isLocked(recheckedSpace)
+            else {
+                throw .refused("Custom JavaScript evaluation is blocked in Private or locked Spaces.")
+            }
+            guard page.committedNavigationCount == documentToken else {
+                throw originMismatch
+            }
+            if vault.isVaultFilledDocument(forTab: script.tab, documentToken: page.committedNavigationCount)
+                || vault.hasTrackedSecrets(forTab: script.tab)
+            {
+                throw blocked
+            }
+            guard let recheckedURL = page.live.documentURL,
+                let recheckedOrigin = ProbeScript.originString(for: recheckedURL),
+                recheckedOrigin != "null",
+                recheckedOrigin.lowercased() == expectedOrigin.lowercased()
+            else {
+                throw originMismatch
+            }
+
+            let atomicSource = OhmOhmBrowserBridge.atomicEvaluateBody(
+                expectedOrigin: expectedOrigin,
+                scriptBody: script.function,
+                isExpression: false
+            )
+            let evaluated = await page.enginePage.evaluate(atomicSource, in: .page, timeout: Self.scriptTimeout)
+
+            // Stamp `.agent` on the live document and verify document identity did not shift across
+            // evaluation or post-stamping before releasing `endCustomEvaluation`; fail closed by
+            // tainting the tab whenever stamping fails or a navigation occurred.
+            let postEvalToken = page.committedNavigationCount
+            let postStamp = await page.enginePage.evaluate(
+                OhmOhmBrowserBridge.agentWorldPostStampBody, in: .agent, timeout: Self.scriptTimeout)
+            let postStampToken = page.committedNavigationCount
+            let postStampSucceeded =
+                postStamp?.error == nil
+                && postStamp?.json?.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+            vault.finalizePageWorldEvaluation(
+                forTab: script.tab,
+                expectedDocumentToken: documentToken,
+                postEvalDocumentToken: postEvalToken,
+                postStampDocumentToken: postStampToken,
+                postStampSucceeded: postStampSucceeded
+            )
+
+            guard let evaluated else { throw .timedOut }
+            let knownSecrets = vault.recentSecrets(forTab: script.tab)
+            if let error = evaluated.error { throw .script(SecretRedactor.redact(error, knownSecrets: knownSecrets)) }
+            guard let rawJSON = evaluated.json,
+                let dict = try? JSONSerialization.jsonObject(with: Data(rawJSON.utf8)) as? [String: Any]
+            else {
+                throw blocked
+            }
+            if dict["ok"] as? Bool == true {
+                self.note(.ranScript, page.live.url ?? "", call)
+                let formatted = Self.formatJSONFragment(dict["value"])
+                return .message(SecretRedactor.redact(formatted, knownSecrets: knownSecrets))
+            }
+            switch dict["error"] as? String {
+            case "origin_mismatch":
+                throw originMismatch
+            case "script_error":
+                let message = dict["message"] as? String ?? "JavaScript evaluation failed."
+                throw .script(SecretRedactor.redact(message, knownSecrets: knownSecrets))
+            default:
+                throw blocked
+            }
         }
+    }
+
+    private static func formatJSONFragment(_ value: Any?) -> String {
+        guard let value, !(value is NSNull),
+            JSONSerialization.isValidJSONObject([value]),
+            let data = try? JSONSerialization.data(withJSONObject: [value]),
+            data.count >= 2
+        else { return "null" }
+        return String(decoding: data.dropFirst().dropLast(), as: UTF8.self)
     }
 
     // MARK: - Actions - Pages

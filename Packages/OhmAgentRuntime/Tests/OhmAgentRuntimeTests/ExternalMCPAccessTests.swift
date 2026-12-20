@@ -86,7 +86,9 @@ private actor DevToolsBridge: OhmBrowserBridge {
     }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "preset:\(expression.prefix(14))" }
 
-    func evaluateScript(tabID: UUID, expression: String) async throws -> String {
+    func evaluateScript(
+        tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?
+    ) async throws -> String {
         evaluatedScripts.append(expression)
         return "42"
     }

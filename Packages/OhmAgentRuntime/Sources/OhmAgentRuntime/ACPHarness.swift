@@ -158,6 +158,7 @@ public actor ACPHarness: HarnessTransport {
                 var toolNames: [String: String] = [:]
                 var toolKinds: [String: HarnessToolKind] = [:]
                 var deniedPermissionInTurn = false
+                let hasOhmMCP = !(request.mcpSocketPath ?? "").isEmpty
                 func call(
                     _ method: String,
                     _ params: [String: Any],
@@ -167,7 +168,7 @@ public actor ACPHarness: HarnessTransport {
                     try await Self.call(
                         method, params: params, id: id, child: child, agentName: agentName, buffer: &readBuffer,
                         clock: clock, permissionMode: request.effectivePermissionMode,
-                        policyContext: request.policyContext,
+                        policyContext: request.policyContext, hasOhmMCP: hasOhmMCP,
                         deniedPermission: &deniedPermissionInTurn, onNotification: onNotification
                     )
                 }
@@ -766,6 +767,7 @@ public actor ACPHarness: HarnessTransport {
         clock: ActivityClock,
         permissionMode: HarnessPermissionMode,
         policyContext: AgentPolicyContext,
+        hasOhmMCP: Bool,
         deniedPermission: inout Bool,
         onNotification: ([String: Any]) -> Void
     ) async throws(CallError) -> [String: Any] {
@@ -776,13 +778,20 @@ public actor ACPHarness: HarnessTransport {
             throw CallError(message: "\(agentName) failed writing \(method) request")
         }
         while !Task.isCancelled {
-            guard let line = buffer.next(from: child.outReadFD, clock: clock) else { break }
+            guard let line = buffer.next(from: child.outReadFD, clock: clock) else {
+                if buffer.didExceedLimit {
+                    throw CallError(
+                        message: "\(agentName) output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes")
+                }
+                break
+            }
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let requestMethod = obj["method"] as? String {
                 if let requestID = obj["id"] {
                     let result = await replyWithDecision(
                         toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                        permissionMode: permissionMode, policyContext: policyContext, clock: clock)
+                        permissionMode: permissionMode, policyContext: policyContext, hasOhmMCP: hasOhmMCP,
+                        clock: clock)
                     if result.deniedPermission { deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(result.payload, to: child.inWriteFD)
                 } else {
@@ -804,53 +813,78 @@ public actor ACPHarness: HarnessTransport {
     /// The permission kinds Guard allows: only ones that can't change the workspace or run anything.
     static let guardAllowedPermissionKinds: Set<String> = ["read", "search", "list", "fetch", "think", "inspect"]
 
-    private static func mcpServerName(in container: [String: Any]?) -> String? {
-        guard let container else { return nil }
-        for key in ["ServerName", "serverName", "server"] {
-            if let value = (container[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+    private static let mcpServerAliasKeys: Set<String> = [
+        "server",
+        "servername",
+        "server_name",
+        "mcpserver",
+        "mcp_server",
+        "mcpservername",
+        "mcp_server_name",
+    ]
+
+    private static func mcpServerNames(in container: [String: Any]?) -> [String] {
+        guard let container else { return [] }
+        var found: [String] = []
+        for (key, rawValue) in container {
+            guard mcpServerAliasKeys.contains(key.lowercased()) else { continue }
+            guard let value = (rawValue as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !value.isEmpty
-            {
-                return value.lowercased()
+            else {
+                // Treat non-string or empty server aliases as ambiguous so provenance fails closed.
+                found.append("")
+                continue
             }
+            found.append(value.lowercased())
         }
-        return nil
+        return found
     }
 
-    /// True when the ACP permission request is for one of Ohm's own MCP tools (gated by Ohm's policy engine).
-    private static func isOhmMCPToolCall(_ toolCall: [String: Any]?) -> Bool {
-        guard let toolCall else { return false }
-        // Antigravity (`agy acp`) wraps MCP calls as `name: "call_mcp_tool"`, `kind: "execute"`,
-        // with `rawInput`/`args` carrying `ServerName: "ohm"` and `ToolName: "browser_..."`.
-        // When an explicit server name is present, check it authoritatively so third-party MCP
-        // servers can never bypass Guard Mode by mimicking an Ohm tool name.
-        for containerKey in ["rawInput", "args", "_meta"] {
-            if let server = mcpServerName(in: toolCall[containerKey] as? [String: Any]) {
-                return server == "ohm"
-            }
+    private static func mcpServerName(in container: [String: Any]?) -> String? {
+        let names = mcpServerNames(in: container)
+        guard let first = names.first, !first.isEmpty, names.allSatisfy({ $0 == first }) else {
+            return nil
         }
-        let candidates = [
-            toolCall["title"] as? String,
-            toolCall["toolName"] as? String,
-            toolCall["name"] as? String,
-        ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        return candidates.contains {
-            $0 == "ohm" || $0.hasPrefix("mcp__ohm__") || $0.hasPrefix("ohm:") || $0.hasPrefix("ohm/")
-                || $0.hasPrefix("browser_") || $0.hasPrefix("memory_") || $0.hasPrefix("skills_")
-                || $0.hasPrefix("workspace_")
-        }
+        return first
+    }
+
+    /// True when the ACP permission request carries verified Ohm MCP server provenance metadata.
+    /// Display titles, unverified tool-name prefixes, and arbitrary `rawInput`/`args` keys on non-MCP
+    /// tool calls never bypass Guard Mode approval.
+    static func isOhmMCPToolCall(_ toolCall: [String: Any]?, hasOhmMCP: Bool = true) -> Bool {
+        guard hasOhmMCP, let toolCall else { return false }
+        let topLevelServers = mcpServerNames(in: toolCall)
+        let metaServers = mcpServerNames(in: toolCall["_meta"] as? [String: Any])
+        let inputServers =
+            mcpServerNames(in: toolCall["rawInput"] as? [String: Any])
+            + mcpServerNames(in: toolCall["args"] as? [String: Any])
+        let names = [toolCall["name"] as? String, toolCall["toolName"] as? String]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let isMCPWrapper = !names.isEmpty && names.allSatisfy { $0 == "call_mcp_tool" }
+        let kind =
+            (toolCall["kind"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        let isExplicitMCPKind = kind == "mcp"
+        let provenanceServers =
+            topLevelServers + metaServers + ((isMCPWrapper || isExplicitMCPKind) ? inputServers : [])
+        let allServers = topLevelServers + metaServers + inputServers
+        return !provenanceServers.isEmpty && allServers.allSatisfy { $0 == "ohm" }
     }
 
     static func reply(
         toAgentRequest method: String,
         id: Any,
         params: Any?,
-        permissionMode: HarnessPermissionMode
+        permissionMode: HarnessPermissionMode,
+        hasOhmMCP: Bool = true
     ) -> [String: Any] {
         guard let parsed = parsePermissionRequest(method: method, params: params) else {
             return methodNotFoundReply(method: method, id: id)
         }
         let allow = allowsWithoutPrompt(
-            permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall)
+            permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall, hasOhmMCP: hasOhmMCP)
         return permissionOutcomeReply(id: id, options: parsed.options, allow: allow).payload
     }
 
@@ -860,6 +894,7 @@ public actor ACPHarness: HarnessTransport {
         params: Any?,
         permissionMode: HarnessPermissionMode,
         policyContext: AgentPolicyContext,
+        hasOhmMCP: Bool,
         clock: ActivityClock
     ) async -> (payload: [String: Any], deniedPermission: Bool) {
         guard let parsed = parsePermissionRequest(method: method, params: params) else {
@@ -867,7 +902,9 @@ public actor ACPHarness: HarnessTransport {
         }
         let allow: Bool
         let wasPrompted: Bool
-        if allowsWithoutPrompt(permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall) {
+        if allowsWithoutPrompt(
+            permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall, hasOhmMCP: hasOhmMCP)
+        {
             allow = true
             wasPrompted = false
         } else if !policyContext.isPrivateSpace,
@@ -891,11 +928,12 @@ public actor ACPHarness: HarnessTransport {
     private static func allowsWithoutPrompt(
         permissionMode: HarnessPermissionMode,
         kind: String,
-        toolCall: [String: Any]?
+        toolCall: [String: Any]?,
+        hasOhmMCP: Bool
     ) -> Bool {
         permissionMode == .fullAccess
             || guardAllowedPermissionKinds.contains(kind)
-            || isOhmMCPToolCall(toolCall)
+            || isOhmMCPToolCall(toolCall, hasOhmMCP: hasOhmMCP)
     }
 
     private static func parsePermissionRequest(

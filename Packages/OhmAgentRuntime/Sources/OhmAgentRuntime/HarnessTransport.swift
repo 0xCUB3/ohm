@@ -117,6 +117,15 @@ public enum SubprocessLifecycle {
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
     }
 
+    static func configureBoundedSocket(fd: Int32, sendTimeoutSeconds: Int = 2) {
+        guard fd >= 0 else { return }
+        disableSigpipe(fd: fd)
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: max(1, sendTimeoutSeconds), tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     /// Gives a child that already delivered its final event a short window to exit on its own
     /// (flushing session state), then tears down whatever is left of its process group.
     static func reapAfterGrace(pid: pid_t, graceSeconds: TimeInterval = 2.0) {
@@ -272,16 +281,27 @@ public enum SubprocessLifecycle {
     }
 
     /// Reads newline-delimited output, touching `clock` on every chunk. Stops at EOF, on task
-    /// cancellation, or as soon as `onLine` reports a terminal event (returns `true`). A final line
-    /// with no trailing newline is still delivered at EOF. Returns `true` when a terminal event ended the read early.
+    /// cancellation, when an incomplete line exceeds `maxLineBytes`, or as soon as `onLine` reports a terminal event
+    /// (returns `true`). A final line with no trailing newline is still delivered at EOF.
+    /// Returns `true` when a terminal event ended the read early.
     static func pumpLines(
         from output: FileHandle,
         clock: ActivityClock,
+        maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes,
+        onOverflow: ((Int) -> Void)? = nil,
         onLine: (Data) -> Bool
     ) -> Bool {
-        var lines = LineBuffer()
-        while !Task.isCancelled, let line = lines.next(from: output.fileDescriptor, clock: clock) {
-            if onLine(line) { return true }
+        var lines = LineBuffer(maxLineBytes: maxLineBytes)
+        while !Task.isCancelled {
+            switch lines.nextResult(from: output.fileDescriptor, clock: clock) {
+            case .line(let line):
+                if onLine(line) { return true }
+            case .exceededLimit(let limit):
+                onOverflow?(limit)
+                return false
+            case .eof:
+                return false
+            }
         }
         return false
     }
@@ -379,18 +399,68 @@ public enum SubprocessLifecycle {
 
 /// Splits a child's stdout into `\n`-terminated lines. Raw bytes are buffered until a newline, so a JSON event split
 /// across reads, mid-codepoint or past 64 KB, reassembles intact; each byte is scanned once however long the line.
+/// Incomplete lines are capped at `maxLineBytes` (4 MiB by default) so a runaway subprocess cannot exhaust memory.
 struct LineBuffer: Sendable {
+    static let maxIncompleteLineBytes = 4 * 1024 * 1024
+
+    enum ReadResult: Sendable, Equatable {
+        case line(Data)
+        case eof
+        case exceededLimit(Int)
+    }
+
+    let maxLineBytes: Int
     private var bytes: [UInt8] = []
     private var lineStart = 0
     private var scanned = 0
+    private var incompleteLineBytes = 0
+    private(set) var didExceedLimit = false
 
-    mutating func append(_ chunk: some Collection<UInt8>) {
+    init(maxLineBytes: Int = LineBuffer.maxIncompleteLineBytes) {
+        self.maxLineBytes = max(1, maxLineBytes)
+    }
+
+    var bufferedByteCount: Int { bytes.count - lineStart }
+
+    @discardableResult
+    mutating func append(_ chunk: some Collection<UInt8>) -> Bool {
+        guard !didExceedLimit else { return false }
         if lineStart > 0, lineStart * 2 >= bytes.count {
             bytes.removeFirst(lineStart)
             scanned -= lineStart
             lineStart = 0
         }
-        bytes.append(contentsOf: chunk)
+        var slice = chunk[chunk.startIndex...]
+        while !slice.isEmpty {
+            let remaining = maxLineBytes - incompleteLineBytes
+            if let newline = slice.firstIndex(of: 0x0A) {
+                let prefixLen = slice.distance(from: slice.startIndex, to: newline)
+                guard prefixLen <= remaining else {
+                    didExceedLimit = true
+                    bytes.removeAll(keepingCapacity: false)
+                    lineStart = 0
+                    scanned = 0
+                    incompleteLineBytes = 0
+                    return false
+                }
+                bytes.append(contentsOf: slice[...newline])
+                incompleteLineBytes = 0
+                slice = slice[slice.index(after: newline)...]
+            } else {
+                guard slice.count <= remaining else {
+                    didExceedLimit = true
+                    bytes.removeAll(keepingCapacity: false)
+                    lineStart = 0
+                    scanned = 0
+                    incompleteLineBytes = 0
+                    return false
+                }
+                bytes.append(contentsOf: slice)
+                incompleteLineBytes += slice.count
+                return true
+            }
+        }
+        return true
     }
 
     /// The next complete line, without its `\n`.
@@ -408,24 +478,39 @@ struct LineBuffer: Sendable {
 
     /// Whatever follows the last newline (a final line the writer never terminated), emptying the buffer.
     mutating func takeRemainder() -> Data? {
-        defer { self = LineBuffer() }
+        let limit = maxLineBytes
+        defer { self = LineBuffer(maxLineBytes: limit) }
         return lineStart < bytes.count ? Data(bytes[lineStart...]) : nil
     }
 
-    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk. At EOF or a read
-    /// error, returns the unterminated remainder once, then `nil`.
-    mutating func next(from fd: Int32, clock: ActivityClock) -> Data? {
+    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk.
+    mutating func nextResult(from fd: Int32, clock: ActivityClock) -> ReadResult {
+        if didExceedLimit { return .exceededLimit(maxLineBytes) }
         var chunk: [UInt8] = []
         while !Task.isCancelled {
-            if let line = nextLine() { return line }
+            if let line = nextLine() { return .line(line) }
             if chunk.isEmpty { chunk = [UInt8](repeating: 0, count: 64 * 1024) }
             let n = chunk.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
             if n < 0, errno == EINTR { continue }
-            guard n > 0 else { return takeRemainder() }
+            guard n > 0 else {
+                return takeRemainder().map(ReadResult.line) ?? .eof
+            }
             clock.touch()
-            append(chunk[..<n])
+            guard append(chunk[..<n]) else {
+                return .exceededLimit(maxLineBytes)
+            }
         }
-        return nil
+        return .eof
+    }
+
+    /// The next line from `fd`, reading as needed (retrying `EINTR`) and touching `clock` per chunk. At EOF, a read
+    /// error, or buffer overflow (`didExceedLimit == true`), returns the unterminated remainder once (except on
+    /// overflow), then `nil`.
+    mutating func next(from fd: Int32, clock: ActivityClock) -> Data? {
+        switch nextResult(from: fd, clock: clock) {
+        case .line(let line): return line
+        case .eof, .exceededLimit: return nil
+        }
     }
 }
 

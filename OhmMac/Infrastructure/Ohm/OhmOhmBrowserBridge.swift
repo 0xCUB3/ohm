@@ -127,9 +127,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func closeTab(id: UUID) async -> Bool {
         guard locate(id) != nil else { return false }
+        guard browser.closeTab(id) else { return false }
         forget(id)
         application.vault.clearTrackedSecrets(forTab: id)
-        return browser.closeTab(id)
+        return true
     }
 
     func focusTab(id: UUID) async -> Bool {
@@ -1122,37 +1123,162 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false)
+        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false, expectedOrigin: nil)
     }
 
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
+        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld, expectedOrigin: nil)
+    }
+
+    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
+        -> String
+    {
         let blocked = BrowserBridgeError.scriptError(
             "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
+        let originMismatch = BrowserBridgeError.scriptError(
+            "The page navigated to a different origin during approval. Request approval again.")
+        guard !browser.isPrivateBrowsing else {
+            throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+        }
+        guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
+            throw BrowserBridgeError.tabNotFound(tabID)
+        }
         if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
         let targetPage = try page(tabID)
-        if application.vault.isVaultFilledDocument(forTab: tabID, documentToken: targetPage.committedNavigationCount) {
+        guard !targetPage.isPrivateBrowsing else {
+            throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+        }
+        if let expectedOrigin {
+            guard let documentURL = targetPage.live.documentURL,
+                let liveOrigin = ProbeScript.originString(for: documentURL),
+                liveOrigin != "null",
+                liveOrigin.lowercased() == expectedOrigin.lowercased()
+            else {
+                throw originMismatch
+            }
+        }
+        let documentToken = targetPage.committedNavigationCount
+        if application.vault.isVaultFilledDocument(forTab: tabID, documentToken: documentToken) {
             throw blocked
         }
-        let hasVaultFilledField =
-            (try await probe(targetPage, world: .agent).evaluateJSON(Self.vaultFilledDOMCheckScript)) as? Bool
-        if hasVaultFilledField != false
-            || application.vault.isVaultFilledDocument(
-                forTab: tabID, documentToken: targetPage.committedNavigationCount)
-            || application.vault.hasTrackedSecrets(forTab: tabID)
-        {
-            throw blocked
-        }
-        application.vault.beginCustomEvaluation(forTab: tabID, documentToken: targetPage.committedNavigationCount)
+        application.vault.beginCustomEvaluation(forTab: tabID, documentToken: documentToken)
         defer { application.vault.endCustomEvaluation(forTab: tabID) }
-        // Stamp an immutable window flag before running custom JS so pushState, hash changes, and
-        // BFCache restores preserve the isolation boundary against subsequent Vault autofill.
-        let stamped =
-            (try await probe(targetPage, world: .agent).evaluateJSON(Self.markCustomScriptDocumentScript)) as? Bool
-        guard stamped == true else { throw blocked }
-        let wrapped = ProbeScript.redactedEvaluateScript(expression)
-        let raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluate(wrapped)
+
+        let knownSecretsBefore = application.vault.recentSecrets(forTab: tabID)
+        if inPageWorld {
+            // Check untamperable `.agent`-world Vault markers and stamp `window.__ohmCustomScriptRan`
+            // in `.agent` BEFORE executing in `.page`. Vault fills on `tabID` remain blocked for the
+            // entire `beginCustomEvaluation`..`endCustomEvaluation` critical section, and a post-eval
+            // `.agent` stamp closes any same-origin document replacement that raced before `.page`.
+            let preflightWrapped =
+                "(async () => {\n"
+                + Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
+                + "\n})()"
+            let preflightRaw: Any?
+            do {
+                preflightRaw = try await probe(targetPage, world: .agent).evaluateJSON(preflightWrapped)
+            } catch {
+                throw BrowserBridgeError.scriptError(
+                    SecretRedactor.redact(error.localizedDescription, knownSecrets: knownSecretsBefore))
+            }
+            guard let preflightDict = preflightRaw as? [String: Any] else { throw blocked }
+            if preflightDict["ok"] as? Bool != true {
+                if preflightDict["error"] as? String == "origin_mismatch" { throw originMismatch }
+                throw blocked
+            }
+            // Re-validate privacy, Space lock, Vault state, document identity, and canonical origin after preflight.
+            if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
+            let recheckedPage = try page(tabID)
+            guard !recheckedPage.isPrivateBrowsing else {
+                throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+            }
+            guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
+                throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in locked Spaces.")
+            }
+            guard recheckedPage.committedNavigationCount == documentToken else {
+                throw originMismatch
+            }
+            if let expectedOrigin {
+                guard let documentURL = recheckedPage.live.documentURL,
+                    let liveOrigin = ProbeScript.originString(for: documentURL),
+                    liveOrigin != "null",
+                    liveOrigin.lowercased() == expectedOrigin.lowercased()
+                else {
+                    throw originMismatch
+                }
+            }
+            if application.vault.isVaultFilledDocument(
+                forTab: tabID, documentToken: recheckedPage.committedNavigationCount)
+            {
+                throw blocked
+            }
+        }
+
+        let wrapped =
+            "(async () => {\n"
+            + Self.atomicEvaluateBody(
+                expectedOrigin: expectedOrigin,
+                scriptBody: ProbeScript.redactedEvaluateScript(expression),
+                isExpression: true
+            )
+            + "\n})()"
+        let raw: Any?
+        let evalError: Error?
+        do {
+            raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluateJSON(wrapped)
+            evalError = nil
+        } catch {
+            raw = nil
+            evalError = error
+        }
+        if inPageWorld {
+            // While `inFlightEvalCountByTab` still blocks Vault fills, stamp `.agent` on the live
+            // document and verify document identity did not shift across eval or post-stamping;
+            // fail closed by tainting the tab if stamping failed or navigation occurred.
+            let postEvalToken = targetPage.committedNavigationCount
+            let postStamped =
+                (try? await probe(targetPage, world: .agent).evaluateJSON(
+                    "(async () => {\n" + Self.agentWorldPostStampBody + "\n})()"
+                )) as? Bool
+            let postStampToken = targetPage.committedNavigationCount
+            application.vault.finalizePageWorldEvaluation(
+                forTab: tabID,
+                expectedDocumentToken: documentToken,
+                postEvalDocumentToken: postEvalToken,
+                postStampDocumentToken: postStampToken,
+                postStampSucceeded: postStamped == true
+            )
+        }
+        if let evalError {
+            let knownSecrets = application.vault.recentSecrets(forTab: tabID)
+            throw BrowserBridgeError.scriptError(
+                SecretRedactor.redact(evalError.localizedDescription, knownSecrets: knownSecrets))
+        }
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
-        return SecretRedactor.redact(raw, knownSecrets: knownSecrets)
+        guard let dict = raw as? [String: Any] else { throw blocked }
+        if dict["ok"] as? Bool == true {
+            guard let value = dict["value"], !(value is NSNull) else { return "" }
+            let formatted: String
+            if let text = value as? String {
+                formatted = text
+            } else if JSONSerialization.isValidJSONObject(value),
+                let data = try? JSONSerialization.data(withJSONObject: value)
+            {
+                formatted = String(decoding: data, as: UTF8.self)
+            } else {
+                formatted = String(describing: value)
+            }
+            return SecretRedactor.redact(formatted, knownSecrets: knownSecrets)
+        }
+        switch dict["error"] as? String {
+        case "origin_mismatch":
+            throw originMismatch
+        case "script_error":
+            let message = dict["message"] as? String ?? "JavaScript evaluation failed."
+            throw BrowserBridgeError.scriptError(SecretRedactor.redact(message, knownSecrets: knownSecrets))
+        default:
+            throw blocked
+        }
     }
 
     func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
@@ -1595,38 +1721,137 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Checks whether the document holds an immutable Vault-fill marker (on unforgeable `window`)
-    /// or any Vault-filled input across open shadow roots and same-origin iframes.
-    private static let vaultFilledDOMCheckScript = """
-        (() => {
-          if (window.__ohmVaultDocumentFilled === true) return true;
-          const hasFilled = (root) => {
-            if (!root || typeof root.querySelector !== 'function') return false;
-            if (root.querySelector('[data-ohm-vault-filled]')) return true;
-            for (const node of root.querySelectorAll('*')) {
-              if (node.shadowRoot && hasFilled(node.shadowRoot)) return true;
-              if (node.tagName === 'IFRAME') {
-                try {
-                  if (node.contentDocument && hasFilled(node.contentDocument)) return true;
-                } catch (_) {}
+    /// Builds a single atomic JS async function body that verifies `expectedOrigin` (when non-nil),
+    /// rejects Vault-filled documents, stamps the immutable `window.__ohmCustomScriptRan` flag so
+    /// pushState, hash changes, and BFCache restores preserve the isolation boundary, and runs
+    /// `scriptBody` in the same document tick.
+    private static func jsonStringLiteralOrNull(_ value: String?) -> String {
+        guard let value,
+            let data = try? JSONSerialization.data(withJSONObject: [value]),
+            let array = String(data: data, encoding: .utf8),
+            array.count >= 2
+        else {
+            return "null"
+        }
+        return String(array.dropFirst().dropLast())
+    }
+
+    static func atomicEvaluateBody(
+        expectedOrigin: String?,
+        scriptBody: String,
+        isExpression: Bool
+    ) -> String {
+        let encodedOrigin = Self.jsonStringLiteralOrNull(expectedOrigin?.lowercased())
+        let invoke =
+            isExpression
+            ? "const __ohmValue = await (\(scriptBody));"
+            : "const __ohmValue = await (async () => {\n\(scriptBody)\n})();"
+        return """
+            const __ohmExpectedOrigin = \(encodedOrigin);
+            if (__ohmExpectedOrigin !== null) {
+              const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
+              if (__ohmActualOrigin !== __ohmExpectedOrigin) {
+                return { ok: false, error: 'origin_mismatch' };
               }
             }
-            return false;
-          };
-          return hasFilled(document);
-        })()
-        """
+            if (window.__ohmVaultDocumentFilled === true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            const __ohmHasFilled = (root) => {
+              if (!root || typeof root.querySelector !== 'function') return false;
+              if (root.querySelector('[data-ohm-vault-filled]')) return true;
+              for (const node of root.querySelectorAll('*')) {
+                if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
+                if (node.tagName === 'IFRAME') {
+                  try {
+                    if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
+                  } catch (_) {}
+                }
+              }
+              return false;
+            };
+            if (__ohmHasFilled(document)) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            try {
+              if (window.__ohmCustomScriptRan !== true) {
+                Object.defineProperty(window, '__ohmCustomScriptRan', {
+                  value: true, writable: false, configurable: false
+                });
+              }
+            } catch (_) {}
+            if (window.__ohmCustomScriptRan !== true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            try {
+              \(invoke)
+              return { ok: true, value: __ohmValue ?? null };
+            } catch (__ohmError) {
+              return {
+                ok: false,
+                error: 'script_error',
+                message: String(__ohmError && __ohmError.message ? __ohmError.message : __ohmError)
+              };
+            }
+            """
+    }
 
-    private static let markCustomScriptDocumentScript = """
-        (() => {
-          if (window.__ohmVaultDocumentFilled === true) return false;
+    /// `.agent`-world preflight body that checks origin, checks untamperable Vault DOM/window markers,
+    /// and stamps immutable `window.__ohmCustomScriptRan = true` in `.agent` before any `.page`-world eval.
+    static func agentWorldPreflightBody(expectedOrigin: String?) -> String {
+        let encodedOrigin = Self.jsonStringLiteralOrNull(expectedOrigin?.lowercased())
+        return """
+            const __ohmExpectedOrigin = \(encodedOrigin);
+            if (__ohmExpectedOrigin !== null) {
+              const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
+              if (__ohmActualOrigin !== __ohmExpectedOrigin) {
+                return { ok: false, error: 'origin_mismatch' };
+              }
+            }
+            if (window.__ohmVaultDocumentFilled === true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            const __ohmHasFilled = (root) => {
+              if (!root || typeof root.querySelector !== 'function') return false;
+              if (root.querySelector('[data-ohm-vault-filled]')) return true;
+              for (const node of root.querySelectorAll('*')) {
+                if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
+                if (node.tagName === 'IFRAME') {
+                  try {
+                    if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
+                  } catch (_) {}
+                }
+              }
+              return false;
+            };
+            if (__ohmHasFilled(document)) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            try {
+              if (window.__ohmCustomScriptRan !== true) {
+                Object.defineProperty(window, '__ohmCustomScriptRan', {
+                  value: true, writable: false, configurable: false
+                });
+              }
+            } catch (_) {}
+            if (window.__ohmCustomScriptRan !== true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            return { ok: true };
+            """
+    }
+
+    /// `.agent`-world post-eval stamp run before releasing `endCustomEvaluation`, ensuring any same-origin
+    /// document replacement that raced between preflight and `.page` execution is also stamped in `.agent`.
+    static let agentWorldPostStampBody = """
+        try {
           if (window.__ohmCustomScriptRan !== true) {
             Object.defineProperty(window, '__ohmCustomScriptRan', {
               value: true, writable: false, configurable: false
             });
           }
-          return true;
-        })()
+        } catch (_) {}
+        return window.__ohmCustomScriptRan === true;
         """
 
     private static let customScriptMarkerCheckScript = """

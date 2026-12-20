@@ -54,12 +54,17 @@ public enum BrowserFetchService {
         public let kinds: [Kind]
     }
 
-    /// Per-request redirect delegate that validates every redirect hop with DNS resolution before URLSession follows it.
+    /// Per-request redirect delegate that validates every redirect hop with DNS resolution and origin policy
+    /// before URLSession follows it.
     private final class FetchRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         // MARK: - Variables
 
         let initialURL: URL
+        let allowedOrigins: Set<String>?
         private let blocked = Mutex(false)
+        private let metricsState = Mutex<
+            (validated: Bool, completed: Bool, waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)])
+        >((false, false, []))
 
         var wasBlocked: Bool {
             blocked.withLock { $0 }
@@ -67,11 +72,68 @@ public enum BrowserFetchService {
 
         // MARK: - Initializers
 
-        init(initialURL: URL) {
+        init(initialURL: URL, allowedOrigins: Set<String>? = nil) {
             self.initialURL = initialURL
+            self.allowedOrigins = allowedOrigins
+            if !BrowserFetchService.isOriginAllowed(initialURL, allowedOrigins: allowedOrigins) {
+                self.blocked.withLock { $0 = true }
+            }
         }
 
         // MARK: - Actions
+
+        func waitForMetrics(timeoutMilliseconds: Int = 1_000) async -> Bool {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let waiterID = UUID()
+                let immediateResult = metricsState.withLock { state -> Bool? in
+                    if state.validated { return true }
+                    if state.completed { return false }
+                    state.waiters.append((waiterID, continuation))
+                    return nil
+                }
+                if let immediateResult {
+                    continuation.resume(returning: immediateResult)
+                    return
+                }
+                Task.detached { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(timeoutMilliseconds))
+                    self?.expireWaiter(id: waiterID)
+                }
+            }
+        }
+
+        private func expireWaiter(id: UUID) {
+            let waiter = metricsState.withLock { state -> CheckedContinuation<Bool, Never>? in
+                guard let index = state.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                return state.waiters.remove(at: index).continuation
+            }
+            waiter?.resume(returning: false)
+        }
+
+        private func markMetricsValidated() {
+            let waiters = metricsState.withLock { state -> [CheckedContinuation<Bool, Never>] in
+                state.validated = true
+                state.completed = true
+                let pending = state.waiters.map(\.continuation)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in waiters {
+                waiter.resume(returning: true)
+            }
+        }
+
+        private func markTaskCompleted() {
+            let (validated, waiters) = metricsState.withLock { state -> (Bool, [CheckedContinuation<Bool, Never>]) in
+                state.completed = true
+                let pending = state.waiters.map(\.continuation)
+                state.waiters.removeAll()
+                return (state.validated, pending)
+            }
+            for waiter in waiters {
+                waiter.resume(returning: validated)
+            }
+        }
 
         func urlSession(
             _ session: URLSession,
@@ -80,7 +142,9 @@ public enum BrowserFetchService {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard WatchProbe.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url) else {
+            guard WatchProbe.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url),
+                BrowserFetchService.isOriginAllowed(request.url, allowedOrigins: allowedOrigins)
+            else {
                 blocked.withLock { $0 = true }
                 completionHandler(nil)
                 task.cancel()
@@ -94,6 +158,7 @@ public enum BrowserFetchService {
             task: URLSessionTask,
             didFinishCollecting metrics: URLSessionTaskMetrics
         ) {
+            defer { markMetricsValidated() }
             for transaction in metrics.transactionMetrics {
                 guard transaction.resourceFetchType == .networkLoad, !transaction.isProxyConnection else {
                     continue
@@ -106,6 +171,10 @@ public enum BrowserFetchService {
                     return
                 }
             }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            markTaskCompleted()
         }
     }
 
@@ -208,16 +277,64 @@ public enum BrowserFetchService {
             in: text, range: NSRange(location: 0, length: text.utf16.count), withTemplate: template)
     }
 
+    public static let maxBatchConcurrency = 4
+    public static let maxResponseBodyBytes = 2 * 1024 * 1024
+
     public static func fetchMany(
         urls: [String],
         maxChars: Int = 12_000,
         maxLinks: Int = 40,
-        grep: String? = nil
+        grep: String? = nil,
+        allowedOrigins: Set<String>? = nil
     ) async -> [FetchedPage] {
         let capped = Array(urls.prefix(10))
-        return await capped.concurrentMap { raw in
-            await fetchOne(rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep)
+        guard !capped.isEmpty else { return [] }
+        let normalizedOrigins = normalizeAllowedOrigins(allowedOrigins)
+        let limit = min(maxBatchConcurrency, capped.count)
+        return await withTaskGroup(of: (Int, FetchedPage).self) { group in
+            var nextIndex = 0
+            while nextIndex < limit {
+                let index = nextIndex
+                let raw = capped[index]
+                group.addTask {
+                    let page = await fetchOne(
+                        rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep,
+                        allowedOrigins: normalizedOrigins)
+                    return (index, page)
+                }
+                nextIndex += 1
+            }
+            var results = [FetchedPage?](repeating: nil, count: capped.count)
+            for await (index, page) in group {
+                results[index] = page
+                if nextIndex < capped.count {
+                    let spawnIndex = nextIndex
+                    let raw = capped[spawnIndex]
+                    group.addTask {
+                        let nextPage = await fetchOne(
+                            rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep,
+                            allowedOrigins: normalizedOrigins)
+                        return (spawnIndex, nextPage)
+                    }
+                    nextIndex += 1
+                }
+            }
+            return results.compactMap { $0 }
         }
+    }
+
+    private static func normalizeAllowedOrigins(_ allowedOrigins: Set<String>?) -> Set<String>? {
+        allowedOrigins.map { Set($0.map { $0.lowercased() }) }
+    }
+
+    private static func isOriginAllowed(_ url: URL?, allowedOrigins: Set<String>?) -> Bool {
+        guard let allowedOrigins else { return true }
+        guard let origin = ProbeScript.originString(for: url)?.lowercased(),
+            origin != "null"
+        else {
+            return false
+        }
+        return allowedOrigins.contains(origin)
     }
 
     private static func parseURL(_ raw: String) -> URL? {
@@ -242,8 +359,10 @@ public enum BrowserFetchService {
         rawURL: String,
         maxChars: Int = 12_000,
         maxLinks: Int = 40,
-        grep: String? = nil
+        grep: String? = nil,
+        allowedOrigins: Set<String>? = nil
     ) async -> FetchedPage {
+        let normalizedOrigins = normalizeAllowedOrigins(allowedOrigins)
         guard let url = parseURL(rawURL),
             let scheme = url.scheme?.lowercased(),
             scheme == "http" || scheme == "https"
@@ -251,6 +370,11 @@ public enum BrowserFetchService {
             return FetchedPage(
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Invalid http/https URL")
+        }
+        guard isOriginAllowed(url, allowedOrigins: normalizedOrigins) else {
+            return FetchedPage(
+                url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
+                truncated: false, error: "Blocked private or disallowed host")
         }
         if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
             return FetchedPage(
@@ -262,9 +386,9 @@ public enum BrowserFetchService {
         req.httpMethod = "GET"
         req.timeoutInterval = 12
 
-        let redirectGuard = FetchRedirectGuard(initialURL: url)
+        let redirectGuard = FetchRedirectGuard(initialURL: url, allowedOrigins: normalizedOrigins)
         do {
-            let (data, response) = try await sharedSession.data(for: req, delegate: redirectGuard)
+            let (bytes, response) = try await sharedSession.bytes(for: req, delegate: redirectGuard)
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 200
             let finalURL = http?.url ?? url
@@ -274,6 +398,11 @@ public enum BrowserFetchService {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: 0, contentType: "", title: "", text: "",
                     links: [], truncated: false, error: errorMessage)
+            }
+            guard isOriginAllowed(finalURL, allowedOrigins: normalizedOrigins) else {
+                return FetchedPage(
+                    url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
+                    text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
             }
             if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
                 return FetchedPage(
@@ -285,6 +414,33 @@ public enum BrowserFetchService {
             let linkCap = max(5, min(maxLinks, 120))
             let grepTerms = parseGrepTerms(grep)
 
+            var data = Data()
+            if response.expectedContentLength > 0 {
+                data.reserveCapacity(min(Int(response.expectedContentLength), maxResponseBodyBytes + 1))
+            }
+            var bodyTruncated = false
+            for try await byte in bytes {
+                if redirectGuard.wasBlocked {
+                    break
+                }
+                if data.count >= maxResponseBodyBytes {
+                    bodyTruncated = true
+                    break
+                }
+                data.append(byte)
+            }
+            if bodyTruncated || redirectGuard.wasBlocked {
+                bytes.task.cancel()
+            }
+            let metricsValidated = await redirectGuard.waitForMetrics()
+            if redirectGuard.wasBlocked || !metricsValidated {
+                let errorMessage =
+                    finalURL == url ? "Blocked private or disallowed host" : "Blocked redirect to disallowed host"
+                return FetchedPage(
+                    url: rawURL, finalURL: finalURL.absoluteString, status: 0, contentType: "", title: "", text: "",
+                    links: [], truncated: false, error: errorMessage)
+            }
+
             if status >= 400 {
                 let rawErr = String(decoding: data.prefix(800), as: UTF8.self)
                 let challenged = isBotChallenge(
@@ -293,7 +449,7 @@ public enum BrowserFetchService {
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: "",
                     text: rawErr,
-                    links: [], truncated: data.count > 800,
+                    links: [], truncated: data.count > 800 || bodyTruncated,
                     error: "HTTP \(status)", needsBrowserFallback: challenged ? true : nil
                 )
             }
@@ -303,6 +459,12 @@ public enum BrowserFetchService {
             if contentType.contains("application/pdf") || rawURL.lowercased().hasSuffix(".pdf")
                 || url.path.lowercased().hasSuffix(".pdf") || data.starts(with: Data("%PDF-".utf8))
             {
+                if bodyTruncated {
+                    return FetchedPage(
+                        url: rawURL, finalURL: finalURL.absoluteString, status: status,
+                        contentType: contentType, title: "", text: "", links: [],
+                        truncated: true, error: "PDF exceeded \(maxResponseBodyBytes / (1024 * 1024)) MB size limit")
+                }
                 return extractPDF(
                     data: data, rawURL: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, pages: pdfPages(fragment: url.fragment), budget: budget,
@@ -312,6 +474,13 @@ public enum BrowserFetchService {
             // Procurement bundles, datasets and attachment packs: inventory + bounded text previews, never written to disk.
             if isZipPayload(contentType: contentType, paths: [url.path, finalURL.path], data: data) {
                 let title = finalURL.lastPathComponent.isEmpty ? "ZIP archive" : finalURL.lastPathComponent
+                if bodyTruncated {
+                    return FetchedPage(
+                        url: rawURL, finalURL: finalURL.absoluteString, status: status,
+                        contentType: contentType, title: title, text: "", links: [],
+                        truncated: true,
+                        error: "ZIP archive exceeded \(maxResponseBodyBytes / (1024 * 1024)) MB size limit")
+                }
                 guard let inspection = inspectZipArchive(data: data, budget: budget, grepTerms: grepTerms) else {
                     return FetchedPage(
                         url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
@@ -333,7 +502,7 @@ public enum BrowserFetchService {
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: "",
                     text: finalBody.text,
-                    links: [], truncated: finalBody.truncated, error: nil
+                    links: [], truncated: finalBody.truncated || bodyTruncated || data.count > 768_000, error: nil
                 )
             }
 
@@ -345,7 +514,7 @@ public enum BrowserFetchService {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
                     contentType: contentType, title: title, text: body,
-                    links: links, truncated: trunc, error: nil
+                    links: links, truncated: trunc || bodyTruncated || data.count > 768_000, error: nil
                 )
             }
 
@@ -354,7 +523,7 @@ public enum BrowserFetchService {
             return FetchedPage(
                 url: rawURL, finalURL: finalURL.absoluteString, status: status,
                 contentType: contentType, title: title, text: body,
-                links: links, truncated: trunc, error: nil
+                links: links, truncated: trunc || bodyTruncated || data.count > 768_000, error: nil
             )
         } catch {
             if redirectGuard.wasBlocked {
@@ -1374,10 +1543,22 @@ public enum BrowserFetchService {
         req.httpBody = Data(formBody.utf8)
 
         do {
-            let (data, response) = try await sharedSession.data(for: req)
+            let (bytes, response) = try await sharedSession.bytes(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 200
             guard status == 200 else {
+                bytes.task.cancel()
                 return SearchResponse(query: trimmed, hits: [], fetched: nil, error: "Search HTTP \(status)")
+            }
+            var data = Data()
+            if response.expectedContentLength > 0 {
+                data.reserveCapacity(min(Int(response.expectedContentLength), maxResponseBodyBytes))
+            }
+            for try await byte in bytes {
+                if data.count >= maxResponseBodyBytes {
+                    bytes.task.cancel()
+                    break
+                }
+                data.append(byte)
             }
             let html = String(decoding: data.prefix(250_000), as: UTF8.self)
             let hits = parseDDGLite(html: html, limit: max(1, min(limit, 15)))

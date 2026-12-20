@@ -4,6 +4,7 @@ import SwiftUI
 /// Renders ZERO pixels when idle (`running + blocked == 0`).
 struct OrbitMobileAgentBeadsPill: View {
     let ohm: OhmIntelligenceHost?
+    var isBlocked: Bool = false
     let onOpenAsk: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -12,7 +13,7 @@ struct OrbitMobileAgentBeadsPill: View {
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
     private var liveThreads: [BrowserAskThread] {
-        guard let ask else { return [] }
+        guard !isBlocked, let ask else { return [] }
         return ask.threads
             .filter { !$0.isArchived && ($0.pendingApproval != nil || $0.isRunning) }
             .sorted { lhs, rhs in
@@ -24,90 +25,101 @@ struct OrbitMobileAgentBeadsPill: View {
     }
 
     var body: some View {
-        if !liveThreads.isEmpty {
-            Button {
-                isSheetPresented = true
-            } label: {
-                HStack(spacing: 4) {
-                    ForEach(Array(liveThreads.prefix(4))) { thread in
-                        if thread.pendingApproval != nil {
-                            ZStack {
+        Group {
+            if !isBlocked, !liveThreads.isEmpty {
+                Button {
+                    guard !isBlocked else { return }
+                    isSheetPresented = true
+                } label: {
+                    HStack(spacing: 4) {
+                        ForEach(Array(liveThreads.prefix(4))) { thread in
+                            if thread.pendingApproval != nil {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color(red: 0.96, green: 0.39, blue: 0.28))
+                                        .frame(width: 10, height: 10)
+                                    Image(systemName: "exclamationmark")
+                                        .font(.system(size: 6.5, weight: .heavy))
+                                        .foregroundStyle(.white)
+                                }
+                            } else {
                                 Circle()
-                                    .fill(Color(red: 0.96, green: 0.39, blue: 0.28))
-                                    .frame(width: 10, height: 10)
-                                Image(systemName: "exclamationmark")
-                                    .font(.system(size: 6.5, weight: .heavy))
-                                    .foregroundStyle(.white)
+                                    .fill(Color(red: 0.96, green: 0.72, blue: 0.18))
+                                    .frame(width: 7, height: 7)
                             }
-                        } else {
-                            Circle()
-                                .fill(Color(red: 0.96, green: 0.72, blue: 0.18))
-                                .frame(width: 7, height: 7)
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(
+                        Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                    )
+                    .contentShape(Capsule().inset(by: -9))
                 }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .background(
-                    Capsule().fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06))
+                .buttonStyle(.plain)
+                .accessibilityLabel(
+                    liveThreads.count == 1
+                        ? Text("1 active agent")
+                        : Text("\(liveThreads.count) active agents")
                 )
-                .contentShape(Capsule().inset(by: -9))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(
-                liveThreads.count == 1
-                    ? Text("1 active agent")
-                    : Text("\(liveThreads.count) active agents")
-            )
-            .sheet(isPresented: $isSheetPresented) {
-                NavigationStack {
-                    List(liveThreads) { thread in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Button {
-                                ask?.selectThread(thread.id)
-                                isSheetPresented = false
-                                onOpenAsk()
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(verbatim: thread.title)
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    if thread.pendingApproval == nil {
-                                        Text(verbatim: thread.shortLiveSummary)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
+                .sheet(isPresented: $isSheetPresented) {
+                    if !isBlocked {
+                        NavigationStack {
+                            List(liveThreads) { thread in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Button {
+                                        guard !isBlocked else { return }
+                                        ask?.selectThread(thread.id)
+                                        isSheetPresented = false
+                                        onOpenAsk()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(verbatim: thread.title)
+                                                .font(.headline)
+                                                .foregroundStyle(.primary)
+                                            if thread.pendingApproval == nil {
+                                                Text(verbatim: thread.shortLiveSummary)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if let approval = thread.pendingApproval, let ask {
+                                        OrbitMobileApprovalCard(
+                                            approval: approval,
+                                            isResolving: ask.resolvingApprovalIDs.contains(approval.id),
+                                            errorMessage: ask.approvalErrorsByID[approval.id]
+                                        ) { approvalID, allowed, chosenPath in
+                                            guard !isBlocked else { return }
+                                            ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: chosenPath)
+                                        }
+                                        .id(approval.id)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
+                                .padding(.vertical, 4)
                             }
-                            .buttonStyle(.plain)
-
-                            if let approval = thread.pendingApproval, let ask {
-                                OrbitMobileApprovalCard(
-                                    approval: approval,
-                                    isResolving: ask.resolvingApprovalIDs.contains(approval.id),
-                                    errorMessage: ask.approvalErrorsByID[approval.id]
-                                ) { approvalID, allowed, chosenPath in
-                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: chosenPath)
+                            .navigationTitle("Agents")
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Open Ask") {
+                                        guard !isBlocked else { return }
+                                        isSheetPresented = false
+                                        onOpenAsk()
+                                    }
                                 }
-                                .id(approval.id)
                             }
                         }
-                        .padding(.vertical, 4)
-                    }
-                    .navigationTitle("Agents")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Open Ask") {
-                                isSheetPresented = false
-                                onOpenAsk()
-                            }
-                        }
+                        .presentationDetents([.medium])
                     }
                 }
-                .presentationDetents([.medium])
             }
+        }
+        .onChange(of: isBlocked) { _, blocked in
+            if blocked { isSheetPresented = false }
         }
     }
 }
