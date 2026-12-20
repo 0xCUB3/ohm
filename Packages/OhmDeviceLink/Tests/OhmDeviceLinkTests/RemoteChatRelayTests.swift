@@ -518,6 +518,36 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await host.close()
     }
+
+    @Test("RemoteChatApproval decodes legacy payloads and round-trips fieldDiffs, actionVerb, and isUndoable")
+    func remoteChatApprovalMetadataCodable() throws {
+        let legacyID = UUID()
+        let legacyJSON =
+            #"{"id":"\#(legacyID.uuidString)","summary":"Allow write","site":"example.com","toolName":"workspace_write","kind":"workspaceWrite"}"#
+        let legacyDecoded = try JSONDecoder().decode(RemoteChatApproval.self, from: Data(legacyJSON.utf8))
+        #expect(legacyDecoded.id == legacyID)
+        #expect(legacyDecoded.fieldDiffs == nil)
+        #expect(legacyDecoded.actionVerb == nil)
+        #expect(legacyDecoded.isUndoable == nil)
+
+        let full = RemoteChatApproval(
+            id: UUID(),
+            summary: "Send draft email",
+            site: "mail.example.com",
+            toolName: "browser_submit",
+            kind: "action",
+            detail: "Sends message to team@",
+            fieldDiffs: ["To": "team@example.com", "Subject": "Status"],
+            actionVerb: "Send",
+            isUndoable: true
+        )
+        let encoded = try JSONEncoder().encode(full)
+        let decoded = try JSONDecoder().decode(RemoteChatApproval.self, from: encoded)
+        #expect(decoded == full)
+        #expect(decoded.fieldDiffs == ["To": "team@example.com", "Subject": "Status"])
+        #expect(decoded.actionVerb == "Send")
+        #expect(decoded.isUndoable == true)
+    }
 }
 
 /// Minimal lock-guarded box so `@Sendable` handlers can record calls for assertions.

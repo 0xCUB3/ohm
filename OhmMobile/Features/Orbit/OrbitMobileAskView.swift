@@ -862,7 +862,7 @@ struct OrbitAskTurnContentView: View {
             }
 
             if let approval = turn.approval {
-                OrbitAskApprovalInlineCard(
+                OrbitMobileApprovalCard(
                     approval: approval,
                     isResolving: resolvingApprovalIDs.contains(approval.id),
                     errorMessage: approvalErrorsByID[approval.id],
@@ -952,7 +952,7 @@ struct OrbitAskTurnContentView: View {
     }
 }
 
-private struct OrbitAskApprovalInlineCard: View {
+private struct OrbitMobileApprovalCard: View {
     let approval: BrowserAskApproval
     var isResolving: Bool = false
     var errorMessage: String? = nil
@@ -962,8 +962,6 @@ private struct OrbitAskApprovalInlineCard: View {
     @State private var folderPath = ""
     @State private var editsFolderPath = false
 
-    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
-
     private var needsFolderInput: Bool {
         approval.kind == .workspaceMissing || (approval.kind == .workspaceWrite && editsFolderPath)
     }
@@ -972,93 +970,53 @@ private struct OrbitAskApprovalInlineCard: View {
         folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var subtitle: String? {
+        approval.candidatePath.map(AskSessionStore.abbreviateHome)
+            ?? (approval.site.isEmpty ? nil : approval.site)
+    }
+
+    private var secondaryActions: [OrbitApprovalSecondaryAction] {
+        guard approval.kind == .workspaceWrite, !editsFolderPath else { return [] }
+        return [
+            OrbitApprovalSecondaryAction(title: String(localized: "Other…")) {
+                folderPath = approval.candidatePath ?? ""
+                editsFolderPath = true
+            }
+        ]
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(approval.summary)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.primaryText)
-                if let subtitle = approval.candidatePath.map(AskSessionStore.abbreviateHome)
-                    ?? (approval.site.isEmpty ? nil : approval.site)
-                {
-                    Text(subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(palette.secondaryText)
-                        .lineLimit(1)
+        OrbitApprovalCard(
+            approval: approval,
+            subtitle: subtitle,
+            primaryDisabled: needsFolderInput && !trimmedPath.hasPrefix("/"),
+            isResolving: isResolving,
+            resolvingMessage: String(localized: "Waiting for Mac…"),
+            errorMessage: errorMessage,
+            accessibilityPrefix: "orbit-ask-approval",
+            secondaryActions: secondaryActions,
+            onPrimary: {
+                let chosenPath =
+                    needsFolderInput
+                    ? trimmedPath
+                    : (approval.kind == .workspaceWrite ? approval.candidatePath : nil)
+                onAnswer(approval.id, true, chosenPath)
+            },
+            onSkip: { onAnswer(approval.id, false, nil) },
+            accessory: {
+                if needsFolderInput {
+                    TextField("/Users/you/Projects/app", text: $folderPath)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(
+                            OrbitMobilePalette(colorScheme: colorScheme).subtleControlFill,
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
                 }
             }
-
-            if needsFolderInput {
-                TextField("/Users/you/Projects/app", text: $folderPath)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(palette.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            }
-
-            if let errorMessage, !isResolving {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(OhmStatusTone.danger.color)
-            }
-
-            HStack(spacing: 8) {
-                if isResolving {
-                    ProgressView()
-                        .controlSize(.mini)
-                    Text("Waiting for Mac…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.secondaryText)
-                } else if approval.kind == .workspaceWrite, !editsFolderPath {
-                    primaryButton("Allow") { onAnswer(approval.id, true, approval.candidatePath) }
-                    secondaryButton("Other…") {
-                        folderPath = approval.candidatePath ?? ""
-                        editsFolderPath = true
-                    }
-                    secondaryButton("Skip") { onAnswer(approval.id, false, nil) }
-                } else if needsFolderInput {
-                    primaryButton("Allow") { onAnswer(approval.id, true, trimmedPath) }
-                        .disabled(!trimmedPath.hasPrefix("/"))
-                    secondaryButton("Skip") { onAnswer(approval.id, false, nil) }
-                } else {
-                    primaryButton("Allow") { onAnswer(approval.id, true, nil) }
-                    secondaryButton("Skip") { onAnswer(approval.id, false, nil) }
-                }
-            }
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(palette.subtleControlFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(palette.hairline, lineWidth: 0.5)
-                )
         )
-    }
-
-    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(palette.isDark ? Color.black : Color.white)
-            .padding(.horizontal, 12)
-            .frame(height: 26)
-            .background(palette.primaryText, in: Capsule())
-            .contentShape(Rectangle().inset(by: -9))
-            .buttonStyle(.plain)
-    }
-
-    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(palette.primaryText)
-            .padding(.horizontal, 12)
-            .frame(height: 26)
-            .background(palette.subtleControlFill, in: Capsule())
-            .contentShape(Rectangle().inset(by: -9))
-            .buttonStyle(.plain)
     }
 }

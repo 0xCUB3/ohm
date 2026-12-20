@@ -338,7 +338,10 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         BrowserAskApproval(
             id: approval.id, summary: approval.summary, site: approval.site, toolName: approval.toolName,
             kind: BrowserAskApproval.Kind(rawValue: approval.kind) ?? .action,
-            candidatePath: approval.candidatePath, detail: approval.detail)
+            candidatePath: approval.candidatePath, detail: approval.detail,
+            fieldDiffs: approval.fieldDiffs ?? [:],
+            actionVerb: approval.actionVerb,
+            isUndoable: approval.isUndoable ?? false)
     }
 
     private static func actionReceipt(_ receipt: RemoteChatActionReceipt) -> BrowserAskActionReceipt {

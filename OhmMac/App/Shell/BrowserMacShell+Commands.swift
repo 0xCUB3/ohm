@@ -60,7 +60,14 @@ extension BrowserMacShell {
         guard context != nil || windows.isQuickWindowKey else { return false }
         if let command = application.shortcuts.command(for: event, isEnabled: canPerform) {
             if stage.viewSeesFirst, application.shortcuts.yieldsToTextEditing(command) { return false }
+            let isToggleCommand = command == .toggleCommandBar || command == .toggleAskPanel
+            if isToggleCommand,
+                (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+            {
+                return false
+            }
             if stage.pageSeesFirst, !runsBeforePage(command, pressed: event, shortcut: shortcut) { return false }
+            if isToggleCommand, event.isARepeat { return true }
             perform(command)
             return true
         }
@@ -128,6 +135,10 @@ extension BrowserMacShell {
     /// Runs `command` in the key browser window, or on the page of a key
     /// Quick Window, or with neither, the commands that need no window.
     func perform(_ command: ShortcutCommand) {
+        if command == .toggleCommandBar || command == .toggleAskPanel {
+            if NSApp.currentEvent?.type == .keyDown && NSApp.currentEvent?.isARepeat == true { return }
+            if (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return }
+        }
         guard canPerform(command) else { return }
         if let actions = actions(for: command) {
             actions.perform(command)

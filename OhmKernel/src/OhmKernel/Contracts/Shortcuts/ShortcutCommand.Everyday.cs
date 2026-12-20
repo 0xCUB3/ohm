@@ -66,6 +66,13 @@ public sealed partial class ShortcutCommand {
         runsWithoutWindow: true,
         perform: run => run.Request(new OpenLocationPalette(run.ShownTab?.Url ?? run.CommandPage?.Live.Url)));
 
+    public static readonly ShortcutCommand ToggleCommandBar = new(Kinds.ToggleCommandBar, name: "toggleCommandBar",
+        ShortcutSection.Everyday, title: "Command Bar", symbol: "magnifyingglass",
+        shortcuts: [new(DevicePlatform.Desktop, Character("k", Command), YieldsToOverrides: true)],
+        searchTerms: "command palette bar search ask quick switch", offersInPalette: false,
+        whenPageUsesKeys: ShortcutPreference.PreferOhm, managesPalette: true,
+        perform: run => run.Request(new OpenLocationPalette(null)));
+
     // Windows goes back and forward with Alt and an arrow, as its browsers do.
     public static readonly ShortcutCommand Back = new(Kinds.Back, name: "back", ShortcutSection.Everyday, title: "Back",
         symbol: "chevron.left",

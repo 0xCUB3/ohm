@@ -14,6 +14,7 @@ enum SiteControlsPage: Equatable, Sendable {
 
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
+    case commandBar
     case editLocation(String)
     case ask(attachingPage: Bool)
 
@@ -114,6 +115,14 @@ final class BrowserChromeState {
 
     func presentCommandPalette() {
         open(.newTab)
+    }
+
+    func toggleCommandBar() {
+        if isCommandPalettePresented {
+            dismissCommandPalette()
+        } else {
+            open(.commandBar)
+        }
     }
 
     func openAsk(attachingPage: Bool) {

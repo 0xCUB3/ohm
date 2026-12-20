@@ -341,10 +341,14 @@ public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Ha
     public let kind: String
     public let candidatePath: String?
     public let detail: String?
+    public let fieldDiffs: [String: String]?
+    public let actionVerb: String?
+    public let isUndoable: Bool?
 
     public init(
         id: UUID, summary: String, site: String, toolName: String,
-        kind: String = "action", candidatePath: String? = nil, detail: String? = nil
+        kind: String = "action", candidatePath: String? = nil, detail: String? = nil,
+        fieldDiffs: [String: String]? = nil, actionVerb: String? = nil, isUndoable: Bool? = nil
     ) {
         self.id = id
         self.summary = summary
@@ -353,6 +357,9 @@ public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Ha
         self.kind = kind
         self.candidatePath = candidatePath
         self.detail = detail
+        self.fieldDiffs = fieldDiffs
+        self.actionVerb = actionVerb
+        self.isUndoable = isUndoable
     }
 }
 
