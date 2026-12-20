@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "orbit-ask-remote-stop-and-approval-sync",
+      "category": "fixed",
+      "message": "Fixed stopping or redirecting a remote Ask thread on its first turn, cleared approvals on iOS immediately once answered on Mac, and eliminated end-of-turn polling lag.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "orbit-ask-tab-stop-status-and-resource-cleanup",
+      "category": "fixed",
+      "message": "Marked tab-stopped Ask turns as stopped instead of completed, closed Stop-to-Restart cleanup races, and released local MCP host resources when deleting threads.",
+      "platforms": ["mac"]
+    }
+  ]
+}

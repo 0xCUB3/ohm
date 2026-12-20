@@ -22,7 +22,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let bridge: OhmDeviceLinkBridge
     private let ask: @MainActor () -> AskSessionStore?
     private var server: DeviceLinkHostServer?
-    private var streamSequenceByTurn: [UUID: Int] = [:]
+    private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private(set) var isHosting = false
 
     // MARK: - Initializers
@@ -121,12 +121,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         )
                         return nil
                     }
-                    if let providerID = patch.providerID,
-                        patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
-                            || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil
-                            || patch.gcpLocation != nil || patch.resetProvider == true || patch.isEnabled == false
-                    {
+                    if let providerID = patch.providerID, patch.affectsRuntime {
                         ProviderAuthController.recordCredentialChange(for: providerID)
+                        HarnessDiscovery.invalidateCache()
                     }
                     await MainActor.run {
                         if let store = self?.ask() {
@@ -202,20 +199,25 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 self.isShareableThread(thread),
                 let wire = Self.streamEvent(from: event)
             else { return }
-            let sequence = self.nextSequence(for: turnID, event: wire)
+            let sequence = self.nextSequence(for: threadID, turnID: turnID, event: wire)
             guard let frame = try? wire.toLinkEvent(sessionID: threadID, turnID: turnID.uuidString, sequence: sequence)
             else { return }
             Task { await server.broadcastEvent(frame, requiredScope: .approve) }
         }
     }
 
-    private func nextSequence(for turnID: UUID, event: RemoteAgentStreamEvent) -> Int {
-        let next = streamSequenceByTurn[turnID, default: 0] + 1
+    private func nextSequence(for threadID: UUID, turnID: UUID, event: RemoteAgentStreamEvent) -> Int {
+        let previous = streamSequenceByThread[threadID]
+        if previous == nil, let store = ask() {
+            let liveThreadIDs = Set(store.threads.map(\.id))
+            streamSequenceByThread = streamSequenceByThread.filter { liveThreadIDs.contains($0.key) }
+        }
+        let next = previous?.turnID == turnID ? (previous?.sequence ?? 0) + 1 : 1
         switch event {
         case .completed, .failed, .stopped:
-            streamSequenceByTurn.removeValue(forKey: turnID)
+            streamSequenceByThread.removeValue(forKey: threadID)
         default:
-            streamSequenceByTurn[turnID] = next
+            streamSequenceByThread[threadID] = (turnID: turnID, sequence: next)
         }
         return next
     }

@@ -871,6 +871,9 @@ protocol BrowserAskBackend: AnyObject {
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]?
     /// Ends every turn and frees what the backend holds.
     func shutdown() async
+    /// Releases any cached per-thread state (such as sockets or warm agents)
+    /// once a thread is deleted.
+    func forget(threadID: UUID)
     /// Takes the page back from thread `threadID`'s hand on tab `tabID`:
     /// every grant ends before its next browser action, and only that
     /// thread's approvals are denied.
@@ -891,6 +894,7 @@ extension BrowserAskBackend {
         await answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
+    func forget(threadID: UUID) {}
     func revokeLease(threadID: UUID, tabID: UUID?) async {}
     func restoreLease(threadID: UUID, tabID: UUID?) async {}
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }

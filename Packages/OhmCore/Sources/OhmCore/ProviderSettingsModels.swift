@@ -439,4 +439,11 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         self.removeProvider = removeProvider
         self.resetProvider = resetProvider
     }
+
+    /// True when this patch changes runtime, credential, or enablement fields that invalidate warm sessions.
+    public var affectsRuntime: Bool {
+        customBinaryPath != nil || customArguments != nil || authMethod != nil
+            || apiKey != nil || homePath != nil || gcpProject != nil || gcpLocation != nil
+            || resetProvider == true || isEnabled == false
+    }
 }
