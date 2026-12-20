@@ -164,6 +164,72 @@ final class MobileBrowserInteropTests: XCTestCase {
         }
     }
 
+    // MARK: - Link context menu Super Copy
+
+    func testSuperCopyLinkActionsSanitizeCopyAndShareAndDropReadingList() throws {
+        let rawURL = try XCTUnwrap(URL(string: "https://example.com/article?utm_source=x&id=7"))
+        let cleanedLink = OhmKernel.hostingPages().linkToCopy(rawURL)
+        let expectedURL = try XCTUnwrap(cleanedLink.url)
+        XCTAssertEqual(expectedURL.absoluteString, "https://example.com/article?id=7")
+
+        let copyAction = UIAction(
+            title: "Copy Link",
+            identifier: MobileBrowserPage.webKitCopyActionIdentifier
+        ) { _ in XCTFail("WebKit copy handler must not run") }
+        let shareAction = UIAction(
+            title: "Share…",
+            identifier: MobileBrowserPage.webKitShareActionIdentifier
+        ) { _ in XCTFail("WebKit share handler must not run") }
+        let readingListAction = UIAction(
+            title: "Add to Reading List",
+            identifier: MobileBrowserPage.webKitAddToReadingListActionIdentifier
+        ) { _ in XCTFail("WebKit reading list handler must not run") }
+        let openAction = UIAction(
+            title: "Open",
+            identifier: UIAction.Identifier("WKElementActionTypeOpen")
+        ) { _ in }
+
+        let nestedMenu = UIMenu(title: "Link Actions", children: [copyAction, shareAction, readingListAction])
+        let readingListOnlyMenu = UIMenu(title: "Safari", children: [readingListAction])
+        let suggested: [UIMenuElement] = [openAction, nestedMenu, readingListOnlyMenu]
+
+        var copiedLink: BrowserCopiedLink?
+        var sharedURL: URL?
+        let filtered = MobileBrowserPage.superCopyLinkActions(
+            suggested,
+            link: cleanedLink,
+            onCopy: { copiedLink = $0 },
+            onShare: { sharedURL = $0 }
+        )
+
+        XCTAssertEqual(filtered.count, 2)
+        let preservedOpen = try XCTUnwrap(filtered[0] as? UIAction)
+        XCTAssertEqual(preservedOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
+
+        let filteredSubmenu = try XCTUnwrap(filtered[1] as? UIMenu)
+        XCTAssertEqual(filteredSubmenu.children.count, 2)
+
+        let replacedCopy = try XCTUnwrap(filteredSubmenu.children[0] as? UIAction)
+        XCTAssertEqual(replacedCopy.identifier, MobileBrowserPage.webKitCopyActionIdentifier)
+        replacedCopy.performWithSender(nil, target: nil)
+        XCTAssertEqual(copiedLink?.url, expectedURL)
+
+        let replacedShare = try XCTUnwrap(filteredSubmenu.children[1] as? UIAction)
+        XCTAssertEqual(replacedShare.identifier, MobileBrowserPage.webKitShareActionIdentifier)
+        replacedShare.performWithSender(nil, target: nil)
+        XCTAssertEqual(sharedURL, expectedURL)
+
+        let failClosed = MobileBrowserPage.superCopyLinkActions(
+            suggested,
+            link: nil,
+            onCopy: { _ in XCTFail("Copy must be dropped when link URL is nil") },
+            onShare: { _ in XCTFail("Share must be dropped when link URL is nil") }
+        )
+        XCTAssertEqual(failClosed.count, 1)
+        let onlyOpen = try XCTUnwrap(failClosed[0] as? UIAction)
+        XCTAssertEqual(onlyOpen.identifier, UIAction.Identifier("WKElementActionTypeOpen"))
+    }
+
     // MARK: - Archived tab state
 
     // MARK: - Idle unloading
