@@ -10,19 +10,24 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class OrbitTabDragTracker {
+    // MARK: - Static Variables
+
     static let shared = OrbitTabDragTracker()
 
+    // MARK: - Variables
+
     private(set) var activeItem: BrowserTabDragItem?
-    @ObservationIgnored private var baselineChangeCount = 0
-    @ObservationIgnored private var checkedChangeCount: Int?
-    @ObservationIgnored private var monitor: Any?
+    @ObservationIgnored private var localMonitor: Any?
+    @ObservationIgnored private var globalMonitor: Any?
+    @ObservationIgnored private var resignObserver: NSObjectProtocol?
 
     var isDragging: Bool { activeItem != nil }
 
-    private init() {
-        baselineChangeCount = NSPasteboard(name: .drag).changeCount
-        startMonitoringIfNeeded()
-    }
+    // MARK: - Initializers
+
+    private init() {}
+
+    // MARK: - Actions
 
     static func decodeItem(from pasteboard: NSPasteboard) -> BrowserTabDragItem? {
         let jsonType = UTType.json.identifier
@@ -44,40 +49,51 @@ final class OrbitTabDragTracker {
         return nil
     }
 
+    @discardableResult
+    func beginDrag(_ item: BrowserTabDragItem) -> BrowserTabDragItem {
+        activeItem = item
+        if localMonitor == nil {
+            localMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                MainActor.assumeIsolated {
+                    self?.endDrag()
+                }
+                return event
+            }
+        }
+        if globalMonitor == nil {
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.endDrag()
+                }
+            }
+        }
+        if resignObserver == nil {
+            resignObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.endDrag()
+                }
+            }
+        }
+        return item
+    }
+
     func endDrag() {
         activeItem = nil
-        checkedChangeCount = nil
-        baselineChangeCount = NSPasteboard(name: .drag).changeCount
-    }
-
-    private func startMonitoringIfNeeded() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
-        ) { [weak self] event in
-            MainActor.assumeIsolated {
-                self?.handle(event)
-            }
-            return event
+        if let localMonitor {
+            NSEvent.removeMonitor(localMonitor)
+            self.localMonitor = nil
         }
-    }
-
-    private func handle(_ event: NSEvent) {
-        let pasteboard = NSPasteboard(name: .drag)
-        switch event.type {
-        case .leftMouseDown:
-            activeItem = nil
-            checkedChangeCount = nil
-            baselineChangeCount = pasteboard.changeCount
-        case .leftMouseDragged:
-            let count = pasteboard.changeCount
-            guard count != baselineChangeCount, count != checkedChangeCount else { return }
-            checkedChangeCount = count
-            activeItem = Self.decodeItem(from: pasteboard)
-        case .leftMouseUp:
-            endDrag()
-        default:
-            break
+        if let globalMonitor {
+            NSEvent.removeMonitor(globalMonitor)
+            self.globalMonitor = nil
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
         }
     }
 }
@@ -394,7 +410,11 @@ struct OrbitTabRowView: View {
                 isHovered = hovering
             }
         }
-        .draggable(BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+            )
+        )
         .dropDestination(for: BrowserTabDragItem.self) { items, _ in
             guard let item = items.first, item.tabID != tab.id else { return false }
             return model.browser.moveTab(
@@ -582,7 +602,11 @@ private struct OrbitSplitMemberCell: View {
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
         }
-        .draggable(BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+            )
+        )
         .contextMenu {
             OrbitTabContextMenuContent(
                 tab: tab,

@@ -422,26 +422,7 @@ struct OrbitPrivacySettingsPane: View {
             clearOutcome = String(localized: "Couldn’t clear everything")
             return
         }
-        if clear.categories.contains(where: \.clearsHistory) {
-            do {
-                try browser.family.commit(
-                    ClearHistory(workspaceID: clear.workspaceID, spaceID: clear.spaceID, range: clear.range),
-                    from: browser
-                )
-            } catch {
-                clearOutcome = String(localized: "Couldn’t clear everything")
-                return
-            }
-        }
-        let erased = await browser.core.deleteData(
-            DeleteBrowsingData(
-                requestID: clear.requestID,
-                profileID: space.profileID,
-                ephemeral: browser.isPrivateBrowsing,
-                range: clear.range,
-                categories: clear.categories
-            )
-        )
+        let erased = await browser.core.deleteData(clear)
         clearOutcome = erased ? String(localized: "Cleared") : String(localized: "Couldn’t clear everything")
         await websiteData?.read()
     }

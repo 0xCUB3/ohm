@@ -71,11 +71,11 @@ struct BrowserAskReadiness: Hashable, Sendable {
     static let signInRequired = BrowserAskReadiness(
         name: "signInRequired", title: String(localized: "Sign-in required"),
         symbol: "exclamationmark.circle.fill", tone: .warning,
-        guidance: String(localized: "Sign in to an agent in Terminal, then check again."), canSend: false)
+        guidance: String(localized: "Sign in to a provider in Settings to use Ask."), canSend: false)
     static let noAgentsInstalled = BrowserAskReadiness(
         name: "noAgentsInstalled", title: String(localized: "No agents installed"),
         symbol: "exclamationmark.circle.fill", tone: .warning,
-        guidance: String(localized: "Install Claude Code or Codex to ask on this Mac."), canSend: false)
+        guidance: String(localized: "Set up a provider in Settings to ask on this Mac."), canSend: false)
     static let checking = BrowserAskReadiness(
         name: "checking", title: String(localized: "Finding agents…"), symbol: "ellipsis.circle", tone: nil,
         guidance: nil, canSend: false)

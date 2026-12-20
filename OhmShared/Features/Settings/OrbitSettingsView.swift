@@ -466,7 +466,7 @@ struct OrbitSettingsView: View {
                 BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
         #endif
         case .aiAndMemory:
-            OrbitAIMemorySettingsPane(browser: browser, ohm: ohm)
+            OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, onOpenDevices: { selectSection(.devices) })
         case .devices:
             OrbitDevicesSettingsPane(ohm: ohm)
         case .passwords:
@@ -474,6 +474,14 @@ struct OrbitSettingsView: View {
         case .privacy:
             OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
         }
+    }
+
+    private func selectSection(_ section: SectionID) {
+        #if os(macOS)
+            navigate(to: section)
+        #else
+            splitSelection = section
+        #endif
     }
 
     #if os(macOS)

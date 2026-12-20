@@ -39904,6 +39904,7 @@ struct ShortcutCommand: Hashable, Sendable {
         case openAsk
         case askAboutPage
         case toggleCommandBar
+        case toggleReaderFocus
     }
 
     let tag: Int
@@ -43170,6 +43171,37 @@ struct ShortcutCommand: Hashable, Sendable {
         spaceDirection: nil,
         runsWithoutWindow: false
     )
+    static let toggleReaderFocus = ShortcutCommand(
+        tag: 88,
+        kind: .toggleReaderFocus,
+        name: "toggleReaderFocus",
+        section: ShortcutSection.view,
+        title: LocalizedStringResource("Reader Focus"),
+        searchTerms: LocalizedStringResource("reader focus distraction free hide chrome zen"),
+        menuTitle: nil,
+        symbol: "text.alignleft",
+        requiredCapability: nil,
+        selects: nil,
+        number: nil,
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "r", isSpecialKey: false, modifiers: [.command, .control]),
+                yieldsToOverrides: true
+            )
+        ],
+        paletteRest: nil,
+        offersInPalette: false,
+        isOptionAlternate: false,
+        isReservedFromPages: false,
+        defaultPreference: ShortcutPreference.preferOhm,
+        actsOnPage: false,
+        managesPalette: false,
+        waitsInPaletteUntilAvailable: false,
+        recentTabDirection: nil,
+        spaceDirection: nil,
+        runsWithoutWindow: false
+    )
 
     static let all: [ShortcutCommand] = [
         newWindow,
@@ -43259,7 +43291,8 @@ struct ShortcutCommand: Hashable, Sendable {
         toggleAskPanel,
         openAsk,
         askAboutPage,
-        toggleCommandBar
+        toggleCommandBar,
+        toggleReaderFocus
     ]
 
     static func named(_ name: String?) -> ShortcutCommand? {
@@ -43389,6 +43422,7 @@ struct ShortcutMenu: Hashable, Sendable {
         groups: [
             [
                 ShortcutCommand.toggleSidebar,
+                ShortcutCommand.toggleReaderFocus,
                 ShortcutCommand.collapseAllFolders,
                 ShortcutCommand.toggleTranslationToolbar
             ],

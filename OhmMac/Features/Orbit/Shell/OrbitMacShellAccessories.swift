@@ -233,7 +233,7 @@ struct OrbitReaderFocusExitPill: View {
 /// Window-local key handling for Orbit's shell:
 /// - Held `⌃Tab` / `⌃⇧Tab` opens the recent-tab switcher, further Tabs cycle it, and releasing
 ///   Control commits; Escape cancels. Private windows and locked Spaces keep the plain command.
-/// - `⌃⌘R` toggles Reader Focus Mode (`⇧⌘R` stays Reload from Origin); Escape leaves it.
+/// - Escape leaves Edge Peek or Reader Focus Mode (the `⌃⌘R` toggle runs through `ShortcutCommand.ToggleReaderFocus`).
 /// Never acts during IME composition, behind a sheet or app-modal window, or while the palette is up.
 struct OrbitShellKeyMonitor: NSViewRepresentable {
     let isPalettePresented: Bool
@@ -279,7 +279,6 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
     final class MonitorView: NSView {
         private static let tabKeyCode: UInt16 = 48
         private static let escapeKeyCode: UInt16 = 53
-        private static let readerFocusModifiers: NSEvent.ModifierFlags = [.command, .control]
 
         var isPalettePresented = false
         var isReaderFocusMode = false
@@ -307,15 +306,13 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 let windowNumber = event.windowNumber
                 let isARepeat = event.isARepeat
-                let key = event.charactersIgnoringModifiers?.lowercased()
                 let handled = MainActor.assumeIsolated {
                     guard let self else { return false }
                     return self.handleKeyDown(
                         keyCode: keyCode,
                         modifiers: modifiers,
                         windowNumber: windowNumber,
-                        isARepeat: isARepeat,
-                        key: key
+                        isARepeat: isARepeat
                     )
                 }
                 return handled ? nil : event
@@ -365,8 +362,7 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
             keyCode: UInt16,
             modifiers: NSEvent.ModifierFlags,
             windowNumber: Int,
-            isARepeat: Bool,
-            key: String?
+            isARepeat: Bool
         ) -> Bool {
             guard let win = window, win.windowNumber == windowNumber, win.isKeyWindow else { return false }
             let isSwitching = switcher?.isActive == true
@@ -389,11 +385,6 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
                 guard allowsTabSwitcher, !isARepeat, let switcher,
                     switcher.begin(with: recentItems?() ?? [], backward: modifiers.contains(.shift))
                 else { return false }
-                return true
-            }
-
-            if modifiers == Self.readerFocusModifiers, key == "r" {
-                onToggleReaderFocus?()
                 return true
             }
 

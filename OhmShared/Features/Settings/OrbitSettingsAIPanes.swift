@@ -15,6 +15,7 @@ struct OrbitAIMemorySettingsPane: View {
 
     let browser: BrowserStore
     let ohm: OhmIntelligenceHost?
+    var onOpenDevices: (() -> Void)? = nil
 
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
@@ -150,9 +151,9 @@ struct OrbitAIMemorySettingsPane: View {
                 Toggle("Attach Current Page by Default", isOn: $attachesPageByDefault)
 
                 if deviceLink.pairedMacs.isEmpty {
-                    Text("Pair a Mac in Settings → Devices to run Ask from this device.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Button("Open Devices Settings") {
+                        onOpenDevices?()
+                    }
                 } else {
                     Picker(
                         "Default Mac",
