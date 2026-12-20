@@ -64,7 +64,7 @@ public actor MemoryRouter {
         for candidate in queue where receipts.count < Self.maxBlocks {
             // Deliver only the revision that was indexed: a changed, replaced, or deleted file is skipped now and
             // re-checked in the background.
-            let current = MemoryFileStamp.of(path: rootPrefix + candidate.file) == candidate.stamp
+            let current = candidate.isCurrentOnDisk(rootPrefix: rootPrefix)
             if !current { stale.append(candidate.file) }
             let entry = Self.render(candidate)
             let entryCost = Self.estimatedTokens(entry)

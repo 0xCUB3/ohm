@@ -1497,11 +1497,24 @@ public actor AgentToolDispatcher {
         guard let rawPath = args["path"] as? String, !rawPath.isEmpty else {
             throw AgentDispatchError.invalidArguments("Missing 'path'")
         }
-        let path = try MemoryVault.canonicalizeRelativePath(rawPath)
-        if let notePath = MemoryNotePath(relativePath: path) {
-            return try await readApprovedNote(
-                id: notePath.fileStem, path: notePath.relativePath, vault: memoryVault, access: access)
+        guard !rawPath.contains("\0"), !rawPath.contains("\\"), !rawPath.hasPrefix("/") else {
+            throw AgentDispatchError.invalidArguments("Invalid memory path '\(rawPath)'")
         }
+        let trimmed = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let segments = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard !trimmed.isEmpty, !segments.contains("..") else {
+            throw AgentDispatchError.invalidArguments("Invalid memory path '\(rawPath)'")
+        }
+        if let notePath = MemoryNotePath(relativePath: trimmed) {
+            guard let file = try await memoryVault.readApprovedNote(at: notePath.relativePath, context: access) else {
+                throw AgentDispatchError.invalidArguments(
+                    "No approved memory note \(notePath.relativePath) in this Space")
+            }
+            return encodeJSON([
+                "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
+            ])
+        }
+        let path = try MemoryVault.canonicalizeRelativePath(rawPath)
         let content = try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)
         return encodeJSON(["path": path, "content": content ?? ""])
     }
@@ -1543,15 +1556,25 @@ public actor AgentToolDispatcher {
         guard let note = try await memoryVault.readNote(blockID: id, context: access) else {
             throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
         }
+        let undoable = (try? await memoryVault.isForgetUndoable(blockID: id, context: access)) ?? false
         if !context.isHumanDirectAction {
             try await requireApproval(
                 AgentApprovalRequest(
                     toolName: "memory_forget", domain: "",
-                    actionSummary: "Forget “\(note.title)” from memory", reversibility: .ohmCanUndo),
+                    actionSummary: "Forget “\(note.title)” from memory",
+                    reversibility: undoable ? .ohmCanUndo : .irreversible),
                 context: context)
         }
-        let transaction = try await memoryVault.forget(blockID: id, context: access)
-        return encodeJSON(["ok": true, "id": id, "undoTransactionID": transaction?.rawValue ?? ""])
+        let outcome = try await memoryVault.forgetNote(
+            blockID: id, context: access, allowUnjournaledOversize: !undoable)
+        guard outcome.forgotten else {
+            throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
+        }
+        var payload: [String: Any] = ["ok": true, "id": id, "undoable": outcome.transactionID != nil]
+        if let transactionID = outcome.transactionID {
+            payload["undoTransactionID"] = transactionID.rawValue
+        }
+        return encodeJSON(payload)
     }
 
     // MARK: - Computer Use
@@ -2086,12 +2109,14 @@ public actor AgentToolDispatcher {
     private func readApprovedNote(id: String, path: String?, vault: MemoryVault, access: MemoryAccessContext)
         async throws -> String
     {
-        guard let note = try await vault.readNote(blockID: id, context: access), note.isApproved,
-            path == nil || note.relativePath == path
+        guard let file = try await vault.readApprovedNote(blockID: id, context: access),
+            path == nil || file.path.relativePath == path
         else {
             throw AgentDispatchError.invalidArguments("No approved memory note \(path ?? id) in this Space")
         }
-        return encodeJSON(["id": id, "path": note.relativePath, "title": note.title, "content": note.body])
+        return encodeJSON([
+            "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
+        ])
     }
 
     private func settleAfterAction(mayNavigate: Bool, tabID: UUID, bridge: any OhmBrowserBridge) async {

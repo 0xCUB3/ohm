@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OhmCore
 import SwiftUI
@@ -243,15 +244,16 @@ struct BrowserAskActionReceipt: Identifiable, Hashable, Sendable, Codable {
 
 /// One note from the person's Ohm memory a turn's agent received before it
 /// started, exactly as it was handed over, so a later edit never changes what
-/// the turn claims it used. Forgetting the note conceals `excerpt`.
+/// the turn claims it used. Forgetting the note conceals its identifier, title,
+/// scope, vault path, and excerpt.
 struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
-    /// The note's block ID.
-    let id: String
-    let title: String
-    /// The note's path inside the memory vault.
-    let filePath: String
-    /// Whose note it is, such as “This Space” or “Site www.overleaf.com”.
-    let scopeLabel: String
+    /// The note's block ID, replaced with an opaque hash once concealed.
+    var id: String
+    var title: String
+    /// The note's path inside the memory vault, empty once concealed.
+    var filePath: String
+    /// Whose note it is, such as “This Space” or “Site www.overleaf.com”, empty once concealed.
+    var scopeLabel: String
     /// Why the note matched this turn, such as “This site”, ready to show.
     let matchReason: String
     let score: Double
@@ -260,6 +262,25 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
     /// where forgetting it happens.
     var excerpt: String?
     let tokenCost: Int
+
+    /// Conceals note identifier, text, content-derived title, scope, and vault
+    /// path when a note is forgotten locally or scrubbed for paired-device
+    /// archival/offline fallback.
+    mutating func concealContent(remotePlaceholder: Bool = false) {
+        let isConcealedID =
+            id.hasPrefix("concealed-")
+            && id.count == 26
+            && id.dropFirst(10).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+        if !isConcealedID {
+            let hash = SHA256.hash(data: Data(id.utf8)).prefix(8)
+                .map { String(format: "%02x", $0) }.joined()
+            id = "concealed-" + hash
+        }
+        title = remotePlaceholder ? String(localized: "Memory note") : String(localized: "Forgotten memory")
+        filePath = ""
+        scopeLabel = ""
+        excerpt = remotePlaceholder ? nil : ""
+    }
 }
 
 /// One prompt and the reply to it. `id` is the turn ID that Stop and
@@ -655,13 +676,14 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     }
 
     /// The thread as it is saved: a paired Mac's thread keeps no note text,
-    /// so a note forgotten on that Mac never lingers on this device.
+    /// title, or path, so a note forgotten on that Mac never lingers on this
+    /// device.
     var archived: BrowserAskThread {
         guard hostDeviceID != nil else { return self }
         var thread = self
         for turn in thread.turns.indices {
             for receipt in thread.turns[turn].memoryReceipts.indices {
-                thread.turns[turn].memoryReceipts[receipt].excerpt = nil
+                thread.turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: true)
             }
         }
         return thread

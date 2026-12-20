@@ -2,6 +2,13 @@ import Foundation
 
 // MARK: - Types
 
+/// Precondition on the destination file's raw SHA-256 digest before `writeNote` writes it.
+enum ExpectedFileDigest: Sendable {
+    case any
+    case absent
+    case matching(String)
+}
+
 /// A v2 note as read for one turn: metadata, owner, body, and whether its exact content is approved.
 public struct MemoryNoteRecord: Sendable, Equatable {
     public let metadata: MemoryBlockMetadata
@@ -41,8 +48,6 @@ public struct MemoryIndexSyncReport: Sendable, Equatable {
 // MARK: - v2 notes
 
 extension MemoryVault {
-    static let journalMaxBytesDefault = MemoryChangeJournal.defaultMaxBytes
-
     // MARK: - Publication
 
     /// Publishes text the person entered or selected through a native action. The exact content is approved, so the
@@ -100,6 +105,63 @@ extension MemoryVault {
         return MemoryNoteRecord(file: file, approved: try isApproved(file))
     }
 
+    /// Reads a v2 note directly by vault-relative path only when it satisfies every approval, visibility, and
+    /// deliverability gate. Succeeds even when the file was renamed while keeping its frontmatter ID.
+    public func readApprovedNote(at relativePath: String, context: MemoryAccessContext) async throws -> MemoryNoteFile?
+    {
+        guard !context.isPrivateSpace,
+            let notePath = MemoryNotePath(relativePath: relativePath),
+            context.visibleOwners.contains(notePath.owner),
+            let file = try loadNoteFile(notePath.relativePath),
+            try isDeliverableApproved(file)
+        else {
+            return nil
+        }
+        return file
+    }
+
+    /// Reads a v2 note by block ID only when it satisfies every approval, visibility, and deliverability gate.
+    public func readApprovedNote(blockID: String, context: MemoryAccessContext) async throws -> MemoryNoteFile? {
+        guard !context.isPrivateSpace,
+            let file = try await locateNote(blockID: blockID, context: context),
+            try isDeliverableApproved(file)
+        else {
+            return nil
+        }
+        return file
+    }
+
+    private func isDeliverableApproved(_ file: MemoryNoteFile) throws -> Bool {
+        guard file.invalidReason == nil,
+            !file.metadata.muted,
+            !file.metadata.isExpired(at: nowProvider())
+        else {
+            return false
+        }
+        return try isApproved(file)
+    }
+
+    /// Whether forgetting `blockID` fits within the bounded undo journal (false for oversized notes).
+    public func isForgetUndoable(blockID: String, context: MemoryAccessContext) async throws -> Bool {
+        guard !context.isPrivateSpace,
+            let file = try await locateNote(blockID: blockID, context: context)
+        else {
+            return false
+        }
+        let id = MemoryTransactionID(rawValue: UUID().uuidString.lowercased())
+        let before = MemoryRiskScanner.scrubSecrets(String(decoding: file.data, as: UTF8.self)).scrubbed
+        let entry = MemoryJournalTransaction.Entry(
+            relativePath: file.path.relativePath,
+            before: before,
+            beforeDigest: Self.sha256Hex(Data(before.utf8)),
+            afterDigest: nil,
+            archivePath: nil
+        )
+        let tx = MemoryJournalTransaction(
+            id: id, label: "Forget \(file.title)", createdAt: nowProvider(), entries: [entry])
+        return ((try? MemoryChangeJournal.encode(tx).count) ?? Int.max) < journal.maxTransactionBytes
+    }
+
     /// Visible notes whose current content is not approved: proposals, imported rules, and external edits.
     public func pendingApprovals(context: MemoryAccessContext) async throws -> [MemoryNoteRecord] {
         guard !context.isPrivateSpace else { return [] }
@@ -141,11 +203,38 @@ extension MemoryVault {
         return MemoryNoteRecord(file: file, approved: true)
     }
 
+    /// Rejects a pending proposal whose exact current digest matches `expectedDigest`. Refuses already-approved notes
+    /// so rejection can never delete approved memory. Oversized proposals are removed directly and return `nil`.
+    @discardableResult
+    public func rejectProposal(blockID: String, expectedDigest: String, context: MemoryAccessContext) async throws
+        -> MemoryTransactionID?
+    {
+        guard !context.isPrivateSpace else { throw MemoryNoteError.privateSpace }
+        guard let file = try await locateNote(blockID: blockID, context: context) else {
+            throw MemoryNoteError.blockNotFound(blockID)
+        }
+        guard try !isApproved(file) else {
+            throw MemoryNoteError.invalidNote("note is already approved")
+        }
+        guard file.approvalDigest == expectedDigest else {
+            throw MemoryNoteError.digestMismatch(expected: expectedDigest, actual: file.approvalDigest)
+        }
+        return try await applyJournaled(
+            label: "Reject \(file.title)",
+            writes: [
+                MemoryPlannedWrite(
+                    relativePath: file.path.relativePath, baseDigest: Self.sha256Hex(file.data), newData: nil,
+                    archive: false)
+            ],
+            allowUnjournaledOversize: true)
+    }
+
     /// Replaces a note's body through a native edit, approving the new content. Unknown fields and frontmatter
-    /// bytes are kept; the previous text stays recoverable through `undo(transactionID:context:)`.
+    /// bytes are kept; edits within the undo journal size limit stay recoverable through `undo(transactionID:context:)`,
+    /// while oversized edits apply directly without a journal entry and return `nil`.
     @discardableResult
     public func editNote(blockID: String, newBody: String, context: MemoryAccessContext) async throws
-        -> MemoryTransactionID
+        -> MemoryTransactionID?
     {
         guard !context.isPrivateSpace else { throw MemoryNoteError.privateSpace }
         guard let file = try await locateNote(blockID: blockID, context: context) else {
@@ -167,7 +256,8 @@ extension MemoryVault {
                 MemoryPlannedWrite(
                     relativePath: file.path.relativePath, baseDigest: Self.sha256Hex(file.data), newData: stamped.data,
                     archive: false)
-            ])
+            ],
+            allowUnjournaledOversize: true)
     }
 
     /// Pins or unpins a note. Pinned notes route on every turn in their owner and never expire. Approval is unchanged.
@@ -181,20 +271,38 @@ extension MemoryVault {
     }
 
     /// Removes a note from the vault and the index in one journaled transaction; `undo` restores it until the
-    /// transaction rotates out of the bounded journal. Returns `nil` with zero I/O in a Private Space.
+    /// transaction rotates out of the bounded journal. Oversized notes are removed directly without a journal entry.
+    /// Returns `(forgotten: false, transactionID: nil)` in a Private Space or when the note does not exist.
     @discardableResult
-    public func forget(blockID: String, context: MemoryAccessContext) async throws -> MemoryTransactionID? {
-        guard !context.isPrivateSpace else { return nil }
+    public func forgetNote(
+        blockID: String, context: MemoryAccessContext, allowUnjournaledOversize: Bool = true
+    ) async throws -> (forgotten: Bool, transactionID: MemoryTransactionID?) {
+        guard !context.isPrivateSpace else { return (false, nil) }
         guard let file = try await locateNote(blockID: blockID, context: context) else {
-            throw MemoryNoteError.blockNotFound(blockID)
+            return (false, nil)
         }
-        return try await applyJournaled(
+        let transactionID = try await applyJournaled(
             label: "Forget \(file.title)",
             writes: [
                 MemoryPlannedWrite(
                     relativePath: file.path.relativePath, baseDigest: Self.sha256Hex(file.data), newData: nil,
                     archive: false)
-            ])
+            ],
+            allowUnjournaledOversize: allowUnjournaledOversize)
+        return (true, transactionID)
+    }
+
+    /// Removes a note from the vault and the index in one journaled transaction; `undo` restores it until the
+    /// transaction rotates out of the bounded journal. Oversized notes are removed directly and return `nil`.
+    /// Returns `nil` with zero I/O in a Private Space.
+    @discardableResult
+    public func forget(blockID: String, context: MemoryAccessContext) async throws -> MemoryTransactionID? {
+        guard !context.isPrivateSpace else { return nil }
+        let result = try await forgetNote(blockID: blockID, context: context)
+        guard result.forgotten else {
+            throw MemoryNoteError.blockNotFound(blockID)
+        }
+        return result.transactionID
     }
 
     /// Reverts a journaled transaction. Paths edited since are left alone and reported as `undoConflict`.
@@ -298,21 +406,49 @@ extension MemoryVault {
         let flush = { [self] (changes: [NoteIndexChange]) async throws -> [String] in
             try await indexValue { try await $0.applyNoteChanges(changes, isPrivateSpace: false) }
         }
-        let ordered = paths.sorted { $0.hasSuffix("pack.yaml") && !$1.hasSuffix("pack.yaml") }
-        for path in ordered {
+        // Remove missing paths before indexing new or changed files so renaming a note keeps its ID conflict-free.
+        if removeMissing {
+            for path in known.keys.sorted() where !onDisk.contains(path) {
+                pending.append(.remove(path: path))
+                report.removed += 1
+                if pending.count >= max(1, batchSize) {
+                    report.conflicts += try await flush(pending)
+                    pending.removeAll()
+                }
+            }
+        }
+        var missingPaths: [String] = []
+        var existingEntries: [(path: String, stamp: MemoryFileStamp)] = []
+        for path in paths {
+            if let stamp = MemoryFileStamp.of(path: rootDirectory.appendingPathComponent(path).path) {
+                existingEntries.append((path, stamp))
+            } else {
+                missingPaths.append(path)
+            }
+        }
+        // Handle missing targeted paths before existing ones so targeted rename reconciles stay conflict-free.
+        for path in missingPaths.sorted() {
+            try Task.checkCancellation()
+            report.scanned += 1
+            if known[path] != nil {
+                pending.append(.remove(path: path))
+                report.removed += 1
+                if pending.count >= max(1, batchSize) {
+                    report.conflicts += try await flush(pending)
+                    pending.removeAll()
+                }
+            }
+        }
+        let ordered = existingEntries.sorted {
+            $0.path.hasSuffix("pack.yaml") && !$1.path.hasSuffix("pack.yaml")
+        }
+        for (path, stamp) in ordered {
             try Task.checkCancellation()
             report.scanned += 1
             let packDirectory = path.hasSuffix("/pack.yaml") ? String(path.dropLast("/pack.yaml".count)) : nil
             let notePack = MemoryNotePath(relativePath: path).flatMap { path -> String? in
                 if case .pack = path.area { return path.relativePath.components(separatedBy: "/notes/").first }
                 return nil
-            }
-            guard let stamp = MemoryFileStamp.of(path: rootDirectory.appendingPathComponent(path).path) else {
-                if known[path] != nil {
-                    pending.append(.remove(path: path))
-                    report.removed += 1
-                }
-                continue
             }
             let previous = known[path]
             let forced = notePack.map(changedPacks.contains) ?? false
@@ -345,12 +481,6 @@ extension MemoryVault {
                 pending.removeAll()
             }
         }
-        if removeMissing {
-            for path in known.keys.sorted() where !onDisk.contains(path) {
-                pending.append(.remove(path: path))
-                report.removed += 1
-            }
-        }
         report.conflicts += try await flush(pending)
         return report
     }
@@ -373,7 +503,8 @@ extension MemoryVault {
         extraFields: [MemoryNoteField],
         approve: Bool,
         replaceExisting: Bool,
-        updatedAt: Date? = nil
+        updatedAt: Date? = nil,
+        expectedDigest: ExpectedFileDigest = .any
     ) async throws -> MemoryNoteRecord? {
         guard let owner = context.writeOwner else { return nil }
         guard searchIndex != nil else { throw MemoryNoteError.indexUnavailable }
@@ -389,6 +520,19 @@ extension MemoryVault {
         }
         let existingFile = try await indexValue { try await $0.blockFile(id: blockID, owners: nil) }
         let existing = try loadNoteFile(path.relativePath)
+        switch expectedDigest {
+        case .any:
+            break
+        case .absent:
+            if let existing {
+                throw MemoryNoteError.digestMismatch(expected: "absent", actual: Self.sha256Hex(existing.data))
+            }
+        case .matching(let expected):
+            let currentDigest = existing.map { Self.sha256Hex($0.data) }
+            guard currentDigest == expected else {
+                throw MemoryNoteError.digestMismatch(expected: expected, actual: currentDigest ?? "absent")
+            }
+        }
         if (existingFile != nil && existingFile != path.relativePath) || (existing != nil && !replaceExisting) {
             throw MemoryNoteError.invalidNote("a note with ID \(blockID) already exists")
         }
@@ -465,8 +609,14 @@ extension MemoryVault {
     }
 
     /// Verifies every base digest, records the transaction, then applies the writes and re-indexes. A crash after the
-    /// journal append leaves some paths at their before digest; undo treats those as already reverted.
-    func applyJournaled(label: String, writes: [MemoryPlannedWrite]) async throws -> MemoryTransactionID {
+    /// journal append leaves some paths at their before digest; undo treats those as already reverted. When
+    /// `allowUnjournaledOversize` is `true` and the encoded transaction reaches `journal.maxTransactionBytes`, the
+    /// writes still apply without a journal entry and `nil` is returned.
+    func applyJournaled(
+        label: String,
+        writes: [MemoryPlannedWrite],
+        allowUnjournaledOversize: Bool = false
+    ) async throws -> MemoryTransactionID? {
         let id = MemoryTransactionID(rawValue: UUID().uuidString.lowercased())
         var entries: [MemoryJournalTransaction.Entry] = []
         for write in writes {
@@ -493,7 +643,15 @@ extension MemoryVault {
                     archivePath: archivePath
                 ))
         }
-        try journal.append(MemoryJournalTransaction(id: id, label: label, createdAt: nowProvider(), entries: entries))
+        let transaction = MemoryJournalTransaction(id: id, label: label, createdAt: nowProvider(), entries: entries)
+        let encodedSize = (try? MemoryChangeJournal.encode(transaction).count) ?? Int.max
+        let recordedTransactionID: MemoryTransactionID?
+        if encodedSize < journal.maxTransactionBytes || !allowUnjournaledOversize {
+            try journal.append(transaction)
+            recordedTransactionID = id
+        } else {
+            recordedTransactionID = nil
+        }
         for (write, entry) in zip(writes, entries) {
             let url = rootDirectory.appendingPathComponent(write.relativePath)
             if let newData = write.newData {
@@ -506,7 +664,7 @@ extension MemoryVault {
             }
         }
         try await indexNotePaths(writes.map(\.relativePath))
-        return id
+        return recordedTransactionID
     }
 
     func currentDigest(_ relativePath: String) throws -> String? {
@@ -577,18 +735,20 @@ extension MemoryVault {
         try await indexNotePaths([path.relativePath])
     }
 
-    /// Re-indexes specific paths from disk, removing rows for files that no longer exist.
+    /// Re-indexes specific paths from disk, removing rows for files that no longer exist before applying upserts.
     func indexNotePaths(_ paths: [String]) async throws {
         guard searchIndex != nil else { return }
-        var changes: [NoteIndexChange] = []
+        var removals: [NoteIndexChange] = []
+        var upserts: [NoteIndexChange] = []
         for path in Set(paths).sorted() {
             let url = rootDirectory.appendingPathComponent(path)
             guard let stamp = MemoryFileStamp.of(path: url.path) else {
-                changes.append(.remove(path: path))
+                removals.append(.remove(path: path))
                 continue
             }
-            changes.append(try indexChange(path: path, data: try io.readData(at: url), stamp: stamp))
+            upserts.append(try indexChange(path: path, data: try io.readData(at: url), stamp: stamp))
         }
+        let changes = removals + upserts
         try await indexValue { [changes] in try await $0.applyNoteChanges(changes, isPrivateSpace: false) }
     }
 

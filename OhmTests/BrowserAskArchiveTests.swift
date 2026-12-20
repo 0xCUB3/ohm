@@ -68,9 +68,134 @@ final class BrowserAskArchiveTests: XCTestCase {
         let saved = try JSONDecoder().decode(
             [BrowserAskThread].self, from: JSONEncoder().encode([local.archived, remote.archived]))
 
+        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].id, "overleaf")
+        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].title, "Overleaf")
+        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].filePath, "sites/overleaf.md")
+        XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].scopeLabel, "This Space")
         XCTAssertEqual(saved[0].turns[0].memoryReceipts[0].excerpt, "Compile with latexmk.")
+        XCTAssertTrue(saved[1].turns[0].memoryReceipts[0].id.hasPrefix("concealed-"))
+        XCTAssertNotEqual(saved[1].turns[0].memoryReceipts[0].id, "overleaf")
+        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].title, String(localized: "Memory note"))
+        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].filePath, "")
+        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].scopeLabel, "")
         XCTAssertNil(saved[1].turns[0].memoryReceipts[0].excerpt)
-        XCTAssertEqual(saved[1].turns[0].memoryReceipts[0].id, "overleaf")
+    }
+
+    @MainActor
+    func testConcealMemoryRedactsTitlePathAndExcerpt() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        var turn = BrowserAskTurn(id: UUID(), prompt: "Remember?")
+        turn.memoryReceipts = [
+            BrowserAskMemoryReceipt(
+                id: "secret-note", title: "My API key is sk-live", filePath: "spaces/a/secret-note.md",
+                scopeLabel: "This Space", matchReason: "Relevant", score: 2, excerpt: "My API key is sk-live",
+                tokenCost: 5),
+            BrowserAskMemoryReceipt(
+                id: "other-note", title: "Keep this", filePath: "global/other-note.md",
+                scopeLabel: "Shared", matchReason: "Relevant", score: 1, excerpt: "Keep this", tokenCost: 2),
+        ]
+        let thread = BrowserAskThread(id: UUID(), title: "Local", turns: [turn])
+        archive.write([thread])
+
+        let store = AskSessionStore(
+            local: nil, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: archive)
+        store.concealMemory("secret-note")
+
+        let concealed = try XCTUnwrap(store.thread(thread.id)?.turns.first?.memoryReceipts.first)
+        XCTAssertTrue(concealed.id.hasPrefix("concealed-"))
+        XCTAssertFalse(concealed.id.contains("secret"))
+        XCTAssertEqual(concealed.title, String(localized: "Forgotten memory"))
+        XCTAssertEqual(concealed.filePath, "")
+        XCTAssertEqual(concealed.scopeLabel, "")
+        XCTAssertEqual(concealed.excerpt, "")
+        var reconcealed = concealed
+        reconcealed.concealContent(remotePlaceholder: false)
+        XCTAssertEqual(reconcealed.id, concealed.id)
+        let persisted = try XCTUnwrap(archive.read()?.first?.turns.first?.memoryReceipts.first)
+        XCTAssertEqual(persisted.id, concealed.id)
+        XCTAssertEqual(persisted.title, String(localized: "Forgotten memory"))
+        XCTAssertEqual(persisted.filePath, "")
+        XCTAssertEqual(persisted.scopeLabel, "")
+        XCTAssertEqual(persisted.excerpt, "")
+        let untouched = try XCTUnwrap(store.thread(thread.id)?.turns.first?.memoryReceipts.last)
+        XCTAssertEqual(untouched.id, "other-note")
+        XCTAssertEqual(untouched.title, "Keep this")
+        XCTAssertEqual(untouched.filePath, "global/other-note.md")
+        XCTAssertEqual(untouched.scopeLabel, "Shared")
+        XCTAssertEqual(untouched.excerpt, "Keep this")
+    }
+
+    @MainActor
+    func testMemorySessionStoreIsolatesGenerationAndTracksActiveOperations() async {
+        let backend = StubMemoryBackend()
+        let store = MemorySessionStore(backend: backend)
+        let spaceA = BrowserMemoryAccess(spaceID: UUID(), isPrivate: false)
+        let spaceB = BrowserMemoryAccess(spaceID: UUID(), isPrivate: false)
+        store.access = spaceA
+
+        // Overlapping operations keep isWorking == true until all complete.
+        let refreshA = Task { await store.refresh() }
+        let previewImportA = Task { await store.previewAsideImport() }
+        let previewConsolidateA = Task { await store.previewConsolidation() }
+        await backend.waitForStarts(count: 3)
+        XCTAssertTrue(store.isWorking)
+
+        // Switching Spaces drops previous state and discards all stale in-flight completions.
+        store.access = spaceB
+        backend.releaseAll(
+            summary: BrowserMemorySummary(sharedNotes: 99, spaceNotes: 7),
+            asidePreview: BrowserAsideImportPreview(
+                sourceURL: URL(fileURLWithPath: "/tmp/aside"), items: [], skippedCount: 0,
+                duplicateLinesDropped: 0, redactionsByCategory: [:]),
+            consolidationPreview: BrowserConsolidationPreview(changes: [], contradictions: [])
+        )
+        await refreshA.value
+        await previewImportA.value
+        await previewConsolidateA.value
+        XCTAssertFalse(store.isWorking)
+        XCTAssertNil(store.summary)
+        XCTAssertNil(store.asideImportPreview)
+        XCTAssertNil(store.consolidationPreview)
+        XCTAssertNil(store.failure)
+
+        // Overlapping operations within the same generation keep isWorking true until the last finishes.
+        let first = Task { await store.refresh() }
+        await backend.waitForStarts(count: 1)
+        let second = Task { await store.previewConsolidation() }
+        await backend.waitForStarts(count: 1)
+        XCTAssertTrue(store.isWorking)
+        backend.releaseNext(summary: BrowserMemorySummary(sharedNotes: 1, spaceNotes: 2))
+        await first.value
+        XCTAssertTrue(store.isWorking)
+        backend.releaseNext(
+            consolidationPreview: BrowserConsolidationPreview(changes: [], contradictions: []))
+        await second.value
+        XCTAssertFalse(store.isWorking)
+        XCTAssertEqual(store.summary?.sharedNotes, 1)
+        XCTAssertNotNil(store.consolidationPreview)
+
+        // A cancelled refresh in the same generation does not overwrite summary or set failure.
+        let cancelledRefresh = Task { await store.refresh() }
+        await backend.waitForStarts(count: 1)
+        cancelledRefresh.cancel()
+        backend.releaseNext(summary: BrowserMemorySummary(sharedNotes: 77, spaceNotes: 88))
+        await cancelledRefresh.value
+        XCTAssertFalse(store.isWorking)
+        XCTAssertEqual(store.summary?.sharedNotes, 1)
+        XCTAssertNil(store.failure)
+
+        // A CancellationError in the same generation never publishes into failure.
+        let failingCancel = Task { await store.refresh() }
+        await backend.waitForStarts(count: 1)
+        backend.releaseNext(error: CancellationError())
+        await failingCancel.value
+        XCTAssertFalse(store.isWorking)
+        XCTAssertEqual(store.summary?.sharedNotes, 1)
+        XCTAssertNil(store.failure)
     }
 
     @MainActor
@@ -84,32 +209,84 @@ final class BrowserAskArchiveTests: XCTestCase {
         let sessionID = UUID()
         let messageID = UUID()
         let receipt = BrowserAskMemoryReceipt(
-            id: "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", scopeLabel: "This Space",
+            id: "overleaf", title: "Overleaf", filePath: "sites/overleaf.md", scopeLabel: "Site www.overleaf.com",
             matchReason: "This site", score: 3, excerpt: "Legacy excerpt on disk.", tokenCost: 6)
+        var titleOnlyReceipt = receipt
+        titleOnlyReceipt.excerpt = nil
+        let forgottenLocalReceipt = BrowserAskMemoryReceipt(
+            id: "my-secret-password-note", title: "Secret password", filePath: "spaces/a/my-secret-password-note.md",
+            scopeLabel: "Site www.overleaf.com", matchReason: "This site", score: 2, excerpt: "", tokenCost: 4)
         var turn = BrowserAskTurn(id: UUID(), prompt: "Compile it", state: .done)
         turn.remoteMessageID = messageID
         turn.memoryReceipts = [receipt]
         var remoteThread = BrowserAskThread(id: UUID(), title: "Remote", hostDeviceID: hostID, turns: [turn])
         remoteThread.remoteSessionID = sessionID
-        archive.write([remoteThread])
+        var titleOnlyTurn = BrowserAskTurn(id: UUID(), prompt: "Title only", state: .done)
+        titleOnlyTurn.memoryReceipts = [titleOnlyReceipt]
+        let titleOnlyThread = BrowserAskThread(
+            id: UUID(), title: "LegacyTitleOnly", hostDeviceID: hostID, turns: [titleOnlyTurn])
+        var localForgottenTurn = BrowserAskTurn(id: UUID(), prompt: "Old local forget", state: .done)
+        localForgottenTurn.memoryReceipts = [forgottenLocalReceipt]
+        let localForgottenThread = BrowserAskThread(
+            id: UUID(), title: "LegacyLocalForgotten", hostDeviceID: nil, turns: [localForgottenTurn])
+        archive.write([remoteThread, titleOnlyThread, localForgottenThread])
 
         let remote = StubRemoteAskBackend(receipts: [messageID: [receipt]])
         let deviceLink = DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil)
         let store = AskSessionStore(local: nil, remote: remote, deviceLink: deviceLink, archive: archive)
 
-        // Legacy archive is scrubbed both in memory and back to disk on load.
-        XCTAssertNil(store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first?.excerpt)
-        XCTAssertNil(archive.read()?.first?.turns.first?.memoryReceipts.first?.excerpt)
+        // Legacy archive is scrubbed both in memory and back to disk on load (even when excerpt was already nil).
+        for id in [remoteThread.id, titleOnlyThread.id] {
+            let loaded = store.thread(id)?.turns.first?.memoryReceipts.first
+            XCTAssertTrue(loaded?.id.hasPrefix("concealed-") == true)
+            XCTAssertNotEqual(loaded?.id, "overleaf")
+            XCTAssertEqual(loaded?.title, String(localized: "Memory note"))
+            XCTAssertEqual(loaded?.filePath, "")
+            XCTAssertEqual(loaded?.scopeLabel, "")
+            XCTAssertNil(loaded?.excerpt)
+            let saved = archive.read()?.first(where: { $0.id == id })?.turns.first?.memoryReceipts.first
+            XCTAssertEqual(saved?.id, loaded?.id)
+            XCTAssertEqual(saved?.title, String(localized: "Memory note"))
+            XCTAssertEqual(saved?.filePath, "")
+            XCTAssertEqual(saved?.scopeLabel, "")
+            XCTAssertNil(saved?.excerpt)
+        }
+
+        // Legacy forgotten local receipt (excerpt == "") is scrubbed both in memory and back to disk on load.
+        let loadedLocal = store.thread(localForgottenThread.id)?.turns.first?.memoryReceipts.first
+        XCTAssertTrue(loadedLocal?.id.hasPrefix("concealed-") == true)
+        XCTAssertFalse(loadedLocal?.id.contains("secret") == true)
+        XCTAssertEqual(loadedLocal?.title, String(localized: "Forgotten memory"))
+        XCTAssertEqual(loadedLocal?.filePath, "")
+        XCTAssertEqual(loadedLocal?.scopeLabel, "")
+        XCTAssertEqual(loadedLocal?.excerpt, "")
+        let savedLocal = archive.read()?.first(where: { $0.id == localForgottenThread.id })?.turns.first?
+            .memoryReceipts.first
+        XCTAssertEqual(savedLocal?.id, loadedLocal?.id)
+        XCTAssertEqual(savedLocal?.title, String(localized: "Forgotten memory"))
+        XCTAssertEqual(savedLocal?.filePath, "")
+        XCTAssertEqual(savedLocal?.scopeLabel, "")
+        XCTAssertEqual(savedLocal?.excerpt, "")
 
         // Online refresh populates the live excerpt from the Mac.
         await store.refreshMemoryReceipts(in: remoteThread.id)
-        XCTAssertEqual(
-            store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first?.excerpt, "Legacy excerpt on disk.")
+        let live = store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first
+        XCTAssertEqual(live?.id, "overleaf")
+        XCTAssertEqual(live?.title, "Overleaf")
+        XCTAssertEqual(live?.filePath, "sites/overleaf.md")
+        XCTAssertEqual(live?.scopeLabel, "Site www.overleaf.com")
+        XCTAssertEqual(live?.excerpt, "Legacy excerpt on disk.")
 
-        // Offline refresh clears a populated cached excerpt on network failure.
+        // Offline refresh clears a populated cached identifier, title, scope, path, and excerpt on network failure.
         remote.receipts = nil
         await store.refreshMemoryReceipts(in: remoteThread.id)
-        XCTAssertNil(store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first?.excerpt)
+        let offline = store.thread(remoteThread.id)?.turns.first?.memoryReceipts.first
+        XCTAssertTrue(offline?.id.hasPrefix("concealed-") == true)
+        XCTAssertNotEqual(offline?.id, "overleaf")
+        XCTAssertEqual(offline?.title, String(localized: "Memory note"))
+        XCTAssertEqual(offline?.filePath, "")
+        XCTAssertEqual(offline?.scopeLabel, "")
+        XCTAssertNil(offline?.excerpt)
 
         // Switching Macs during an in-flight refresh ignores the stale old-Mac response.
         remote.receipts = [messageID: [receipt]]
@@ -634,4 +811,102 @@ private final class StubRemoteAskBackend: BrowserAskBackend {
         return receipts
     }
     func shutdown() async {}
+}
+
+@MainActor
+private final class StubMemoryBackend: BrowserMemoryBackend {
+    private var startedCount = 0
+    private var waitingForStart: (count: Int, continuation: CheckedContinuation<Void, Never>)?
+    private var pending: [CheckedContinuation<Void, Never>] = []
+    private var nextSummary = BrowserMemorySummary.empty
+    private var nextError: (any Error)?
+    private var nextAsidePreview: BrowserAsideImportPreview?
+    private var nextConsolidationPreview = BrowserConsolidationPreview(changes: [], contradictions: [])
+
+    func waitForStarts(count: Int) async {
+        if startedCount >= count {
+            startedCount = 0
+            return
+        }
+        await withCheckedContinuation { waitingForStart = (count, $0) }
+    }
+
+    func releaseNext(
+        summary: BrowserMemorySummary? = nil,
+        asidePreview: BrowserAsideImportPreview? = nil,
+        consolidationPreview: BrowserConsolidationPreview? = nil,
+        error: (any Error)? = nil
+    ) {
+        if let summary { nextSummary = summary }
+        if let asidePreview { nextAsidePreview = asidePreview }
+        if let consolidationPreview { nextConsolidationPreview = consolidationPreview }
+        nextError = error
+        guard !pending.isEmpty else { return }
+        pending.removeFirst().resume()
+    }
+
+    func releaseAll(
+        summary: BrowserMemorySummary? = nil,
+        asidePreview: BrowserAsideImportPreview? = nil,
+        consolidationPreview: BrowserConsolidationPreview? = nil
+    ) {
+        if let summary { nextSummary = summary }
+        if let asidePreview { nextAsidePreview = asidePreview }
+        if let consolidationPreview { nextConsolidationPreview = consolidationPreview }
+        let items = pending
+        pending.removeAll()
+        for item in items { item.resume() }
+    }
+
+    private func suspend() async {
+        startedCount += 1
+        if let waiter = waitingForStart, startedCount >= waiter.count {
+            startedCount = 0
+            waitingForStart = nil
+            waiter.continuation.resume()
+        }
+        await withCheckedContinuation { pending.append($0) }
+    }
+
+    func summary(for _: BrowserMemoryAccess) async throws -> BrowserMemorySummary {
+        await suspend()
+        if let error = nextError {
+            nextError = nil
+            throw error
+        }
+        return nextSummary
+    }
+
+    func blocks(matching _: String, scope _: BrowserMemoryScope?, for _: BrowserMemoryAccess) async throws
+        -> [BrowserMemoryBlockRow]
+    { [] }
+
+    func noteBody(_: String, for _: BrowserMemoryAccess) async throws -> String? { nil }
+    func pin(_: String, pinned _: Bool, for _: BrowserMemoryAccess) async throws {}
+    func setMuted(_: String, muted _: Bool, for _: BrowserMemoryAccess) async throws {}
+    func forget(_: String, for _: BrowserMemoryAccess) async throws -> String? { nil }
+    func edit(_: String, body _: String, for _: BrowserMemoryAccess) async throws {}
+    func approve(_: String, expectedDigest _: String, for _: BrowserMemoryAccess) async throws {}
+    func reject(_: String, expectedDigest _: String, for _: BrowserMemoryAccess) async throws {}
+
+    func previewAsideImport(from _: URL?, for _: BrowserMemoryAccess) async throws -> BrowserAsideImportPreview? {
+        await suspend()
+        return nextAsidePreview
+    }
+
+    func applyAsideImport(for _: BrowserMemoryAccess) async throws -> BrowserAsideImportSummary {
+        BrowserAsideImportSummary(created: 0, updated: 0, unchanged: 0, pendingReview: 0)
+    }
+
+    func previewConsolidation(for _: BrowserMemoryAccess) async throws -> BrowserConsolidationPreview {
+        await suspend()
+        return nextConsolidationPreview
+    }
+
+    func applyConsolidation(for _: BrowserMemoryAccess) async throws -> BrowserConsolidationSummary {
+        BrowserConsolidationSummary(transactionIDs: [], applied: 0, skipped: 0)
+    }
+
+    func undo(_: String, for _: BrowserMemoryAccess) async throws {}
+    func relieveMemoryPressure() async {}
 }

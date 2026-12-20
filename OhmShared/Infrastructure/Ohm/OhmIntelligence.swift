@@ -180,9 +180,13 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         }
     }
 
-    /// Rejecting a proposal removes it, undoably, like forgetting a note.
-    func reject(_ blockID: String, for access: BrowserMemoryAccess) async throws {
-        _ = try await forget(blockID, for: access)
+    /// Rejects a pending proposal's exact current text, failing if it changed
+    /// since it was shown or is no longer pending.
+    func reject(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
+        try await Self.translating {
+            _ = try await vault.rejectProposal(
+                blockID: blockID, expectedDigest: expectedDigest, context: Self.context(access))
+        }
     }
 
     func undo(_ transactionID: String, for access: BrowserMemoryAccess) async throws {

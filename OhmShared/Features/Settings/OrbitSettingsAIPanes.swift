@@ -76,15 +76,7 @@ struct OrbitAIMemorySettingsPane: View {
                 Button("Forget", role: .destructive) {
                     pendingForgetNote = nil
                     guard let memory = ohm?.intelligence?.memory else { return }
-                    let expectedAccess = BrowserMemoryAccess(
-                        spaceID: browser.selectedSpaceID,
-                        isPrivate: browser.isPrivateBrowsing
-                    )
-                    Task {
-                        guard memory.access == expectedAccess else { return }
-                        await memory.forget(blockID: note.id)
-                        memoryMutationGeneration &+= 1
-                    }
+                    runMemoryMutation(memory) { await memory.forget(blockID: note.id) }
                 }
             }
             Button("Cancel", role: .cancel) { pendingForgetNote = nil }
@@ -105,13 +97,24 @@ struct OrbitAIMemorySettingsPane: View {
         if accessChanged {
             memoryNotes = []
         }
-        if accessChanged || intel.memory.summary == nil {
-            await intel.memory.refresh()
-            guard !Task.isCancelled, key == memoryTaskKey else { return }
-        }
+        await intel.memory.refresh()
+        guard !Task.isCancelled, key == memoryTaskKey else { return }
         let results = await intel.memory.blocks(matching: key.query)
         guard !Task.isCancelled, key == memoryTaskKey else { return }
         memoryNotes = results
+    }
+
+    private func runMemoryMutation(_ memory: MemorySessionStore, _ action: @escaping @MainActor () async -> Void) {
+        let expectedAccess = BrowserMemoryAccess(
+            spaceID: browser.selectedSpaceID,
+            isPrivate: browser.isPrivateBrowsing
+        )
+        Task {
+            guard memory.access == expectedAccess else { return }
+            await action()
+            guard memory.access == expectedAccess, memory.failure == nil else { return }
+            memoryMutationGeneration &+= 1
+        }
     }
 
     // MARK: - Actions - Sections
@@ -191,7 +194,45 @@ struct OrbitAIMemorySettingsPane: View {
 
     @ViewBuilder
     private func memorySections(_ memory: MemorySessionStore) -> some View {
+        let proposals = memory.summary?.proposals ?? []
+
+        if !proposals.isEmpty {
+            Section("Pending Review") {
+                ForEach(proposals) { proposal in
+                    HStack(alignment: .top, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(proposal.title)
+                                .fontWeight(.medium)
+                            Text(proposal.body)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Approve") {
+                            runMemoryMutation(memory) {
+                                await memory.approveProposal(blockID: proposal.id, expectedDigest: proposal.digest)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        Button("Reject", role: .destructive) {
+                            runMemoryMutation(memory) {
+                                await memory.rejectProposal(blockID: proposal.id, expectedDigest: proposal.digest)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+
         Section("Memory Vault") {
+            if let failure = memory.failure, !failure.isEmpty {
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
             if let summary = memory.summary {
                 #if os(macOS)
                     LabeledContent("Notes", value: "\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")

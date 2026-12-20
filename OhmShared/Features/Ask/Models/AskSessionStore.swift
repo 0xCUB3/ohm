@@ -98,17 +98,30 @@ final class AskSessionStore {
         self.remote = remote
         self.deviceLink = deviceLink
         self.archive = archive
-        // A turn that was running when Ohm last quit didn't finish. Also drop
-        // any remote memory excerpts left in an older archive so forgotten
-        // Mac notes cannot linger on this device when offline.
-        var scrubbedLegacyRemoteExcerpts = false
+        // A turn that was running when Ohm last quit didn't finish. Also scrub
+        // any remote memory receipts and legacy forgotten local receipts left
+        // in an older archive so note identifiers, titles, scopes, paths, or
+        // excerpts cannot linger after forgetting.
+        var scrubbedLegacyExcerpts = false
         threads = (archive.read() ?? []).map { loaded in
             var thread = loaded
-            if thread.hostDeviceID != nil,
-                thread.turns.contains(where: { $0.memoryReceipts.contains(where: { $0.excerpt != nil }) })
-            {
-                thread = thread.archived
-                scrubbedLegacyRemoteExcerpts = true
+            if thread.hostDeviceID != nil {
+                let scrubbed = thread.archived
+                if scrubbed != thread {
+                    thread = scrubbed
+                    scrubbedLegacyExcerpts = true
+                }
+            } else {
+                for turn in thread.turns.indices {
+                    for receipt in thread.turns[turn].memoryReceipts.indices
+                    where thread.turns[turn].memoryReceipts[receipt].excerpt == "" {
+                        let before = thread.turns[turn].memoryReceipts[receipt]
+                        thread.turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: false)
+                        if thread.turns[turn].memoryReceipts[receipt] != before {
+                            scrubbedLegacyExcerpts = true
+                        }
+                    }
+                }
             }
             if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
                 thread.turns[index].state = .stopped
@@ -119,7 +132,7 @@ final class AskSessionStore {
         }.sorted { $0.updatedAt > $1.updatedAt }
         // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
         selectedThreadID = nil
-        if scrubbedLegacyRemoteExcerpts { save() }
+        if scrubbedLegacyExcerpts { save() }
     }
 
     // MARK: - Actions - Providers
@@ -914,15 +927,15 @@ final class AskSessionStore {
         }.prefix(limit).map(\.turn)
     }
 
-    /// Hides note `blockID`'s text on every turn that used it, as forgetting
-    /// the note asks; the receipt keeps that it was used.
+    /// Hides note `blockID`'s text, title, and vault path on every turn that
+    /// used it, as forgetting the note asks; the receipt keeps that it was used.
     func concealMemory(_ blockID: String) {
         var changed = false
         for thread in threads.indices {
             for turn in threads[thread].turns.indices {
                 for receipt in threads[thread].turns[turn].memoryReceipts.indices
                 where threads[thread].turns[turn].memoryReceipts[receipt].id == blockID {
-                    threads[thread].turns[turn].memoryReceipts[receipt].excerpt = ""
+                    threads[thread].turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: false)
                     changed = true
                 }
             }
@@ -952,7 +965,7 @@ final class AskSessionStore {
         guard let latest else {
             for turn in threads[index].turns.indices where !threads[index].turns[turn].state.isRunning {
                 for receipt in threads[index].turns[turn].memoryReceipts.indices {
-                    threads[index].turns[turn].memoryReceipts[receipt].excerpt = nil
+                    threads[index].turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: true)
                 }
             }
             return
