@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import OhmMemory
 import SwiftUI
 import XCTest
 
@@ -103,6 +104,33 @@ final class BrowserSpaceAccessTests: XCTestCase {
         access.lock(secondSpace.id)
         await fulfillment(of: [relockChanged], timeout: 1)
         XCTAssertEqual(access.lockedSpaceIDs, [firstSpace.id, secondSpace.id])
+    }
+
+    func testBridgeAllowsMemoryTracksSpaceLockState() throws {
+        let application = try BrowserMacApplication()
+        let bridge = OhmOhmBrowserBridge(application: application)
+        let space = try XCTUnwrap(application.browser.shownSpace)
+        let workspace = application.browser.family.workspaceID
+        let core = application.browser.core
+        let unlockedAccess = MemoryAccessContext(spaceID: space.id.memorySpaceID, isPrivateSpace: false)
+
+        XCTAssertTrue(bridge.allowsMemory(unlockedAccess))
+        XCTAssertTrue(bridge.allowsMemory(MemoryAccessContext(spaceID: nil, isPrivateSpace: true)))
+        XCTAssertTrue(bridge.allowsMemory(MemoryAccessContext(spaceID: nil, isPrivateSpace: false)))
+        XCTAssertFalse(bridge.allowsMemory(MemoryAccessContext(spaceID: "not-a-uuid", isPrivateSpace: false)))
+        XCTAssertFalse(bridge.allowsMemory(MemoryAccessContext(spaceID: UUID().memorySpaceID, isPrivateSpace: false)))
+
+        XCTAssertNil(application.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: space.id))
+        application.spaceAccess.lock(space.id)
+        XCTAssertFalse(bridge.allowsMemory(unlockedAccess))
+
+        let requestID = UUID()
+        try core.send(BeginUnlockingSpace(workspaceID: workspace, spaceID: space.id, requestID: requestID))
+        try core.send(FinishUnlockingSpace(spaceID: space.id, requestID: requestID, authenticated: true))
+        XCTAssertTrue(bridge.allowsMemory(unlockedAccess))
+
+        application.spaceAccess.lock(space.id)
+        XCTAssertFalse(bridge.allowsMemory(unlockedAccess))
     }
 
 }

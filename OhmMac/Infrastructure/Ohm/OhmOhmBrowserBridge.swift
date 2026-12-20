@@ -695,6 +695,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
     }
 
+    /// Whether `access` may reach its Space's memory right now. Private and
+    /// global access carry no Space lock to revoke; a Space-scoped access
+    /// fails closed if its ID isn't a UUID or that Space is locked or gone.
+    func allowsMemory(_ access: MemoryAccessContext) -> Bool {
+        if access.isPrivateSpace { return true }
+        guard let rawID = access.spaceID else { return true }
+        guard let spaceID = UUID(uuidString: rawID) else { return false }
+        return spaces().contains { $0.id == spaceID }
+    }
+
     func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     {

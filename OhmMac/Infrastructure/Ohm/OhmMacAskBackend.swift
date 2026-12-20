@@ -591,6 +591,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
             }
             return pageTabID
         }()
+        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID),
+            browser.allowsMemory(origin.access)
+        else {
+            return
+        }
         let pageExcerpt: PrefetchedPageExcerpt? =
             if let prefetchTabID {
                 await host.dispatcher.prefetchPageContext(tabID: prefetchTabID, context: policy)
@@ -601,13 +606,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         let bundle = await bundleTask
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
+        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID),
+            browser.allowsMemory(origin.access)
+        else {
             return
         }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
         var prompt = await promptTask
         guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-            turns.isActive(threadID: request.threadID, turnID: request.turnID)
+            turns.isActive(threadID: request.threadID, turnID: request.turnID),
+            browser.allowsMemory(origin.access)
         else {
             return
         }
@@ -1025,8 +1033,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 socketURL: directory.appending(path: "ohm.sock"), dispatcher: dispatcher, requireNonceHandshake: true,
                 policyContextProvider: { [weak self] in
                     await MainActor.run {
-                        self?.threadHosts[threadID]?.activeTurn?.policy
-                            ?? AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
+                        guard let self, let policy = self.threadHosts[threadID]?.activeTurn?.policy,
+                            self.browser.allowsMemory(policy.effectiveMemoryAccess)
+                        else {
+                            return AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
+                        }
+                        return policy
                     }
                 },
                 allowWorkspaceTools: true)
