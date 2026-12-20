@@ -1634,14 +1634,8 @@ public actor AgentToolDispatcher {
         guard !access.isPrivateSpace, let memoryVault else { return "[]" }
         guard let query = args["query"] as? String else { throw AgentDispatchError.invalidArguments("Missing 'query'") }
         let limit = max(1, Self.intArg(args["limit"]) ?? 10)
-        var hits = try await memoryVault.search(query: query, limit: limit, isPrivateSpace: false)
-        let notes = (try? await memoryVault.recall(query: query, context: access, limit: limit)) ?? []
-        hits += notes.map {
-            MemorySearchHit(
-                relativePath: $0.pathOrURL, section: $0.title,
-                blockID: String($0.id.dropFirst("memory:".count)), snippet: $0.snippet, rank: -$0.score)
-        }
-        return try encodeCodable(Array(hits.prefix(limit)))
+        let hits = try await memoryVault.searchWithLegacyFallback(query: query, context: access, limit: limit)
+        return try encodeCodable(hits)
     }
 
     private func executeMemoryRead(args: [String: Any], context: AgentPolicyContext) async throws -> String {
