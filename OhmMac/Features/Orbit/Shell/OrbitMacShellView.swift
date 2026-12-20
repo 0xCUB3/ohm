@@ -326,11 +326,25 @@ struct OrbitMacShellView: View {
             }
             .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
             .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
-            .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
+            .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
+                    model.chrome.isDownloadsPresented = false
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
+                }
+            }
+            .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
+                guard isPresented else { return }
+                guard !model.selectedSpaceIsLocked else {
+                    model.chrome.isDownloadsPresented = false
+                    return
+                }
+                if isReaderFocusMode {
+                    setReaderFocusMode(false)
+                }
+                if let profileID = model.browser.shownSpace?.profileID {
+                    _ = model.pages.downloadCenter.acknowledgeItems(for: profileID)
                 }
             }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, lockedIDs in
@@ -645,7 +659,8 @@ struct OrbitMacShellView: View {
                     onToggleSidebar: toggleSidebarLayout,
                     onOpenCommandPalette: { openUnifiedNewTab() },
                     agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
+                    activeDrawerThreadID: activeDrawerThreadID,
+                    presentsDownloadsPopover: showsSidebarChrome
                 )
                 .environment(\.orbitAgentBeadsHost, .dockedSidebar)
                 .frame(width: effectiveSidebarWidth)
@@ -892,7 +907,8 @@ struct OrbitMacShellView: View {
                         openUnifiedNewTab()
                     },
                     agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
+                    activeDrawerThreadID: activeDrawerThreadID,
+                    presentsDownloadsPopover: false
                 )
                 .environment(\.orbitAgentBeadsHost, .edgePeekSidebar)
                 .frame(width: effectiveSidebarWidth)
@@ -1061,6 +1077,7 @@ struct OrbitMacShellView: View {
         if isOn {
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
+            model.chrome.isDownloadsPresented = false
             agentBeads.closeCard()
             agentBeads.dismissUrgentPopover()
         }

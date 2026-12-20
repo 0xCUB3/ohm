@@ -215,7 +215,6 @@ struct OrbitAgentBeadsButton: View {
                 .fixedSize()
                 .popover(isPresented: isPopoverPresented, arrowEdge: arrowEdge) {
                     popoverContent
-                        .orbitPopoverSurface(colorScheme: colorScheme)
                 }
                 .accessibilityIdentifier("orbit-agent-beads")
                 .accessibilityLabel(current.label)

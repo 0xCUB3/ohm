@@ -5,6 +5,13 @@ import SwiftUI
 /// per-Space and per-credential Agent Access Policy, Apple Passwords / FIDO CXF import,
 /// and the local secret-free agent audit log.
 struct OrbitVaultSettingsPane: View {
+    // MARK: - Types
+
+    private struct SpaceReloadKey: Hashable {
+        let id: UUID?
+        let isLocked: Bool
+    }
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -15,10 +22,16 @@ struct OrbitVaultSettingsPane: View {
     @State private var summaries: [VaultCredentialSummary] = []
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var isLoading = false
+    @State private var isUnlockingSpace = false
     @State private var statusMessage: String?
 
     private var selectedSpace: SpaceModel? {
         browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
+    }
+
+    private var reloadKey: SpaceReloadKey {
+        let space = selectedSpace
+        return SpaceReloadKey(id: space?.id, isLocked: space.map { spaceAccess.isLocked($0) } ?? false)
     }
 
     var body: some View {
@@ -28,8 +41,23 @@ struct OrbitVaultSettingsPane: View {
             if let space = selectedSpace, let vault {
                 if spaceAccess.isLocked(space) {
                     Section("Locked Space") {
-                        Text("Unlock \(space.settings.name) to view or manage Ohm Vault credentials.")
-                            .foregroundStyle(.secondary)
+                        let isUnlocking = isUnlockingSpace || spaceAccess.isAuthenticating(space)
+                        ContentUnavailableView {
+                            Label("Space Locked", systemImage: "lock.fill")
+                        } description: {
+                            Text("Unlock \(space.settings.name) to view or manage Ohm Vault credentials.")
+                        } actions: {
+                            Button(isUnlocking ? "Unlocking…" : "Unlock") {
+                                guard !isUnlocking else { return }
+                                isUnlockingSpace = true
+                                Task {
+                                    defer { isUnlockingSpace = false }
+                                    _ = await spaceAccess.unlock(space)
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isUnlocking)
+                        }
                     }
                 } else {
                     importSection(space: space, vault: vault)
@@ -43,7 +71,7 @@ struct OrbitVaultSettingsPane: View {
         .onAppear {
             if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
         }
-        .task(id: selectedSpace?.id) {
+        .task(id: reloadKey) {
             await reload()
         }
         .onChange(of: vault?.lastImportSummary) { _, _ in
@@ -95,14 +123,13 @@ struct OrbitVaultSettingsPane: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     #if os(macOS)
-                        Text("In Apple Passwords, choose File › Export Data to Another App… and pick Ohm.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        let exportStep = String(localized: "File › Export Data to Another App…")
                     #else
-                        Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        let exportStep = String(localized: "Export Data to Another App")
                     #endif
+                    Text("In Apple Passwords, choose \(exportStep) and pick Ohm.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     #if os(macOS)
                         HStack {
                             Button("Open Apple Passwords…") {
@@ -165,7 +192,7 @@ struct OrbitVaultSettingsPane: View {
     @ViewBuilder
     private func credentialsSection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
         Section("Saved Credentials & Passkeys (\(summaries.count))") {
-            if isLoading {
+            if isLoading && summaries.isEmpty {
                 ProgressView()
             } else if summaries.isEmpty {
                 Text("No saved logins or passkeys in \(space.settings.name).")

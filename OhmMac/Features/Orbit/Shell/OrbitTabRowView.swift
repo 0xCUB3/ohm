@@ -416,7 +416,6 @@ private struct OrbitTabCellView: View {
                 model: model,
                 onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
             )
-            .labelStyle(.titleAndIcon)
         }
     }
 }
@@ -802,9 +801,8 @@ struct OrbitInlineSplitTabRowView: View {
         HStack(spacing: 0) {
             ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
                 if index > 0 {
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor).opacity(0.6))
-                        .frame(width: 0.5, height: 14)
+                    Divider()
+                        .frame(height: 14)
                 }
 
                 OrbitSplitMemberCell(
@@ -933,135 +931,138 @@ struct OrbitTabContextMenuContent: View {
     }
 
     var body: some View {
-        Button {
-            if let page = residentPage {
-                page.performReload(.standard)
-            } else {
-                model.browser.selectTab(tab.id)
-                model.pages.select()
-                model.pages.reload(.standard)
-            }
-        } label: {
-            Label("Reload", systemImage: "arrow.clockwise")
-        }
-
-        if model.browser.canSplitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+        Group {
             Button {
-                if model.browser.splitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+                if let page = residentPage {
+                    page.performReload(.standard)
+                } else {
+                    model.browser.selectTab(tab.id)
+                    model.pages.select()
+                    model.pages.reload(.standard)
+                }
+            } label: {
+                Label("Reload", systemImage: "arrow.clockwise")
+            }
+
+            if model.browser.canSplitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+                Button {
+                    if model.browser.splitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+                        model.pages.select()
+                    }
+                } label: {
+                    Label("Open in Split", systemImage: "rectangle.split.2x1")
+                }
+            } else if tab.splitGroupID != nil {
+                if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) {
+                    Button {
+                        _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
+                    } label: {
+                        Label("Move Left", systemImage: "arrow.left")
+                    }
+                }
+                if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) {
+                    Button {
+                        _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
+                    } label: {
+                        Label("Move Right", systemImage: "arrow.right")
+                    }
+                }
+                Button {
+                    if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) {
+                        model.pages.select()
+                    }
+                } label: {
+                    Label("Remove from Split", systemImage: "rectangle.split.2x1.slash")
+                }
+            }
+
+            Button {
+                if model.browser.duplicateTab(tab.id, matching: spaceAssignment) != nil {
+                    model.pages.reconcile()
                     model.pages.select()
                 }
             } label: {
-                Label("Open in Split", systemImage: "rectangle.split.2x1")
+                Label("Duplicate", systemImage: "plus.square.on.square")
             }
-        } else if tab.splitGroupID != nil {
-            if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) {
-                Button {
-                    _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
-                } label: {
-                    Label("Move Left", systemImage: "arrow.left")
-                }
-            }
-            if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) {
-                Button {
-                    _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
-                } label: {
-                    Label("Move Right", systemImage: "arrow.right")
-                }
-            }
+
             Button {
-                if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) {
+                do {
+                    _ = try model.browser.togglePin(tab.id)
                     model.pages.select()
+                } catch {
+                    BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
                 }
             } label: {
-                Label("Remove from Split", systemImage: "rectangle.split.2x1.slash")
+                Label(
+                    tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
+                    systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
+                )
             }
-        }
 
-        Button {
-            if model.browser.duplicateTab(tab.id, matching: spaceAssignment) != nil {
-                model.pages.reconcile()
-                model.pages.select()
+            if let adBlockAction {
+                Divider()
+                Button {
+                    adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: residentPage)
+                } label: {
+                    Label(adBlockAction.title, systemImage: adBlockAction.systemImage)
+                }
             }
-        } label: {
-            Label("Duplicate", systemImage: "plus.square.on.square")
-        }
 
-        Button {
-            do {
-                _ = try model.browser.togglePin(tab.id)
-                model.pages.select()
-            } catch {
-                BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
-            }
-        } label: {
-            Label(
-                tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
-                systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
-            )
-        }
-
-        if let adBlockAction {
-            Divider()
-            Button {
-                adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: residentPage)
-            } label: {
-                Label(adBlockAction.title, systemImage: adBlockAction.systemImage)
-            }
-        }
-
-        if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
-            Divider()
-            Menu {
-                Group {
-                    Label(
-                        "Using \(String(localized: currentEngine.title))",
-                        systemImage: "checkmark"
-                    )
-                    .disabled(true)
-                    Divider()
-                    ForEach(otherEngines, id: \.self) { engine in
-                        let engineName = String(localized: engine.title)
-                        Button {
-                            page.corePage.move(to: engine)
-                        } label: {
-                            Label("Open Page in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        if let origin = page.corePage.currentSiteOrigin {
+            if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
+                Divider()
+                Menu {
+                    Group {
+                        Label(
+                            "Using \(String(localized: currentEngine.title))",
+                            systemImage: "checkmark"
+                        )
+                        .disabled(true)
+                        Divider()
+                        ForEach(otherEngines, id: \.self) { engine in
+                            let engineName = String(localized: engine.title)
                             Button {
-                                page.corePage.openCurrentSite(on: engine)
+                                page.corePage.move(to: engine)
+                            } label: {
+                                Label("Open Page in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
+                            }
+                            if let origin = page.corePage.currentSiteOrigin {
+                                Button {
+                                    page.corePage.openCurrentSite(on: engine)
+                                } label: {
+                                    Label(
+                                        page.corePage.isInPrivateWorkspace
+                                            ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
+                                            : "Always Open \(origin.shortDisplayName) in \(engineName)",
+                                        systemImage: "globe"
+                                    )
+                                }
+                            }
+                        }
+                        if let rule = page.corePage.savedSiteEngineRule {
+                            Divider()
+                            Button {
+                                page.corePage.forgetSavedSiteEngineRule()
                             } label: {
                                 Label(
-                                    page.corePage.isInPrivateWorkspace
-                                        ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
-                                        : "Always Open \(origin.shortDisplayName) in \(engineName)",
-                                    systemImage: "globe"
+                                    "Use Default Engine for \(rule.origin.shortDisplayName)",
+                                    systemImage: "arrow.uturn.backward"
                                 )
                             }
                         }
                     }
-                    if let rule = page.corePage.savedSiteEngineRule {
-                        Divider()
-                        Button {
-                            page.corePage.forgetSavedSiteEngineRule()
-                        } label: {
-                            Label(
-                                "Use Default Engine for \(rule.origin.shortDisplayName)",
-                                systemImage: "arrow.uturn.backward"
-                            )
-                        }
-                    }
+                    .labelStyle(.titleAndIcon)
+                } label: {
+                    Label("Engine", systemImage: "arrow.triangle.2.circlepath")
                 }
-                .labelStyle(.titleAndIcon)
-            } label: {
-                Label("Engine", systemImage: "arrow.triangle.2.circlepath")
+            }
+
+            Divider()
+
+            Button(role: .destructive, action: onClose) {
+                Label("Close Tab", systemImage: "xmark")
             }
         }
-
-        Divider()
-
-        Button(role: .destructive, action: onClose) {
-            Label("Close Tab", systemImage: "xmark")
-        }
+        .labelStyle(.titleAndIcon)
     }
 }
 

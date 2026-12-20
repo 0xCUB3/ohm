@@ -158,7 +158,14 @@ struct BrowserMacCommand {
     static let showDownloads = BrowserMacCommand(
         .showDownloads, isAvailable: { $0.supportsEngineCapability(.downloads) },
         isOn: { $0.chrome.isDownloadsPresented },
-        run: { $0.chrome.isDownloadsPresented.toggle() })
+        run: { actions in
+            let isLocked = actions.browser.shownSpace.map(actions.spaceAccess.isLocked) ?? false
+            guard !isLocked else {
+                actions.chrome.isDownloadsPresented = false
+                return
+            }
+            actions.chrome.isDownloadsPresented.toggle()
+        })
     static let showWebInspector = BrowserMacCommand(
         .showWebInspector, actsOnPage: true, isAvailable: { $0.supportsPageCapability(.inspector) },
         run: { _ = $0.shownPage?.showWebInspector() })

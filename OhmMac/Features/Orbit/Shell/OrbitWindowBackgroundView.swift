@@ -203,11 +203,6 @@ extension View {
         )
     }
 
-    /// Shared native popover chrome using the window background surface.
-    func orbitPopoverSurface(colorScheme _: ColorScheme = .light) -> some View {
-        presentationBackground(Color(nsColor: .windowBackgroundColor))
-    }
-
     /// Unified floating glass card surface (retained for callers outside Shell/):
     /// keeps text legible over bright web pages and delegates to `orbitFloatingSurface`
     /// so macOS 26 avoids duplicate stroke rims.

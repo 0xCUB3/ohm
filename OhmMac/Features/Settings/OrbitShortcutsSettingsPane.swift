@@ -88,15 +88,9 @@ struct OrbitShortcutsSettingsPane: View {
 
             if groups.isEmpty {
                 Section {
-                    Text(
-                        String(
-                            format: String(localized: SettingsLabel.noResultsForQuery.text),
-                            model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        )
+                    ContentUnavailableView.search(
+                        text: model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
                     )
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
                 }
             } else {
                 ForEach(groups) { group in
@@ -220,23 +214,10 @@ struct OrbitShortcutsSettingsPane: View {
             } label: {
                 Text(shortcutLabel)
                     .font(.system(.callout, design: isRecording ? .default : .monospaced))
-                    .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .frame(minWidth: 68)
-                    .background {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isRecording ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.06))
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(
-                                isRecording ? Color.accentColor : Color.primary.opacity(0.14),
-                                lineWidth: isRecording ? 1.5 : 0.75
-                            )
-                    }
+                    .frame(minWidth: 56)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .tint(isRecording ? .accentColor : nil)
             .help(String(localized: SettingsLabel.shortcutRecorderHelp.text))
             .accessibilityLabel(
                 String(

@@ -20,6 +20,7 @@ struct OrbitSidebarView: View {
     let onOpenCommandPalette: () -> Void
     let agentBeads: OrbitAgentBeadsController
     var activeDrawerThreadID: UUID? = nil
+    var presentsDownloadsPopover: Bool = true
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -110,9 +111,7 @@ struct OrbitSidebarView: View {
 
                             // 0.5 pt subtle hairline divider separating Pinned/Saved from Daily Tabs.
                             if !pinnedTabs.isEmpty || !savedRows.isEmpty {
-                                Rectangle()
-                                    .fill(Color(nsColor: .separatorColor).opacity(0.6))
-                                    .frame(height: 0.5)
+                                Divider()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                             }
@@ -166,7 +165,7 @@ struct OrbitSidebarView: View {
         ZStack {
             OrbitWindowDragArea()
 
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 // Reserve traffic lights slot when they share the sidebar's top-left corner.
                 if !isFullScreen && !sidebarOnRight {
                     Color.clear
@@ -180,7 +179,13 @@ struct OrbitSidebarView: View {
                     action: onToggleSidebar
                 )
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
+
+                OrbitDownloadsButton(
+                    model: model,
+                    arrowEdge: .bottom,
+                    presentsPopover: presentsDownloadsPopover
+                )
 
                 OrbitNavigationControls(model: model, isLocked: isActiveSpaceLocked)
             }
