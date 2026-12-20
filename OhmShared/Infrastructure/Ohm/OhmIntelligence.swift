@@ -374,11 +374,18 @@ struct OhmAskTrust: Hashable, Sendable {
 
     // MARK: - Actions
 
-    /// Whether `action` may run without asking: never one the blast-radius
-    /// gate holds for approval, else when the dial is hands-free or the
-    /// action's site is trusted.
-    func allows(_ action: ProposedBrowserAction) -> Bool {
-        switch ActionBlastRadiusGate.evaluate(action: action, taint: ScopeTaintGate(), sourceOrigin: action.origin)
+    /// Whether `action` may run without asking: never when the caller omits
+    /// the session's `ScopeTaintGate` (fail closed), never when the
+    /// blast-radius gate holds or blocks it, else when the dial is hands-free
+    /// or the action's site is trusted.
+    func allows(
+        _ action: ProposedBrowserAction,
+        taint: ScopeTaintGate? = nil,
+        sourceOrigin: String? = nil
+    ) -> Bool {
+        guard let taint else { return false }
+        return
+            switch ActionBlastRadiusGate.evaluate(action: action, taint: taint, sourceOrigin: sourceOrigin ?? "")
             .disposition
         {
         case .requireExplicitApproval, .blockTainted: false

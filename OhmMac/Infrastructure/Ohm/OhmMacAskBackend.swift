@@ -818,7 +818,11 @@ final class OhmAskApprovalRouter {
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        if OhmAskTrust.saved.allows(request.proposedAction) { return true }
+        if OhmAskTrust.saved.allows(
+            request.proposedAction, taint: request.scopeTaint, sourceOrigin: request.sourceOrigin)
+        {
+            return true
+        }
         let requestID = request.requestID
         let timeoutDuration = timeout
         return await withTaskCancellationHandler {

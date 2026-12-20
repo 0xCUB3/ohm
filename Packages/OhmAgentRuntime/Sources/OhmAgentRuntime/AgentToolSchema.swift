@@ -109,6 +109,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let tabID: UUID?
     public let ref: String?
     public let detail: String?
+    public let scopeTaint: ScopeTaintGate?
+    public let sourceOrigin: String?
 
     public init(
         requestID: UUID = UUID(),
@@ -118,7 +120,9 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         reversibility: ReversibilityLevel,
         tabID: UUID? = nil,
         ref: String? = nil,
-        detail: String? = nil
+        detail: String? = nil,
+        scopeTaint: ScopeTaintGate? = nil,
+        sourceOrigin: String? = nil
     ) {
         self.requestID = requestID
         self.toolName = toolName
@@ -128,6 +132,23 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.tabID = tabID
         self.ref = ref
         self.detail = detail
+        self.scopeTaint = scopeTaint
+        self.sourceOrigin = sourceOrigin
+    }
+
+    func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?) -> AgentApprovalRequest {
+        AgentApprovalRequest(
+            requestID: requestID,
+            toolName: toolName,
+            domain: domain,
+            actionSummary: actionSummary,
+            reversibility: reversibility,
+            tabID: tabID,
+            ref: ref,
+            detail: detail,
+            scopeTaint: taint,
+            sourceOrigin: sourceOrigin
+        )
     }
 
     public var proposedAction: ProposedBrowserAction {
@@ -1959,8 +1980,26 @@ public actor AgentToolDispatcher {
     }
 
     private func requireApproval(_ request: AgentApprovalRequest, context: AgentPolicyContext) async throws {
-        guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
-        if !(await handler(request)) { throw AgentDispatchError.approvalRequired(request) }
+        var effectiveTaint = scopeTaintGate
+        if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
+            effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
+        }
+        let targetOrigin = request.domain.lowercased()
+        let sourceOrigin: String?
+        if effectiveTaint.readCredentialed {
+            sourceOrigin =
+                inScopeOrigins.first { origin in
+                    guard let host = URL(string: origin)?.host?.lowercased() else {
+                        return origin.lowercased() != targetOrigin
+                    }
+                    return host != targetOrigin
+                } ?? inScopeOrigins.first
+        } else {
+            sourceOrigin = inScopeOrigins.first ?? (targetOrigin.isEmpty ? nil : targetOrigin)
+        }
+        let enriched = request.withScopeContext(taint: effectiveTaint, sourceOrigin: sourceOrigin)
+        guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(enriched) }
+        if !(await handler(enriched)) { throw AgentDispatchError.approvalRequired(enriched) }
     }
 
     // MARK: - Snapshots & Actions Helpers

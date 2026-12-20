@@ -54,6 +54,7 @@ public sealed record FinishDeletingSpace(Guid WorkspaceId, Guid WindowId, Guid S
         app.Device.ForgetDownloads(SpaceId, changes);
         app.Device.ForgetBlockingSites(SpaceId, changes);
         if (deletion is not null) app.Device.ForgetSiteZoom(deletion.Erasing);
+        app.Storage?.SaveDevice();
     }
 
     #endregion

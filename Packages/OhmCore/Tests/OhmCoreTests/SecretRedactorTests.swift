@@ -123,4 +123,17 @@ struct SecretRedactorTests {
         #expect(try decoder.decode([Turn].self, from: redacted) == expected)
         #expect(SecretRedactor.redactStrings(inJSON: Data("not json".utf8)) == nil)
     }
+
+    @Test("Form-encoded and query-encoded known secrets are redacted")
+    func formEncodedKnownSecretsAreRedacted() {
+        let secret = "p@ss&word+1=2 with space?"
+        let strictEncoded = "p%40ss%26word%2B1%3D2%20with%20space%3F"
+        let formEncoded = "p%40ss%26word%2B1%3D2+with+space%3F"
+        let leaked = "body=pw=\(strictEncoded)&alt=\(formEncoded)&raw=\(secret)"
+        let scrubbed = SecretRedactor.redact(leaked, knownSecrets: [secret])
+        #expect(!scrubbed.contains("p%40ss"))
+        #expect(!scrubbed.contains("%26word"))
+        #expect(!scrubbed.contains(secret))
+        #expect(scrubbed == "body=pw=[REDACTED]&alt=[REDACTED]&raw=[REDACTED]")
+    }
 }

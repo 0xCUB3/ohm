@@ -204,7 +204,11 @@ final class OhmMacExternalAgentHost {
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
-        if OhmAskTrust.saved.allows(request.proposedAction) { return true }
+        if OhmAskTrust.saved.allows(
+            request.proposedAction, taint: request.scopeTaint, sourceOrigin: request.sourceOrigin)
+        {
+            return true
+        }
         // The server doesn't say which connection asks, so one is named only when it must be the one.
         let names = Set(server?.connectedClients.map(\.identity.displayName) ?? [])
         let agent = names.count == 1 ? names.first : nil

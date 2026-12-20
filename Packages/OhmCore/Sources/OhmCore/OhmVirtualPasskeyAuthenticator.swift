@@ -105,6 +105,7 @@ public struct VirtualAuthenticatorContext: Sendable {
     public let spaceDefaultPolicy: VaultAgentPolicy
     public let policyOverride: (@Sendable (UUID) -> VaultAgentPolicy?)?
     public let actor: String
+    public let isAgentInitiated: Bool
     public let isDeviceUnlocked: @Sendable () -> Bool
     public let isSpaceLockedCheck: (@Sendable () async -> Bool)?
     public let requestConfirmation: @Sendable (_ rpId: String, _ userName: String) async -> Bool
@@ -116,6 +117,7 @@ public struct VirtualAuthenticatorContext: Sendable {
         spaceDefaultPolicy: VaultAgentPolicy = .never,
         policyOverride: (@Sendable (UUID) -> VaultAgentPolicy?)? = nil,
         actor: String = "agent",
+        isAgentInitiated: Bool = false,
         isDeviceUnlocked: @escaping @Sendable () -> Bool = { true },
         isSpaceLockedCheck: (@Sendable () async -> Bool)? = nil,
         requestConfirmation: @escaping @Sendable (_ rpId: String, _ userName: String) async -> Bool = { _, _ in false }
@@ -126,9 +128,38 @@ public struct VirtualAuthenticatorContext: Sendable {
         self.spaceDefaultPolicy = spaceDefaultPolicy
         self.policyOverride = policyOverride
         self.actor = actor
+        self.isAgentInitiated = isAgentInitiated
         self.isDeviceUnlocked = isDeviceUnlocked
         self.isSpaceLockedCheck = isSpaceLockedCheck
         self.requestConfirmation = requestConfirmation
+    }
+}
+
+private actor PasskeyAssertionSerializer {
+    private var busyKeys: Set<UUID> = []
+    private var waiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+
+    func acquire(_ key: UUID) async {
+        if busyKeys.insert(key).inserted {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters[key, default: []].append(continuation)
+        }
+    }
+
+    func release(_ key: UUID) {
+        if var queue = waiters[key], !queue.isEmpty {
+            let next = queue.removeFirst()
+            if queue.isEmpty {
+                waiters.removeValue(forKey: key)
+            } else {
+                waiters[key] = queue
+            }
+            next.resume()
+        } else {
+            busyKeys.remove(key)
+        }
     }
 }
 
@@ -139,6 +170,10 @@ public struct VirtualAuthenticatorContext: Sendable {
 /// blocks Private Spaces, enforces `VaultAgentPolicy`, increments `signCount`, and logs every use
 /// to `VaultAuditLog` without ever exposing private key bytes.
 public struct OhmVirtualPasskeyAuthenticator: Sendable {
+    // MARK: - Static Variables
+
+    private static let signCountSerializer = PasskeyAssertionSerializer()
+
     // MARK: - Variables
 
     public let store: any VaultPasskeyStoring
@@ -193,8 +228,14 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         let effectivePolicy =
             context.policyOverride?(record.metadata.id) ?? record.metadata.agentPolicy ?? context.spaceDefaultPolicy
         do {
-            try await enforcePolicy(
-                effectivePolicy, rpId: rpId, userName: record.metadata.userName, preAuthorized: false, context: context)
+            _ = try await enforcePolicy(
+                effectivePolicy,
+                rpId: rpId,
+                userName: record.metadata.userName,
+                preAuthorized: false,
+                userVerificationRequired: false,
+                context: context
+            )
         } catch {
             await recordAudit(
                 context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
@@ -216,6 +257,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         allowCredentialIDs: [Data] = [],
         preferredRecordID: UUID? = nil,
         preAuthorized: Bool = false,
+        userVerification: String? = nil,
         context: VirtualAuthenticatorContext
     ) async throws -> WebAuthnAssertionResponse {
         guard !context.isPrivateSpace else {
@@ -248,66 +290,88 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         guard
             let selectedMeta = matching.sorted(by: { ($0.lastUsedAt ?? $0.createdAt) > ($1.lastUsedAt ?? $1.createdAt) }
             ).first,
-            var record = try await store.passkeyRecord(id: selectedMeta.id, in: context.spaceID)
+            let initialRecord = try await store.passkeyRecord(id: selectedMeta.id, in: context.spaceID)
         else {
             throw OhmVaultError.credentialNotFound(preferredRecordID ?? UUID())
         }
 
         let effectivePolicy =
-            context.policyOverride?(record.metadata.id) ?? record.metadata.agentPolicy ?? context.spaceDefaultPolicy
+            context.policyOverride?(initialRecord.metadata.id) ?? initialRecord.metadata.agentPolicy
+            ?? context.spaceDefaultPolicy
+        let userVerificationRequired = userVerification?.lowercased() == "required"
+        let userVerified: Bool
         do {
-            try await enforcePolicy(
+            userVerified = try await enforcePolicy(
                 effectivePolicy,
                 rpId: rpId,
-                userName: record.metadata.userName,
+                userName: initialRecord.metadata.userName,
                 preAuthorized: preAuthorized,
+                userVerificationRequired: userVerificationRequired,
                 context: context
             )
         } catch {
             await recordAudit(
-                context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: initialRecord.metadata.id,
                 action: .signPasskey, outcome: .denied, detail: error.localizedDescription)
             throw error
         }
 
         if let check = context.isSpaceLockedCheck, await check() {
             await recordAudit(
-                context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: initialRecord.metadata.id,
                 action: .signPasskey, outcome: .denied, detail: "Locked Space blocked")
             throw OhmVaultError.lockedSpaceBlocked
         }
 
-        let privateKey = try Self.importP256PrivateKey(from: record.privateKeyData)
-        let newSignCount = record.metadata.signCount &+ 1
-        let clientDataJSON = try Self.makeClientDataJSON(
-            type: "webauthn.get",
-            challenge: challenge,
-            origin: Self.canonicalOriginString(tabOrigin)
-        )
-        let authenticatorData = Self.makeAssertionAuthenticatorData(rpId: rpId.lowercased(), signCount: newSignCount)
+        let recordID = initialRecord.metadata.id
+        let response: WebAuthnAssertionResponse
+        await Self.signCountSerializer.acquire(recordID)
+        do {
+            guard var record = try await store.passkeyRecord(id: recordID, in: context.spaceID) else {
+                throw OhmVaultError.credentialNotFound(recordID)
+            }
+            let privateKey = try Self.importP256PrivateKey(from: record.privateKeyData)
+            let newSignCount = record.metadata.signCount &+ 1
+            let clientDataJSON = try Self.makeClientDataJSON(
+                type: "webauthn.get",
+                challenge: challenge,
+                origin: Self.canonicalOriginString(tabOrigin)
+            )
+            let authenticatorData = Self.makeAssertionAuthenticatorData(
+                rpId: rpId.lowercased(),
+                signCount: newSignCount,
+                userVerified: userVerified
+            )
 
-        var signedPayload = Data()
-        signedPayload.append(authenticatorData)
-        signedPayload.append(Data(SHA256.hash(data: clientDataJSON)))
+            var signedPayload = Data()
+            signedPayload.append(authenticatorData)
+            signedPayload.append(Data(SHA256.hash(data: clientDataJSON)))
 
-        let signature = try privateKey.signature(for: signedPayload).derRepresentation
+            let signature = try privateKey.signature(for: signedPayload).derRepresentation
 
-        record.metadata.signCount = newSignCount
-        record.metadata.lastUsedAt = Date()
-        try await store.savePasskey(record, in: context.spaceID)
+            record.metadata.signCount = newSignCount
+            record.metadata.lastUsedAt = Date()
+            try await store.savePasskey(record, in: context.spaceID)
+
+            response = WebAuthnAssertionResponse(
+                credentialID: record.metadata.credentialID,
+                authenticatorData: authenticatorData,
+                clientDataJSON: clientDataJSON,
+                signature: signature,
+                userHandle: record.metadata.userHandle,
+                signCount: newSignCount
+            )
+            await Self.signCountSerializer.release(recordID)
+        } catch {
+            await Self.signCountSerializer.release(recordID)
+            throw error
+        }
 
         await recordAudit(
-            context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
-            action: .signPasskey, outcome: .allowed, detail: "signCount=\(newSignCount)")
+            context: context, origin: tabOrigin, rpId: rpId, credentialID: recordID,
+            action: .signPasskey, outcome: .allowed, detail: "signCount=\(response.signCount)")
 
-        return WebAuthnAssertionResponse(
-            credentialID: record.metadata.credentialID,
-            authenticatorData: authenticatorData,
-            clientDataJSON: clientDataJSON,
-            signature: signature,
-            userHandle: record.metadata.userHandle,
-            signCount: newSignCount
-        )
+        return response
     }
 
     // MARK: - Actions - Creation (Attestation)
@@ -332,13 +396,15 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         try VaultOriginMatcher.validateRPID(rpId, forTabOrigin: tabOrigin)
 
         let effectivePolicy = policy ?? context.spaceDefaultPolicy
-        if effectivePolicy == .ask {
+        var userVerified = false
+        if effectivePolicy == .ask || !context.isAgentInitiated {
             let approved = await context.requestConfirmation(rpId, userName)
             guard approved else { throw OhmVaultError.userDeclined }
+            userVerified = true
         }
 
         let privateKey = P256.Signing.PrivateKey()
-        let credentialID = Self.randomBytes(count: 32)
+        let credentialID = try Self.randomBytes(count: 32)
         let normalizedRPID = rpId.lowercased()
 
         let clientDataJSON = try Self.makeClientDataJSON(
@@ -352,7 +418,8 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             rpId: normalizedRPID,
             signCount: 0,
             credentialID: credentialID,
-            cosePublicKey: cosePublicKey
+            cosePublicKey: cosePublicKey,
+            userVerified: userVerified
         )
         let attestationObject = Self.encodeNoneAttestationObject(authData: authData)
 
@@ -436,19 +503,34 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         rpId: String,
         userName: String,
         preAuthorized: Bool,
+        userVerificationRequired: Bool,
         context: VirtualAuthenticatorContext
-    ) async throws {
+    ) async throws -> Bool {
         switch policy {
         case .never:
             throw OhmVaultError.deniedByPolicy(.never)
         case .ask:
-            guard !preAuthorized else { return }
+            if preAuthorized {
+                return true
+            }
             let approved = await context.requestConfirmation(rpId, userName)
             guard approved else { throw OhmVaultError.userDeclined }
+            return true
         case .whileUnlocked:
             guard context.isDeviceUnlocked() else { throw OhmVaultError.deviceLocked }
+            if !context.isAgentInitiated || userVerificationRequired {
+                let approved = await context.requestConfirmation(rpId, userName)
+                guard approved else { throw OhmVaultError.userDeclined }
+                return true
+            }
+            return false
         case .always:
-            break
+            if !context.isAgentInitiated || userVerificationRequired {
+                let approved = await context.requestConfirmation(rpId, userName)
+                guard approved else { throw OhmVaultError.userDeclined }
+                return true
+            }
+            return false
         }
     }
 
@@ -476,15 +558,17 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         )
     }
 
-    private static func canonicalOriginString(_ origin: String) -> String {
-        guard let url = URL(string: origin), let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased()
+    static func canonicalOriginString(_ origin: String) -> String {
+        guard let url = URL(string: origin), let scheme = url.scheme?.lowercased(), let rawHost = url.host?.lowercased()
         else {
             return origin
         }
+        let bareHost = PublicSuffix.normalizedHost(rawHost)
+        let formattedHost = bareHost.contains(":") ? "[\(bareHost)]" : bareHost
         if let port = url.port, !((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) {
-            return "\(scheme)://\(host):\(port)"
+            return "\(scheme)://\(formattedHost):\(port)"
         }
-        return "\(scheme)://\(host)"
+        return "\(scheme)://\(formattedHost)"
     }
 
     private static func makeClientDataJSON(type: String, challenge: Data, origin: String) throws -> Data {
@@ -505,12 +589,16 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         return try encoder.encode(payload)
     }
 
-    private static func makeAssertionAuthenticatorData(rpId: String, signCount: UInt32) -> Data {
+    private static func makeAssertionAuthenticatorData(
+        rpId: String,
+        signCount: UInt32,
+        userVerified: Bool
+    ) -> Data {
         var data = Data()
         data.reserveCapacity(37)
         data.append(contentsOf: SHA256.hash(data: Data(rpId.utf8)))
-        // Flags: UP (0x01) | UV (0x04) = 0x05
-        data.append(0x05)
+        // Flags: UP (0x01), plus UV (0x04) only when real user verification occurred.
+        data.append(userVerified ? 0x05 : 0x01)
         var counterBE = signCount.bigEndian
         data.append(Data(bytes: &counterBE, count: 4))
         return data
@@ -520,12 +608,13 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         rpId: String,
         signCount: UInt32,
         credentialID: Data,
-        cosePublicKey: Data
+        cosePublicKey: Data,
+        userVerified: Bool
     ) -> Data {
         var data = Data()
         data.append(contentsOf: SHA256.hash(data: Data(rpId.utf8)))
-        // Flags: UP (0x01) | UV (0x04) | AT (0x40) = 0x45
-        data.append(0x45)
+        // Flags: UP (0x01) | AT (0x40), plus UV (0x04) only when real user verification occurred.
+        data.append(userVerified ? 0x45 : 0x41)
         var counterBE = signCount.bigEndian
         data.append(Data(bytes: &counterBE, count: 4))
         // Attested Credential Data: 16-byte AAGUID (all zeros) + 2-byte credIdLen + credId + COSE_Key
@@ -600,9 +689,12 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         return data
     }
 
-    private static func randomBytes(count: Int) -> Data {
+    private static func randomBytes(count: Int) throws -> Data {
         var bytes = [UInt8](repeating: 0, count: count)
-        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        guard status == errSecSuccess else {
+            throw OhmVaultError.fillFailed("Secure random generation failed (status \(status)).")
+        }
         return Data(bytes)
     }
 }

@@ -68,6 +68,7 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
             kSecAttrGeneric: item.metadata,
             kSecValueData: item.secret,
             kSecAttrLabel: Self.itemLabel,
+            kSecAttrAccessible: Self.accessibility(for: item, in: service),
             kSecAttrSynchronizable: item.isSynchronizable,
         ]
         let status = client.update(baseQuery(service: service, account: item.account), attributes: attributes)
@@ -100,13 +101,20 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         attributes[kSecAttrGeneric] = item.metadata
         attributes[kSecValueData] = item.secret
         attributes[kSecAttrLabel] = Self.itemLabel
-        attributes[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlocked
+        attributes[kSecAttrAccessible] = Self.accessibility(for: item, in: service)
         attributes[kSecAttrSynchronizable] = item.isSynchronizable
 
         let status = client.add(attributes)
         guard status == errSecSuccess else {
             throw SecurityCredentialKeychainError.status(status)
         }
+    }
+
+    private static func accessibility(for item: CredentialKeychainItem, in service: String) -> CFString {
+        if !item.isSynchronizable, service.hasSuffix("-passkeys") {
+            return kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        }
+        return kSecAttrAccessibleWhenUnlocked
     }
 
     private func deleteItem(account: String, in service: String) throws {

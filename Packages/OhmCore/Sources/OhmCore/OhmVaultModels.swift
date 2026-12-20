@@ -470,10 +470,11 @@ public enum VaultOriginMatcher {
         let normalizedTabHost = PublicSuffix.normalizedHost(tabHost)
         let normalizedCredHost = PublicSuffix.normalizedHost(credHost)
 
-        // Loopback origins require exact host + scheme match.
+        // Loopback origins require exact host, scheme, and effective port match.
         if isLoopbackHost(normalizedTabHost) || isLoopbackHost(normalizedCredHost) {
             guard normalizedTabHost == normalizedCredHost,
-                tabURL.scheme?.lowercased() == credURL.scheme?.lowercased()
+                tabURL.scheme?.lowercased() == credURL.scheme?.lowercased(),
+                effectivePort(for: tabURL) == effectivePort(for: credURL)
             else {
                 throw OhmVaultError.originMismatch(tabOrigin: tabURLString, expectedOrigin: credURLString)
             }
@@ -495,6 +496,32 @@ public enum VaultOriginMatcher {
     /// Non-throwing boolean wrapper for listing/filtering credentials matching an origin.
     public static func originsMatch(_ a: String, _ b: String) -> Bool {
         (try? validateOriginMatch(tabOrigin: a, credentialOrigin: b)) != nil
+    }
+
+    /// Strict exact-origin match (scheme + host + effective port) for automated agent fills.
+    /// Rejects insecure origins and never permits cross-subdomain or sibling-domain matching.
+    public static func matchesForAgentFill(credentialURL: URL, pageURL: URL) -> Bool {
+        guard isSecureOrigin(pageURL), isSecureOrigin(credentialURL),
+            let pageScheme = pageURL.scheme?.lowercased(),
+            let credScheme = credentialURL.scheme?.lowercased(),
+            let pageHost = pageURL.host,
+            let credHost = credentialURL.host
+        else {
+            return false
+        }
+        return pageScheme == credScheme
+            && PublicSuffix.normalizedHost(pageHost) == PublicSuffix.normalizedHost(credHost)
+            && effectivePort(for: pageURL) == effectivePort(for: credentialURL)
+    }
+
+    /// Returns the explicit port on `url`, or the default port for `http` (80) / `https` (443).
+    public static func effectivePort(for url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
+        }
     }
 
     /// Strict WebAuthn Level 2 `rpId` check: `rpId` must equal the tab's host OR be a registrable domain suffix
@@ -601,7 +628,7 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
         self.id = id
         self.timestamp = timestamp
         self.spaceID = spaceID
-        self.origin = SecretRedactor.redact(origin)
+        self.origin = SecretRedactor.redact(Self.sanitizeOrigin(origin))
         self.rpId = rpId.map { SecretRedactor.redact($0) }
         self.credentialID = credentialID
         self.actor = SecretRedactor.redact(actor)
@@ -609,26 +636,49 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
         self.outcome = outcome
         self.detail = detail.map { SecretRedactor.redact($0) }
     }
+
+    /// Strips query strings, fragments, and embedded userinfo from URL-like audit origins.
+    public static func sanitizeOrigin(_ raw: String) -> String {
+        if var components = URLComponents(string: raw),
+            let scheme = components.scheme, !scheme.isEmpty,
+            let host = components.host, !host.isEmpty
+        {
+            components.query = nil
+            components.fragment = nil
+            components.user = nil
+            components.password = nil
+            if let sanitized = components.string {
+                return sanitized
+            }
+        }
+        let cutoff = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? raw.endIndex
+        return String(raw[..<cutoff])
+    }
 }
 
 /// Append-only local audit log for every agentic vault access (zero secret values).
 public actor VaultAuditLog {
+    private static let maxFileBytes = 512 * 1024
+
     private let fileURL: URL?
     private let maxEntries: Int
     private var entries: [VaultAuditEntry] = []
+    private var persistedEntryCount: Int = 0
 
     public init(fileURL: URL? = nil, maxEntries: Int = 500) {
         self.fileURL = fileURL
-        self.maxEntries = maxEntries
+        self.maxEntries = max(1, maxEntries)
         if let fileURL, let data = try? Data(contentsOf: fileURL),
             let text = String(data: data, encoding: .utf8)
         {
+            let lines = text.split(separator: "\n")
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            let loaded = text.split(separator: "\n").compactMap { line -> VaultAuditEntry? in
+            let loaded = lines.compactMap { line -> VaultAuditEntry? in
                 try? decoder.decode(VaultAuditEntry.self, from: Data(line.utf8))
             }
-            self.entries = Array(loaded.suffix(maxEntries))
+            self.entries = Array(loaded.suffix(self.maxEntries))
+            self.persistedEntryCount = lines.count
         }
     }
 
@@ -646,22 +696,62 @@ public actor VaultAuditLog {
 
     private func persist(_ entry: VaultAuditEntry) {
         guard let fileURL else { return }
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = .sortedKeys
-        guard var line = try? encoder.encode(entry) else { return }
-        line.append(0x0A)
+        let encoder = Self.makeEncoder()
+        guard let line = Self.encodeLine(entry, encoder: encoder) else { return }
         let dir = fileURL.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: fileURL.path) {
+
+        let fileExists = FileManager.default.fileExists(atPath: fileURL.path)
+        let currentSize =
+            fileExists
+            ? ((try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int) ?? 0)
+            : 0
+
+        if fileExists,
+            persistedEntryCount + 1 <= maxEntries,
+            currentSize + line.count <= Self.maxFileBytes
+        {
             if let handle = try? FileHandle(forWritingTo: fileURL) {
                 defer { try? handle.close() }
                 _ = try? handle.seekToEnd()
                 try? handle.write(contentsOf: line)
+                persistedEntryCount += 1
             }
-        } else {
+        } else if !fileExists, line.count <= Self.maxFileBytes {
             try? line.write(to: fileURL, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            persistedEntryCount = 1
+        } else {
+            compact(to: fileURL, encoder: encoder)
         }
+    }
+
+    private func compact(to fileURL: URL, encoder: JSONEncoder) {
+        var encodedLines = entries.compactMap { Self.encodeLine($0, encoder: encoder) }
+        var totalBytes = encodedLines.reduce(0) { $0 + $1.count }
+        while encodedLines.count > 1 && totalBytes > Self.maxFileBytes {
+            totalBytes -= encodedLines.removeFirst().count
+        }
+        var payload = Data()
+        payload.reserveCapacity(totalBytes)
+        for line in encodedLines {
+            payload.append(line)
+        }
+        try? payload.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        persistedEntryCount = encodedLines.count
+    }
+
+    private static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }
+
+    private static func encodeLine(_ entry: VaultAuditEntry, encoder: JSONEncoder) -> Data? {
+        guard var line = try? encoder.encode(entry) else { return nil }
+        line.append(0x0A)
+        return line
     }
 }

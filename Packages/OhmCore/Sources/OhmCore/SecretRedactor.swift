@@ -49,6 +49,11 @@ public enum SecretRedactor {
         "null", "nil", "undefined", "true", "false", "string", "try", "await", "new", "self",
     ]
 
+    /// `.urlQueryAllowed` minus form/query delimiters so reflected form-encoded secrets (e.g. `&` -> `%26`) match.
+    private static let strictQueryAllowed = CharacterSet.urlQueryAllowed.subtracting(
+        CharacterSet(charactersIn: "&+=@/?#:;% ")
+    )
+
     /// Leading characters of a placeholder or an expression: `$PW`, `<password>`, `{pw}`, `[REDACTED]`, `***`, `==`.
     private static let placeholderStarts: Set<Character> = ["$", "<", "{", "[", "%", "*", "=", "("]
     private static let sentenceEnd = CharacterSet(charactersIn: "\"'`.,;)]}")
@@ -76,13 +81,23 @@ public enum SecretRedactor {
             .filter { $0.count >= 4 }
             .sorted { $0.count > $1.count }
         for secret in candidates {
-            if output.contains(secret) {
-                output = output.replacingOccurrences(of: secret, with: placeholder)
-            }
-            if let encoded = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                encoded != secret, output.contains(encoded)
+            var variants: [String] = [secret]
+            if let queryEncoded = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                queryEncoded != secret
             {
-                output = output.replacingOccurrences(of: encoded, with: placeholder)
+                variants.append(queryEncoded)
+            }
+            if let strictEncoded = secret.addingPercentEncoding(withAllowedCharacters: Self.strictQueryAllowed) {
+                if !variants.contains(strictEncoded) {
+                    variants.append(strictEncoded)
+                }
+                let formEncoded = strictEncoded.replacingOccurrences(of: "%20", with: "+")
+                if !variants.contains(formEncoded) {
+                    variants.append(formEncoded)
+                }
+            }
+            for variant in variants.sorted(by: { $0.count > $1.count }) where output.contains(variant) {
+                output = output.replacingOccurrences(of: variant, with: placeholder)
             }
         }
         return redact(output)

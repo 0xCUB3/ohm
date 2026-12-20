@@ -271,11 +271,34 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         )
         XCTAssertEqual(blockedRes["fallback"] as? Bool, true)
 
-        // 2. Flip Space Default to `.always` (YOLO) -> imported passkey signs immediately without prompting.
+        // 2. Flip Space Default to `.always` (YOLO):
+        //    - Unarmed web-page requests still require real confirmation even under `.always`.
         controller.setSpaceDefaultPolicy(.always, for: spaceID)
+        let unarmedTabID = UUID()
+        let unarmedRes = await controller.handleWebAuthnMessage(
+            body,
+            tabID: unarmedTabID,
+            tabOrigin: "https://canvas.mit.edu/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertNil(unarmedRes["fallback"])
+        XCTAssertEqual(unarmedRes["credentialID"] as? String, metadata.credentialIDBase64URL)
+        XCTAssertEqual(auth.callCount, 1)
+
+        //    - Agent-armed requests sign immediately without prompting.
+        let armedTabID = UUID()
+        controller.armPasskeyAssertion(
+            tabID: armedTabID,
+            credentialID: metadata.id,
+            rpId: "canvas.mit.edu",
+            origin: "https://canvas.mit.edu",
+            preAuthorized: false
+        )
         let yoloRes = await controller.handleWebAuthnMessage(
             body,
-            tabID: UUID(),
+            tabID: armedTabID,
             tabOrigin: "https://canvas.mit.edu/login",
             spaceID: spaceID,
             isPrivate: false,
@@ -283,13 +306,20 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         )
         XCTAssertNil(yoloRes["fallback"])
         XCTAssertEqual(yoloRes["credentialID"] as? String, metadata.credentialIDBase64URL)
-        XCTAssertEqual(auth.callCount, 0)
+        XCTAssertEqual(auth.callCount, 1)
 
         // 3. Pinning an explicit per-credential `.never` override blocks it even in YOLO Space.
-        controller.setCredentialPolicy(.never, for: metadata.id)
+        controller.setCredentialPolicy(.never, for: metadata.id, in: spaceID)
+        controller.armPasskeyAssertion(
+            tabID: armedTabID,
+            credentialID: metadata.id,
+            rpId: "canvas.mit.edu",
+            origin: "https://canvas.mit.edu",
+            preAuthorized: false
+        )
         let pinnedBlockedRes = await controller.handleWebAuthnMessage(
             body,
-            tabID: UUID(),
+            tabID: armedTabID,
             tabOrigin: "https://canvas.mit.edu/login",
             spaceID: spaceID,
             isPrivate: false,
@@ -298,10 +328,17 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(pinnedBlockedRes["fallback"] as? Bool, true)
 
         // 4. Clearing the override (`nil`) falls back to Space Default (`.always`) again.
-        controller.setCredentialPolicy(nil, for: metadata.id)
+        controller.setCredentialPolicy(nil, for: metadata.id, in: spaceID)
+        controller.armPasskeyAssertion(
+            tabID: armedTabID,
+            credentialID: metadata.id,
+            rpId: "canvas.mit.edu",
+            origin: "https://canvas.mit.edu",
+            preAuthorized: false
+        )
         let resumedYoloRes = await controller.handleWebAuthnMessage(
             body,
-            tabID: UUID(),
+            tabID: armedTabID,
             tabOrigin: "https://canvas.mit.edu/login",
             spaceID: spaceID,
             isPrivate: false,
@@ -309,6 +346,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         )
         XCTAssertNil(resumedYoloRes["fallback"])
         XCTAssertEqual(resumedYoloRes["credentialID"] as? String, metadata.credentialIDBase64URL)
+        XCTAssertEqual(auth.callCount, 1)
     }
 
     func testSpaceLockFlipBeforeSigningBlocksAlwaysAndPreAuthorizedAssertion() async throws {
@@ -405,6 +443,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             isSpaceLocked: false,
             spaceDefaultPolicy: .always,
             actor: "test",
+            isAgentInitiated: true,
             isSpaceLockedCheck: { true }
         )
         do {
@@ -639,11 +678,11 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         await store.savePasskey(existingSuccessorDuplicate, in: successorSpace)
         controller.setSpaceDefaultPolicy(.always, for: sourceSpace)
         controller.setSpaceDefaultPolicy(.always, for: successorSpace)
-        controller.setCredentialPolicy(.never, for: record.metadata.id)
-        controller.setCredentialPolicy(.never, for: duplicateSourceRecord.metadata.id)
+        controller.setCredentialPolicy(.never, for: record.metadata.id, in: sourceSpace)
+        controller.setCredentialPolicy(.never, for: duplicateSourceRecord.metadata.id, in: sourceSpace)
 
         // Transferring to a successor preserves copied passkey ID + `.never` override, while cleaning up
-        // the orphaned override of a source passkey skipped as a duplicate under a different successor ID.
+        // the source Space's scoped override for a duplicate skipped under a different successor ID.
         try await controller.copySpaceVault(from: sourceSpace, to: successorSpace)
         try await controller.deleteSpaceVault(in: sourceSpace, successorID: successorSpace)
 
@@ -655,13 +694,14 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertTrue(copiedSuccessor.contains(where: { $0.id == existingSuccessorDuplicate.metadata.id }))
         XCTAssertEqual(controller.spaceDefaultPolicy(for: sourceSpace), .never)
         XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .always)
-        XCTAssertEqual(controller.credentialPolicyOverride(for: record.metadata.id), .never)
+        XCTAssertNil(controller.credentialPolicyOverride(for: duplicateSourceRecord.metadata.id, in: sourceSpace))
+        XCTAssertNil(controller.credentialPolicyOverride(for: duplicateSourceRecord.metadata.id, in: successorSpace))
+        XCTAssertEqual(controller.credentialPolicyOverride(for: record.metadata.id, in: successorSpace), .never)
         XCTAssertEqual(controller.effectivePolicy(for: record.metadata.id, in: successorSpace), .never)
-        XCTAssertNil(controller.credentialPolicyOverride(for: duplicateSourceRecord.metadata.id))
 
-        // Deleting a Space without a successor removes its per-passkey override from defaults.
+        // Deleting a Space without a successor removes its Space-scoped per-passkey override from defaults.
         try await controller.deleteSpaceVault(in: successorSpace)
-        XCTAssertNil(controller.credentialPolicyOverride(for: record.metadata.id))
+        XCTAssertNil(controller.credentialPolicyOverride(for: record.metadata.id, in: successorSpace))
         XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .never)
     }
 
@@ -979,6 +1019,257 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             if case .fillFailed = error {} else { XCTFail("Unexpected error: \(error)") }
         }
         XCTAssertNil(controller.pendingCXFPlan)
+    }
+
+    func testUnarmedWebAuthnRequiresConfirmationEvenUnderAlwaysAndRefusesWhenDeclined() async throws {
+        let spaceID = UUID()
+        let suiteName = "app.ohm.tests.vault-unarmed.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = InMemoryVaultPasskeyStore()
+        let auth = CountingDeviceAuthenticator()
+        auth.shouldApprove = false
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            defaults: defaults,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { _ in false }
+        controller.setSpaceDefaultPolicy(.always, for: spaceID)
+
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: spaceID,
+                credentialID: Data([0x10, 0x20, 0x30, 0x40]),
+                rpId: "example.com",
+                userHandle: Data("alice".utf8),
+                userName: "alice",
+                userDisplayName: "Alice",
+                signCount: 1,
+                agentPolicy: .always
+            ),
+            privateKeyData: P256.Signing.PrivateKey().derRepresentation
+        )
+        await store.savePasskey(record, in: spaceID)
+
+        let response = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "example.com",
+                "challenge": VaultBase64URL.encode(Data("unarmed-challenge".utf8)),
+            ],
+            tabID: UUID(),
+            tabOrigin: "https://example.com/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertEqual(response["fallback"] as? Bool, true)
+        XCTAssertEqual(auth.callCount, 1)
+
+        let after = await store.passkeyRecord(id: record.metadata.id, in: spaceID)
+        XCTAssertEqual(after?.metadata.signCount, 1)
+    }
+
+    func testArmedPasskeyRejectsOriginMismatchSharingSameRPID() async throws {
+        let spaceID = UUID()
+        let tabID = UUID()
+        let store = InMemoryVaultPasskeyStore()
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { _ in false }
+
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: spaceID,
+                credentialID: Data([0x41, 0x42, 0x43, 0x44]),
+                rpId: "github.com",
+                userHandle: Data("alice".utf8),
+                userName: "alice",
+                userDisplayName: "Alice",
+                signCount: 2,
+                agentPolicy: .ask
+            ),
+            privateKeyData: P256.Signing.PrivateKey().derRepresentation
+        )
+        await store.savePasskey(record, in: spaceID)
+
+        controller.armPasskeyAssertion(
+            tabID: tabID,
+            credentialID: record.metadata.id,
+            rpId: "github.com",
+            origin: "https://github.com",
+            preAuthorized: true
+        )
+
+        // Direct consumption on a different origin sharing the same RP ID must fail and clear the arming.
+        XCTAssertNil(
+            controller.consumeArmedPasskey(tabID: tabID, rpId: "github.com", origin: "https://gist.github.com"))
+        XCTAssertNil(controller.consumeArmedPasskey(tabID: tabID, rpId: "github.com", origin: "https://github.com"))
+
+        // Same check through `handleWebAuthnMessage`: navigating to another origin sharing the RP ID cannot use pre-auth.
+        auth.shouldApprove = false
+        controller.armPasskeyAssertion(
+            tabID: tabID,
+            credentialID: record.metadata.id,
+            rpId: "github.com",
+            origin: "https://github.com",
+            preAuthorized: true
+        )
+        let response = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "github.com",
+                "challenge": VaultBase64URL.encode(Data("cross-origin-challenge".utf8)),
+            ],
+            tabID: tabID,
+            tabOrigin: "https://gist.github.com/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertEqual(response["fallback"] as? Bool, true)
+        XCTAssertEqual(auth.callCount, 1)
+
+        let after = await store.passkeyRecord(id: record.metadata.id, in: spaceID)
+        XCTAssertEqual(after?.metadata.signCount, 2)
+    }
+
+    func testDeletingSpacePreservesOtherSpaceScopedPolicyOverrides() async throws {
+        let store = InMemoryVaultPasskeyStore()
+        let suiteName = "ohm.tests.vault.space-isolation.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            defaults: defaults
+        )
+        let spaceA = UUID()
+        let spaceB = UUID()
+        let sharedID = UUID()
+
+        let keyA = P256.Signing.PrivateKey().derRepresentation
+        let keyB = P256.Signing.PrivateKey().derRepresentation
+        await store.savePasskey(
+            VaultPasskeyRecord(
+                metadata: VaultPasskeyMetadata(
+                    id: sharedID,
+                    spaceID: spaceA,
+                    credentialID: Data([0x01, 0x02]),
+                    rpId: "shared.example",
+                    userHandle: Data("u".utf8),
+                    userName: "alice",
+                    userDisplayName: "Alice"
+                ),
+                privateKeyData: keyA
+            ),
+            in: spaceA
+        )
+        await store.savePasskey(
+            VaultPasskeyRecord(
+                metadata: VaultPasskeyMetadata(
+                    id: sharedID,
+                    spaceID: spaceB,
+                    credentialID: Data([0x01, 0x02]),
+                    rpId: "shared.example",
+                    userHandle: Data("u".utf8),
+                    userName: "alice",
+                    userDisplayName: "Alice"
+                ),
+                privateKeyData: keyB
+            ),
+            in: spaceB
+        )
+
+        controller.setSpaceDefaultPolicy(.always, for: spaceA)
+        controller.setSpaceDefaultPolicy(.always, for: spaceB)
+        controller.setCredentialPolicy(.always, for: sharedID, in: spaceA)
+        controller.setCredentialPolicy(.never, for: sharedID, in: spaceB)
+
+        // Legacy override fallback still applies when a Space has no scoped override.
+        let legacyOnlyID = UUID()
+        controller.setCredentialPolicy(.ask, for: legacyOnlyID)
+        XCTAssertEqual(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB), .ask)
+
+        try await controller.deleteSpaceVault(in: spaceA)
+
+        XCTAssertNil(controller.credentialPolicyOverride(for: sharedID, in: spaceA))
+        XCTAssertEqual(controller.credentialPolicyOverride(for: sharedID, in: spaceB), .never)
+        XCTAssertEqual(controller.effectivePolicy(for: sharedID, in: spaceB), .never)
+        XCTAssertEqual(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB), .ask)
+    }
+
+    func testCXFImportPreservesTOTPOnlyLoginAndSkipsNonP256PasskeyWithoutAbortingBatch() async throws {
+        let store = InMemoryVaultPasskeyStore()
+        let controller = OhmAgentVaultController(isolated: true, passkeyStore: store)
+        let vault = InMemoryCredentialVault()
+        let browser = BrowserStore(seed: SessionState.Seed.preview, credentialVault: vault)
+        let spaceID = try XCTUnwrap(browser.selectedSpaceID)
+
+        let totp = try VaultTOTPConfiguration(
+            secret: Data("12345678901234567890".utf8),
+            issuer: "TOTPOnly",
+            accountName: "alice"
+        )
+        let validPasskeyKey = P256.Signing.PrivateKey().derRepresentation
+        let invalidPasskeyKey = P384.Signing.PrivateKey().derRepresentation
+        let batch = CXFImportBatch(
+            exporterDisplayName: "Passwords",
+            exporterRelyingPartyIdentifier: "com.apple.passwords",
+            timestamp: .now,
+            logins: [
+                CXFImportedLogin(
+                    itemID: Data([1]),
+                    title: "TOTP Only",
+                    origin: "https://totp-only.example",
+                    username: "alice",
+                    password: "",
+                    totp: totp
+                )
+            ],
+            passkeys: [
+                CXFImportedPasskey(
+                    credentialID: Data([0xAA, 0x01]),
+                    rpId: "bad-curve.example",
+                    userName: "bob",
+                    userDisplayName: "Bob",
+                    userHandle: Data("bob".utf8),
+                    privateKeyData: invalidPasskeyKey
+                ),
+                CXFImportedPasskey(
+                    credentialID: Data([0xBB, 0x02]),
+                    rpId: "good-curve.example",
+                    userName: "carol",
+                    userDisplayName: "Carol",
+                    userHandle: Data("carol".utf8),
+                    privateKeyData: validPasskeyKey
+                ),
+            ]
+        )
+
+        try await controller.stageImportBatch(batch, into: spaceID, browser: browser)
+        let summary = try await controller.commitPendingImport(into: spaceID, browser: browser)
+        XCTAssertEqual(summary.newLogins, 1)
+        XCTAssertEqual(summary.totpCount, 1)
+        XCTAssertEqual(summary.newPasskeys, 1)
+        XCTAssertEqual(summary.skippedItems, 1)
+
+        let savedLogins = try await browser.credentialInventory(in: spaceID)
+        XCTAssertEqual(savedLogins.count, 1)
+        XCTAssertEqual(savedLogins[0].password, "")
+        let extras = try await browser.credentialExtras(id: savedLogins[0].descriptor.id, in: spaceID)
+        XCTAssertEqual(extras?.codeLink, totp.otpauthURI())
+
+        let savedPasskeys = await store.passkeys(in: spaceID)
+        XCTAssertEqual(savedPasskeys.map(\.rpId), ["good-curve.example"])
     }
 }
 

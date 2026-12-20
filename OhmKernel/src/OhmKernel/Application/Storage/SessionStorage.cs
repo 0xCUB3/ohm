@@ -347,6 +347,11 @@ internal sealed class SessionStorage : IDisposable {
         Announce(saved);
     }
 
+    /// Writes any pending device records before returning, announcing `Saved`
+    /// when the file advances or `StorageFailed` when the write fails, leaving
+    /// them pending for the next attempt.
+    public void SaveDevice() => Announce(WriteDeviceBehind());
+
     /// Has the worker save what is unwritten now instead of after its delay,
     /// for a caller about to wait until it is on disk. That includes what a
     /// failed write left unwritten, which nothing else would retry until the
@@ -601,7 +606,7 @@ internal sealed class SessionStorage : IDisposable {
             Monitor.Pulse(queue);
         }
         worker.Join();
-        Announce(WriteBehind() is Saved saved ? saved : null);
+        Announce(WriteBehind());
         Announce(WriteDeviceBehind());
         lock (writing) {
             closed = true;
