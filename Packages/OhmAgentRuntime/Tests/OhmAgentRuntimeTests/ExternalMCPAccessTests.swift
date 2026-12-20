@@ -18,7 +18,6 @@ private actor DevToolsBridge: OhmBrowserBridge {
         id: UUID(), title: "Bank", urlString: "https://bank.example.com/", isPrivate: true)
 
     var evaluatedScripts: [String] = []
-    var pickResult: AgentPickedElement?
     var consoleClears = 0
     var consoleOverride: [AgentConsoleEntry]?
     var networkOverride: [AgentNetworkEntry]?
@@ -35,7 +34,6 @@ private actor DevToolsBridge: OhmBrowserBridge {
         remoteTab = AgentTabSummary(id: UUID(), title: "Shop", urlString: "https://shop.example.com/")
     }
 
-    func setPickResult(_ value: AgentPickedElement?) { pickResult = value }
     func setTelemetry(console: [AgentConsoleEntry], network: [AgentNetworkEntry]) {
         consoleOverride = console
         networkOverride = network
@@ -124,9 +122,6 @@ private actor DevToolsBridge: OhmBrowserBridge {
         ]
     }
     func listSpaces() async -> [AgentSpaceSummary] { [workSpace] }
-    func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
-        pickResult
-    }
 }
 
 /// A blocking read on its own thread, so parallel tests never starve Swift's cooperative pool.

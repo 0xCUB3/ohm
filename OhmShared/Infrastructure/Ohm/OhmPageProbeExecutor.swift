@@ -17,9 +17,8 @@ struct OhmPageScriptFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// Ohm's page probes, the outline with element refs, acting on a ref, reading
-/// the page, waiting for a selector, highlighting a quote and a site's WebMCP
-/// tools, over any page that runs scripts.
+/// Ohm's page probes: the outline with element refs, acting on a ref, reading
+/// the page, and waiting for a selector, over any page that runs scripts.
 @MainActor
 struct OhmPageProbeExecutor {
     let page: any OhmPageScriptRunning
@@ -51,8 +50,8 @@ struct OhmPageProbeExecutor {
     /// The page's readable text: its title, blocks and links.
     func read() async throws -> (title: String, blocks: [String], links: [(text: String, url: String)]) {
         let answer = try await run(ProbeScript.readableContentScript()) as? [String: Any]
-        let links = (answer?["links"] as? [[String: String]] ?? []).compactMap { link -> (String, String)? in
-            guard let text = link["text"], let url = link["url"], !url.isEmpty else { return nil }
+        let links = (answer?["links"] as? [[String: Any]] ?? []).compactMap { link -> (String, String)? in
+            guard let text = link["text"] as? String, let url = link["url"] as? String, !url.isEmpty else { return nil }
             return (text, url.lowercased().contains("otpauth") ? ProbeScript.redactedPlaceholder : url)
         }
         return (answer?["title"] as? String ?? "", answer?["blocks"] as? [String] ?? [], links)
@@ -65,10 +64,6 @@ struct OhmPageProbeExecutor {
             try await Task.sleep(for: .milliseconds(150))
         } while ContinuousClock.now < deadline
         return false
-    }
-
-    func highlight(quote: String) async throws {
-        _ = try await run(ProbeScript.highlightQuoteScript(quote: quote))
     }
 
     func detectChallenge() async throws -> ChallengeDescriptor? {
