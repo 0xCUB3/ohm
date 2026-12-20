@@ -12,7 +12,6 @@ struct OrbitEmptyWebView: View {
     let onOpenCommandPalette: () -> Void
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
-    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(OrbitEmptyWebView.showsFavoritesKey) private var showsFavorites = false
 
     private static let maxFavorites = 8
@@ -41,13 +40,7 @@ struct OrbitEmptyWebView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-                .strokeBorder(OrbitTokens.hairlineDivider(for: colorScheme), lineWidth: 0.5)
-                .allowsHitTesting(false)
-        }
-        .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
+        .orbitWebCardStyle()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Blank Page")
         .accessibilityIdentifier("orbit-empty-canvas")

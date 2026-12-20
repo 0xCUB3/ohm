@@ -62,68 +62,46 @@ enum OrbitTokens {
 
     // MARK: - Atmospheric Glass Palette
 
-    /// Subtle translucent tint composited over behind-window `.hudWindow` vibrancy
-    /// so desktop wallpaper breathes warmly through the chrome.
+    /// Disabled / unavailable control opacity.
+    static let inactiveControlOpacity: Double = 0.35
+
+    /// Subtle translucent tint composited over behind-window vibrancy in dark mode.
     static func windowTint(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color(red: 0.05, green: 0.05, blue: 0.07).opacity(0.32) : .clear
     }
 
-    /// Subtle 0.5 pt hairline rim around the frosted window and floating cards,
-    /// legible over light and dark `.regularMaterial` alike.
+    /// Subtle 0.5 pt hairline rim around the frosted window and floating cards
+    /// (retained for callers outside Shell/).
     static func windowSpecularRim(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
     }
 
-    /// Primary chrome text and active icon ink.
+    /// Primary chrome text and active icon ink (retained for callers outside Shell/).
     static func primaryInk(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
     }
 
-    /// Secondary chrome labels and resting icon ink.
+    /// Secondary chrome labels and resting icon ink (retained for callers outside Shell/).
     static func secondaryInk(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.58) : Color.black.opacity(0.54)
     }
 
-    /// Disabled / unavailable control opacity.
-    static let inactiveControlOpacity: Double = 0.35
-
-    /// Soft translucent fill for the currently active tab pill.
+    /// Soft translucent fill for the currently active tab pill (retained for callers outside Shell/).
     static func activeTabFill(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.62)
     }
 
-    /// Subtle Liquid Glass top specular sheen on active tab pills.
-    static func activeTabRim(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.65)
-    }
-
-    /// Hover fill for icon buttons, idle tabs, and `+ New Tab`.
+    /// Hover fill for icon buttons, idle tabs, and `+ New Tab` (retained for callers outside Shell/).
     static func hoverFill(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
     }
 
-    static func spacePillFill(for colorScheme: ColorScheme, isHovered: Bool) -> Color {
-        isHovered ? hoverFill(for: colorScheme) : .clear
-    }
-
-    static func favoriteTileFill(for colorScheme: ColorScheme, isActive: Bool, isHovered: Bool) -> Color {
-        if isActive { return activeTabFill(for: colorScheme) }
-        if isHovered { return hoverFill(for: colorScheme) }
-        return colorScheme == .dark
-            ? Color.white.opacity(0.07)
-            : Color(nsColor: .controlBackgroundColor).opacity(0.78)
-    }
-    /// Ultra-fine 0.5 pt hairline divider for Sidebar sections, Space Picker, and split-tab rows.
+    /// Ultra-fine 0.5 pt hairline divider (retained for callers outside Shell/).
     static func hairlineDivider(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
     }
 
-    /// Subtle translucent veil for locked-space cards over behind-window vibrancy.
-    static func emptyCanvasTint(for colorScheme: ColorScheme) -> Color {
-        colorScheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.08)
-    }
-
-    /// Ambient shadow under each rounded WebView card.
+    /// Ambient shadow under each rounded WebView card (retained for callers outside Shell/).
     static func webCardShadow(for colorScheme: ColorScheme) -> Color {
         colorScheme == .dark ? Color.black.opacity(0.30) : Color.black.opacity(0.10)
     }

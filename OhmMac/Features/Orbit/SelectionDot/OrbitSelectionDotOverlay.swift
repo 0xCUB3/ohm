@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Quiet, Aside-simple selection dot for Orbit:
+/// Quiet selection dot for Orbit:
 /// - Highlighting text triggers ZERO AI and ZERO popups: only a tiny 10 pt frosted glass dot
 ///   appears beside the trailing end of the selection.
 /// - Ignore it to read, copy (`⌘C`), or deselect normally (0 AI spent, dot disappears immediately).
@@ -239,66 +239,77 @@ struct OrbitSelectionDotOverlay: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(checking)
         .help("Stage open tabs to compare · press Return to send")
     }
+    private struct PendingSelectionSubmit: Equatable {
+        let prompt: String
+        let selectionText: String
+        let background: Bool
+    }
+
     @State private var caretFocusRevision: Int = 0
     @State private var cardAnchor = CardAnchorBox()
-
-    private var secondaryInk: Color { OrbitTokens.secondaryInk(for: colorScheme) }
+    @State private var pendingSubmit: PendingSelectionSubmit? = nil
 
     var body: some View {
-        if let anchor = controller.anchor {
-            GeometryReader { proxy in
-                let size = proxy.size
-                let point = Self.beadPosition(for: anchor, in: size)
-                let cardWidth = min(OrbitTokens.askDrawerWidth, max(1, size.width - 32))
-                let edge = anchor.dotNormalizedY * size.height
-                let below = size.height - edge >= min(280, size.height / 2)
-                let margin = anchor.columnRightNormalized * size.width + 12
-                let x =
-                    margin + cardWidth + 16 <= size.width
-                    ? margin : min(size.width - cardWidth - 16, max(16, anchor.dotNormalizedX * size.width - 24))
-                let popAnchor = UnitPoint(
-                    x: min(1, max(0, (point.x - x) / cardWidth)),
-                    y: below ? 0 : 1
-                )
-                let topInset = min(max(16, edge + 16), max(16, size.height - 160))
-                let bottomInset = max(0, min(size.height - 16, max(32, size.height - edge + 16)))
+        ZStack {
+            if let anchor = controller.anchor {
+                GeometryReader { proxy in
+                    let size = proxy.size
+                    let point = Self.beadPosition(for: anchor, in: size)
+                    let cardWidth = min(OrbitTokens.askDrawerWidth, max(1, size.width - 32))
+                    let edge = anchor.dotNormalizedY * size.height
+                    let below = size.height - edge >= min(280, size.height / 2)
+                    let margin = anchor.columnRightNormalized * size.width + 12
+                    let x =
+                        margin + cardWidth + 16 <= size.width
+                        ? margin : min(size.width - cardWidth - 16, max(16, anchor.dotNormalizedX * size.width - 24))
+                    let popAnchor = UnitPoint(
+                        x: min(1, max(0, (point.x - x) / cardWidth)),
+                        y: below ? 0 : 1
+                    )
+                    let topInset = min(max(16, edge + 16), max(16, size.height - 160))
+                    let bottomInset = max(0, min(size.height - 16, max(32, size.height - edge + 16)))
 
-                ZStack(alignment: .topLeading) {
-                    ZStack(alignment: below ? .topLeading : .bottomLeading) {
-                        if controller.isExpanded {
-                            expandedCard(anchor: anchor, in: size, cardWidth: cardWidth, below: below)
-                                .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: popAnchor))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: below ? .topLeading : .bottomLeading)
-                    .padding(.leading, x)
-                    .padding(.top, below ? topInset : 0)
-                    .padding(.bottom, below ? 0 : bottomInset)
-
-                    if !controller.isExpanded {
-                        quietDot(anchor: anchor, at: point)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background {
-                    OrbitSelectionDotDismissMonitor(
-                        isExpanded: controller.isExpanded,
-                        cardAnchor: cardAnchor,
-                        onDismiss: {
+                    ZStack(alignment: .topLeading) {
+                        ZStack(alignment: below ? .topLeading : .bottomLeading) {
                             if controller.isExpanded {
-                                controller.dismiss()
-                            } else {
-                                controller.hideDotIfCollapsed()
+                                expandedCard(anchor: anchor, in: size, cardWidth: cardWidth, below: below)
+                                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: popAnchor))
                             }
                         }
-                    )
-                    .frame(width: 0, height: 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                        .frame(
+                            maxWidth: .infinity, maxHeight: .infinity, alignment: below ? .topLeading : .bottomLeading
+                        )
+                        .padding(.leading, x)
+                        .padding(.top, below ? topInset : 0)
+                        .padding(.bottom, below ? 0 : bottomInset)
+
+                        if !controller.isExpanded {
+                            quietDot(anchor: anchor, at: point)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background {
+                        OrbitSelectionDotDismissMonitor(
+                            isExpanded: controller.isExpanded,
+                            cardAnchor: cardAnchor,
+                            onDismiss: {
+                                if controller.isExpanded {
+                                    pendingSubmit = nil
+                                    controller.dismiss()
+                                } else {
+                                    controller.hideDotIfCollapsed()
+                                }
+                            }
+                        )
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    }
                 }
+                .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: controller.isExpanded)
             }
-            .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: controller.isExpanded)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// Where the bead sits: in the right page margin just past the paragraph column when there is
@@ -400,14 +411,31 @@ struct OrbitSelectionDotOverlay: View {
             }
             HStack(spacing: 8) {
                 OrbitPaletteTextField(
-                    text: Binding(get: { controller.draft }, set: { controller.draft = $0 }),
+                    text: Binding(
+                        get: { controller.draft },
+                        set: { newValue in
+                            if newValue != controller.draft {
+                                pendingSubmit = nil
+                            }
+                            controller.draft = newValue
+                        }
+                    ),
                     placeholder: controller.answer.isEmpty ? "Ask about this…" : "Follow up…",
                     focusRevision: caretFocusRevision, selectAllOnFocus: false,
                     onReturn: { flags in
-                        guard !checking else { return }
-                        submitSelection(anchor: anchor, background: flags.contains(.command))
+                        let background = flags.contains(.command)
+                        if checking {
+                            pendingSubmit = PendingSelectionSubmit(
+                                prompt: controller.draft,
+                                selectionText: anchor.exact,
+                                background: background
+                            )
+                            return
+                        }
+                        submitSelection(anchor: anchor, background: background)
                     },
                     onEscape: {
+                        pendingSubmit = nil
                         stagedSources = []
                         controller.dismiss()
                     },
@@ -431,12 +459,13 @@ struct OrbitSelectionDotOverlay: View {
                     }.labelStyle(.iconOnly).buttonStyle(.plain).help("Open in Side")
                 }
                 Button {
+                    pendingSubmit = nil
                     stagedSources = []
                     controller.dismiss()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(secondaryInk)
+                        .foregroundStyle(.secondary)
                         .frame(width: 18, height: 18)
                         .contentShape(Rectangle())
                 }
@@ -460,8 +489,19 @@ struct OrbitSelectionDotOverlay: View {
         .orbitHairlineRim(cornerRadius: OrbitTokens.peekCornerRadius)
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
         .onAppear {
+            pendingSubmit = nil
             stagedSources = []
             caretFocusRevision &+= 1
+        }
+        .onChange(of: controller.draft) { _, newDraft in
+            if let pending = pendingSubmit, pending.prompt != newDraft {
+                pendingSubmit = nil
+            }
+        }
+        .onChange(of: controller.anchor?.exact) { _, newSelection in
+            if let pending = pendingSubmit, pending.selectionText != newSelection {
+                pendingSubmit = nil
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-selection-dot-card")
@@ -471,6 +511,7 @@ struct OrbitSelectionDotOverlay: View {
     private func submitSelection(anchor: OrbitSelectionDotController.Anchor, background: Bool) {
         let picks = stagedSources
         guard !picks.isEmpty else {
+            pendingSubmit = nil
             controller.submit(ask: ohm?.activate().ask, spaceID: spaceID)
             if background, controller.activeThreadID != nil { _ = controller.promote() }
             return
@@ -478,19 +519,34 @@ struct OrbitSelectionDotOverlay: View {
         guard let model else { return }
         checking = true
         let draft = controller.draft
+        let selectionText = anchor.exact
         Task { @MainActor in
-            defer { checking = false }
             let sources = await model.readSources(picks)
-            guard controller.anchor == anchor, controller.draft == draft, controller.isExpanded,
+            checking = false
+            let pending = pendingSubmit
+            pendingSubmit = nil
+            guard controller.anchor == anchor, controller.isExpanded,
                 model.browser.shownTab?.id == anchor.tabID
             else { return }
+            let validPending = pending.flatMap { candidate in
+                candidate.prompt == controller.draft && candidate.selectionText == selectionText
+                    ? candidate : nil
+            }
+            if controller.draft != draft {
+                if let validPending {
+                    submitSelection(anchor: anchor, background: validPending.background)
+                }
+                return
+            }
             guard let sources else {
                 model.chrome.showNotice(.failure(String(localized: "A tab changed or is unavailable.")))
                 return
             }
             stagedSources = []
             controller.submit(ask: ohm?.activate().ask, spaceID: spaceID, sources: sources)
-            if background, controller.activeThreadID != nil { _ = controller.promote() }
+            if background || validPending?.background == true, controller.activeThreadID != nil {
+                _ = controller.promote()
+            }
         }
     }
 
@@ -564,6 +620,7 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
         var onEscape: (() -> Void)?
 
         private var mouseDownPoint: CGPoint?
+        private var mouseDownInWebPane = false
         private var monitors: [Any] = []
 
         override func viewDidMoveToWindow() {
@@ -574,6 +631,7 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
             if let downMon = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
                 guard let self, let win = self.window, event.window === win else { return event }
                 self.mouseDownPoint = event.locationInWindow
+                self.mouseDownInWebPane = OrbitSelectionDotPaneRegistry.contains(event.locationInWindow, in: win)
                 return event
             } {
                 monitors.append(downMon)
@@ -584,9 +642,15 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
                     return event
                 }
                 let upPt = event.locationInWindow
-                let inWebArea = upPt.y < (win.contentLayoutRect.maxY - 40)
-                if inWebArea {
-                    let dragged = self.mouseDownPoint.map { hypot($0.x - upPt.x, $0.y - upPt.y) > 4 } ?? false
+                let downPt = self.mouseDownPoint
+                let downInPane = self.mouseDownInWebPane
+                self.mouseDownPoint = nil
+                self.mouseDownInWebPane = false
+                let inWebPane =
+                    OrbitSelectionDotPaneRegistry.contains(upPt, in: win)
+                    && (downPt != nil ? downInPane : true)
+                if inWebPane {
+                    let dragged = downPt.map { hypot($0.x - upPt.x, $0.y - upPt.y) > 4 } ?? false
                     let isMultiClick = event.clickCount >= 2
                     if dragged || isMultiClick || !self.isDotExpanded {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
@@ -594,7 +658,6 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
                         }
                     }
                 }
-                self.mouseDownPoint = nil
                 return event
             } {
                 monitors.append(upMon)
@@ -624,6 +687,149 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
         func stop() {
             for m in monitors { NSEvent.removeMonitor(m) }
             monitors.removeAll()
+        }
+    }
+}
+
+/// Registers a visible web pane's bounds for passive selection-dot mouse-up hit testing.
+struct OrbitSelectionDotPaneAnchor: View {
+    let nativeView: NSView?
+
+    init(nativeView: NSView? = nil) {
+        self.nativeView = nativeView
+    }
+
+    var body: some View {
+        OrbitSelectionDotPaneAnchorView(nativeView: nativeView)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+@MainActor
+private enum OrbitSelectionDotPaneRegistry {
+    private final class WeakViewBox {
+        weak var view: NSView?
+        weak var nativeView: NSView?
+        init(_ view: NSView, nativeView: NSView?) {
+            self.view = view
+            self.nativeView = nativeView
+        }
+    }
+
+    private static var views: [ObjectIdentifier: [WeakViewBox]] = [:]
+
+    static func register(_ view: NSView, nativeView: NSView?, in window: NSWindow?) {
+        guard let window else { return }
+        let key = ObjectIdentifier(window)
+        var list = (views[key] ?? []).filter { $0.view != nil }
+        if let existing = list.first(where: { $0.view === view }) {
+            existing.nativeView = nativeView
+        } else {
+            list.append(WeakViewBox(view, nativeView: nativeView))
+        }
+        views[key] = list
+    }
+
+    static func unregister(_ view: NSView, from window: NSWindow?) {
+        guard let window else { return }
+        let key = ObjectIdentifier(window)
+        guard let existing = views[key] else { return }
+        let remaining = existing.filter { $0.view != nil && $0.view !== view }
+        if remaining.isEmpty {
+            views.removeValue(forKey: key)
+        } else {
+            views[key] = remaining
+        }
+    }
+
+    static func contains(_ point: NSPoint, in window: NSWindow) -> Bool {
+        let key = ObjectIdentifier(window)
+        guard let existing = views[key] else { return false }
+        let alive = existing.filter { $0.view != nil }
+        if alive.isEmpty {
+            views.removeValue(forKey: key)
+            return false
+        }
+        if alive.count != existing.count {
+            views[key] = alive
+        }
+
+        guard let contentView = window.contentView else { return false }
+        let hitPoint = contentView.superview?.convert(point, from: nil) ?? point
+        guard let hitView = contentView.hitTest(hitPoint) else { return false }
+
+        for box in alive {
+            guard let paneView = box.view,
+                paneView.window === window,
+                !paneView.isHiddenOrHasHiddenAncestor,
+                !paneView.bounds.isEmpty
+            else { continue }
+            let paneFrame = paneView.convert(paneView.bounds, to: nil)
+            guard paneFrame.contains(point) else { continue }
+            if hitView.isDescendant(of: paneView) {
+                return true
+            }
+            if let nativeView = box.nativeView, hitView.isDescendant(of: nativeView) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+private struct OrbitSelectionDotPaneAnchorView: NSViewRepresentable {
+    let nativeView: NSView?
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.nativeView = nativeView
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.nativeView = nativeView
+        nsView.syncRegistration()
+    }
+
+    static func dismantleNSView(_ nsView: AnchorView, coordinator: ()) {
+        nsView.unregister()
+    }
+
+    @MainActor
+    final class AnchorView: NSView {
+        weak var nativeView: NSView?
+        private weak var registeredWindow: NSWindow?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if let registeredWindow, registeredWindow !== newWindow {
+                OrbitSelectionDotPaneRegistry.unregister(self, from: registeredWindow)
+                self.registeredWindow = nil
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncRegistration()
+        }
+
+        func syncRegistration() {
+            if let registeredWindow, registeredWindow !== window {
+                OrbitSelectionDotPaneRegistry.unregister(self, from: registeredWindow)
+                self.registeredWindow = nil
+            }
+            if let window {
+                OrbitSelectionDotPaneRegistry.register(self, nativeView: nativeView, in: window)
+                registeredWindow = window
+            }
+        }
+
+        func unregister() {
+            OrbitSelectionDotPaneRegistry.unregister(self, from: registeredWindow ?? window)
+            registeredWindow = nil
         }
     }
 }

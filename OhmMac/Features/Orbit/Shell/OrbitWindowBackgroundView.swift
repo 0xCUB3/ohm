@@ -71,7 +71,7 @@ struct OrbitSpaceAtmosphere: View {
                 if !reduceTransparency {
                     let washColor =
                         spaceTint?.opacity(isDark ? 0.11 : 0.08)
-                        ?? OrbitTokens.emptyCanvasTint(for: colorScheme)
+                        ?? Color(nsColor: .separatorColor).opacity(0.14)
                     RadialGradient(
                         colors: [washColor, .clear],
                         center: .top,
@@ -90,14 +90,12 @@ struct OrbitSpaceAtmosphere: View {
 struct OrbitWindowBackgroundView: View {
     var spaceTint: Color? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         OrbitSpaceAtmosphere(style: .window, spaceTint: spaceTint)
             .overlay {
                 // Subtle 0.5 pt hairline rim, concentric with the rounded window perimeter.
                 RoundedRectangle(cornerRadius: OrbitTokens.windowCornerRadius - 0.5, style: .continuous)
-                    .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+                    .strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 0.5)
                     .padding(0.5)
                     .allowsHitTesting(false)
             }
@@ -189,35 +187,85 @@ extension View {
         }
     }
 
+    /// Unified floating glass surface combining macOS 26+ Liquid Glass (without a duplicate
+    /// stroke rim) or macOS 15 popover vibrancy + single hairline rim, plus scheme-aware elevation.
+    func orbitFloatingSurface<S: InsettableShape>(
+        in shape: S,
+        prominence: OrbitElevationProminence? = .popover,
+        interactive: Bool = false
+    ) -> some View {
+        modifier(
+            OrbitFloatingSurfaceModifier(
+                shape: shape,
+                prominence: prominence,
+                interactive: interactive
+            )
+        )
+    }
+
     /// Shared native popover chrome using the window background surface.
-    func orbitPopoverSurface(colorScheme _: ColorScheme) -> some View {
+    func orbitPopoverSurface(colorScheme _: ColorScheme = .light) -> some View {
         presentationBackground(Color(nsColor: .windowBackgroundColor))
     }
 
-    /// Unified floating glass card surface (Command Palette, Agents popover, Approval card, Source picker):
-    /// one tint, one specular rim, one radius, and optional popover shadow.
+    /// Unified floating glass card surface (retained for callers outside Shell/):
+    /// keeps text legible over bright web pages and delegates to `orbitFloatingSurface`
+    /// so macOS 26 avoids duplicate stroke rims.
     func orbitFloatCard(
         cornerRadius: CGFloat = OrbitTokens.floatCornerRadius,
         colorScheme: ColorScheme,
         elevated: Bool = true
     ) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let backingOpacity: Double = colorScheme == .dark ? 0.36 : 0.62
         return
             self
-            .background {
-                shape
-                    .fill(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.58 : 0.82))
-                    .orbitGlassSurface(in: shape)
-            }
+            .background(Color(nsColor: .windowBackgroundColor).opacity(backingOpacity), in: shape)
             .clipShape(shape)
-            .overlay {
-                shape.strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+            .orbitFloatingSurface(in: shape, prominence: elevated ? .popover : nil)
+    }
+}
+
+private struct OrbitFloatingSurfaceModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let prominence: OrbitElevationProminence?
+    let interactive: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let base = content.orbitGlassSurface(in: shape, interactive: interactive)
+        if #available(macOS 26.0, *) {
+            if let prominence {
+                applyShadow(to: base, prominence: prominence)
+            } else {
+                base
             }
-            .shadow(
-                color: elevated ? Color.black.opacity(colorScheme == .dark ? 0.42 : 0.14) : .clear,
-                radius: elevated ? 20 : 0,
-                x: 0,
-                y: elevated ? 8 : 0
-            )
+        } else {
+            let rimmed = base.orbitHairlineRim(in: shape)
+            if let prominence {
+                applyShadow(to: rimmed, prominence: prominence)
+            } else {
+                rimmed
+            }
+        }
+    }
+
+    private func applyShadow<V: View>(to view: V, prominence: OrbitElevationProminence) -> some View {
+        let isDark = (colorScheme == .dark)
+        let (outerOpacity, outerRadius, outerY, innerOpacity, innerRadius, innerY):
+            (Double, CGFloat, CGFloat, Double, CGFloat, CGFloat) =
+                switch prominence {
+                case .commandBar:
+                    (isDark ? 0.34 : 0.14, 42, 16, isDark ? 0.22 : 0.08, 14, 5)
+                case .popover:
+                    (isDark ? 0.28 : 0.12, 28, 10, isDark ? 0.18 : 0.06, 9, 3)
+                case .pill:
+                    (isDark ? 0.22 : 0.10, 16, 6, isDark ? 0.14 : 0.05, 5, 2)
+                }
+        return
+            view
+            .shadow(color: .black.opacity(outerOpacity), radius: outerRadius, x: 0, y: outerY)
+            .shadow(color: .black.opacity(innerOpacity), radius: innerRadius, x: 0, y: innerY)
     }
 }

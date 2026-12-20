@@ -8,7 +8,6 @@ struct OrbitLiveWebPane: View {
     let isPageActive: Bool
     let focusRestorationGate: BrowserWebFocusRestorationGate
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -50,7 +49,6 @@ private struct OrbitFloatingFindPill: View {
     let page: BrowserPage
     let isPageActive: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isFocused: Bool
 
     private var queryBinding: Binding<String> {
@@ -77,12 +75,12 @@ private struct OrbitFloatingFindPill: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                .foregroundStyle(.secondary)
 
             TextField("Find in page", text: queryBinding)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
-                .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                .foregroundStyle(.primary)
                 .focused($isFocused)
                 .frame(width: 150)
                 .onSubmit {
@@ -101,8 +99,8 @@ private struct OrbitFloatingFindPill: View {
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(
                         page.findMatchState.readsAsFailure
-                            ? Color(nsColor: .systemRed).opacity(0.85)
-                            : OrbitTokens.secondaryInk(for: colorScheme)
+                            ? AnyShapeStyle(Color(nsColor: .systemRed).opacity(0.85))
+                            : AnyShapeStyle(.secondary)
                     )
             }
 
@@ -135,9 +133,7 @@ private struct OrbitFloatingFindPill: View {
         .padding(.leading, 10)
         .padding(.trailing, 6)
         .frame(height: 32)
-        .orbitGlassSurface(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .orbitHairlineRim(cornerRadius: 10)
-        .orbitElevatedShadow(colorScheme: colorScheme, prominence: .pill)
+        .orbitFloatingSurface(in: RoundedRectangle(cornerRadius: 10, style: .continuous), prominence: .pill)
         .onKeyPress(.escape) {
             page.dismissFind()
             return .handled
@@ -156,9 +152,9 @@ private struct OrbitFloatingFindPill: View {
 
 struct OrbitPeekOverlayView: View {
     let request: BrowserPeekRequest
-    let expandRequest: Int
     let model: BrowserRootModel
     let coordinator: BrowserTransientBrowsingCoordinator
+    var allowsExpandShortcut: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -166,14 +162,14 @@ struct OrbitPeekOverlayView: View {
 
     init(
         request: BrowserPeekRequest,
-        expandRequest: Int,
         model: BrowserRootModel,
-        coordinator: BrowserTransientBrowsingCoordinator
+        coordinator: BrowserTransientBrowsingCoordinator,
+        allowsExpandShortcut: Bool = true
     ) {
         self.request = request
-        self.expandRequest = expandRequest
         self.model = model
         self.coordinator = coordinator
+        self.allowsExpandShortcut = allowsExpandShortcut
         _peekModel = State(
             initialValue: BrowserPeekModel(
                 request: request,
@@ -220,7 +216,7 @@ struct OrbitPeekOverlayView: View {
                     .clipShape(peekCard)
                     .overlay {
                         peekCard
-                            .strokeBorder(OrbitTokens.windowSpecularRim(for: colorScheme), lineWidth: 0.5)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
                     }
                     .background {
                         OrbitCardShadow(shape: peekCard, reach: 140) {
@@ -252,9 +248,20 @@ struct OrbitPeekOverlayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: expandRequest) { _, _ in
-            expandToTab()
-        }
+        .orbitKeyMonitor(
+            isActive: allowsExpandShortcut,
+            keyCode: 36,
+            modifiers: [.command],
+            shouldHandle: { !(NSApp.keyWindow?.firstResponder is NSTextView) },
+            perform: expandToTab
+        )
+        .orbitKeyMonitor(
+            isActive: allowsExpandShortcut,
+            keyCode: 76,
+            modifiers: [.command],
+            shouldHandle: { !(NSApp.keyWindow?.firstResponder is NSTextView) },
+            perform: expandToTab
+        )
         .task(id: request.id) {
             _ = peekModel.preparePage(isActive: scenePhase == .active)
         }
@@ -292,38 +299,22 @@ struct OrbitPeekOverlayView: View {
 
 private struct OrbitPageFailureView: View {
     let page: BrowserPage
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-
-            Text(verbatim: page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"))
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-
+        ContentUnavailableView {
+            Label(
+                page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"),
+                systemImage: "wifi.exclamationmark"
+            )
+        } description: {
             if let message = page.webContentFailureMessage {
                 Text(verbatim: message)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 320)
             }
-
+        } actions: {
             Button("Try Again") {
                 page.performReload(.standard)
             }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 7))
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(OrbitTokens.hoverFill(for: colorScheme))
-            }
+            .buttonStyle(.bordered)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -336,19 +327,12 @@ struct OrbitLockedSpaceCard: View {
     var allowsDefaultAction: Bool = true
     let onUnlocked: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var isUnlocking = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-
-            Text(verbatim: space.settings.name)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-
+        ContentUnavailableView {
+            Label(space.settings.name, systemImage: "lock.fill")
+        } actions: {
             Button(isUnlocking ? "Unlocking…" : "Unlock Space") {
                 guard !isUnlocking else { return }
                 isUnlocking = true
@@ -358,43 +342,34 @@ struct OrbitLockedSpaceCard: View {
                     if unlocked { onUnlocked() }
                 }
             }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 7))
+            .buttonStyle(.borderedProminent)
             .keyboardShortcut(allowsDefaultAction ? .defaultAction : nil)
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .background {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(OrbitTokens.activeTabFill(for: colorScheme))
-            }
             .disabled(isUnlocking)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(OrbitTokens.emptyCanvasTint(for: colorScheme))
+        .background {
+            Color(nsColor: .controlBackgroundColor).opacity(0.45)
+        }
     }
 }
 
 // MARK: - Concentric 9 pt Card Styling (Zero Heavy Border)
 
 extension View {
-    func orbitWebCardStyle(colorScheme: ColorScheme, showsFocusRim: Bool = false) -> some View {
+    func orbitWebCardStyle(showsFocusRim: Bool = false) -> some View {
         let card = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
         return clipShape(card)
             .overlay {
                 if showsFocusRim {
                     card
-                        .strokeBorder(
-                            OrbitTokens.primaryInk(for: colorScheme).opacity(colorScheme == .dark ? 0.24 : 0.18),
-                            lineWidth: 1
-                        )
+                        .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
                         .allowsHitTesting(false)
                 }
             }
             .background {
                 OrbitCardShadow(shape: card, reach: 12) {
                     card.fill(Color(nsColor: .windowBackgroundColor))
-                        .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
+                        .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
                 }
             }
     }

@@ -328,8 +328,8 @@ final class OrbitCommandPaletteTests: XCTestCase {
                 query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil
             ).map(\.id)
         )
-        XCTAssertFalse(initialIDs.contains("cmd-new-split"))
-        XCTAssertFalse(initialIDs.contains("cmd-reopen-closed-tab"))
+        XCTAssertFalse(initialIDs.contains("cmd-\(ShortcutCommand.splitWithNextTab.name)"))
+        XCTAssertFalse(initialIDs.contains("cmd-\(ShortcutCommand.reopenClosedTab.name)"))
 
         // Closing a tab archives it; Reopen Closed Tab becomes available.
         XCTAssertTrue(browser.closeTab(extra.id, in: spaceID))
@@ -338,7 +338,128 @@ final class OrbitCommandPaletteTests: XCTestCase {
                 query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil
             ).map(\.id)
         )
-        XCTAssertTrue(afterCloseIDs.contains("cmd-reopen-closed-tab"))
+        XCTAssertTrue(afterCloseIDs.contains("cmd-\(ShortcutCommand.reopenClosedTab.name)"))
+    }
+
+    func testPaletteExcludesNonPaletteAndWindowlessCommandsAndClosesTabAfterDismiss() {
+        let startPage = TabState.Seed.startPage()
+        let activeTab = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, activeTab]
+        )
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
+        browser.attachSpaceAccess(spaceAccess)
+        let chrome = BrowserChromeState()
+        let model = BrowserRootModel(
+            browser: browser,
+            pages: BrowserPagePool(browser: browser),
+            chrome: chrome,
+            spaceAccess: spaceAccess,
+            windowState: nil,
+            startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+        )
+
+        browser.selectTab(activeTab.id)
+        let commands = OrbitPaletteBrowserCommands.matched(
+            query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil, windows: nil
+        )
+        let ids = Set(commands.map(\.id))
+
+        // Core `offersInPalette == false` commands stay out of the palette.
+        for excluded in [
+            ShortcutCommand.toggleCommandBar,
+            ShortcutCommand.newTab,
+            ShortcutCommand.openLocation,
+            ShortcutCommand.toggleReaderFocus,
+        ] {
+            XCTAssertFalse(ids.contains("cmd-\(excluded.name)"))
+        }
+
+        // Window-dependent commands stay out when no window service is available.
+        for windowCommand in [
+            ShortcutCommand.newWindow,
+            ShortcutCommand.newBlankWindow,
+            ShortcutCommand.newPrivateWindow,
+            ShortcutCommand.newQuickWindow,
+            ShortcutCommand.openPageInPrivateWindow,
+        ] {
+            XCTAssertFalse(ids.contains("cmd-\(windowCommand.name)"))
+        }
+
+        // Running Close Tab from the palette clears palette mode first so it closes the tab.
+        chrome.toggleCommandBar()
+        XCTAssertTrue(chrome.isCommandPalettePresented)
+        guard let closeTab = commands.first(where: { $0.id == "cmd-\(ShortcutCommand.closeTabOrWindow.name)" }) else {
+            return XCTFail("Expected Close Tab command in palette")
+        }
+        closeTab.action()
+        XCTAssertFalse(chrome.isCommandPalettePresented)
+        XCTAssertNotEqual(browser.shownTab?.id, activeTab.id)
+    }
+
+    func testInlineCompletionAndSelectedIDStayStableAcrossNavigationAndUpdates() {
+        let history = ["https://www.reddit.com/r/swift", "https://github.com/0xCUB3/ohm"]
+        let completion = OrbitPaletteCompletionHelper.activeCompletion(
+            query: "red",
+            isSpaceLocked: false,
+            mode: .search,
+            allowsInlineCompletion: true,
+            isCommandQuery: false,
+            coreCompletion: nil,
+            historyURLs: history,
+            tabURLs: []
+        )
+        XCTAssertEqual(completion?.accepted, "https://www.reddit.com")
+        XCTAssertEqual(completion?.suffix, "dit.com")
+
+        let initialRows = [
+            OrbitOmniboxRow(
+                id: "inline-complete-https://www.reddit.com",
+                title: "reddit.com",
+                symbol: "globe",
+                action: .navigation(.openAddress("https://www.reddit.com"))
+            ),
+            OrbitOmniboxRow(
+                id: "tab-reddit",
+                title: "Reddit",
+                symbol: "globe",
+                action: .navigation(.openAddress("https://www.reddit.com/r/swift"))
+            ),
+            OrbitOmniboxRow(
+                id: "history-github",
+                title: "GitHub",
+                symbol: "clock",
+                action: .navigation(.openAddress("https://github.com/0xCUB3/ohm"))
+            ),
+        ]
+
+        // Moving down keeps row 0 intact and advances selection by stable ID.
+        var selectedID = OrbitOmniboxRow.moveSelection(nil, by: 1, in: initialRows)
+        XCTAssertEqual(selectedID, "tab-reddit")
+
+        // Async suggestion inserted above the chosen row does not hijack the selection.
+        let updatedRows =
+            [initialRows[0]]
+            + [
+                OrbitOmniboxRow(
+                    id: "suggestion-async",
+                    title: "reddit swift",
+                    symbol: "magnifyingglass",
+                    action: .navigation(.openAddress("reddit swift"))
+                )
+            ]
+            + Array(initialRows.dropFirst())
+        XCTAssertEqual(OrbitOmniboxRow.resolvedSelectedID(selectedID, in: updatedRows), "tab-reddit")
+
+        // Navigating up from the top wraps cleanly, and removing the selected row falls back to row 0.
+        selectedID = OrbitOmniboxRow.moveSelection(initialRows[0].id, by: -1, in: initialRows)
+        XCTAssertEqual(selectedID, "history-github")
+        XCTAssertEqual(
+            OrbitOmniboxRow.resolvedSelectedID("removed-row", in: updatedRows),
+            updatedRows.first?.id
+        )
     }
 
     func testAskDraftPreservedAcrossDismissAndClearedOnReset() {

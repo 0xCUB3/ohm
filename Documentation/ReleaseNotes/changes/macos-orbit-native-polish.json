@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "id": "mac-palette-stable-selection",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Keep Command Palette inline completions and row selection stable while navigating results, and clear stale rows on close."
+    },
+    {
+      "id": "mac-palette-menu-commands",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Surface all available menu commands under > in the Command Palette with live shortcuts and active states."
+    },
+    {
+      "id": "mac-orbit-native-space-picker",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Use a native menu for the macOS Space picker."
+    },
+    {
+      "id": "mac-remove-split-hover-pill",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Remove the floating split-pane hover overlay so site controls stay unobstructed."
+    },
+    {
+      "id": "mac-reader-focus-hover-exit",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Reveal the Reader Focus exit button only when moving the pointer to the top edge."
+    },
+    {
+      "id": "mac-ask-side-drag-collapse",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Support dragging the Ask Side divider past its edge to collapse the panel."
+    },
+    {
+      "id": "mac-ask-escape-clears-draft-first",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Clear a typed Ask draft on Escape before stopping a running agent."
+    },
+    {
+      "id": "mac-option-double-tap-and-selection-dot",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Fix Option double-tap reliability and anchor the Selection Dot to the active pane in split view."
+    }
+  ]
+}

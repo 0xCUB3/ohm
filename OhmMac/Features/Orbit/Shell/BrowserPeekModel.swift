@@ -8,7 +8,7 @@ final class BrowserPeekModel {
     private(set) var wasPromoted = false
 
     @ObservationIgnored let browser: BrowserStore
-    @ObservationIgnored let pages: BrowserPagePool?
+    @ObservationIgnored let pages: BrowserPagePool
     @ObservationIgnored let spaceAccess: BrowserSpaceAccessController
     @ObservationIgnored private let coordinator: BrowserTransientBrowsingCoordinator
 
@@ -27,38 +27,8 @@ final class BrowserPeekModel {
         browser.core.followClosedTransientPages(self) { [weak self] in self?.pageClosed($0) }
     }
 
-    init(
-        previewing request: BrowserPeekRequest,
-        browser: BrowserStore,
-        spaceAccess: BrowserSpaceAccessController,
-        coordinator: BrowserTransientBrowsingCoordinator
-    ) {
-        self.request = request
-        self.browser = browser
-        pages = nil
-        self.spaceAccess = spaceAccess
-        self.coordinator = coordinator
-    }
-
-    /// The Space the Peek browses, as the read model holds it.
-    var spaceModel: SpaceModel? {
-        browser.spaceModel(matching: request.assignment)
-    }
-
     var page: BrowserPage? {
         pageLease?.page
-    }
-
-    var motionState: BrowserPeekMotionState? {
-        coordinator.motionState(for: request)
-    }
-
-    /// Removes a card that has returned into its link: a pull let go short
-    /// of opening, or a Peek closing.
-    func finishReturningPull() {
-        guard motionState?.returnsToSource == true else { return }
-        releaseLease()
-        coordinator.dismissPeek(request)
     }
 
     @discardableResult
@@ -69,7 +39,6 @@ final class BrowserPeekModel {
             return true
         }
         pageLease?.release()
-        guard let pages else { return true }
         pageLease = pages.makePeekPageLease(
             request: request,
             in: space,
@@ -98,8 +67,7 @@ final class BrowserPeekModel {
 
     @discardableResult
     func promote(to destinationAssignment: BrowserSpaceRuntimeAssignment) -> Bool {
-        guard let pages,
-            isCurrentRequest,
+        guard isCurrentRequest,
             !wasPromoted,
             let pageLease,
             let page = pageLease.page,
@@ -134,15 +102,6 @@ final class BrowserPeekModel {
         returnFocus()
         releaseLease()
         coordinator.dismissPeek(request)
-    }
-
-    func setActive(_ isActive: Bool) {
-        guard sourceDisposition.space != nil else {
-            // Release inaccessible content without changing the window's presentation.
-            releaseLease()
-            return
-        }
-        pageLease?.setActive(isActive && isSelected)
     }
 
     func setSourceLocked(_ isLocked: Bool) {
@@ -185,7 +144,7 @@ final class BrowserPeekModel {
     /// holds it as the Peek closes.
     private func returnFocus() {
         guard let page else { return }
-        pages?.returnFocus(fromPeek: page)
+        pages.returnFocus(fromPeek: page)
     }
 
     /// The core closed the Peek's page: it closed itself, as a page another
