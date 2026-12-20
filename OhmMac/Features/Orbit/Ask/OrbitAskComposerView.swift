@@ -6,79 +6,6 @@ import UniformTypeIdentifiers
 /// Ask / New Tab composer card, hybrid omnibox suggestion dropdown, `@tab` / attachment context pills,
 /// and workspace / model / effort controls.
 struct OrbitAskComposerView: View {
-    // MARK: - Types
-
-    private struct HybridOmniboxRow: Identifiable {
-        enum Action {
-            case ask
-            case command(OrbitPaletteBrowserCommand)
-            case navigation(OrbitPaletteNavigationAction)
-        }
-
-        let id: String
-        let title: String
-        let trailingLabel: String?
-        let symbol: String
-        let faviconData: Data?
-        let isAsk: Bool
-        let kind: PaletteRowKind?
-        let action: Action
-
-        var submitSymbol: String {
-            switch action {
-            case .ask: "arrow.up"
-            case .command: "return"
-            case .navigation(.copyText): "doc.on.doc"
-            case .navigation(.openAddress), .navigation(.commitPick), .navigation(.commitDirect):
-                kind == .search || kind == .searchSuggestion ? "magnifyingglass" : "arrow.up.right"
-            case .navigation(.switchToTab), .navigation(.switchToSpace): "arrow.up.right"
-            }
-        }
-
-        var submitAccessibilityLabel: String {
-            switch action {
-            case .ask: "Ask"
-            case .command: "Run"
-            case .navigation(.copyText): "Copy"
-            case .navigation(.openAddress), .navigation(.commitPick), .navigation(.commitDirect):
-                kind == .search || kind == .searchSuggestion ? "Search" : "Open"
-            case .navigation(.switchToTab), .navigation(.switchToSpace): "Switch"
-            }
-        }
-
-        static func command(_ command: OrbitPaletteBrowserCommand) -> Self {
-            Self(
-                id: command.id,
-                title: command.title,
-                trailingLabel: String(localized: "Command"),
-                symbol: command.symbol,
-                faviconData: nil,
-                isAsk: false,
-                kind: nil,
-                action: .command(command)
-            )
-        }
-
-        static func navigation(_ item: OrbitPaletteNavigationItem) -> Self {
-            let trailing: String? =
-                switch item.kind {
-                case .openAddress: String(localized: "Open")
-                case .search, .searchSuggestion: String(localized: "Search")
-                default: item.subtitle
-                }
-            return Self(
-                id: item.id,
-                title: item.title,
-                trailingLabel: trailing,
-                symbol: item.symbol,
-                faviconData: item.faviconData,
-                isAsk: false,
-                kind: item.kind,
-                action: .navigation(item.action)
-            )
-        }
-    }
-
     // MARK: - Variables
 
     let ask: AskSessionStore
@@ -99,13 +26,11 @@ struct OrbitAskComposerView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var hybridModePillNamespace
     @State private var pendingImportCount = 0
     @State private var showsStop = false
     @State private var isDropTargeted = false
     @State private var searchEngine = OrbitPaletteSearchEngine()
     @State private var selectedHybridRowID: String?
-    @State private var hoveredHybridRowID: String?
     @State private var hybridModeOverride: Bool?
 
     private static let hybridDropdownRowHeight: CGFloat = 31
@@ -255,7 +180,7 @@ struct OrbitAskComposerView: View {
                             ? Color.accentColor.opacity(0.75)
                             : isComposerFocused
                                 ? OrbitTokens.windowSpecularRim(for: colorScheme)
-                                : OrbitTokens.hairlineDivider(for: colorScheme),
+                                : Color(nsColor: .separatorColor),
                         lineWidth: isDropTargeted ? 1.5 : 0.5
                     )
                     .allowsHitTesting(false)
@@ -269,10 +194,24 @@ struct OrbitAskComposerView: View {
             )
             .overlay(alignment: .bottom) {
                 if !rows.isEmpty, let meta = activeMeta {
-                    hybridDropdown(rows: rows, activeRowID: activeRow?.id, meta: meta)
-                        .alignmentGuide(.bottom) { dimensions in
-                            dimensions[.top] - 6
-                        }
+                    OrbitOmniboxSuggestionList(
+                        rows: rows,
+                        selectedID: $selectedHybridRowID,
+                        rowHeight: Self.hybridDropdownRowHeight,
+                        horizontalPadding: 8,
+                        cornerRadius: 8,
+                        maxHeight: dropdownMaxHeight,
+                        showsReturnGlyph: true,
+                        onSelect: { executeHybridRow($0) }
+                    ) {
+                        OrbitProviderIcon(providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
+                    }
+                    .frame(maxWidth: readingWidth)
+                    .orbitFloatCard(cornerRadius: OrbitTokens.floatCornerRadius, colorScheme: colorScheme)
+                    .transition(.opacity)
+                    .alignmentGuide(.bottom) { dimensions in
+                        dimensions[.top] - 6
+                    }
                 }
             }
         }
@@ -687,7 +626,7 @@ struct OrbitAskComposerView: View {
 
     // MARK: - Actions - Hybrid Omnibox
 
-    private var hybridOmniboxRows: [HybridOmniboxRow] {
+    private var hybridOmniboxRows: [OrbitOmniboxRow] {
         guard showsHybridResults else { return [] }
         let query = trimmedPrompt
         if isCommandQuery {
@@ -700,40 +639,36 @@ struct OrbitAskComposerView: View {
                 activeWebPage: nil,
                 onOpenSettings: onOpenSettings
             )
-            .map(HybridOmniboxRow.command)
+            .map { OrbitOmniboxRow(command: $0, showsCommandSubtitle: true) }
         }
         let meta = resolvedModelSelection
-        let askRow = HybridOmniboxRow(
+        let askRow = OrbitOmniboxRow(
             id: "hybrid-ask",
             title: query,
-            trailingLabel: "Ask · \(meta.modelLabel)",
+            subtitle: "Ask · \(meta.modelLabel)",
             symbol: meta.symbol,
-            faviconData: nil,
             isAsk: true,
-            kind: nil,
             action: .ask
         )
 
-        var navRows: [HybridOmniboxRow] = []
+        var navRows: [OrbitOmniboxRow] = []
         if let model, searchEngine.lastQueryText == query {
             navRows = searchEngine.mappedNavigationItems(
                 favicons: model.browser.core.state.favicons,
                 includeFolders: false,
                 limit: 5
             )
-            .map(HybridOmniboxRow.navigation)
+            .map { OrbitOmniboxRow(navigation: $0, usesActionLabels: true) }
         }
 
         if navRows.isEmpty {
             let isAddress = OrbitNewTabOmniboxRouter.looksLikeAddress(query)
             navRows.append(
-                HybridOmniboxRow(
+                OrbitOmniboxRow(
                     id: "hybrid-fallback-\(query)",
                     title: query,
-                    trailingLabel: isAddress ? String(localized: "Open") : String(localized: "Search"),
+                    subtitle: isAddress ? String(localized: "Open") : String(localized: "Search"),
                     symbol: isAddress ? "globe" : "magnifyingglass",
-                    faviconData: nil,
-                    isAsk: false,
                     kind: isAddress ? .openAddress : .search,
                     action: .navigation(.openAddress(query))
                 )
@@ -752,41 +687,12 @@ struct OrbitAskComposerView: View {
     }
 
     private var hybridModePill: some View {
-        let isAsk = activeHybridIsAsk
-        return HStack(spacing: 2) {
-            hybridModeSegment(title: String(localized: "Search"), isSelected: !isAsk) {
-                setHybridModeOverride(false)
-            }
-            hybridModeSegment(title: String(localized: "Ask"), isSelected: isAsk) {
-                setHybridModeOverride(true)
-            }
-        }
-        .padding(2)
-        .background {
-            Capsule(style: .continuous)
-                .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.045))
-        }
-        .fixedSize()
-        .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: isAsk)
-    }
-
-    private func hybridModeSegment(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(verbatim: title)
-                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                .padding(.horizontal, 8)
-                .frame(height: 20)
-                .background {
-                    if isSelected {
-                        Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.09))
-                            .matchedGeometryEffect(id: "modePill", in: hybridModePillNamespace)
-                    }
-                }
-                .contentShape(Capsule(style: .continuous))
-        }
-        .buttonStyle(.plain)
+        OrbitOmniboxModePicker(
+            mode: Binding(
+                get: { activeHybridIsAsk ? .ask : .search },
+                set: { next in setHybridModeOverride(next == .ask) }
+            )
+        )
     }
 
     private func setHybridModeOverride(_ isAsk: Bool) {
@@ -796,68 +702,16 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    private func hybridDropdown(
-        rows: [HybridOmniboxRow],
-        activeRowID: String?,
-        meta: ModelSelection
-    ) -> some View {
-        let rowHeight = Self.hybridDropdownRowHeight
-        let rawHeight = CGFloat(rows.count) * rowHeight + CGFloat(max(0, rows.count - 1)) * 2 + 12
-        let clampedHeight = min(rawHeight, dropdownMaxHeight)
-        let needsScroll = rawHeight > dropdownMaxHeight
-
-        return ScrollViewReader { scrollProxy in
-            ScrollView(.vertical, showsIndicators: needsScroll) {
-                VStack(spacing: 2) {
-                    ForEach(rows) { row in
-                        OrbitPaletteSuggestionRow(
-                            title: row.title,
-                            subtitle: row.trailingLabel,
-                            isSelected: row.id == activeRowID,
-                            isHovered: hoveredHybridRowID == row.id,
-                            height: rowHeight,
-                            horizontalPadding: 8,
-                            cornerRadius: 8,
-                            showsReturnGlyph: true,
-                            onSelect: { executeHybridRow(row) },
-                            onHover: { hovering in
-                                hoveredHybridRowID =
-                                    hovering ? row.id : (hoveredHybridRowID == row.id ? nil : hoveredHybridRowID)
-                            }
-                        ) {
-                            if row.isAsk {
-                                OrbitProviderIcon(providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
-                            } else {
-                                OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData)
-                            }
-                        }
-                        .id(row.id)
-                    }
-                }
-                .padding(6)
-            }
-            .frame(height: clampedHeight)
-            .onChange(of: activeRowID) { _, id in
-                guard needsScroll, let id else { return }
-                scrollProxy.scrollTo(id)
-            }
-        }
-        .frame(maxWidth: readingWidth)
-        .orbitFloatCard(cornerRadius: OrbitTokens.floatCornerRadius, colorScheme: colorScheme)
-        .transition(.opacity)
-    }
-
-    private func highlightedHybridRow(in rows: [HybridOmniboxRow]) -> HybridOmniboxRow? {
-        guard !rows.isEmpty else { return nil }
-        return selectedHybridRowID.flatMap { id in rows.first { $0.id == id } } ?? rows[0]
+    private func highlightedHybridRow(in rows: [OrbitOmniboxRow]) -> OrbitOmniboxRow? {
+        guard let activeID = OrbitOmniboxRow.resolvedSelectedID(selectedHybridRowID, in: rows) else { return nil }
+        return rows.first { $0.id == activeID }
     }
 
     private func moveHybridSelection(by delta: Int) -> Bool {
         guard showsHybridResults, !draftText.contains("\n") else { return false }
         let rows = hybridOmniboxRows
         guard !rows.isEmpty else { return false }
-        let current = selectedHybridRowID.flatMap { id in rows.firstIndex { $0.id == id } } ?? 0
-        selectedHybridRowID = rows[(current + delta + rows.count) % rows.count].id
+        selectedHybridRowID = OrbitOmniboxRow.moveSelection(selectedHybridRowID, by: delta, in: rows)
         return true
     }
 
@@ -873,12 +727,12 @@ struct OrbitAskComposerView: View {
             resetHybridSelection(clearOverride: true)
             return true
         }
-        if let thread, let turn = thread.runningTurn {
-            ask.stop(thread.id, turn: turn.id)
-            return true
-        }
         if !draftText.isEmpty {
             ask.setDraft("", for: thread?.id)
+            return true
+        }
+        if let thread, let turn = thread.runningTurn {
+            ask.stop(thread.id, turn: turn.id)
             return true
         }
         if let onCloseDrawer {
@@ -897,7 +751,6 @@ struct OrbitAskComposerView: View {
 
     private func resetHybridSelection(clearOverride: Bool) {
         selectedHybridRowID = nil
-        hoveredHybridRowID = nil
         if clearOverride { hybridModeOverride = nil }
     }
 
@@ -931,7 +784,7 @@ struct OrbitAskComposerView: View {
         )
     }
 
-    private func executeHybridRow(_ row: HybridOmniboxRow) {
+    private func executeHybridRow(_ row: OrbitOmniboxRow) {
         switch row.action {
         case .ask: submitAsk()
         case .command(let command):
@@ -1073,7 +926,7 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    private func submitButton(activeRow: HybridOmniboxRow?, sendEnabled: Bool) -> some View {
+    private func submitButton(activeRow: OrbitOmniboxRow?, sendEnabled: Bool) -> some View {
         let isRunning = thread?.isRunning == true
         let isStop = isRunning && trimmedPrompt.isEmpty && attachments.isEmpty && showsStop
         return Button {
@@ -1100,13 +953,13 @@ struct OrbitAskComposerView: View {
         )
     }
 
-    private func canSend(activeRow: HybridOmniboxRow?) -> Bool {
+    private func canSend(activeRow: OrbitOmniboxRow?) -> Bool {
         if isCommandQuery { return activeRow != nil }
         if let row = activeRow, !row.isAsk { return true }
         return (!trimmedPrompt.isEmpty || !attachments.isEmpty) && ask.sendBlocker(in: thread) == nil
     }
 
-    private func submitOrStop(activeRow: HybridOmniboxRow?, steer: Bool) {
+    private func submitOrStop(activeRow: OrbitOmniboxRow?, steer: Bool) {
         if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty {
             if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
             return

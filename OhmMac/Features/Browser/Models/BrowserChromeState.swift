@@ -5,6 +5,7 @@ import SwiftUI
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
+    case search(opensInNewTab: Bool)
     case editLocation(String)
     case ask(attachingPage: Bool)
 
@@ -78,6 +79,10 @@ final class BrowserChromeState {
 
     func presentCommandPalette() {
         open(.newTab)
+    }
+
+    func openSearch(opensInNewTab: Bool = false) {
+        open(.search(opensInNewTab: opensInNewTab))
     }
 
     func toggleCommandBar() {

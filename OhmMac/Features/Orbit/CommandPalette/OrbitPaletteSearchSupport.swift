@@ -233,56 +233,301 @@ struct OrbitPaletteNavigationItem: Identifiable {
     }
 }
 
-// MARK: - Shared Suggestion Row
+// MARK: - Shared Omnibox Mode Picker, Row & Suggestion List
 
-/// Unified interactive suggestion row used by the Command Palette and the New Tab omnibox dropdown.
-struct OrbitPaletteSuggestionRow<Icon: View>: View {
+/// Native segmented `Search | Ask` picker shared by the Command Bar and the New Tab composer.
+struct OrbitOmniboxModePicker: View {
+    // MARK: - Variables
+
+    @Binding var mode: OrbitCommandBarMode
+
+    // MARK: - Body
+
+    var body: some View {
+        Picker("", selection: $mode) {
+            ForEach(OrbitCommandBarMode.allCases) { candidate in
+                Text(candidate.title)
+                    .tag(candidate)
+                    .accessibilityIdentifier("orbit-palette-mode-\(candidate.rawValue)")
+            }
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityIdentifier("orbit-omnibox-mode-picker")
+    }
+}
+
+/// Unified suggestion row model shared by the Command Palette and the New Tab omnibox dropdown.
+struct OrbitOmniboxRow: Identifiable {
+    // MARK: - Static Variables
+
+    static let spacing: CGFloat = 2
+    static let verticalPadding: CGFloat = 12
+
+    // MARK: - Types
+
+    enum Action {
+        case ask
+        case command(OrbitPaletteBrowserCommand)
+        case navigation(OrbitPaletteNavigationAction)
+    }
+
+    // MARK: - Variables
+
+    let id: String
     let title: String
     let subtitle: String?
-    let isSelected: Bool
-    let isHovered: Bool
-    var height: CGFloat = 34
+    let symbol: String
+    let faviconData: Data?
+    let shortcut: String?
+    let isChecked: Bool
+    let isAsk: Bool
+    let kind: PaletteRowKind?
+    let action: Action
+
+    var submitSymbol: String {
+        switch action {
+        case .ask: "arrow.up"
+        case .command: "return"
+        case .navigation(.copyText): "doc.on.doc"
+        case .navigation(.openAddress), .navigation(.commitPick), .navigation(.commitDirect):
+            kind == .search || kind == .searchSuggestion ? "magnifyingglass" : "arrow.up.right"
+        case .navigation(.switchToTab), .navigation(.switchToSpace): "arrow.up.right"
+        }
+    }
+
+    var submitAccessibilityLabel: String {
+        switch action {
+        case .ask: "Ask"
+        case .command: "Run"
+        case .navigation(.copyText): "Copy"
+        case .navigation(.openAddress), .navigation(.commitPick), .navigation(.commitDirect):
+            kind == .search || kind == .searchSuggestion ? "Search" : "Open"
+        case .navigation(.switchToTab), .navigation(.switchToSpace): "Switch"
+        }
+    }
+
+    // MARK: - Initializers
+
+    init(
+        id: String,
+        title: String,
+        subtitle: String? = nil,
+        symbol: String,
+        faviconData: Data? = nil,
+        shortcut: String? = nil,
+        isChecked: Bool = false,
+        isAsk: Bool = false,
+        kind: PaletteRowKind? = nil,
+        action: Action
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+        self.faviconData = faviconData
+        self.shortcut = shortcut
+        self.isChecked = isChecked
+        self.isAsk = isAsk
+        self.kind = kind
+        self.action = action
+    }
+
+    init(navigation item: OrbitPaletteNavigationItem, usesActionLabels: Bool = false) {
+        let resolvedSubtitle: String? =
+            if usesActionLabels {
+                switch item.kind {
+                case .openAddress: String(localized: "Open")
+                case .search, .searchSuggestion: String(localized: "Search")
+                default: item.subtitle
+                }
+            } else {
+                item.subtitle
+            }
+        self.init(
+            id: item.id,
+            title: item.title,
+            subtitle: resolvedSubtitle,
+            symbol: item.symbol,
+            faviconData: item.faviconData,
+            kind: item.kind,
+            action: .navigation(item.action)
+        )
+    }
+
+    init(command: OrbitPaletteBrowserCommand, showsCommandSubtitle: Bool = false) {
+        self.init(
+            id: command.id,
+            title: command.title,
+            subtitle: showsCommandSubtitle ? String(localized: "Command") : nil,
+            symbol: command.symbol,
+            shortcut: command.shortcut,
+            isChecked: command.isOn,
+            action: .command(command)
+        )
+    }
+
+    // MARK: - Actions - Selection & Layout
+
+    static func resolvedSelectedID(_ selectedID: String?, in rows: [OrbitOmniboxRow]) -> String? {
+        guard !rows.isEmpty else { return nil }
+        if let selectedID, rows.contains(where: { $0.id == selectedID }) {
+            return selectedID
+        }
+        return rows.first?.id
+    }
+
+    static func moveSelection(_ selectedID: String?, by delta: Int, in rows: [OrbitOmniboxRow]) -> String? {
+        guard !rows.isEmpty else { return nil }
+        let active = resolvedSelectedID(selectedID, in: rows)
+        let current = active.flatMap { id in rows.firstIndex { $0.id == id } } ?? 0
+        return rows[(current + delta + rows.count) % rows.count].id
+    }
+
+    static func listHeight(rowCount: Int, rowHeight: CGFloat) -> CGFloat {
+        guard rowCount > 0 else { return 0 }
+        return CGFloat(rowCount) * rowHeight + CGFloat(max(0, rowCount - 1)) * spacing + verticalPadding
+    }
+}
+
+/// Spotlight-style single-highlight suggestion list shared by the Command Palette and the New Tab omnibox.
+struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
+    // MARK: - Variables
+
+    let rows: [OrbitOmniboxRow]
+    @Binding var selectedID: String?
+    var rowHeight: CGFloat = 34
     var horizontalPadding: CGFloat = 10
     var cornerRadius: CGFloat = 7
-    var showsReturnGlyph = false
-    var usesPrimaryFill = false
+    let maxHeight: CGFloat
+    var showsReturnGlyph: Bool = false
+    let onSelect: (OrbitOmniboxRow) -> Void
+    @ViewBuilder let askIcon: () -> AskIcon
+
+    // MARK: - Body
+
+    @ViewBuilder
+    var body: some View {
+        let rawHeight = OrbitOmniboxRow.listHeight(rowCount: rows.count, rowHeight: rowHeight)
+        let needsScroll = rawHeight > maxHeight
+        let activeID = OrbitOmniboxRow.resolvedSelectedID(selectedID, in: rows)
+
+        let scrollView = ScrollViewReader { scrollProxy in
+            ScrollView(.vertical, showsIndicators: needsScroll) {
+                VStack(spacing: OrbitOmniboxRow.spacing) {
+                    ForEach(rows) { row in
+                        OrbitOmniboxRowView(
+                            row: row,
+                            isSelected: row.id == activeID,
+                            height: rowHeight,
+                            horizontalPadding: horizontalPadding,
+                            cornerRadius: cornerRadius,
+                            showsReturnGlyph: showsReturnGlyph,
+                            onSelect: { onSelect(row) },
+                            onHover: { hovering in
+                                if hovering {
+                                    selectedID = row.id
+                                }
+                            },
+                            askIcon: askIcon
+                        )
+                        .id(row.id)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, OrbitOmniboxRow.verticalPadding / 2)
+            }
+            .frame(height: min(rawHeight, maxHeight))
+            .onChange(of: activeID) { _, id in
+                guard needsScroll, let id else { return }
+                scrollProxy.scrollTo(id)
+            }
+        }
+
+        if needsScroll {
+            scrollView.orbitScrollEdgeFade(top: 6, bottom: 8)
+        } else {
+            scrollView
+        }
+    }
+}
+
+private struct OrbitOmniboxRowView<AskIcon: View>: View {
+    // MARK: - Variables
+
+    let row: OrbitOmniboxRow
+    let isSelected: Bool
+    let height: CGFloat
+    let horizontalPadding: CGFloat
+    let cornerRadius: CGFloat
+    let showsReturnGlyph: Bool
     let onSelect: () -> Void
     let onHover: (Bool) -> Void
-    @ViewBuilder let icon: () -> Icon
-    @Environment(\.colorScheme) private var colorScheme
+    @ViewBuilder let askIcon: () -> AskIcon
+
+    // MARK: - Body
 
     var body: some View {
         Button(action: onSelect) {
             HStack(spacing: 9) {
-                icon().frame(width: 16, height: 16)
-                Text(verbatim: title)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.86))
-                    .lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 8)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(verbatim: subtitle).font(.system(size: 11.5)).foregroundStyle(.tertiary)
-                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .trailing)
+                Group {
+                    if row.isAsk {
+                        askIcon()
+                    } else {
+                        OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData)
+                    }
                 }
+                .frame(width: 16, height: 16)
+
+                Text(verbatim: row.title)
+                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.primary.opacity(0.86)))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 8)
+
+                if let subtitle = row.subtitle, !subtitle.isEmpty {
+                    Text(verbatim: subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 160, alignment: .trailing)
+                }
+
+                if row.isChecked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+
+                if let shortcut = row.shortcut, !shortcut.isEmpty {
+                    Text(verbatim: shortcut)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+
                 if showsReturnGlyph && isSelected {
-                    Text("↵").font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
+                    Text("↵")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, horizontalPadding).frame(height: height)
+            .padding(.horizontal, horizontalPadding)
+            .frame(height: height)
             .background {
-                if isSelected || isHovered {
-                    let isDark = colorScheme == .dark
-                    let fill: Color =
-                        usesPrimaryFill
-                        ? Color.primary.opacity(isSelected ? (isDark ? 0.11 : 0.075) : (isDark ? 0.05 : 0.035))
-                        : (isSelected
-                            ? OrbitTokens.activeTabFill(for: colorScheme) : OrbitTokens.hoverFill(for: colorScheme))
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
+                if isSelected {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(.quaternary)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
-        .buttonStyle(.plain).onHover(perform: onHover)
+        .buttonStyle(.plain)
+        .onHover(perform: onHover)
     }
 }
 
@@ -304,6 +549,29 @@ struct OrbitPaletteItemIcon: View {
 // MARK: - Inline URL Autocompletion Helper
 
 enum OrbitPaletteCompletionHelper {
+    /// Resolves the active inline URL completion independently of which suggestion row is highlighted
+    /// so arrowing down never removes row 0 or reshuffles the list underneath the user.
+    static func activeCompletion(
+        query: String,
+        isSpaceLocked: Bool,
+        mode: OrbitCommandBarMode,
+        allowsInlineCompletion: Bool,
+        isCommandQuery: Bool,
+        coreCompletion: AddressCompletion?,
+        historyURLs: [String],
+        tabURLs: [String]
+    ) -> AddressCompletion? {
+        guard !isSpaceLocked, mode == .search, allowsInlineCompletion, !isCommandQuery, !query.isEmpty else {
+            return nil
+        }
+        if let coreCompletion,
+            coreCompletion.typed.lowercased() == query.lowercased(),
+            !coreCompletion.suffix.isEmpty
+        {
+            return coreCompletion
+        }
+        return inlineCompletion(for: query, historyURLs: historyURLs, tabURLs: tabURLs)
+    }
     /// Matches a typed prefix (e.g. `red` or `github.com/0x`) against open tabs and recent history
     /// so freshly visited sites auto-populate inline right away.
     static func inlineCompletion(

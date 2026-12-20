@@ -20,7 +20,6 @@ struct OrbitTopbarView: View {
     var activeDrawerThreadID: UUID? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(\.colorScheme) private var colorScheme
     @State private var fadesLeadingEdge = false
     @State private var fadesTrailingEdge = false
 
@@ -152,21 +151,10 @@ struct OrbitTopbarView: View {
                     .fixedSize(horizontal: true, vertical: false)
 
                 // 4. Navigation Controls (`←`, `→`, `↻`).
-                navigationControls
+                OrbitNavigationControls(model: model, isLocked: locked)
                     .padding(.leading, 2)
 
-                if locked {
-                    HStack(spacing: 4) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text("Locked")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                    .padding(.leading, 8)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("orbit-topbar-locked-placeholder")
-                } else if !pinnedTabs.isEmpty {
+                if !locked, !pinnedTabs.isEmpty {
                     OrbitFavoritesMenuButton(
                         pinnedTabs: pinnedTabs,
                         selectedTabID: selectedTabID,
@@ -291,45 +279,6 @@ struct OrbitTopbarView: View {
         }
     }
 
-    private var navigationControls: some View {
-        let locked = isActiveSpaceLocked
-        let activePage = locked ? nil : model.pages.activePage
-        let isLoading = activePage?.live.isLoading == true
-        return HStack(spacing: 2) {
-            OrbitButton(
-                systemImage: "arrow.left",
-                accessibilityLabel: "Back",
-                isEnabled: !locked && model.pages.canGoBack,
-                action: {
-                    guard !isActiveSpaceLocked else { return }
-                    model.pages.goBack()
-                }
-            )
-            OrbitButton(
-                systemImage: "arrow.right",
-                accessibilityLabel: "Forward",
-                isEnabled: !locked && model.pages.canGoForward,
-                action: {
-                    guard !isActiveSpaceLocked else { return }
-                    model.pages.goForward()
-                }
-            )
-            OrbitButton(
-                systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                isEnabled: activePage != nil,
-                action: {
-                    guard !isActiveSpaceLocked else { return }
-                    if isLoading {
-                        activePage?.stopLoading()
-                    } else {
-                        model.pages.reloadOrStop()
-                    }
-                }
-            )
-        }
-    }
-
     private var downloadsButton: some View {
         let spaceID = activeSpace?.id
         let canAccessDownloads: () -> Bool = {
@@ -364,7 +313,7 @@ struct OrbitTopbarView: View {
                     downloadCenter: model.pages.downloadCenter,
                     canAccessFiles: canAccessDownloads
                 )
-                .orbitPopoverSurface(colorScheme: colorScheme)
+                .orbitPopoverSurface()
             }
         }
     }
@@ -376,8 +325,6 @@ private struct OrbitFavoritesMenuButton: View {
     let pinnedTabs: [TabStateModel]
     let selectedTabID: UUID?
     let model: BrowserRootModel
-
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Menu {
@@ -394,7 +341,7 @@ private struct OrbitFavoritesMenuButton: View {
         } label: {
             Image(systemName: "star")
                 .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                .foregroundStyle(.secondary)
                 .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
         }
         .menuStyle(.borderlessButton)
@@ -412,14 +359,12 @@ private struct OrbitDownloadsPopoverView: View {
     let downloadCenter: BrowserDownloadCenter
     let canAccessFiles: () -> Bool
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Downloads")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                    .foregroundStyle(.primary)
                 Spacer()
                 if downloads.contains(where: { !$0.phase.isLive }) {
                     Button("Clear") {
@@ -430,20 +375,20 @@ private struct OrbitDownloadsPopoverView: View {
                     }
                     .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
 
             Rectangle()
-                .fill(OrbitTokens.hairlineDivider(for: colorScheme))
+                .fill(Color(nsColor: .separatorColor).opacity(0.6))
                 .frame(height: 0.5)
 
             if downloads.isEmpty {
                 Text("No downloads")
                     .font(.system(size: 12))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 20)
             } else {
@@ -471,8 +416,6 @@ private struct OrbitDownloadRow: View {
     let downloadCenter: BrowserDownloadCenter
     let canAccessFiles: () -> Bool
 
-    @Environment(\.colorScheme) private var colorScheme
-
     private var canOpen: Bool {
         item.phase.isComplete && item.destinationURL != nil && canAccessFiles()
     }
@@ -486,13 +429,13 @@ private struct OrbitDownloadRow: View {
                 HStack(spacing: 10) {
                     Image(systemName: item.phase.isComplete ? "doc.fill" : "arrow.down.circle")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        .foregroundStyle(.secondary)
                         .frame(width: 20)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: item.filename)
                             .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
 
@@ -503,7 +446,7 @@ private struct OrbitDownloadRow: View {
                         } else {
                             Text(verbatim: statusSummary)
                                 .font(.system(size: 11))
-                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
@@ -521,7 +464,7 @@ private struct OrbitDownloadRow: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
@@ -534,7 +477,7 @@ private struct OrbitDownloadRow: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))

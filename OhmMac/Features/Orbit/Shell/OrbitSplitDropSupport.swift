@@ -46,7 +46,6 @@ struct OrbitSplitDropTargetContext: Equatable {
 struct OrbitSplitDropPreviewOverlay: View {
     let edge: HorizontalEdge
     var currentPaneCount: Int = 1
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -71,10 +70,10 @@ struct OrbitSplitDropPreviewOverlay: View {
                     VStack(spacing: 6) {
                         Image(systemName: "rectangle.split.2x1")
                             .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                            .foregroundStyle(.primary)
                         Text("Open in Split")
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                            .foregroundStyle(.primary)
                     }
                 }
                 .padding(8)
@@ -250,72 +249,5 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
                 onHoverEdgeChanged?(nil, nil)
             }
         }
-    }
-}
-
-struct OrbitSplitDropDelegate: DropDelegate {
-    let isEnabled: Bool
-    let surfaceWidth: CGFloat
-    @Binding var activeEdge: HorizontalEdge?
-    @Binding var activeContext: OrbitSplitDropTargetContext?
-    let captureContext: @MainActor () -> OrbitSplitDropTargetContext?
-    let canJoin: @MainActor (BrowserTabDragItem) -> Bool
-    let onDropTab: @MainActor (BrowserTabDragItem, OrbitSplitDropTargetContext?, HorizontalEdge) -> Void
-
-    private func edge(for location: CGPoint) -> HorizontalEdge? {
-        guard isEnabled else { return nil }
-        return OrbitSplitDropLayout.edge(forX: location.x, surfaceWidth: surfaceWidth)
-    }
-
-    @MainActor
-    private func validatedDragItem() -> BrowserTabDragItem? {
-        guard let item = OrbitTabDragTracker.decodeItem(from: NSPasteboard(name: .drag)),
-            canJoin(item)
-        else { return nil }
-        return item
-    }
-
-    func validateDrop(info: DropInfo) -> Bool {
-        guard isEnabled, info.hasItemsConforming(to: [.json]) else { return false }
-        return MainActor.assumeIsolated { validatedDragItem() != nil }
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        let nextEdge = edge(for: info.location)
-        if nextEdge != activeEdge {
-            activeEdge = nextEdge
-            activeContext = nextEdge != nil ? MainActor.assumeIsolated { captureContext() } : nil
-            if nextEdge != nil {
-                MainActor.assumeIsolated { OrbitHaptics.tick() }
-            }
-        }
-        return DropProposal(operation: nextEdge != nil ? .move : .cancel)
-    }
-
-    func dropExited(info: DropInfo) {
-        activeEdge = nil
-        activeContext = nil
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        let targetEdge = edge(for: info.location) ?? activeEdge
-        let capturedContext = activeContext ?? MainActor.assumeIsolated { captureContext() }
-        activeEdge = nil
-        activeContext = nil
-        guard let targetEdge,
-            let provider = info.itemProviders(for: [.json]).first
-        else { return false }
-
-        let onDropTab = self.onDropTab
-        let _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
-            guard let data,
-                let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
-            else { return }
-            Task { @MainActor in
-                onDropTab(item, capturedContext, targetEdge)
-                OrbitTabDragTracker.shared.endDrag()
-            }
-        }
-        return true
     }
 }

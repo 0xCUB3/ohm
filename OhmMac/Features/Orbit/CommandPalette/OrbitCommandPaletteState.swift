@@ -159,8 +159,15 @@ final class OrbitOptionDoubleTapMonitor {
     private var interruptedByKey = false
 
     func start(window: NSWindow?, onDoubleTap: @escaping @MainActor () -> Void) {
+        guard let window else {
+            stop()
+            return
+        }
+        if self.window === window, monitor != nil {
+            self.onDoubleTap = onDoubleTap
+            return
+        }
         stop()
-        guard let window else { return }
         self.window = window
         self.onDoubleTap = onDoubleTap
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
@@ -169,6 +176,10 @@ final class OrbitOptionDoubleTapMonitor {
             }
             return event
         }
+    }
+
+    func updateCallback(_ onDoubleTap: @escaping @MainActor () -> Void) {
+        self.onDoubleTap = onDoubleTap
     }
 
     func stop() {
@@ -263,26 +274,30 @@ struct OrbitOptionDoubleTapHost: NSViewRepresentable {
 
     final class AnchorView: NSView {
         var onDoubleTap: (@MainActor () -> Void)? {
-            didSet { rebindMonitor() }
+            didSet {
+                if let onDoubleTap {
+                    monitor.updateCallback(onDoubleTap)
+                }
+            }
         }
 
         private let monitor = OrbitOptionDoubleTapMonitor()
+        private weak var boundWindow: NSWindow?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            rebindMonitor()
-        }
-
-        func stopMonitoring() {
-            monitor.stop()
-        }
-
-        private func rebindMonitor() {
+            guard window !== boundWindow else { return }
+            boundWindow = window
             guard let window, let onDoubleTap else {
                 monitor.stop()
                 return
             }
             monitor.start(window: window, onDoubleTap: onDoubleTap)
+        }
+
+        func stopMonitoring() {
+            boundWindow = nil
+            monitor.stop()
         }
     }
 }

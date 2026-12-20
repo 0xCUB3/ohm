@@ -14,92 +14,71 @@ extension BrowserRootModel {
     }
 }
 
-// MARK: - Self-Contained Key-Window Focus Bridge & Notice Toast
+// MARK: - Shared Navigation Controls
 
-struct OrbitWindowFocusBridge: NSViewRepresentable {
-    @Binding var isFocused: Bool
+/// Shared Back / Forward / Reload-or-Stop cluster used by both Topbar and Sidebar headers.
+struct OrbitNavigationControls: View {
+    let model: BrowserRootModel
+    let isLocked: Bool
 
-    func makeNSView(context: Context) -> FocusView {
-        FocusView { focused in
-            if isFocused != focused { isFocused = focused }
-        }
-    }
+    var body: some View {
+        let activePage = isLocked ? nil : model.pages.activePage
+        let isLoading = activePage?.live.isLoading == true
 
-    func updateNSView(_ nsView: FocusView, context: Context) {
-        nsView.onChange = { focused in
-            if isFocused != focused { isFocused = focused }
-        }
-    }
-
-    static func dismantleNSView(_ nsView: FocusView, coordinator: ()) {
-        nsView.stopObserving()
-    }
-
-    @MainActor
-    final class FocusView: NSView {
-        var onChange: (Bool) -> Void
-        private var observers: [NSObjectProtocol] = []
-
-        init(onChange: @escaping (Bool) -> Void) {
-            self.onChange = onChange
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow !== window { stopObserving() }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stopObserving()
-            guard let window else { return }
-            onChange(window.isKeyWindow)
-            let names: [Notification.Name] = [
-                NSWindow.didBecomeKeyNotification,
-                NSWindow.didResignKeyNotification,
-            ]
-            observers = names.map { name in
-                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let self, let window = self.window else { return }
-                        self.onChange(window.isKeyWindow)
+        HStack(spacing: 2) {
+            OrbitButton(
+                systemImage: "arrow.left",
+                accessibilityLabel: "Back",
+                isEnabled: !isLocked && model.pages.canGoBack,
+                action: {
+                    guard !isLocked else { return }
+                    model.pages.goBack()
+                }
+            )
+            OrbitButton(
+                systemImage: "arrow.right",
+                accessibilityLabel: "Forward",
+                isEnabled: !isLocked && model.pages.canGoForward,
+                action: {
+                    guard !isLocked else { return }
+                    model.pages.goForward()
+                }
+            )
+            OrbitButton(
+                systemImage: isLoading ? "xmark" : "arrow.clockwise",
+                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
+                isEnabled: activePage != nil,
+                action: {
+                    guard !isLocked else { return }
+                    if isLoading {
+                        activePage?.stopLoading()
+                    } else {
+                        model.pages.reloadOrStop()
                     }
                 }
-            }
-        }
-
-        func stopObserving() {
-            for observer in observers {
-                NotificationCenter.default.removeObserver(observer)
-            }
-            observers.removeAll()
+            )
         }
     }
 }
 
+// MARK: - Notice Toast & Ask Drawer Card
+
 struct OrbitNoticeToastView: View {
     let notice: BrowserNotice
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: notice.systemImage)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                .foregroundStyle(.primary)
             Text(verbatim: notice.message)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .orbitGlassSurface(in: Capsule())
-        .orbitHairlineRim(in: Capsule())
-        .orbitElevatedShadow(colorScheme: colorScheme, prominence: .pill)
+        .orbitFloatingSurface(in: Capsule(), prominence: .pill)
     }
 }
 
@@ -146,11 +125,11 @@ extension Notification.Name {
     static let orbitToggleReaderFocus = Notification.Name("app.ohm.browser.orbitToggleReaderFocus")
 }
 
-/// The subtle floating way out of Reader Focus Mode, quiet until the pointer reaches it.
+/// Hover-revealed way out of Reader Focus Mode, completely invisible until the
+/// pointer enters the quiet top-center hover band.
 struct OrbitReaderFocusExitPill: View {
     let onExit: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
@@ -162,15 +141,17 @@ struct OrbitReaderFocusExitPill: View {
                 Text("Exit Focus")
                     .font(.system(size: 11, weight: .medium))
             }
-            .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .orbitGlassSurface(in: Capsule(), interactive: true)
-            .orbitHairlineRim(in: Capsule())
+            .orbitFloatingSurface(in: Capsule(), prominence: .pill, interactive: true)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .opacity(isHovered ? 1 : 0.55)
+        .opacity(isHovered ? 1 : 0)
+        .scaleEffect(isHovered || reduceMotion ? 1 : CGFloat(DesignMotion.entranceScale))
+        .frame(width: 180, height: OrbitTokens.topbarHeight)
+        .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : OrbitTokens.selectorSpring) { isHovered = hovering }
         }
@@ -181,23 +162,16 @@ struct OrbitReaderFocusExitPill: View {
 
 // MARK: - Shell Key Monitor
 
-/// Window-local key handling for Orbit's shell:
-/// - Held `⌃Tab` / `⌃⇧Tab` opens the recent-tab switcher, further Tabs cycle it, and releasing
-///   Control commits; Escape cancels. Private windows and locked Spaces keep the plain command.
-/// - Escape leaves Edge Peek or Reader Focus Mode (the `⌃⌘R` toggle runs through `ShortcutCommand.ToggleReaderFocus`).
+/// Window-local key handling for held `⌃Tab` / `⌃⇧Tab` recent-tab switching:
+/// further Tabs cycle it, releasing Control commits, and Escape cancels.
+/// Private windows and locked Spaces keep the plain command.
 /// Never acts during IME composition, behind a sheet or app-modal window, or while the palette is up.
 struct OrbitShellKeyMonitor: NSViewRepresentable {
     let isPalettePresented: Bool
-    let isReaderFocusMode: Bool
-    let isEdgePeekVisible: Bool
-    /// Something else in the shell (the selection card) owns Escape right now.
-    let isEscapeClaimed: Bool
     let allowsTabSwitcher: Bool
     let switcher: OrbitQuickTabSwitcherController
     let recentItems: () -> [RecentTabItem]
     let onCommitRecent: (RecentTabItem) -> Void
-    let onToggleReaderFocus: () -> Void
-    let onDismissEdgePeek: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
@@ -215,15 +189,10 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
 
     private func update(_ view: MonitorView) {
         view.isPalettePresented = isPalettePresented
-        view.isReaderFocusMode = isReaderFocusMode
-        view.isEdgePeekVisible = isEdgePeekVisible
-        view.isEscapeClaimed = isEscapeClaimed
         view.allowsTabSwitcher = allowsTabSwitcher
         view.switcher = switcher
         view.recentItems = recentItems
         view.onCommitRecent = onCommitRecent
-        view.onToggleReaderFocus = onToggleReaderFocus
-        view.onDismissEdgePeek = onDismissEdgePeek
     }
 
     @MainActor
@@ -232,15 +201,10 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
         private static let escapeKeyCode: UInt16 = 53
 
         var isPalettePresented = false
-        var isReaderFocusMode = false
-        var isEdgePeekVisible = false
-        var isEscapeClaimed = false
         var allowsTabSwitcher = false
         weak var switcher: OrbitQuickTabSwitcherController?
         var recentItems: (() -> [RecentTabItem])?
         var onCommitRecent: ((RecentTabItem) -> Void)?
-        var onToggleReaderFocus: (() -> Void)?
-        var onDismissEdgePeek: (() -> Void)?
 
         private var monitors: [Any] = []
         private var observers: [NSObjectProtocol] = []
@@ -339,15 +303,6 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
                 return true
             }
 
-            if isEdgePeekVisible, keyCode == Self.escapeKeyCode, modifiers.isEmpty, !isEscapeClaimed {
-                onDismissEdgePeek?()
-                return true
-            }
-
-            if isReaderFocusMode, keyCode == Self.escapeKeyCode, modifiers.isEmpty, !isEscapeClaimed {
-                onToggleReaderFocus?()
-                return true
-            }
             return false
         }
 

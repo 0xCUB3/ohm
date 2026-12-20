@@ -68,8 +68,6 @@ struct OrbitQuickTabSwitcherOverlay: View {
     let model: BrowserRootModel
     let controller: OrbitQuickTabSwitcherController
 
-    @Environment(\.colorScheme) private var colorScheme
-
     private static let tileWidth: CGFloat = 132
     private static let tileSpacing: CGFloat = 4
     private static let maxStripWidth: CGFloat = 760
@@ -95,11 +93,10 @@ struct OrbitQuickTabSwitcherOverlay: View {
                 proxy.scrollTo(index, anchor: .center)
             }
         }
-        .orbitGlassSurface(
-            in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
+        .orbitFloatingSurface(
+            in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous),
+            prominence: .commandBar
         )
-        .orbitHairlineRim(cornerRadius: OrbitTokens.peekCornerRadius)
-        .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-quick-tab-switcher")
         .accessibilityLabel("Recent tabs")
@@ -122,13 +119,13 @@ struct OrbitQuickTabSwitcherOverlay: View {
                 } else {
                     Image(systemName: "globe")
                         .font(.system(size: 16))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                 }
                 if item.tabIDs.count > 1 {
                     Image(systemName: "rectangle.split.2x1.fill")
                         .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        .foregroundStyle(.secondary)
                         .offset(x: 6, y: 4)
                 }
             }
@@ -136,9 +133,7 @@ struct OrbitQuickTabSwitcherOverlay: View {
 
             Text(verbatim: title)
                 .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
-                .foregroundStyle(
-                    isSelected ? OrbitTokens.primaryInk(for: colorScheme) : OrbitTokens.secondaryInk(for: colorScheme)
-                )
+                .foregroundStyle(isSelected ? .primary : .secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -147,8 +142,8 @@ struct OrbitQuickTabSwitcherOverlay: View {
         .frame(width: Self.tileWidth)
         .background {
             if isSelected {
-                shape.fill(OrbitTokens.activeTabFill(for: colorScheme))
-                    .overlay { shape.strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5) }
+                shape.fill(.quaternary)
+                    .overlay { shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5) }
             }
         }
         .contentShape(shape)

@@ -152,8 +152,6 @@ struct OrbitTabFaviconView: View {
     var cornerRadius: CGFloat = 4
     var isLoading: Bool = false
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         ZStack {
             if isLoading {
@@ -178,7 +176,7 @@ struct OrbitTabFaviconView: View {
             } else {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: size * 0.68, weight: .medium))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(width: size, height: size)
@@ -203,18 +201,17 @@ struct OrbitTabFaviconView: View {
 /// loads or an Ask tab is running. Reduce Motion shows a calm static arc.
 struct OrbitQuietProgressRing: View {
     var size: CGFloat = 14
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSpinning = false
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(OrbitTokens.secondaryInk(for: colorScheme).opacity(0.22), lineWidth: 1.5)
+                .stroke(.tertiary, lineWidth: 1.5)
             Circle()
                 .trim(from: 0.0, to: 0.32)
                 .stroke(
-                    OrbitTokens.primaryInk(for: colorScheme).opacity(0.72),
+                    Color.primary.opacity(0.72),
                     style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
                 )
                 .rotationEffect(.degrees(isSpinning ? 360 : 0))
@@ -259,8 +256,6 @@ private struct OrbitTabAudioButton: View {
     let isMuted: Bool
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     static func label(isMuted: Bool) -> LocalizedStringKey {
         isMuted ? "Unmute Tab" : "Mute Tab"
     }
@@ -269,12 +264,160 @@ private struct OrbitTabAudioButton: View {
         Button(action: action) {
             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                .foregroundStyle(.secondary)
                 .frame(width: 18, height: 18)
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
         .help(Self.label(isMuted: isMuted))
         .accessibilityLabel(Self.label(isMuted: isMuted))
+    }
+}
+
+// MARK: - Shared Tab Cell Core (Single & Inline Split Rows)
+
+private struct OrbitTabCellView: View {
+    let tab: TabStateModel
+    let space: SpaceModel
+    let model: BrowserRootModel
+    let isActive: Bool
+    let isHovered: Bool
+    let faviconSize: CGFloat
+    let labelSpacing: CGFloat
+    let fontSize: CGFloat
+    let closeSize: CGFloat
+    let closeIconSize: CGFloat
+    let trailingFadeWidth: CGFloat
+    let trailingClearWidth: CGFloat
+    let showsAudio: Bool
+    let minWidth: CGFloat?
+    let maxWidth: CGFloat?
+    let maxHeight: CGFloat?
+    let leadingPadding: CGFloat
+    let trailingPadding: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var assignment: BrowserTabRuntimeAssignment {
+        BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+    }
+
+    private var isLoading: Bool {
+        model.pages.residentPage(matching: assignment)?.live.isLoading == true
+    }
+
+    private var engineBadge: EngineKind? {
+        model.browser.core.state.engineBadge(forTab: tab.id)
+    }
+
+    private var audioSession: BrowserMediaSessionSnapshot? {
+        guard showsAudio,
+            let session = model.pages.mediaSession(matching: assignment),
+            session.isAudible || session.isMuted
+        else { return nil }
+        return session
+    }
+
+    private var displayTitle: String {
+        let resolved = tab.shownTitle(in: model.browser.core.state)
+        return resolved.isEmpty ? String(localized: "Untitled") : resolved
+    }
+
+    var body: some View {
+        Button {
+            model.browser.selectTab(tab.id)
+            model.pages.select()
+        } label: {
+            HStack(spacing: labelSpacing) {
+                OrbitTabFaviconView(
+                    tab: tab,
+                    favicons: model.browser.core.state.favicons,
+                    size: faviconSize,
+                    cornerRadius: 4,
+                    isLoading: isLoading
+                )
+                Text(verbatim: displayTitle)
+                    .font(.system(size: fontSize, weight: .medium))
+                    .foregroundStyle(isActive || isHovered ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .orbitTrailingTitleFade(
+                        active: isHovered && audioSession == nil,
+                        fadeWidth: trailingFadeWidth,
+                        clearWidth: trailingClearWidth
+                    )
+            }
+            .padding(.leading, leadingPadding)
+            .padding(.trailing, audioSession != nil ? (isHovered ? 48 : 28) : trailingPadding)
+            .frame(height: maxHeight == nil ? OrbitTokens.controlHeight : nil)
+            .frame(
+                minWidth: minWidth,
+                maxWidth: maxWidth,
+                maxHeight: maxHeight,
+                alignment: .leading
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
+        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: displayTitle, engineBadge: engineBadge))
+        .modifier(
+            OrbitOptionalHelpModifier(text: OrbitTabActions.engineHelp(title: displayTitle, engineBadge: engineBadge))
+        )
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .accessibilityActions {
+            if let audioSession {
+                Button(OrbitTabAudioButton.label(isMuted: audioSession.isMuted)) {
+                    model.pages.setMuted(!audioSession.isMuted, matching: assignment)
+                }
+            }
+            Button("Close Tab") {
+                OrbitTabActions.close(tab: tab, in: space, model: model)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if audioSession != nil || isHovered {
+                HStack(spacing: 2) {
+                    if let audioSession {
+                        OrbitTabAudioButton(isMuted: audioSession.isMuted) {
+                            model.pages.setMuted(!audioSession.isMuted, matching: assignment)
+                        }
+                    }
+                    if isHovered {
+                        Button {
+                            OrbitTabActions.close(tab: tab, in: space, model: model)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: closeIconSize, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: closeSize, height: closeSize)
+                        }
+                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
+                        )
+                        .help(String(localized: "Close Tab"))
+                        .accessibilityLabel("Close Tab")
+                    }
+                }
+                .padding(.trailing, showsAudio ? 5 : 4)
+            }
+        }
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
+            )
+        )
+        .contextMenu {
+            OrbitTabContextMenuContent(
+                tab: tab,
+                space: space,
+                model: model,
+                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
+            )
+            .labelStyle(.titleAndIcon)
+        }
     }
 }
 
@@ -333,130 +476,48 @@ struct OrbitTabRowView: View {
     /// Exactly one mounted row per tab may be the morph source.
     var isMorphSource: Bool = true
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var dropEdge: OrbitTabDropEdge?
     @State private var rowSize: CGSize = .zero
 
-    private var assignment: BrowserTabRuntimeAssignment {
-        BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-    }
-
     private var spaceAssignment: BrowserSpaceRuntimeAssignment {
         BrowserSpaceRuntimeAssignment(space: space)
     }
 
-    private var residentPage: BrowserPage? {
-        model.pages.residentPage(matching: assignment)
-    }
-
-    private var isBusy: Bool {
-        residentPage?.live.isLoading == true
-    }
-
-    private var engineBadge: EngineKind? {
-        model.browser.core.state.engineBadge(forTab: tab.id)
-    }
-
-    /// The tab's media session while it plays sound or is muted.
-    private var audioSession: BrowserMediaSessionSnapshot? {
-        guard let session = model.pages.mediaSession(matching: assignment),
-            session.isAudible || session.isMuted
-        else { return nil }
-        return session
-    }
-
-    private var displayTitle: String {
-        let resolved = tab.shownTitle(in: model.browser.core.state)
-        return resolved.isEmpty ? String(localized: "Untitled") : resolved
-    }
-
     var body: some View {
-        Button(action: selectTab) {
-            HStack(spacing: 7) {
-                OrbitTabFaviconView(
-                    tab: tab,
-                    favicons: model.browser.core.state.favicons,
-                    size: 18,
-                    cornerRadius: 4,
-                    isLoading: isBusy
-                )
-                Text(verbatim: displayTitle)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(
-                        isActive || isHovered
-                            ? OrbitTokens.primaryInk(for: colorScheme)
-                            : OrbitTokens.secondaryInk(for: colorScheme)
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .orbitTrailingTitleFade(active: isHovered && audioSession == nil, fadeWidth: 14, clearWidth: 16)
-            }
-            .padding(.leading, 7)
-            .padding(.trailing, audioSession != nil ? (isHovered ? 48 : 28) : 8)
-            .frame(height: OrbitTokens.controlHeight)
-            .frame(
-                minWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMinWidth : nil,
-                maxWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMaxWidth : .infinity,
-                alignment: .leading
-            )
-            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
-        }
-        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: displayTitle, engineBadge: engineBadge))
-        .modifier(
-            OrbitOptionalHelpModifier(text: OrbitTabActions.engineHelp(title: displayTitle, engineBadge: engineBadge))
+        OrbitTabCellView(
+            tab: tab,
+            space: space,
+            model: model,
+            isActive: isActive,
+            isHovered: isHovered,
+            faviconSize: 18,
+            labelSpacing: 7,
+            fontSize: 12.5,
+            closeSize: 18,
+            closeIconSize: 9,
+            trailingFadeWidth: 14,
+            trailingClearWidth: 16,
+            showsAudio: true,
+            minWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMinWidth : nil,
+            maxWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMaxWidth : .infinity,
+            maxHeight: nil,
+            leadingPadding: 7,
+            trailingPadding: 8
         )
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-        .accessibilityActions {
-            if let audioSession {
-                Button(OrbitTabAudioButton.label(isMuted: audioSession.isMuted)) { toggleMute(audioSession) }
-            }
-            Button("Close Tab", action: closeTab)
-        }
-        .overlay(alignment: .trailing) {
-            if audioSession != nil || isHovered {
-                HStack(spacing: 2) {
-                    if let audioSession {
-                        OrbitTabAudioButton(isMuted: audioSession.isMuted) { toggleMute(audioSession) }
-                    }
-                    if isHovered {
-                        Button(action: closeTab) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                                .frame(width: 18, height: 18)
-                        }
-                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
-                        )
-                        .help(String(localized: "Close Tab"))
-                        .accessibilityLabel("Close Tab")
-                    }
-                }
-                .padding(.trailing, 5)
-            }
-        }
         .background {
+            let shape = RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
             if isActive || isPartOfActiveSplit {
-                RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                    .fill(
-                        isActive ? OrbitTokens.activeTabFill(for: colorScheme) : OrbitTokens.hoverFill(for: colorScheme)
-                    )
+                shape
+                    .fill(isActive ? Color.primary.opacity(0.11) : Color.primary.opacity(0.06))
                     .overlay {
                         if isActive {
-                            RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                                .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
+                            shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.5)
                         }
                     }
             } else if isHovered {
-                RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                    .fill(OrbitTokens.hoverFill(for: colorScheme))
+                shape.fill(.quaternary)
             }
         }
         .overlay(alignment: layoutMode.alignment(for: dropEdge)) {
@@ -476,11 +537,6 @@ struct OrbitTabRowView: View {
                 isHovered = hovering
             }
         }
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-            )
-        )
         .onDrop(
             of: [.json],
             delegate: OrbitTabReorderDropDelegate(
@@ -503,10 +559,6 @@ struct OrbitTabRowView: View {
                 }
             )
         )
-        .contextMenu {
-            OrbitTabContextMenuContent(tab: tab, space: space, model: model, onClose: closeTab)
-                .labelStyle(.titleAndIcon)
-        }
     }
 
     @MainActor
@@ -556,19 +608,6 @@ struct OrbitTabRowView: View {
         let siblings = space.tabs.models.filter { $0.placement == tab.placement && $0.folderID == tab.folderID }
         guard let index = siblings.firstIndex(where: { $0.id == tab.id }) else { return nil }
         return siblings[(index + 1)...].first(where: { $0.id != draggedTabID })?.id
-    }
-
-    private func selectTab() {
-        model.browser.selectTab(tab.id)
-        model.pages.select()
-    }
-
-    private func toggleMute(_ session: BrowserMediaSessionSnapshot) {
-        model.pages.setMuted(!session.isMuted, matching: assignment)
-    }
-
-    private func closeTab() {
-        OrbitTabActions.close(tab: tab, in: space, model: model)
     }
 }
 
@@ -753,19 +792,18 @@ struct OrbitInlineSplitTabRowView: View {
     /// Exactly one mounted row per tab may be the morph source.
     var isMorphSource: Bool = true
 
-    @Environment(\.colorScheme) private var colorScheme
-
     private var containsSelected: Bool {
         guard let selectedTabID else { return false }
         return members.contains { $0.id == selectedTabID }
     }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
         HStack(spacing: 0) {
             ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
                 if index > 0 {
                     Rectangle()
-                        .fill(OrbitTokens.hairlineDivider(for: colorScheme))
+                        .fill(Color(nsColor: .separatorColor).opacity(0.6))
                         .frame(width: 0.5, height: 14)
                 }
 
@@ -782,22 +820,20 @@ struct OrbitInlineSplitTabRowView: View {
         .frame(height: OrbitTokens.controlHeight)
         .background {
             if containsSelected {
-                RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                    .fill(OrbitTokens.activeTabFill(for: colorScheme).opacity(0.65))
+                shape
+                    .fill(Color.primary.opacity(0.08))
                     .overlay {
-                        RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                            .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
+                        shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.5)
                     }
             } else if layoutMode == .topbar {
-                RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                    .fill(OrbitTokens.hoverFill(for: colorScheme).opacity(0.45))
+                shape
+                    .fill(Color.primary.opacity(0.04))
                     .overlay {
-                        RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                            .strokeBorder(OrbitTokens.hairlineDivider(for: colorScheme), lineWidth: 0.5)
+                        shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 0.5)
                     }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
+        .clipShape(shape)
     }
 }
 
@@ -808,111 +844,39 @@ private struct OrbitSplitMemberCell: View {
     let layoutMode: OrbitTabRowView.LayoutMode
     let isActive: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    private var assignment: BrowserTabRuntimeAssignment {
-        BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-    }
-
-    private var isLoading: Bool {
-        model.pages.residentPage(matching: assignment)?.live.isLoading == true
-    }
-
-    private var displayTitle: String {
-        let resolved = tab.shownTitle(in: model.browser.core.state)
-        return resolved.isEmpty ? String(localized: "Untitled") : resolved
-    }
-
-    private var engineBadge: EngineKind? {
-        model.browser.core.state.engineBadge(forTab: tab.id)
-    }
-
     var body: some View {
-        Button {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
-        } label: {
-            HStack(spacing: 5) {
-                OrbitTabFaviconView(
-                    tab: tab,
-                    favicons: model.browser.core.state.favicons,
-                    size: 16,
-                    cornerRadius: 4,
-                    isLoading: isLoading
-                )
-                Text(verbatim: displayTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(
-                        isActive || isHovered
-                            ? OrbitTokens.primaryInk(for: colorScheme)
-                            : OrbitTokens.secondaryInk(for: colorScheme)
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .orbitTrailingTitleFade(active: isHovered, fadeWidth: 12, clearWidth: 14)
-            }
-            .padding(.horizontal, 6)
-            .frame(
-                minWidth: layoutMode == .topbar ? 76 : nil,
-                maxWidth: layoutMode == .topbar ? 132 : .infinity,
-                maxHeight: .infinity,
-                alignment: .leading
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-        .accessibilityLabel(OrbitTabActions.accessibilityLabel(title: displayTitle, engineBadge: engineBadge))
-        .modifier(
-            OrbitOptionalHelpModifier(text: OrbitTabActions.engineHelp(title: displayTitle, engineBadge: engineBadge))
+        OrbitTabCellView(
+            tab: tab,
+            space: space,
+            model: model,
+            isActive: isActive,
+            isHovered: isHovered,
+            faviconSize: 16,
+            labelSpacing: 5,
+            fontSize: 12,
+            closeSize: 16,
+            closeIconSize: 8.5,
+            trailingFadeWidth: 12,
+            trailingClearWidth: 14,
+            showsAudio: false,
+            minWidth: layoutMode == .topbar ? 76 : nil,
+            maxWidth: layoutMode == .topbar ? 132 : .infinity,
+            maxHeight: .infinity,
+            leadingPadding: 6,
+            trailingPadding: 6
         )
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-        .accessibilityActions {
-            Button("Close Tab") {
-                OrbitTabActions.close(tab: tab, in: space, model: model)
-            }
-        }
-        .overlay(alignment: .trailing) {
-            if isHovered {
-                Button {
-                    OrbitTabActions.close(tab: tab, in: space, model: model)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                        .frame(width: 16, height: 16)
-                }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, cornerRadius: 4, showsHoverFill: true))
-                .padding(.trailing, 4)
-                .help(String(localized: "Close Tab"))
-                .accessibilityLabel("Close Tab")
-            }
-        }
         .background {
             if isHovered {
-                OrbitTokens.hoverFill(for: colorScheme)
+                Rectangle().fill(.quaternary)
             } else if isActive {
-                OrbitTokens.activeTabFill(for: colorScheme).opacity(0.55)
+                Rectangle().fill(Color.primary.opacity(0.06))
             }
         }
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
-        }
-        .draggable(
-            OrbitTabDragTracker.shared.beginDrag(
-                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-            )
-        )
-        .contextMenu {
-            OrbitTabContextMenuContent(
-                tab: tab,
-                space: space,
-                model: model,
-                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
-            )
-            .labelStyle(.titleAndIcon)
         }
     }
 }
@@ -1119,11 +1083,8 @@ enum OrbitTabActions {
             if tab.nativeContent != nil {
                 model.browser.dismissNativeTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
                 model.pages.select()
-            } else if model.browser.performPageDismissal(
-                of: [assignment],
-                operation: {
-                    model.browser.closeDurableTab(assignment)
-                })
+            } else if BrowserDurableTabCloseAction(browser: model.browser, spaceAccess: model.spaceAccess)
+                .perform(assignment)
             {
                 model.pages.select()
             }

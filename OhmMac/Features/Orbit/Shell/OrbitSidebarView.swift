@@ -22,7 +22,6 @@ struct OrbitSidebarView: View {
     var activeDrawerThreadID: UUID? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var spaces: [SpaceModel] {
@@ -69,25 +68,11 @@ struct OrbitSidebarView: View {
 
             if let space = activeSpace {
                 if isActiveSpaceLocked {
-                    VStack(alignment: .leading, spacing: 8) {
-                        // Keep the Space switcher accessible so the user can leave or switch Spaces.
-                        OrbitSpacePickerView(model: model, style: .sidebarHeader)
-
-                        VStack(spacing: 8) {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                            Text("Locked")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 36)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("orbit-sidebar-locked-placeholder")
-                    }
-                    .padding(.horizontal, OrbitTokens.bezel)
-                    .padding(.top, 6)
+                    // Keep the Space switcher accessible so the user can leave or switch Spaces;
+                    // the centered card owns the locked message.
+                    OrbitSpacePickerView(model: model, style: .sidebarHeader)
+                        .padding(.horizontal, OrbitTokens.bezel)
+                        .padding(.top, 6)
                     Spacer(minLength: 0)
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
@@ -126,7 +111,7 @@ struct OrbitSidebarView: View {
                             // 0.5 pt subtle hairline divider separating Pinned/Saved from Daily Tabs.
                             if !pinnedTabs.isEmpty || !savedRows.isEmpty {
                                 Rectangle()
-                                    .fill(OrbitTokens.hairlineDivider(for: colorScheme))
+                                    .fill(Color(nsColor: .separatorColor).opacity(0.6))
                                     .frame(height: 0.5)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -178,11 +163,7 @@ struct OrbitSidebarView: View {
     // MARK: - 40 pt Header Row
 
     private var headerRow: some View {
-        let locked = isActiveSpaceLocked
-        let activePage = locked ? nil : model.pages.activePage
-        let isLoading = activePage?.live.isLoading == true
-
-        return ZStack {
+        ZStack {
             OrbitWindowDragArea()
 
             HStack(spacing: 2) {
@@ -201,37 +182,7 @@ struct OrbitSidebarView: View {
 
                 Spacer(minLength: 4)
 
-                OrbitButton(
-                    systemImage: "arrow.left",
-                    accessibilityLabel: "Back",
-                    isEnabled: !locked && model.pages.canGoBack,
-                    action: {
-                        guard !isActiveSpaceLocked else { return }
-                        model.pages.goBack()
-                    }
-                )
-                OrbitButton(
-                    systemImage: "arrow.right",
-                    accessibilityLabel: "Forward",
-                    isEnabled: !locked && model.pages.canGoForward,
-                    action: {
-                        guard !isActiveSpaceLocked else { return }
-                        model.pages.goForward()
-                    }
-                )
-                OrbitButton(
-                    systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                    accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                    isEnabled: activePage != nil,
-                    action: {
-                        guard !isActiveSpaceLocked else { return }
-                        if isLoading {
-                            activePage?.stopLoading()
-                        } else {
-                            model.pages.reloadOrStop()
-                        }
-                    }
-                )
+                OrbitNavigationControls(model: model, isLocked: isActiveSpaceLocked)
             }
             .padding(.horizontal, OrbitTokens.bezel)
         }
@@ -265,12 +216,12 @@ struct OrbitSidebarView: View {
             HStack(spacing: 8) {
                 Image(systemName: "plus")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .foregroundStyle(.secondary)
                     .frame(width: 18)
 
                 Text("New Tab")
                     .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .foregroundStyle(.secondary)
 
                 Spacer(minLength: 0)
             }
@@ -327,13 +278,18 @@ private struct OrbitFavoriteTile: View {
     let model: BrowserRootModel
     let isActive: Bool
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var isLoading: Bool {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
         return model.pages.residentPage(matching: assignment)?.live.isLoading == true
+    }
+
+    private var tileFill: Color {
+        if isActive { return Color.primary.opacity(0.12) }
+        if isHovered { return Color.primary.opacity(0.07) }
+        return Color(nsColor: .controlBackgroundColor).opacity(0.62)
     }
 
     var body: some View {
@@ -354,8 +310,8 @@ private struct OrbitFavoriteTile: View {
             .orbitSidebarFavoriteTileChrome(
                 cornerRadius: OrbitTokens.favoriteTileRadius,
                 height: OrbitTokens.favoriteTileHeight,
-                fill: OrbitTokens.favoriteTileFill(for: colorScheme, isActive: isActive, isHovered: isHovered),
-                activeRim: isActive ? OrbitTokens.activeTabRim(for: colorScheme) : nil
+                fill: tileFill,
+                activeRim: isActive ? Color(nsColor: .separatorColor).opacity(0.75) : nil
             )
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
@@ -437,7 +393,6 @@ private struct OrbitSidebarFolderRow: View {
     let activeSplitTabIDs: Set<UUID>
     let depth: Int
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
@@ -455,12 +410,12 @@ private struct OrbitSidebarFolderRow: View {
                 HStack(spacing: 7) {
                     Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                        .foregroundStyle(.secondary)
                         .frame(width: 18)
 
                     Text(verbatim: folder.title)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
 
@@ -469,7 +424,7 @@ private struct OrbitSidebarFolderRow: View {
                     if isHovered {
                         Image(systemName: folder.isCollapsed ? "chevron.right" : "chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.horizontal, 7)
