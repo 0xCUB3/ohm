@@ -215,14 +215,23 @@ final class BrowserCredentialFormTests: XCTestCase {
         )
         XCTAssertEqual(rightOriginValue as? String, "person@example.com")
 
-        // Dispatching pagehide dismisses the offer and clears readings so a stale fill fails.
+        // A synthetic untrusted pagehide event must not dismiss the offer or clear readings.
         _ = try await webView.callAsyncJavaScript(
             "window.dispatchEvent(new Event('pagehide')); return true;",
             arguments: [:],
             in: nil,
             contentWorld: .page
         )
-        let afterPagehideFill = try await webView.callAsyncJavaScript(
+        XCTAssertFalse(
+            received.contains(where: { ($0["event"] as? String) == "key" && ($0["key"] as? String) == "dismiss" }))
+
+        // Navigating away fires a trusted pagehide that dismisses the offer, and a stale fill fails.
+        let waiter = CredentialBridgeNavigationWaiter(webView: webView)
+        try await waiter.load(
+            simulatedRequest: URLRequest(url: URL(string: "https://other.ohm.test/")!),
+            responseHTML: "<!doctype html><html><body>navigated</body></html>"
+        )
+        let afterNavigationFill = try await webView.callAsyncJavaScript(
             "return globalThis.__ohmCredentialBridge?.fill(formID, readingID, entries, false, expectedOrigin) === true;",
             arguments: [
                 "formID": formID,
@@ -233,7 +242,7 @@ final class BrowserCredentialFormTests: XCTestCase {
             in: nil,
             contentWorld: BrowserCredentialContentBridge.contentWorld
         )
-        XCTAssertEqual(afterPagehideFill as? Bool, false)
+        XCTAssertEqual(afterNavigationFill as? Bool, false)
         XCTAssertTrue(
             received.contains(where: { ($0["event"] as? String) == "key" && ($0["key"] as? String) == "dismiss" }))
     }

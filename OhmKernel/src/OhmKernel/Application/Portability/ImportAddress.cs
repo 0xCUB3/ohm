@@ -141,7 +141,8 @@ internal readonly record struct ImportAddress {
         spelling.Append(path);
         if (query is not null) spelling.Append('?').Append(query);
         if (fragment is not null && !removesFragment) spelling.Append('#').Append(fragment);
-        return new ImportAddress(new WebAddress(spelling.ToString()).Escaped);
+        string escaped = new WebAddress(spelling.ToString()).Escaped;
+        return escaped.Length > MaximumLength ? null : new ImportAddress(escaped);
     }
 
     #endregion

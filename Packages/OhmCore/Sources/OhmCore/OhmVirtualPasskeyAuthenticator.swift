@@ -20,19 +20,23 @@ extension VaultPasskeyStoring {
         guard source != destination else { return }
         let sourceMetadata = try await passkeys(in: source)
         guard !sourceMetadata.isEmpty else { return }
+        let destinationMetadata = try await passkeys(in: destination)
         var existingKeys = Set(
-            try await passkeys(in: destination).map {
+            destinationMetadata.map {
                 PasskeyDeduplicationKey(rpId: $0.rpId, credentialID: $0.credentialID)
             }
         )
+        var existingIDs = Set(destinationMetadata.map(\.id))
         for metadata in sourceMetadata {
             let key = PasskeyDeduplicationKey(rpId: metadata.rpId, credentialID: metadata.credentialID)
             guard existingKeys.insert(key).inserted,
                 let record = try await passkeyRecord(id: metadata.id, in: source)
             else { continue }
+            let copiedID = existingIDs.insert(record.metadata.id).inserted ? record.metadata.id : UUID()
+            existingIDs.insert(copiedID)
             let copied = VaultPasskeyRecord(
                 metadata: VaultPasskeyMetadata(
-                    id: UUID(),
+                    id: copiedID,
                     spaceID: destination,
                     credentialID: record.metadata.credentialID,
                     rpId: record.metadata.rpId,
@@ -159,9 +163,6 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         context: VirtualAuthenticatorContext
     ) async throws -> VaultPasskeyMetadata {
         guard !context.isPrivateSpace else {
-            await recordAudit(
-                context: context, origin: tabOrigin, rpId: rpId, credentialID: recordID,
-                action: .signPasskey, outcome: .denied, detail: "Private Space blocked")
             throw OhmVaultError.privateSpaceBlocked
         }
         guard !context.isSpaceLocked else {
@@ -218,9 +219,6 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         context: VirtualAuthenticatorContext
     ) async throws -> WebAuthnAssertionResponse {
         guard !context.isPrivateSpace else {
-            await recordAudit(
-                context: context, origin: tabOrigin, rpId: rpId, credentialID: preferredRecordID,
-                action: .signPasskey, outcome: .denied, detail: "Private Space blocked")
             throw OhmVaultError.privateSpaceBlocked
         }
         guard !context.isSpaceLocked else {
@@ -463,7 +461,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         outcome: VaultAuditEntry.Outcome,
         detail: String?
     ) async {
-        guard let auditLog else { return }
+        guard !context.isPrivateSpace, let auditLog else { return }
         await auditLog.record(
             VaultAuditEntry(
                 spaceID: context.spaceID,
@@ -643,16 +641,20 @@ public actor InMemoryVaultPasskeyStore: VaultPasskeyStoring {
 
     public func copyAll(from source: UUID, to destination: UUID) async {
         guard source != destination, let sourceRecords = recordsBySpace[source], !sourceRecords.isEmpty else { return }
+        let destinationRecords = recordsBySpace[destination, default: [:]]
         var existingKeys = Set(
-            recordsBySpace[destination, default: [:]].values.map {
+            destinationRecords.values.map {
                 PasskeyDeduplicationKey(rpId: $0.metadata.rpId, credentialID: $0.metadata.credentialID)
             }
         )
+        var existingIDs = Set(destinationRecords.keys)
         for record in sourceRecords.values {
             let key = PasskeyDeduplicationKey(rpId: record.metadata.rpId, credentialID: record.metadata.credentialID)
             guard existingKeys.insert(key).inserted else { continue }
+            let copiedID = existingIDs.insert(record.metadata.id).inserted ? record.metadata.id : UUID()
+            existingIDs.insert(copiedID)
             let copiedMetadata = VaultPasskeyMetadata(
-                id: UUID(),
+                id: copiedID,
                 spaceID: destination,
                 credentialID: record.metadata.credentialID,
                 rpId: record.metadata.rpId,

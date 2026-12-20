@@ -157,6 +157,7 @@ final class BrowserDownloadTransferTests: XCTestCase {
         let center = BrowserDownloadCenter(core: core)
         let ordinaryItemID = center.begin(profileID: ordinarySpace.profileID, filename: "public.txt")
         let privateItemID = center.begin(profileID: privateSpace.profileID, filename: "note.txt")
+        let unknownItemID = center.begin(profileID: UUID(), filename: "unknown.txt")
         let sourceURL = try XCTUnwrap(URL(string: "https://private.example/note.txt?utm_source=tracker"))
 
         XCTAssertEqual(
@@ -164,6 +165,7 @@ final class BrowserDownloadTransferTests: XCTestCase {
             "https://private.example/note.txt"
         )
         XCTAssertNil(center.quarantine(for: privateItemID, originatingURL: sourceURL).sourceURL)
+        XCTAssertNil(center.quarantine(for: unknownItemID, originatingURL: sourceURL).sourceURL)
     }
 
 }

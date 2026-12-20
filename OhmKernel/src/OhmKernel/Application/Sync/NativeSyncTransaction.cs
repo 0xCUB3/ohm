@@ -15,6 +15,12 @@ internal sealed class NativeSyncTransaction : IDisposable {
     /// The queued stage this transaction stages, which commits only while it
     /// is the newest; null for one that always may.
     internal ulong? Sequence { get; }
+    /// The queue version of the worker stage this transaction stages; null for
+    /// a transaction begun outside the worker.
+    internal ulong? QueueVersion { get; }
+    /// The highest queue version whose session state this transaction covers
+    /// when it commits.
+    internal ulong CoversVersion { get; set; }
     /// The queued stage this transaction replaced, queued again if it never
     /// commits.
     internal SyncStager.Request? Superseded { get; set; }
@@ -29,8 +35,12 @@ internal sealed class NativeSyncTransaction : IDisposable {
 
     #region Constructors
 
-    internal NativeSyncTransaction(NativeSyncAuthority owner, ulong? sequence, NativeSyncJournal journal) {
-        Owner = owner; Sequence = sequence; Journal = journal;
+    internal NativeSyncTransaction(NativeSyncAuthority owner, ulong? sequence, ulong? queueVersion, NativeSyncJournal journal) {
+        Owner = owner;
+        Sequence = sequence;
+        QueueVersion = queueVersion;
+        CoversVersion = queueVersion ?? 0;
+        Journal = journal;
     }
 
     #endregion

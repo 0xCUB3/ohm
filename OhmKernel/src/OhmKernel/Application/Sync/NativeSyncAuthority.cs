@@ -54,6 +54,12 @@ public sealed class NativeSyncAuthority {
     /// replaced.
     internal SyncStager.Request? Supersede() => stager.Supersede();
 
+    /// Supersedes every queued edit while the caller holds the session gate.
+    /// Answers the replaced request, the highest queued version now covered,
+    /// and all uncommitted edit removals in chronological order.
+    internal (SyncStager.Request? Replaced, ulong Version, SyncRemovals Removals) SupersedeWithRemovals() =>
+        stager.SupersedeWithRemovals();
+
     /// Starts a transaction the cloud transport asked for once the one in
     /// progress completes. The caller holds no lock but, for a merge, the one
     /// the host's intents take: waiting releases the gate.
@@ -61,10 +67,10 @@ public sealed class NativeSyncAuthority {
 
     /// Starts a transaction once the one in progress completes. The caller
     /// holds no lock but, maybe, the one the host's intents take.
-    private NativeSyncTransaction Begin(ulong? sequence) {
+    private NativeSyncTransaction Begin(ulong? sequence, ulong? queueVersion = null) {
         lock (NativeSessionAuthority.Gate) {
             while (pending is not null) Monitor.Wait(NativeSessionAuthority.Gate);
-            var value = new NativeSyncTransaction(this, sequence, journal);
+            var value = new NativeSyncTransaction(this, sequence, queueVersion, journal);
             pending = value;
             return value;
         }
@@ -96,7 +102,8 @@ public sealed class NativeSyncAuthority {
     internal bool Seal(NativeSyncTransaction value) {
         lock (NativeSessionAuthority.Gate) {
             RequirePending(value);
-            if (value.Sequence is { } sequence && !stager.IsCurrent(sequence)) return false;
+            if (value.Sequence is { } sequence && value.QueueVersion is { } queueVersion
+                && !stager.IsCurrent(sequence, queueVersion)) return false;
             value.IsSealed = true;
             return true;
         }
@@ -107,7 +114,7 @@ public sealed class NativeSyncAuthority {
             RequirePending(value);
             if (!value.IsSealed) throw new InvalidOperationException("A sync transaction commits only once it is sealed.");
             journal = value.Journal;
-            if (value.StagesSession) stager.RecordSessionCommit();
+            if (value.StagesSession) stager.RecordSessionCommit(value.CoversVersion);
             pending = null;
             Monitor.PulseAll(NativeSessionAuthority.Gate);
         }
@@ -143,12 +150,17 @@ public sealed class NativeSyncAuthority {
     /// stage.
     internal NativeSyncTransaction StageWithSave(SessionState previous, SessionState session, SyncStaging staging) {
         var reason = staging.Reason;
-        var replaced = stager.Supersede();
         var value = Begin(sequence: null);
-        value.Superseded = replaced;
         try {
-            var removals = (replaced?.Removals ?? SyncRemovals.None).Adding(new(previous, session, reason, staging.Deleted, staging.Emptied));
-            value.Stage(session, reason, removals.Reasons(reason), StoredSessionCodec.Seconds(Clock.Now), removals.Emptied);
+            SyncRemovals pendingRemovals;
+            lock (NativeSessionAuthority.Gate) {
+                var (replaced, version, removals) = stager.SupersedeWithRemovals();
+                value.Superseded = replaced;
+                value.CoversVersion = version;
+                pendingRemovals = removals;
+            }
+            var combined = pendingRemovals.Adding(new(previous, session, reason, staging.Deleted, staging.Emptied));
+            value.Stage(session, reason, combined.Reasons(reason), StoredSessionCodec.Seconds(Clock.Now), combined.Emptied);
             _ = value.Seal();
             return value;
         } catch (Exception error) {
@@ -162,7 +174,7 @@ public sealed class NativeSyncAuthority {
     internal bool StageQueued(SyncStager.Request request) {
         NativeSyncTransaction value;
         try {
-            value = Begin(request.Sequence);
+            value = Begin(request.Sequence, request.QueueVersion);
         } catch (Exception error) {
             Announce(workspace => new SyncStagingFailed(workspace, Failure(error)));
             return true;

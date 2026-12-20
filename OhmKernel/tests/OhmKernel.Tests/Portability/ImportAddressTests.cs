@@ -95,4 +95,41 @@ public sealed partial class BrowserContractsTests {
         Assert.IsType<ArchiveInvalid>(Assert.Throws<Rejected>(() =>
             invalidTab.Materialize(Guid.NewGuid(), new Dictionary<Guid, Guid>(), new Dictionary<Guid, Guid>())).Rejection);
     }
+
+    [Theory]
+    [InlineData('é', 6)]
+    [InlineData(' ', 3)]
+    public void AnImportEnforcesTheMaximumLengthAfterPercentEscaping(char expanded, int escapedLength) {
+        const string prefix = "https://example.com/";
+        int budget = AddressResolution.MaximumUrlLength - prefix.Length;
+        int atMaxCount = budget / escapedLength;
+        int filler = budget - (atMaxCount * escapedLength);
+        string rawAtMax = prefix + new string(expanded, atMaxCount) + new string('a', filler);
+        string rawOverMax = prefix + new string(expanded, atMaxCount + 1);
+        var now = DateTimeOffset.UtcNow;
+
+        Assert.True(rawAtMax.Length <= AddressResolution.MaximumUrlLength);
+        Assert.True(rawOverMax.Length <= AddressResolution.MaximumUrlLength);
+
+        var accepted = ImportAddress.Read(rawAtMax);
+        Assert.NotNull(accepted);
+        Assert.Equal(AddressResolution.MaximumUrlLength, accepted.Value.Spelling.Length);
+        Assert.True(ImportAddress.TryReadStored(accepted.Value.Spelling, removesFragment: false, out var stored));
+        Assert.Equal(accepted.Value.Spelling, stored?.Spelling);
+
+        var history = BrowserDataHistoryEntry.From(new HistoryEntryState(Guid.NewGuid(), rawAtMax, "Escaped", now, now, 1));
+        var materializedHistory = Assert.Single(BrowserDataHistoryEntry.Materialize([history], maximum: 10, Guid.NewGuid));
+        Assert.Equal(accepted.Value.Spelling, materializedHistory.Url);
+
+        var tab = BrowserDataTab.From(new TabState(Guid.NewGuid(), "Escaped", rawAtMax, NativeContent: null, SavedUrl: rawAtMax,
+            "globe", FaviconUrl: null, IconAccent: null, StoredIconMode: null, TabPlacement.Saved, FolderId: null,
+            SplitGroupId: null, now, PositionModifiedAt: null, CustomTitle: null, TitleModifiedAt: null,
+            KeepsPageLoaded: false));
+        var materializedTab = tab.Materialize(Guid.NewGuid(), new Dictionary<Guid, Guid>(), new Dictionary<Guid, Guid>());
+        Assert.Equal(accepted.Value.Spelling, materializedTab.Url);
+        Assert.Equal(accepted.Value.Spelling, materializedTab.SavedUrl);
+
+        Assert.Null(ImportAddress.Read(rawOverMax));
+        Assert.False(ImportAddress.TryReadStored(rawOverMax, removesFragment: false, out _));
+    }
 }

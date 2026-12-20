@@ -467,8 +467,12 @@
     input.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
-  const matchesExpectedOrigin = (expectedOrigin) =>
-    typeof expectedOrigin === "string" && window.location.origin === expectedOrigin;
+  const matchesExpectedOrigin = (expectedOrigin) => {
+    const currentOrigin = typeof self !== "undefined" && typeof self.origin === "string"
+      ? self.origin
+      : window.location.origin;
+    return typeof expectedOrigin === "string" && currentOrigin === expectedOrigin;
+  };
 
   const inputAt = (formID, readingID, index) => {
     const root = rootsByID.get(formID)?.deref();
@@ -836,7 +840,8 @@
     capture(rootFor(input), "return", null);
   }, true);
 
-  addEventListener("pagehide", () => {
+  addEventListener("pagehide", (event) => {
+    if (!event.isTrusted) return;
     dismissOffer();
     trackedField = null;
     trackedFieldRect = null;

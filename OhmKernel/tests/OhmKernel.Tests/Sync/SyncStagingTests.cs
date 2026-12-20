@@ -169,6 +169,137 @@ public sealed partial class BrowserContractsTests {
         sync.Flush();
     }
 
+    [Fact]
+    public void AnOlderSealedCommitNeverDropsANewerRequeuedEdit() {
+        var fixture = SavedSession(); var session = fixture.Document["session"]!.AsObject();
+        session.Remove("disposableSeedMarker");
+        using var device = new TestDevice(session);
+        var (owner, sync) = (device.Authority, Syncing(device.Authority));
+        var folder = Guid.NewGuid();
+        device.Send(new CreateFolder(device.Workspace, fixture.Space, folder, TabPlacement.Saved, null, "Doomed",
+            FolderState.DefaultColor, "folder", [], LeavesSplits: false));
+        sync.Flush();
+        JsonNode FolderRecord() => JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray().Single(record =>
+            record!["id"]!["kind"]!.GetValue<string>() == "folder" && Guid.Parse(record["id"]!["value"]!.GetValue<string>()) == folder)!;
+        string TabTitle() => JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray()
+            .Single(record => record!["id"]!["kind"]!.GetValue<string>() == "tab"
+                && Guid.Parse(record["id"]!["value"]!.GetValue<string>()) == fixture.Tab)!["payload"]!["value"]!["title"]!.GetValue<string>();
+
+        // Older edit S is sealed and waiting to commit outside the gate.
+        var initial = owner.Current;
+        var older = WithTabTitle(initial, fixture.Tab, "Older");
+        sync.Queue(initial, older, SyncStaging.Edit);
+        var olderRequest = sync.Supersede();
+        Assert.NotNull(olderRequest);
+        var sealedOlder = sync.BeginTransaction();
+        try {
+            sealedOlder.CoversVersion = olderRequest.QueueVersion;
+            sealedOlder.Stage(older, SyncDeletionReason.Superseded, new Dictionary<string, SyncDeletionReason>(),
+                StoredSessionCodec.Seconds(DateTimeOffset.UtcNow));
+            Assert.True(sealedOlder.Seal());
+
+            // Newer edit R explicitly deletes the folder, then is superseded.
+            device.Send(new DeleteFolder(device.Workspace, fixture.Space, folder));
+            var replacedNewer = sync.Supersede();
+            Assert.NotNull(replacedNewer);
+            Assert.True(replacedNewer.QueueVersion > olderRequest.QueueVersion);
+
+            // Older sealed stage S commits (watermark advances only to S, not R).
+            sealedOlder.Commit();
+            Assert.Equal("Older", TabTitle());
+            Assert.NotNull(FolderRecord()["payload"]);
+
+            // The superseding operation fails and requeues R; R must still commit.
+            sync.Requeue(replacedNewer);
+        } catch {
+            sealedOlder.Dispose();
+            throw;
+        }
+        sync.Flush();
+
+        Assert.Equal("explicitDelete", FolderRecord()["tombstone"]!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ExplicitRemovalsSurviveSupersessionWhenAConcurrentEditCommits() {
+        var fixture = SavedSession(); var session = fixture.Document["session"]!.AsObject();
+        session.Remove("disposableSeedMarker");
+        using var device = new TestDevice(session);
+        var (owner, sync) = (device.Authority, Syncing(device.Authority));
+        var folder = Guid.NewGuid();
+        device.Send(new CreateFolder(device.Workspace, fixture.Space, folder, TabPlacement.Saved, null, "Doomed",
+            FolderState.DefaultColor, "folder", [], LeavesSplits: false));
+        sync.Flush();
+        JsonNode FolderRecord() => JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray().Single(record =>
+            record!["id"]!["kind"]!.GetValue<string>() == "folder" && Guid.Parse(record["id"]!["value"]!.GetValue<string>()) == folder)!;
+        string TabCustomTitle() => JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray()
+            .Single(record => record!["id"]!["kind"]!.GetValue<string>() == "tab"
+                && Guid.Parse(record["id"]!["value"]!.GetValue<string>()) == fixture.Tab)!["payload"]!["value"]!["customTitle"]!.GetValue<string>();
+
+        // Explicit deletion A is superseded before it stages.
+        device.Send(new DeleteFolder(device.Workspace, fixture.Space, folder));
+        var supersededDelete = sync.Supersede();
+        Assert.NotNull(supersededDelete);
+
+        // Concurrent rename B queues and commits while the superseding operation runs.
+        Rename(owner, session, fixture.Tab, "Renamed after delete");
+        sync.Flush();
+
+        // The superseding operation fails and tries to requeue A.
+        sync.Requeue(supersededDelete);
+        sync.Flush();
+
+        Assert.Equal("Renamed after delete", TabCustomTitle());
+        Assert.Equal("explicitDelete", FolderRecord()["tombstone"]!["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task StageWithSaveRacingWithRequeueNeverLetsAnOlderStageOverwriteIt() {
+        var fixture = SavedSession(); var session = fixture.Document["session"]!.AsObject();
+        session.Remove("disposableSeedMarker");
+        var owner = TestWorkspaces.Session(session);
+        var clock = new SignalingClock(DateTimeOffset.UtcNow);
+        var sync = new NativeSyncAuthority(NativeSyncJournal.Fresh(Guid.NewGuid()), clock);
+        owner.AttachSync(sync);
+        sync.Flush();
+        string TabTitle() => JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray()
+            .Single(record => record!["id"]!["kind"]!.GetValue<string>() == "tab"
+                && Guid.Parse(record["id"]!["value"]!.GetValue<string>()) == fixture.Tab)!["payload"]!["value"]!["title"]!.GetValue<string>();
+
+        var initial = owner.Current;
+        var older = WithTabTitle(initial, fixture.Tab, "Older");
+        var saved = WithTabTitle(initial, fixture.Tab, "Saved");
+
+        // Queue older edit S and supersede it.
+        sync.Queue(initial, older, SyncStaging.Creation);
+        var replaced = sync.Supersede();
+        Assert.NotNull(replaced);
+
+        // Block transactions so the requeued worker holds S while entering Begin().
+        clock.Arm(afterReads: 0);
+        using (var blocker = sync.BeginTransaction()) {
+            sync.Requeue(replaced);
+            sync.TurnEnded();
+            Assert.True(clock.Reached.Wait(TimeSpan.FromSeconds(10)));
+
+            // Run StageWithSave concurrently so it waits on the same Begin(),
+            // then release blocker and commit the save.
+            var saveTask = Task.Run(() => {
+                using var transaction = sync.StageWithSave(initial, saved, SyncStaging.Batch);
+                transaction.CommitDurably();
+            });
+            blocker.Dispose();
+            await saveTask.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        // Wait for the worker to finish, then confirm a stale Requeue is ignored.
+        sync.Flush();
+        Assert.Equal("Saved", TabTitle());
+        sync.Requeue(replaced);
+        sync.Flush();
+        Assert.Equal("Saved", TabTitle());
+    }
+
     private static SessionState WithTabTitle(SessionState session, Guid tabId, string title) => session with {
         Spaces = [.. session.Spaces.Select(space => space with {
             Tabs = [.. space.Tabs.Select(tab => tab.Id == tabId ? tab with { Title = title } : tab)]
