@@ -9,7 +9,7 @@
     {
       "id": "ios-shared-palette-ranking",
       "category": "improved",
-      "message": "Use Ohm's shared palette ranking and search suggestions in the iPhone and iPad address bar so matches include frecency, cross-Space tabs, and live search suggestions.",
+      "message": "Use Ohm's shared palette ranking and search suggestions in the iPhone and iPad address bar so results rank tabs and history you use most, include tabs from your other Spaces, and show live search suggestions.",
       "platforms": ["ios"]
     }
   ]

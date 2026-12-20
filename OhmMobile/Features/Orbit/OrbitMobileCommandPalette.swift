@@ -205,6 +205,10 @@ struct OrbitMobileCommandPalette: View {
         .onChange(of: session.isAskExpanded) { _, _ in
             session.selectedIndex = nil
             refreshSearch()
+            adoptInlineAskDraftIfNeeded()
+        }
+        .onChange(of: inlineAskRestoredDraft) { _, _ in
+            adoptInlineAskDraftIfNeeded()
         }
         .onAppear {
             guard !model.selectedSpaceIsLocked else {
@@ -686,7 +690,11 @@ struct OrbitMobileCommandPalette: View {
         }
 
         // Core-ranked navigation, tab, history, calculation, and remote search suggestions.
-        for item in rankedItems where rows.count < 5 {
+        // Reserve the 5th slot for the inline Ask row when typing a non-URL phrase.
+        let looksLikeURL = Self.looksLikeURL(raw)
+        let showsAskRow = !browser.isPrivateBrowsing && !looksLikeURL && raw.count >= 3
+        let maxRankedRows = showsAskRow ? 4 : 5
+        for item in rankedItems where rows.count < maxRankedRows {
             rows.append(
                 SuggestionRow(
                     id: item.id,
@@ -698,7 +706,6 @@ struct OrbitMobileCommandPalette: View {
             )
         }
 
-        let looksLikeURL = Self.looksLikeURL(raw)
         if rows.isEmpty {
             rows.append(
                 SuggestionRow(
@@ -711,7 +718,7 @@ struct OrbitMobileCommandPalette: View {
         }
 
         // Single quiet Ask row when typing a phrase or question (keeping total <= 5).
-        if !browser.isPrivateBrowsing, !looksLikeURL, raw.count >= 3, rows.count < 5 {
+        if showsAskRow, rows.count < 5 {
             rows.append(
                 SuggestionRow(
                     id: "ask-inline",
@@ -882,7 +889,7 @@ struct OrbitMobileCommandPalette: View {
                         cornerRadius: 4
                     )
                     .frame(width: 18)
-                } else if let data = row.faviconData, let image = OrbitMobileFaviconCache.shared.image(for: data) {
+                } else if let data = row.faviconData, let image = OrbitFaviconCache.shared.image(for: data) {
                     Image(uiImage: image)
                         .resizable()
                         .interpolation(.high)
@@ -1044,6 +1051,26 @@ struct OrbitMobileCommandPalette: View {
             session.query = ""
             scrollToBottomTrigger &+= 1
         }
+    }
+
+    private var inlineAskRestoredDraft: String {
+        guard isAskExpandedAndAllowed,
+            let threadID = session.askThreadID,
+            let ask = ohm?.intelligence?.ask
+        else { return "" }
+        return ask.draft(for: threadID)
+    }
+
+    private func adoptInlineAskDraftIfNeeded() {
+        guard isAskExpandedAndAllowed,
+            let threadID = session.askThreadID,
+            let ask = ohm?.intelligence?.ask
+        else { return }
+        let restored = ask.draft(for: threadID).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !restored.isEmpty else { return }
+        let existing = session.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.query = existing.isEmpty ? restored : "\(restored)\n\n\(existing)"
+        ask.setDraft("", for: threadID)
     }
 
     private func execute(_ action: OrbitPaletteNavigationAction) {
