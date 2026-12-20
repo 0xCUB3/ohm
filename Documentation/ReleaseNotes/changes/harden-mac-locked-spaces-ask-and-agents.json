@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "hide-locked-space-ui-ask-and-downloads-mac",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Locked Spaces on macOS now hide sidebar and topbar tabs, favorites, folders, Command Palette history, downloads, and Ask conversations while locked."
+    },
+    {
+      "id": "harden-mac-agent-refs-disconnect-and-super-copy",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Concurrent Ask threads now check that page actions match their validated page snapshot, disconnecting an agent cancels pending page input, Private Window launches no longer record URLs in agent activity, external CLI host cleanup only removes files it created, and WebKit Copy Link and link drags now use Super Copy."
+    }
+  ]
+}

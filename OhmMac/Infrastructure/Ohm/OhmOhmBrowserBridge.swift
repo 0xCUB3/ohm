@@ -27,6 +27,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let fetchTimeout: Duration = .seconds(90)
     private static let loadTimeout: Duration = .seconds(8)
     private static let inputTimeout: Duration = .seconds(10)
+    private static let maxStoredGenerationsPerTab = 8
     private static let untrustedNote =
         "The page's engine took the input as script events, which some pages ignore. If nothing changed, try another way."
 
@@ -41,8 +42,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// tells it from Ohm's other ones.
     private let agentName: String
     private let agentClient: String?
-    /// The refs and outline of each tab's latest snapshot.
+    /// The refs and outline of each tab's latest snapshot, plus bounded per-generation ref maps.
     private var refs: [UUID: [PageRef]] = [:]
+    private var refsByGeneration: [UUID: [Int: [PageRef]]] = [:]
+    private var latestGenerationByTab: [UUID: Int] = [:]
     private var trees: [UUID: String] = [:]
     private var generation = 0
     /// What Ask holds of each tab's page this turn, by the engine page's ID:
@@ -1066,7 +1069,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let snapshot = try await probe(page).snapshot(
             generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
             rootRef: rootRef, previousTree: trees[tabID])
+        var history = refsByGeneration[tabID] ?? [:]
+        history[snapshot.generation] = snapshot.refs
+        if history.count > Self.maxStoredGenerationsPerTab {
+            for oldest in history.keys.sorted().prefix(history.count - Self.maxStoredGenerationsPerTab) {
+                history.removeValue(forKey: oldest)
+            }
+        }
+        refsByGeneration[tabID] = history
+        if let current = latestGenerationByTab[tabID], snapshot.generation < current {
+            return AgentSnapshotResult(snapshot: snapshot)
+        }
         refs[tabID] = snapshot.refs
+        latestGenerationByTab[tabID] = snapshot.generation
         trees[tabID] = snapshot.tree
         return AgentSnapshotResult(snapshot: snapshot)
     }
@@ -1087,14 +1102,45 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws
         -> AgentActResult
     {
+        try await act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst, expectedGeneration: nil)
+    }
+
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
+    ) async throws -> AgentActResult {
         let page = try page(tabID)
-        let known = refs[tabID]?.first { $0.raw == ref || "e\($0.elementIndex)" == ref }
+        let resolvedRefs: [PageRef]?
+        if let expectedGeneration {
+            let currentGeneration = latestGenerationByTab[tabID]
+            guard currentGeneration == expectedGeneration else {
+                let currentText = currentGeneration.map(String.init) ?? "none"
+                throw BrowserBridgeError.scriptError(
+                    "Snapshot reference \(ref) is stale (expected generation \(expectedGeneration), current is \(currentText)). Take a fresh snapshot."
+                )
+            }
+            resolvedRefs = refsByGeneration[tabID]?[expectedGeneration]
+        } else {
+            resolvedRefs = latestGenerationByTab[tabID].flatMap { refsByGeneration[tabID]?[$0] } ?? refs[tabID]
+        }
+        let known = resolvedRefs?.first {
+            $0.raw == ref || "e\($0.elementIndex)" == ref
+                || ($0.frameID > 0 && "f\($0.frameID)e\($0.elementIndex)" == ref)
+        }
+        if let expectedGeneration, known == nil {
+            throw BrowserBridgeError.scriptError(
+                "Snapshot reference \(ref) was not found in generation \(expectedGeneration). Take a fresh snapshot."
+            )
+        }
         let kind = Self.action(action, text: text, clearFirst: clearFirst)
         let probe = probe(page)
         let target = known?.raw ?? ref
         let result: PageActionResult
         var trusted = true
-        if let native = try await actNatively(kind, on: target, origin: known?.origin, page: page, probe: probe) {
+        if let native = try await actNatively(
+            kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
+            page: page, probe: probe)
+        {
             (result, trusted) = native
         } else {
             result = try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin)
@@ -1458,7 +1504,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// action to the page script, as for a picker input or a key Ohm
     /// doesn't know; the flag says whether the engine's input was trusted.
     private func actNatively(
-        _ kind: PageActionKind, on ref: String, origin: String?, page: BrowserPage, probe: OhmPageProbeExecutor
+        _ kind: PageActionKind, on ref: String, origin: String?, tabID: UUID, expectedGeneration: Int?,
+        page: BrowserPage, probe: OhmPageProbeExecutor
     ) async throws -> (PageActionResult, Bool)? {
         let inputs: (PagePoint) -> [EnginePageInput]
         let preparing: PageActionKind
@@ -1483,6 +1530,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             // without slow character-by-character native keystroke synthesis; reserve native typing for
             // contentEditable rich-text editors (ProseMirror, Quill, Slate, Docs) and embedded iframes.
             guard focused == "contenteditable" || focused == "iframe" else { return nil }
+        }
+        if let expectedGeneration, latestGenerationByTab[tabID] != expectedGeneration {
+            let currentText = latestGenerationByTab[tabID].map(String.init) ?? "none"
+            throw BrowserBridgeError.scriptError(
+                "Snapshot reference \(ref) is stale (expected generation \(expectedGeneration), current is \(currentText)). Take a fresh snapshot."
+            )
         }
         let point = PagePoint(x: rect.midX, y: rect.midY)
         if case .click = kind { page.pointAgent(at: point, presses: true) }
@@ -1694,6 +1747,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     private func forget(_ tabID: UUID) {
         refs[tabID] = nil
+        refsByGeneration[tabID] = nil
+        latestGenerationByTab[tabID] = nil
         trees[tabID] = nil
     }
 

@@ -359,6 +359,65 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(store.thread(pinnedThread.id)?.isSettled == true)
     }
 
+    @MainActor
+    func testLockedSpaceVisibilityHidesAndRestoresThreads() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+
+        let lockedSpaceID = UUID()
+        let openSpaceID = UUID()
+        let lockedTabID = UUID()
+        let doneTurn = BrowserAskTurn(id: UUID(), prompt: "Secret", reply: "Vault reply", state: .done)
+        var lockedThread = BrowserAskThread(
+            id: UUID(), title: "Locked Vault", turns: [doneTurn], boundTabID: lockedTabID, spaceID: lockedSpaceID)
+        lockedThread.hasUnread = true
+        let openThread = BrowserAskThread(
+            id: UUID(), title: "Open Work", turns: [doneTurn], spaceID: openSpaceID)
+        let globalThread = BrowserAskThread(id: UUID(), title: "Unscoped", turns: [doneTurn], spaceID: nil)
+        archive.write([lockedThread, openThread, globalThread])
+
+        let store = AskSessionStore(
+            local: nil, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: archive)
+
+        var lockedSpaces: Set<UUID> = [lockedSpaceID]
+        let isSpaceLocked: (UUID) -> Bool = { lockedSpaces.contains($0) }
+
+        XCTAssertEqual(
+            Set(store.visibleThreads(isSpaceLocked: isSpaceLocked).map(\.id)),
+            [openThread.id, globalThread.id])
+        XCTAssertNil(store.visibleThread(id: lockedThread.id, isSpaceLocked: isSpaceLocked))
+        XCTAssertNil(store.thread(boundToTab: lockedTabID, isSpaceLocked: isSpaceLocked))
+        XCTAssertTrue(store.shellStatusThreads(isSpaceLocked: isSpaceLocked).isEmpty)
+        XCTAssertEqual(
+            Set(store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: isSpaceLocked).active.map(\.id)),
+            [openThread.id, globalThread.id])
+
+        // Locked threads cannot be selected or marked read while locked.
+        store.selectThread(lockedThread.id, isSpaceLocked: isSpaceLocked)
+        XCTAssertNil(store.selectedThreadID)
+        XCTAssertTrue(store.thread(lockedThread.id)?.hasUnread == true)
+
+        // Unlocking reveals the thread again everywhere (including unread shell status).
+        lockedSpaces.remove(lockedSpaceID)
+        XCTAssertEqual(store.visibleThread(id: lockedThread.id, isSpaceLocked: isSpaceLocked)?.id, lockedThread.id)
+        XCTAssertEqual(store.thread(boundToTab: lockedTabID, isSpaceLocked: isSpaceLocked)?.id, lockedThread.id)
+        XCTAssertEqual(store.shellStatusThreads(isSpaceLocked: isSpaceLocked).map(\.id), [lockedThread.id])
+        XCTAssertTrue(
+            store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: isSpaceLocked).active.contains {
+                $0.id == lockedThread.id
+            })
+
+        // Selecting while unlocked succeeds; relocking hides the selected thread immediately.
+        store.selectThread(lockedThread.id, isSpaceLocked: isSpaceLocked)
+        XCTAssertEqual(store.selectedThreadID, lockedThread.id)
+        XCTAssertEqual(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked)?.id, lockedThread.id)
+        lockedSpaces.insert(lockedSpaceID)
+        XCTAssertNil(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked))
+    }
+
     func testSidebarRowLayoutNormalizationAndPresets() throws {
         var layout = AskSidebarRowLayout.default
         XCTAssertEqual(layout.matchingPreset, .standard)

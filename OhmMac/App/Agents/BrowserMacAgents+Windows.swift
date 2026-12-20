@@ -45,7 +45,7 @@ extension BrowserMacAgents {
         if let url, application.privateBrowser.openNewTab(url: url) == nil {
             throw .refused("Ohm could not open the private address.")
         }
-        note(.openedPrivateWindow, url?.absoluteString ?? "", call)
+        note(.openedPrivateWindow, "", call)
         return .data(PrivateReceipt(windowID: application.privatePages.windowID))
     }
 

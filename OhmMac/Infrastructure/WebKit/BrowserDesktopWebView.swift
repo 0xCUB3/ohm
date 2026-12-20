@@ -46,6 +46,17 @@ final class BrowserDesktopWebView: WKWebView {
         getter: "WKPageRubberBandsAtLeft", setter: "WKPageSetRubberBandsAtLeft")
     private static let rightRubberBandEdge = rubberBandEdge(
         getter: "WKPageRubberBandsAtRight", setter: "WKPageSetRubberBandsAtRight")
+    private static let copyLinkMenuItemIdentifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
+    private static let utf16PlainTextPasteboardType = NSPasteboard.PasteboardType("public.utf16-external-plain-text")
+    private static let webURLsWithTitlesPasteboardType = NSPasteboard.PasteboardType("WebURLsWithTitlesPboardType")
+    private static let webKitCustomPasteboardDataType = NSPasteboard.PasteboardType(
+        "com.apple.WebKit.custom-pasteboard-data")
+    private static let webArchivePasteboardType = NSPasteboard.PasteboardType("com.apple.webarchive")
+    private static let legacyWebArchivePasteboardType = NSPasteboard.PasteboardType("Apple Web Archive pasteboard type")
+    private static let secondaryLinkPasteboardTypes: Set<NSPasteboard.PasteboardType> = [
+        webKitCustomPasteboardDataType, webArchivePasteboardType, legacyWebArchivePasteboardType,
+    ]
+    private static let externalDragLifetime: TimeInterval = 2.0
 
     // MARK: - Variables
 
@@ -58,6 +69,8 @@ final class BrowserDesktopWebView: WKWebView {
     private var wheelGestureStart: TimeInterval?
     private var backSwipeIndicator: BackSwipeIndicator?
     private var restoreBackSwipeEdge: (() -> Void)?
+    private var pendingExternalLinkDrag: (url: URL, label: String?)?
+    private var pendingExternalLinkDragTime: TimeInterval = 0
 
     private var webKitPageReference: OpaquePointer? {
         let selector = Self.pageReferenceSelector
@@ -69,12 +82,14 @@ final class BrowserDesktopWebView: WKWebView {
     // MARK: - Actions - Presentation and input
 
     override func mouseDown(with event: NSEvent) {
+        pendingExternalLinkDrag = nil
         linkDrag?.mouseDown(event)
         super.mouseDown(with: event)
     }
 
     override func viewWillMove(toSuperview newSuperview: NSView?) {
         if superview !== newSuperview {
+            pendingExternalLinkDrag = nil
             linkHover?.detach()
             linkDrag?.detach()
             cancelBackSwipe()
@@ -85,9 +100,30 @@ final class BrowserDesktopWebView: WKWebView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil {
+            pendingExternalLinkDrag = nil
             linkHover?.invalidate()
             linkDrag?.detach()
         }
+    }
+
+    func recordExternalLinkDrag(url: URL, label: String?) {
+        pendingExternalLinkDrag = (url: url, label: label)
+        pendingExternalLinkDragTime = ProcessInfo.processInfo.systemUptime
+    }
+
+    override func beginDraggingSession(
+        with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource
+    ) -> NSDraggingSession {
+        let pending = takePendingExternalLinkDrag()
+        guard let core = menuHost?.downloadCenter.core else {
+            return super.beginDraggingSession(with: items, event: event, source: source)
+        }
+        let result = sanitizeDraggingItems(items, fallbackLink: pending, core: core)
+        let session = super.beginDraggingSession(with: result.items, event: event, source: source)
+        if result.hasOpaqueItem || pending != nil {
+            sanitizeDraggingPasteboard(session.draggingPasteboard, fallbackLink: pending, core: core)
+        }
+        return session
     }
 
     /// WebKit's print view has the web view show what it has pending before
@@ -250,6 +286,13 @@ final class BrowserDesktopWebView: WKWebView {
             item.action = #selector(downloadImage(_:))
             item.representedObject = imageDownloadURL
         }
+        if let linkURL = context.linkURL,
+            let item = menu.items.first(where: { $0.identifier == Self.copyLinkMenuItemIdentifier })
+        {
+            item.target = self
+            item.action = #selector(copyLink(_:))
+            item.representedObject = linkURL
+        }
     }
 
     /// A capture belongs to one menu. Whatever this one did not use is dropped
@@ -269,6 +312,255 @@ final class BrowserDesktopWebView: WKWebView {
     @objc private func downloadImage(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         menuHost?.downloadImage(from: url)
+    }
+
+    @objc private func copyLink(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL, let menuHost else { return }
+        BrowserPageLinkClipboard.copy(menuHost.downloadCenter.core.linkToCopy(url))
+    }
+
+    // MARK: - Actions - Drag Sanitization
+
+    private func takePendingExternalLinkDrag() -> (url: URL, label: String?)? {
+        defer { pendingExternalLinkDrag = nil }
+        guard let pending = pendingExternalLinkDrag,
+            ProcessInfo.processInfo.systemUptime - pendingExternalLinkDragTime <= Self.externalDragLifetime
+        else { return nil }
+        return pending
+    }
+
+    private func sanitizeDraggingItems(
+        _ items: [NSDraggingItem], fallbackLink: (url: URL, label: String?)?, core: OhmKernel
+    ) -> (items: [NSDraggingItem], hasOpaqueItem: Bool) {
+        var sanitized: [NSDraggingItem] = []
+        sanitized.reserveCapacity(items.count)
+        var hasOpaqueItem = false
+
+        for draggingItem in items {
+            if let pasteboardItem = draggingItem.item as? NSPasteboardItem {
+                if let replacement = sanitizedPasteboardItem(pasteboardItem, fallbackLink: fallbackLink, core: core) {
+                    if let replacement {
+                        let updated = NSDraggingItem(pasteboardWriter: replacement)
+                        updated.draggingFrame = draggingItem.draggingFrame
+                        updated.imageComponentsProvider = draggingItem.imageComponentsProvider
+                        sanitized.append(updated)
+                    }
+                } else {
+                    sanitized.append(draggingItem)
+                }
+            } else if let nsURL = draggingItem.item as? NSURL, let url = nsURL as URL?, ExternalWebLink.accepts(url) {
+                let title = fallbackLink.flatMap { $0.url == url ? $0.label : nil }
+                guard let cleanedURL = core.linkToCopy(url, title: title).url else { continue }
+                if cleanedURL != url {
+                    let updated = NSDraggingItem(pasteboardWriter: cleanedURL as NSURL)
+                    updated.draggingFrame = draggingItem.draggingFrame
+                    updated.imageComponentsProvider = draggingItem.imageComponentsProvider
+                    sanitized.append(updated)
+                } else {
+                    sanitized.append(draggingItem)
+                }
+            } else if let nsString = draggingItem.item as? NSString,
+                let fallbackLink,
+                (nsString as String) == fallbackLink.url.absoluteString
+            {
+                guard let cleanedURL = core.linkToCopy(fallbackLink.url, title: fallbackLink.label).url else {
+                    continue
+                }
+                if cleanedURL != fallbackLink.url {
+                    let updated = NSDraggingItem(pasteboardWriter: cleanedURL.absoluteString as NSString)
+                    updated.draggingFrame = draggingItem.draggingFrame
+                    updated.imageComponentsProvider = draggingItem.imageComponentsProvider
+                    sanitized.append(updated)
+                } else {
+                    sanitized.append(draggingItem)
+                }
+            } else {
+                hasOpaqueItem = true
+                sanitized.append(draggingItem)
+            }
+        }
+        return (sanitized, hasOpaqueItem)
+    }
+
+    private func sanitizeDraggingPasteboard(
+        _ pasteboard: NSPasteboard, fallbackLink: (url: URL, label: String?)?, core: OhmKernel
+    ) {
+        guard let existingItems = pasteboard.pasteboardItems, !existingItems.isEmpty else { return }
+        var changed = false
+        var replacements: [NSPasteboardItem] = []
+        replacements.reserveCapacity(existingItems.count)
+
+        for item in existingItems {
+            if let result = sanitizedPasteboardItem(item, fallbackLink: fallbackLink, core: core) {
+                changed = true
+                if let replacement = result {
+                    replacements.append(replacement)
+                }
+            } else {
+                replacements.append(clonePasteboardItem(item))
+            }
+        }
+        guard changed else { return }
+        pasteboard.clearContents()
+        if !replacements.isEmpty {
+            pasteboard.writeObjects(replacements)
+        }
+    }
+
+    /// Returns `.none` when no sanitization is needed, `.some(nil)` when the item must be dropped
+    /// because preparation failed, or `.some(item)` with sanitized URL payloads.
+    private func sanitizedPasteboardItem(
+        _ item: NSPasteboardItem, fallbackLink: (url: URL, label: String?)?, core: OhmKernel
+    ) -> NSPasteboardItem?? {
+        var urlReplacements: [String: String] = [:]
+        var droppedRawURLs = Set<String>()
+        var changed = false
+
+        var sanitizedURLValue: String?
+        if let rawURLString = item.string(forType: .URL), let rawURL = Self.parsedWebURL(rawURLString) {
+            let title = fallbackLink.flatMap { $0.url == rawURL ? $0.label : nil }
+            if let cleaned = core.linkToCopy(rawURL, title: title).url?.absoluteString {
+                if cleaned != rawURLString {
+                    urlReplacements[rawURLString] = cleaned
+                    urlReplacements[rawURL.absoluteString] = cleaned
+                    sanitizedURLValue = cleaned
+                    changed = true
+                }
+            } else {
+                droppedRawURLs.insert(rawURLString)
+                droppedRawURLs.insert(rawURL.absoluteString)
+                changed = true
+            }
+        }
+
+        var sanitizedURLsWithTitles: [Any]?
+        if let plist = item.propertyList(forType: Self.webURLsWithTitlesPasteboardType) as? [Any],
+            plist.count == 2,
+            let urls = plist[0] as? [String],
+            let titles = plist[1] as? [String],
+            urls.count == titles.count
+        {
+            var newURLs: [String] = []
+            var newTitles: [String] = []
+            var plistChanged = false
+            for (raw, title) in zip(urls, titles) {
+                guard let parsed = Self.parsedWebURL(raw) else {
+                    newURLs.append(raw)
+                    newTitles.append(title)
+                    continue
+                }
+                let effectiveTitle = title.isEmpty ? fallbackLink.flatMap { $0.url == parsed ? $0.label : nil } : title
+                if let cleaned = core.linkToCopy(parsed, title: effectiveTitle).url?.absoluteString {
+                    if cleaned != raw {
+                        urlReplacements[raw] = cleaned
+                        urlReplacements[parsed.absoluteString] = cleaned
+                        plistChanged = true
+                    }
+                    newURLs.append(cleaned)
+                    newTitles.append(title)
+                } else {
+                    droppedRawURLs.insert(raw)
+                    droppedRawURLs.insert(parsed.absoluteString)
+                    plistChanged = true
+                }
+            }
+            if plistChanged {
+                sanitizedURLsWithTitles = [newURLs, newTitles]
+                changed = true
+            }
+        }
+
+        if let fallbackLink, urlReplacements.isEmpty, droppedRawURLs.isEmpty {
+            let matchesFallback =
+                item.string(forType: .string) == fallbackLink.url.absoluteString
+                || item.string(forType: Self.utf16PlainTextPasteboardType) == fallbackLink.url.absoluteString
+            if matchesFallback {
+                if let cleaned = core.linkToCopy(fallbackLink.url, title: fallbackLink.label).url?.absoluteString {
+                    if cleaned != fallbackLink.url.absoluteString {
+                        urlReplacements[fallbackLink.url.absoluteString] = cleaned
+                        changed = true
+                    }
+                } else {
+                    droppedRawURLs.insert(fallbackLink.url.absoluteString)
+                    changed = true
+                }
+            }
+        }
+
+        guard changed else { return .none }
+
+        let copy = NSPasteboardItem()
+        for type in item.types {
+            if Self.secondaryLinkPasteboardTypes.contains(type) {
+                continue
+            }
+            if type == .URL {
+                if let sanitizedURLValue {
+                    copy.setString(sanitizedURLValue, forType: type)
+                } else if let raw = item.string(forType: type), !droppedRawURLs.contains(raw) {
+                    copy.setString(urlReplacements[raw] ?? raw, forType: type)
+                }
+                continue
+            }
+            if type == Self.webURLsWithTitlesPasteboardType {
+                if let sanitizedURLsWithTitles,
+                    let first = sanitizedURLsWithTitles.first as? [String],
+                    !first.isEmpty
+                {
+                    copy.setPropertyList(sanitizedURLsWithTitles, forType: type)
+                }
+                continue
+            }
+            if type == .string || type == Self.utf16PlainTextPasteboardType {
+                if let raw = item.string(forType: type) {
+                    if droppedRawURLs.contains(raw) { continue }
+                    copy.setString(urlReplacements[raw] ?? raw, forType: type)
+                }
+                continue
+            }
+            if type == .html, let rawHTML = item.string(forType: type) {
+                if droppedRawURLs.contains(where: {
+                    rawHTML.contains($0) || rawHTML.contains(Self.htmlEscaped($0))
+                }) {
+                    continue
+                }
+                var updatedHTML = rawHTML
+                for (raw, cleaned) in urlReplacements {
+                    updatedHTML = updatedHTML.replacingOccurrences(of: raw, with: cleaned)
+                    updatedHTML = updatedHTML.replacingOccurrences(
+                        of: Self.htmlEscaped(raw), with: Self.htmlEscaped(cleaned))
+                }
+                copy.setString(updatedHTML, forType: type)
+                continue
+            }
+            if let data = item.data(forType: type) {
+                copy.setData(data, forType: type)
+            }
+        }
+        return .some(copy.types.isEmpty ? nil : copy)
+    }
+
+    private func clonePasteboardItem(_ item: NSPasteboardItem) -> NSPasteboardItem {
+        let copy = NSPasteboardItem()
+        for type in item.types {
+            if let data = item.data(forType: type) {
+                copy.setData(data, forType: type)
+            }
+        }
+        return copy
+    }
+
+    private static func parsedWebURL(_ string: String) -> URL? {
+        guard
+            let url = URL(string: string, encodingInvalidCharacters: false)
+                ?? URL(dataRepresentation: Data(string.utf8), relativeTo: nil),
+            ExternalWebLink.accepts(url)
+        else { return nil }
+        return url
+    }
+
+    private static func htmlEscaped(_ value: String) -> String {
+        value.replacingOccurrences(of: "&", with: "&amp;")
     }
 }
 

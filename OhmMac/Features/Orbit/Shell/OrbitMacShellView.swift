@@ -227,7 +227,12 @@ struct OrbitMacShellView: View {
         shellWithDrawerModifiers
             // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
             .onChange(of: model.chrome.commandPaletteMode) { _, mode in
-                let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+                guard !model.selectedSpaceIsLocked else {
+                    if mode != nil { model.chrome.dismissCommandPalette() }
+                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
+                    return
+                }
+                let canUseAsk = !model.browser.isPrivateBrowsing && ohm != nil
                 if let mode {
                     switch mode {
                     case .newTab:
@@ -265,8 +270,8 @@ struct OrbitMacShellView: View {
                 }
             }
             .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
-                guard let request, paletteController.isPresented else { return }
-                let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+                guard let request, paletteController.isPresented, !model.selectedSpaceIsLocked else { return }
+                let canUseAsk = !model.browser.isPrivateBrowsing && ohm != nil
                 paletteController.attachesActivePage = request.attachPage
                 paletteController.setMode(request.isAsk ? .ask : .search, canUseAsk: canUseAsk)
             }
@@ -287,7 +292,30 @@ struct OrbitMacShellView: View {
             }
             .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
             .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
-            .onChange(of: model.selectedSpaceIsLocked) { _, _ in quickSwitcher.cancel() }
+            .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
+                quickSwitcher.cancel()
+                if isLocked {
+                    model.chrome.dismissCommandPalette()
+                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
+                }
+            }
+            .onChange(of: model.lockedSpaceIDs, initial: true) { _, lockedIDs in
+                agentBeads.lockedSpaceIDs = lockedIDs
+                if let activeSpaceID = model.browser.shownSpace?.id, lockedIDs.contains(activeSpaceID) {
+                    quickSwitcher.cancel()
+                    model.chrome.dismissCommandPalette()
+                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
+                    agentBeads.closeCard()
+                    agentBeads.dismissUrgentPopover()
+                }
+                if let drawerID = drawerSelectedThreadID,
+                    let ask = ohm?.intelligence?.ask,
+                    ask.visibleThread(id: drawerID, isSpaceLocked: { lockedIDs.contains($0) }) == nil
+                {
+                    drawerSelectedThreadID = nil
+                    if showsAskDrawer { closeAskDrawer(settles: false) }
+                }
+            }
             .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: model.browser)
             }
@@ -966,7 +994,8 @@ struct OrbitMacShellView: View {
     }
 
     private func openCommandPalette(mode: OrbitCommandBarMode?, opensInNewTab: Bool = false) {
-        let canUseAsk = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        guard !model.selectedSpaceIsLocked else { return }
+        let canUseAsk = !model.browser.isPrivateBrowsing && ohm != nil
         let resolved = mode ?? BrowserDeviceAppearanceStore.shared.defaultCommandBarMode
         if resolved == .ask && canUseAsk {
             model.chrome.openAsk(attachingPage: model.pages.activePage != nil)
@@ -987,12 +1016,18 @@ struct OrbitMacShellView: View {
             closeAskDrawer()
         } else {
             let ask = ohm?.activate().ask
+            let lockedIDs = model.lockedSpaceIDs
+            let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
             // Reopen the conversation previously associated with this web tab (even if auto-settled on close),
             // or open a clean draft (`nil`) without inserting a phantom "New Thread" into the sidebar.
             if let tabID = model.browser.shownTab?.id {
-                if let remembered = lastDrawerThreadByTabID[tabID], ask?.thread(remembered) != nil {
+                if let remembered = lastDrawerThreadByTabID[tabID],
+                    ask?.visibleThread(id: remembered, isSpaceLocked: isSpaceLocked) != nil
+                {
                     drawerSelectedThreadID = remembered
-                } else if let bound = ask?.thread(boundToTab: tabID), !bound.turns.isEmpty {
+                } else if let bound = ask?.thread(boundToTab: tabID, isSpaceLocked: isSpaceLocked),
+                    !bound.turns.isEmpty
+                {
                     drawerSelectedThreadID = bound.id
                 } else {
                     drawerSelectedThreadID = nil
@@ -1009,7 +1044,8 @@ struct OrbitMacShellView: View {
     }
 
     private func openUnifiedNewTab() {
-        if !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked, ohm != nil {
+        guard !model.selectedSpaceIsLocked else { return }
+        if !model.browser.isPrivateBrowsing, ohm != nil {
             ohm?.activate().ask.selectThread(nil)
             model.openNewTab()
         } else {
@@ -1018,9 +1054,14 @@ struct OrbitMacShellView: View {
     }
 
     private func handleStatusThreadClick(threadID: UUID) {
-        guard !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked else { return }
+        let lockedIDs = model.lockedSpaceIDs
+        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
+        guard !model.browser.isPrivateBrowsing,
+            !model.selectedSpaceIsLocked,
+            ohm?.intelligence?.ask.visibleThread(id: threadID, isSpaceLocked: isSpaceLocked) != nil
+        else { return }
         if model.isShowingAskSurface {
-            ohm?.activate().ask.selectThread(threadID)
+            ohm?.activate().ask.selectThread(threadID, isSpaceLocked: isSpaceLocked)
             agentBeads.closeCard()
             agentBeads.dismissUrgentPopover()
             return
@@ -1033,7 +1074,11 @@ struct OrbitMacShellView: View {
     }
 
     private func openAskInDrawer(threadID: UUID) {
-        guard canShowAskDrawer else { return }
+        let lockedIDs = model.lockedSpaceIDs
+        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
+        guard canShowAskDrawer,
+            ohm?.intelligence?.ask.visibleThread(id: threadID, isSpaceLocked: isSpaceLocked) != nil
+        else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
         _ = ohm?.activate()
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
@@ -1082,9 +1127,12 @@ struct OrbitMacShellView: View {
     }
 
     private func openAskInTab(threadID: UUID) {
+        let lockedIDs = model.lockedSpaceIDs
+        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
+        guard ohm?.intelligence?.ask.visibleThread(id: threadID, isSpaceLocked: isSpaceLocked) != nil else { return }
         if showsAskDrawer { closeAskDrawer(settles: false) }
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
-        ohm?.activate().ask.selectThread(threadID)
+        ohm?.activate().ask.selectThread(threadID, isSpaceLocked: isSpaceLocked)
         if !model.isShowingAskSurface {
             if let existing = model.browser.shownSpace?.tabs.models.first(where: {
                 $0.isStartPage || $0.nativeView == .ask

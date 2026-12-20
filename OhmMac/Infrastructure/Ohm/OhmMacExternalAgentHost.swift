@@ -71,6 +71,10 @@ final class OhmMacExternalAgentHost {
     private var clients: [UUID: Client] = [:]
     /// The socket opened, or being opened.
     private var socket: URL?
+    /// The socket path and inode this host actually bound and owns.
+    private var startedSocket: (path: String, dev: dev_t, ino: ino_t)?
+    /// The per-session artifacts directory this host created and owns.
+    private var ownedArtifacts: (url: URL, dev: dev_t, ino: ino_t)?
     /// The opening or closing in progress, which the next one waits for.
     private var transition: Task<Void, Never>?
     private var preferences: (any NSObjectProtocol)?
@@ -101,7 +105,8 @@ final class OhmMacExternalAgentHost {
         if let preferences { NotificationCenter.default.removeObserver(preferences) }
         preferences = nil
         // The app may be gone before the server closes.
-        if let socket { unlink(socket.path) }
+        unlinkStartedSocket()
+        removeOwnedArtifacts()
         follow(nil)
     }
 
@@ -118,7 +123,8 @@ final class OhmMacExternalAgentHost {
 
     private func open(_ socket: URL) async {
         let folder = socket.deletingLastPathComponent()
-        let artifacts = folder.appending(path: "artifacts", directoryHint: .isDirectory)
+        let artifacts = folder.appending(
+            path: "artifacts-\(UUID().uuidString.lowercased())", directoryHint: .isDirectory)
         do {
             // Earlier versions left Ohm's own folder readable by other accounts.
             if socket == OhmUnixMCPServer.defaultSocketURL.standardizedFileURL {
@@ -135,8 +141,6 @@ final class OhmMacExternalAgentHost {
                 }
             }
             let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
-            // Captures outlive the one-call connection that made them, but not the next launch.
-            try? FileManager.default.removeItem(at: artifacts)
             let server = OhmUnixMCPServer(
                 socketURL: socket, sessionNonce: key,
                 dispatcherFactory: { [weak self] identity in
@@ -149,6 +153,20 @@ final class OhmMacExternalAgentHost {
                     await self?.policy() ?? AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
                 })
             try await server.start()
+            var sockStat = stat()
+            if lstat(socket.path, &sockStat) == 0 && (sockStat.st_mode & S_IFMT) == S_IFSOCK {
+                startedSocket = (path: socket.path, dev: sockStat.st_dev, ino: sockStat.st_ino)
+            }
+            guard mkdir(artifacts.path, 0o700) == 0 else {
+                let err = errno
+                await server.stop()
+                unlinkStartedSocket()
+                throw OhmUnixMCPError.directoryPermissionFailed(artifacts.path + " (\(String(cString: strerror(err))))")
+            }
+            var dirStat = stat()
+            if lstat(artifacts.path, &dirStat) == 0 && (dirStat.st_mode & S_IFMT) == S_IFDIR {
+                ownedArtifacts = (url: artifacts, dev: dirStat.st_dev, ino: dirStat.st_ino)
+            }
             self.server = server
             application.ohm.commandLineFailure = nil
         } catch {
@@ -158,11 +176,40 @@ final class OhmMacExternalAgentHost {
 
     private func close() async {
         application.ohm.commandLineFailure = nil
-        guard let server else { return }
-        self.server = nil
-        await server.stop()
+        if let server {
+            self.server = nil
+            await server.stop()
+        }
+        unlinkStartedSocket()
+        removeOwnedArtifacts()
         for client in clients.values { client.bridge.release() }
         clients.removeAll()
+    }
+
+    private func unlinkStartedSocket() {
+        guard let started = startedSocket else { return }
+        var sockStat = stat()
+        if lstat(started.path, &sockStat) == 0,
+            (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+            sockStat.st_dev == started.dev,
+            sockStat.st_ino == started.ino
+        {
+            unlink(started.path)
+        }
+        startedSocket = nil
+    }
+
+    private func removeOwnedArtifacts() {
+        guard let owned = ownedArtifacts else { return }
+        var dirStat = stat()
+        if lstat(owned.url.path, &dirStat) == 0,
+            (dirStat.st_mode & S_IFMT) == S_IFDIR,
+            dirStat.st_dev == owned.dev,
+            dirStat.st_ino == owned.ino
+        {
+            try? FileManager.default.removeItem(at: owned.url)
+        }
+        ownedArtifacts = nil
     }
 
     // MARK: - Actions - Clients

@@ -724,4 +724,36 @@ struct AgentRuntimeHardeningTests {
         let afterNested = try await repl.evaluate("return 2 + 2;")
         #expect(afterNested.valueJSON == "4")
     }
+
+    // MARK: - MCP Socket Ownership
+
+    @Test("OhmUnixMCPServer.stop does not unlink a conflicting socket it failed to bind")
+    func mcpServerStopDoesNotUnlinkConflictingSocket() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-sock-own-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #expect(chmod(dir.path, 0o700) == 0)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let socketURL = dir.appendingPathComponent("mcp.sock")
+        let owner = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher())
+        try await owner.start()
+
+        let contender = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher())
+        do {
+            try await contender.start()
+            Issue.record("Expected contender.start() to fail on an active listening socket")
+        } catch let error as OhmUnixMCPError {
+            #expect(error == .bindFailed(EADDRINUSE))
+        }
+
+        await contender.stop()
+
+        var sockStat = stat()
+        #expect(lstat(socketURL.path, &sockStat) == 0)
+        #expect((sockStat.st_mode & S_IFMT) == S_IFSOCK)
+        #expect(await owner.isListening)
+
+        await owner.stop()
+        #expect(lstat(socketURL.path, &sockStat) != 0)
+    }
 }

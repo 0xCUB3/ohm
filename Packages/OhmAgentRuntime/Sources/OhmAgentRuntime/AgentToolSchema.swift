@@ -2214,6 +2214,7 @@ public actor AgentToolDispatcher {
             latestGenerationByTabID[tabID] = fresh.generation
             matchedRef = fresh.refs.first(where: { Self.refMatches($0, target: ref) })
         }
+        let expectedGeneration = latestGenerationByTabID[tabID]
         let mutates = !["hover", "focus", "scroll"].contains(action)
         let actionRoles: Set<String> = ["button", "link", "menuitem", "option", "tab"]
         let buttonName =
@@ -2257,7 +2258,9 @@ public actor AgentToolDispatcher {
                     targetOrigin: targetOrigin),
                 tabID: tabID, ref: ref, context: context)
         }
-        let result = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
+        let result = try await bridge.act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration)
         if result.ok { invalidatePendingGrantsOnMutation() }
         return result
     }

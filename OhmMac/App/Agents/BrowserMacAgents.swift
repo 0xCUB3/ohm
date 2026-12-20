@@ -30,6 +30,7 @@ final class BrowserMacAgents {
         let connection: BrowserAgentConnection
         var client: AgentClientInfo?
         var isAttached = false
+        var isDisconnected = false
         /// The agent's connection in the core, once the person allowed it.
         var sessionID: UUID?
         /// The session being begun while the person is asked, which calls
@@ -63,6 +64,13 @@ final class BrowserMacAgents {
     /// The work running on each tab, which the next call on that tab waits
     /// for, so calls on one tab never interleave.
     private var tabWork: [UUID: Task<Void, Never>] = [:]
+    /// Active per-call tasks tracked by link so disconnects cancel in-flight
+    /// work before and after a core session is established.
+    private var linkTasks: [ObjectIdentifier: [UUID: Task<Void, Never>]] = [:]
+    /// Active per-call tasks tracked by core session ID.
+    private var sessionTasks: [UUID: [UUID: Task<Void, Never>]] = [:]
+    /// Active per-tab serialized tasks tracked by core session ID.
+    private var sessionTabTasks: [UUID: [UUID: Task<Result<AgentToolResult, BrowserAgentFailure>, Never>]] = [:]
     private var stopped = false
     /// The same for agents that use the `ohm` command line tool, which the
     /// person turns on by itself.
@@ -236,18 +244,66 @@ final class BrowserMacAgents {
     }
 
     /// Lets go of what `link`'s agent held: its pages render and keep
-    /// activity for it no more, and the core disconnects it.
+    /// activity for it no more, pending calls are cancelled, and the core
+    /// disconnects it.
     private func release(_ link: Link) {
-        approvals.withdraw(ObjectIdentifier(link))
+        let linkKey = ObjectIdentifier(link)
+        link.isDisconnected = true
+        link.beginning?.cancel()
+        link.beginning = nil
+        if let tasks = linkTasks.removeValue(forKey: linkKey) {
+            for task in tasks.values { task.cancel() }
+        }
+        approvals.withdraw(linkKey)
         for tabID in Set(link.heldPages.keys).union(link.observedPages.keys) { letGo(tabID, of: link) }
         guard let sessionID = link.sessionID else { return }
         link.sessionID = nil
+        cancelTasks(for: sessionID)
         let name = core.state.agentSessions.first { $0.sessionID == sessionID }?.name ?? link.agent?.agentName
         _ = try? core.send(EndAgentSession(sessionID: sessionID))
         if let name {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "\(name) stopped using Ohm"), systemImage: "sparkles"))
         }
+    }
+
+    private func untrackLinkTask(_ taskID: UUID, on key: ObjectIdentifier) {
+        linkTasks[key]?[taskID] = nil
+        if linkTasks[key]?.isEmpty == true { linkTasks.removeValue(forKey: key) }
+    }
+
+    private func untrackSessionTask(_ taskID: UUID, for sessionID: UUID) {
+        sessionTasks[sessionID]?[taskID] = nil
+        if sessionTasks[sessionID]?.isEmpty == true { sessionTasks.removeValue(forKey: sessionID) }
+    }
+
+    private func untrackSessionTabTask(_ taskID: UUID, for sessionID: UUID) {
+        sessionTabTasks[sessionID]?[taskID] = nil
+        if sessionTabTasks[sessionID]?.isEmpty == true { sessionTabTasks.removeValue(forKey: sessionID) }
+    }
+
+    private func cancelTasks(for sessionID: UUID) {
+        if let tasks = sessionTasks.removeValue(forKey: sessionID) {
+            for task in tasks.values { task.cancel() }
+        }
+        if let tasks = sessionTabTasks.removeValue(forKey: sessionID) {
+            for task in tasks.values { task.cancel() }
+        }
+    }
+
+    static func cancelledFailure(sessionID: UUID?) -> BrowserAgentFailure {
+        guard let sessionID else { return .refused("The agent call was cancelled.") }
+        return .rejected(.unknownAgentSession(UnknownAgentSession(sessionID: sessionID)))
+    }
+
+    func ensureActive(_ tabID: UUID, _ call: BrowserAgentCall) throws(BrowserAgentFailure) {
+        guard !Task.isCancelled, !call.link.isDisconnected else {
+            throw Self.cancelledFailure(sessionID: call.sessionID)
+        }
+        if let linkSessionID = call.link.sessionID, linkSessionID != call.sessionID {
+            throw .rejected(.unknownAgentSession(UnknownAgentSession(sessionID: call.sessionID)))
+        }
+        _ = try claim(tabID, call)
     }
 
     /// Lets `link` go of tab `tabID`'s page: it renders and keeps activity
@@ -301,11 +357,21 @@ final class BrowserMacAgents {
     /// `id`, which is answered once the tool finishes.
     func call(_ id: Int, name: String, arguments: AgentJSON, from link: Link) {
         let key = ObjectIdentifier(link)
-        Task { [weak self] in
+        let taskID = UUID()
+        let initialSessionID = link.sessionID
+        let task = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.untrackLinkTask(taskID, on: key)
+                if let initialSessionID { self.untrackSessionTask(taskID, for: initialSessionID) }
+            }
             let result = await perform(name, arguments: arguments, on: link)
-            guard links[key] != nil else { return }
+            guard !Task.isCancelled, links[key] != nil else { return }
             reply(.result(id: id, result: result), on: link)
+        }
+        linkTasks[key, default: [:]][taskID] = task
+        if let initialSessionID {
+            sessionTasks[initialSessionID, default: [:]][taskID] = task
         }
     }
 
@@ -328,6 +394,9 @@ final class BrowserMacAgents {
         guard link.isAttached else { return .error(BrowserAgentFailure.notAttached.message) }
         do throws(BrowserAgentFailure) {
             let sessionID = try await session(for: link)
+            guard !Task.isCancelled, link.sessionID == sessionID else {
+                throw Self.cancelledFailure(sessionID: sessionID)
+            }
             guard let tool = BrowserAgentTool.named(name) else { throw .unknownTool(name) }
             return try await tool.perform(
                 BrowserAgentCall(agents: self, link: link, sessionID: sessionID, arguments: arguments))
@@ -388,19 +457,40 @@ final class BrowserMacAgents {
     /// Runs `work` on tab `tabID` once the work an agent started on it before
     /// has finished, so calls on one tab never interleave.
     func serially(
-        on tabID: UUID, _ work: @escaping @MainActor () async throws(BrowserAgentFailure) -> AgentToolResult
+        on tabID: UUID,
+        sessionID: UUID? = nil,
+        _ work: @escaping @MainActor () async throws(BrowserAgentFailure) -> AgentToolResult
     ) async throws(BrowserAgentFailure) -> AgentToolResult {
         let earlier = tabWork[tabID]
-        let result = Task { @MainActor () async -> Result<AgentToolResult, BrowserAgentFailure> in
+        let taskID = UUID()
+        let result = Task { @MainActor [weak self] () async -> Result<AgentToolResult, BrowserAgentFailure> in
             await earlier?.value
+            defer {
+                if let sessionID { self?.untrackSessionTabTask(taskID, for: sessionID) }
+            }
+            guard self != nil, !Task.isCancelled else {
+                return .failure(Self.cancelledFailure(sessionID: sessionID))
+            }
             do throws(BrowserAgentFailure) {
                 return .success(try await work())
             } catch {
                 return .failure(error)
             }
         }
-        tabWork[tabID] = Task { _ = await result.value }
-        return try await result.value.get()
+        if let sessionID {
+            sessionTabTasks[sessionID, default: [:]][taskID] = result
+        }
+        let waiter = Task { @MainActor in _ = await result.value }
+        tabWork[tabID] = waiter
+        let outcome = await withTaskCancellationHandler {
+            await result.value
+        } onCancel: {
+            result.cancel()
+        }
+        if tabWork[tabID] == waiter {
+            tabWork[tabID] = nil
+        }
+        return try outcome.get()
     }
 
     /// The live page of tab `tabID` when it has one, which an agent holds.

@@ -34,16 +34,24 @@ struct OrbitTopbarView: View {
         model.browser.shownSpace
     }
 
+    private var isActiveSpaceLocked: Bool {
+        guard let space = activeSpace else { return false }
+        return model.spaceAccess.isLocked(space)
+    }
+
     private var selectedTabID: UUID? {
-        model.browser.shownTab?.id
+        guard !isActiveSpaceLocked else { return nil }
+        return model.browser.shownTab?.id
     }
 
     private var activeSplitTabIDs: Set<UUID> {
-        Set(model.browser.shownCards.map(\.id))
+        guard !isActiveSpaceLocked else { return [] }
+        return Set(model.browser.shownCards.map(\.id))
     }
 
     private var pinnedTabs: [TabStateModel] {
-        activeSpace?.shownPins ?? []
+        guard !isActiveSpaceLocked else { return [] }
+        return activeSpace?.shownPins ?? []
     }
 
     private struct TopbarEntry: Identifiable {
@@ -54,11 +62,11 @@ struct OrbitTopbarView: View {
     /// Left-aligned horizontal tabs and paired split groups for the active Space
     /// (preserving Sidebar order, split grouping, and matched-geometry identity).
     private var horizontalEntries: [TopbarEntry] {
-        guard let space = activeSpace else { return [] }
+        guard let space = activeSpace, !isActiveSpaceLocked else { return [] }
         var ordered: [TopbarEntry] = []
         var seen: Set<UUID> = []
 
-        let showStartTabs = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        let showStartTabs = !model.browser.isPrivateBrowsing && !isActiveSpaceLocked && ohm != nil
         func appendRows(_ rows: [SidebarRow]) {
             for row in rows {
                 if row.kind == .folder {
@@ -102,7 +110,8 @@ struct OrbitTopbarView: View {
     }
 
     private var downloads: [DownloadState] {
-        model.selectedUtilityDownloads
+        guard !isActiveSpaceLocked else { return [] }
+        return model.selectedUtilityDownloads
     }
 
     private var hasLiveDownload: Bool {
@@ -110,11 +119,13 @@ struct OrbitTopbarView: View {
     }
 
     private var showsDownloadsButton: Bool {
-        hasLiveDownload || !model.newUtilityDownloads.isEmpty || isDownloadsPresented
+        guard !isActiveSpaceLocked else { return false }
+        return hasLiveDownload || !model.newUtilityDownloads.isEmpty || isDownloadsPresented
     }
 
     var body: some View {
-        let showsAskControls = !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
+        let locked = isActiveSpaceLocked
+        let showsAskControls = !model.browser.isPrivateBrowsing && !locked && ohm != nil
         let isOnAskSurface = model.isShowingAskSurface
 
         return ZStack {
@@ -145,7 +156,18 @@ struct OrbitTopbarView: View {
                 navigationControls
                     .padding(.leading, 2)
 
-                if !pinnedTabs.isEmpty {
+                if locked {
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text("Locked")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .padding(.leading, 8)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("orbit-topbar-locked-placeholder")
+                } else if !pinnedTabs.isEmpty {
                     OrbitFavoritesMenuButton(
                         pinnedTabs: pinnedTabs,
                         selectedTabID: selectedTabID,
@@ -154,7 +176,7 @@ struct OrbitTopbarView: View {
                 }
 
                 // 5. Left-aligned horizontal tabs (and paired split pills) with matched-geometry morph to Sidebar.
-                if let space = activeSpace, !horizontalEntries.isEmpty {
+                if let space = activeSpace, !locked, !horizontalEntries.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
                             ForEach(horizontalEntries) { entry in
@@ -238,11 +260,13 @@ struct OrbitTopbarView: View {
                         }
                     }
 
-                    OrbitButton(
-                        systemImage: "plus",
-                        accessibilityLabel: "New Tab",
-                        action: onNewTab
-                    )
+                    if !locked {
+                        OrbitButton(
+                            systemImage: "plus",
+                            accessibilityLabel: "New Tab",
+                            action: onNewTab
+                        )
+                    }
 
                     if showsDownloadsButton {
                         downloadsButton
@@ -253,29 +277,42 @@ struct OrbitTopbarView: View {
         }
         .frame(height: OrbitTokens.topbarHeight)
         .frame(maxWidth: .infinity)
+        .onChange(of: isActiveSpaceLocked, initial: true) { _, locked in
+            if locked {
+                isDownloadsPresented = false
+            }
+        }
     }
 
     private var navigationControls: some View {
-        let activePage = model.pages.activePage
+        let locked = isActiveSpaceLocked
+        let activePage = locked ? nil : model.pages.activePage
         let isLoading = activePage?.live.isLoading == true
         return HStack(spacing: 2) {
             OrbitButton(
                 systemImage: "arrow.left",
                 accessibilityLabel: "Back",
-                isEnabled: model.pages.canGoBack,
-                action: { model.pages.goBack() }
+                isEnabled: !locked && model.pages.canGoBack,
+                action: {
+                    guard !isActiveSpaceLocked else { return }
+                    model.pages.goBack()
+                }
             )
             OrbitButton(
                 systemImage: "arrow.right",
                 accessibilityLabel: "Forward",
-                isEnabled: model.pages.canGoForward,
-                action: { model.pages.goForward() }
+                isEnabled: !locked && model.pages.canGoForward,
+                action: {
+                    guard !isActiveSpaceLocked else { return }
+                    model.pages.goForward()
+                }
             )
             OrbitButton(
                 systemImage: isLoading ? "xmark" : "arrow.clockwise",
                 accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
                 isEnabled: activePage != nil,
                 action: {
+                    guard !isActiveSpaceLocked else { return }
                     if isLoading {
                         activePage?.stopLoading()
                     } else {
@@ -287,23 +324,41 @@ struct OrbitTopbarView: View {
     }
 
     private var downloadsButton: some View {
-        OrbitButton(
+        let spaceID = activeSpace?.id
+        let canAccessDownloads: () -> Bool = {
+            guard let spaceID, let space = model.browser.spaceModel(spaceID) else { return false }
+            return !model.spaceAccess.isLocked(space)
+        }
+        return OrbitButton(
             systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle",
             accessibilityLabel: "Downloads",
-            isActive: isDownloadsPresented,
+            isActive: isDownloadsPresented && !isActiveSpaceLocked,
             action: {
+                guard !isActiveSpaceLocked else {
+                    isDownloadsPresented = false
+                    return
+                }
                 isDownloadsPresented.toggle()
                 if isDownloadsPresented, let profileID = activeSpace?.profileID {
                     _ = model.pages.downloadCenter.acknowledgeItems(for: profileID)
                 }
             }
         )
-        .popover(isPresented: $isDownloadsPresented, arrowEdge: .bottom) {
-            OrbitDownloadsPopoverView(
-                downloads: downloads,
-                downloadCenter: model.pages.downloadCenter
-            )
-            .orbitPopoverSurface(colorScheme: colorScheme)
+        .popover(
+            isPresented: Binding(
+                get: { isDownloadsPresented && !isActiveSpaceLocked },
+                set: { isDownloadsPresented = $0 && !isActiveSpaceLocked }
+            ),
+            arrowEdge: .bottom
+        ) {
+            if !isActiveSpaceLocked {
+                OrbitDownloadsPopoverView(
+                    downloads: downloads,
+                    downloadCenter: model.pages.downloadCenter,
+                    canAccessFiles: canAccessDownloads
+                )
+                .orbitPopoverSurface(colorScheme: colorScheme)
+            }
         }
     }
 }
@@ -348,6 +403,7 @@ private struct OrbitFavoritesMenuButton: View {
 private struct OrbitDownloadsPopoverView: View {
     let downloads: [DownloadState]
     let downloadCenter: BrowserDownloadCenter
+    let canAccessFiles: () -> Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -360,6 +416,7 @@ private struct OrbitDownloadsPopoverView: View {
                 Spacer()
                 if downloads.contains(where: { !$0.phase.isLive }) {
                     Button("Clear") {
+                        guard canAccessFiles() else { return }
                         for item in downloads where !item.phase.isLive {
                             downloadCenter.clear(item.id)
                         }
@@ -379,7 +436,11 @@ private struct OrbitDownloadsPopoverView: View {
             ScrollView {
                 VStack(spacing: 2) {
                     ForEach(downloads) { item in
-                        OrbitDownloadRow(item: item, downloadCenter: downloadCenter)
+                        OrbitDownloadRow(
+                            item: item,
+                            downloadCenter: downloadCenter,
+                            canAccessFiles: canAccessFiles
+                        )
                     }
                 }
                 .padding(6)
@@ -393,17 +454,18 @@ private struct OrbitDownloadsPopoverView: View {
 private struct OrbitDownloadRow: View {
     let item: DownloadState
     let downloadCenter: BrowserDownloadCenter
+    let canAccessFiles: () -> Bool
 
     @Environment(\.colorScheme) private var colorScheme
 
     private var canOpen: Bool {
-        item.phase.isComplete && item.destinationURL != nil
+        item.phase.isComplete && item.destinationURL != nil && canAccessFiles()
     }
 
     var body: some View {
         HStack(spacing: 4) {
             Button {
-                guard let url = item.destinationURL else { return }
+                guard canAccessFiles(), let url = item.destinationURL else { return }
                 NSWorkspace.shared.open(url)
             } label: {
                 HStack(spacing: 10) {
@@ -452,6 +514,7 @@ private struct OrbitDownloadRow: View {
                 .help("Cancel Download")
             } else if let url = item.destinationURL {
                 Button {
+                    guard canAccessFiles() else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 } label: {
                     Image(systemName: "magnifyingglass")

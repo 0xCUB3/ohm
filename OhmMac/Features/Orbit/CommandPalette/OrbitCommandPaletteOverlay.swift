@@ -78,7 +78,9 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var activeInlineCompletion: AddressCompletion? {
-        guard activeMode == .search, allowsInlineCompletion, selectedIndex == 0, !isCommandQuery else { return nil }
+        guard !model.selectedSpaceIsLocked, activeMode == .search, allowsInlineCompletion,
+            selectedIndex == 0, !isCommandQuery
+        else { return nil }
         let query = controller.query
         guard !query.isEmpty else { return nil }
         if let coreCompletion = searchEngine.inlineCompletion,
@@ -87,8 +89,9 @@ struct OrbitCommandPaletteOverlay: View {
         {
             return coreCompletion
         }
-        let historyEntries = model.browser.shownSpace?.history.entries ?? []
-        let tabURLs = (model.browser.shownSpace?.tabs.models ?? []).compactMap(\.url)
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return nil }
+        let historyEntries = space.history.entries
+        let tabURLs = space.tabs.models.compactMap(\.url)
         return OrbitPaletteCompletionHelper.inlineCompletion(
             for: query,
             historyURLs: historyEntries.map(\.url),
@@ -119,7 +122,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     var body: some View {
         ZStack {
-            if controller.isPresented {
+            if controller.isPresented && !model.selectedSpaceIsLocked {
                 GeometryReader { proxy in
                     let items = visibleItems
                     let bodyHeight: CGFloat = {
@@ -199,6 +202,33 @@ struct OrbitCommandPaletteOverlay: View {
                 : (controller.isPresented ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring),
             value: controller.isPresented
         )
+        .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
+            if isLocked {
+                clearAndDismissForLock()
+            }
+        }
+        .onChange(of: model.lockedSpaceIDs) { _, lockedIDs in
+            if let spaceID = model.browser.shownSpace?.id, lockedIDs.contains(spaceID) {
+                clearAndDismissForLock()
+            } else if controller.isPresented {
+                selectedIndex = 0
+                hoveredIndex = nil
+                allowsInlineCompletion = false
+                scheduleSearchRefresh(for: controller.query)
+            }
+        }
+    }
+
+    private func clearAndDismissForLock() {
+        searchEngine.clear()
+        selectedIndex = 0
+        hoveredIndex = nil
+        allowsInlineCompletion = false
+        lastObservedQuery = ""
+        controller.query = ""
+        if controller.isPresented {
+            controller.dismiss(restoreFocus: false)
+        }
     }
 
     // MARK: - Card Surface
@@ -462,11 +492,11 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func scheduleSearchRefresh(for text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if activeMode == .ask || trimmed.hasPrefix(">") {
+        if activeMode == .ask || trimmed.hasPrefix(">") || model.selectedSpaceIsLocked {
             searchEngine.clear()
             return
         }
-        guard let space = model.browser.shownSpace else {
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else {
             searchEngine.clear()
             return
         }
@@ -479,7 +509,21 @@ struct OrbitCommandPaletteOverlay: View {
         )
     }
 
+    private func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
+        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
+        switch item.action {
+        case .switchToTab(let tabID):
+            return !model.browser.spaceModels.contains { candidate in
+                model.spaceAccess.isLocked(candidate)
+                    && (candidate.tabs.models.contains { $0.id == tabID } || candidate.folders.model(tabID) != nil)
+            }
+        case .copyText, .switchToSpace, .commitDirect, .commitPick, .openAddress:
+            return true
+        }
+    }
+
     private func buildSearchItems() -> [OrbitPaletteItem] {
+        guard !model.selectedSpaceIsLocked else { return [] }
         let raw = trimmedQuery
 
         if isCommandQuery {
@@ -492,6 +536,7 @@ struct OrbitCommandPaletteOverlay: View {
             includeFolders: true,
             limit: Self.maxRows
         )
+        .filter(isNavigationItemAllowed)
         .map(OrbitPaletteItem.init(navigation:))
 
         // When inline URL completion is active from recent history, make sure row 0 opens that site.
@@ -527,7 +572,9 @@ struct OrbitCommandPaletteOverlay: View {
         }
 
         // When opening the palette empty, fill remaining rows with recently visited sites from history.
-        if raw.isEmpty, items.count < Self.maxRows, let space = model.browser.shownSpace {
+        if raw.isEmpty, items.count < Self.maxRows,
+            let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space)
+        {
             var seenKeys: Set<String> = Set(
                 space.tabs.models.compactMap { $0.url.map(OrbitPaletteCompletionHelper.dedupKey(for:)) }
             )

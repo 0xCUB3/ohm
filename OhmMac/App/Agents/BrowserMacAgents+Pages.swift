@@ -246,8 +246,10 @@ extension BrowserMacAgents {
 
     func takeSnapshot(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let reference = try call.arguments(BrowserMacAgents.TabReference.self)
-        return try await serially(on: reference.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: reference.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: reference.tab, call)
+            try self.ensureActive(reference.tab, call)
             let outline = try await self.run(BrowserAgentPageScript.snapshot, on: page).decoded(Outline.self)
             var text = "Page: \(outline.title)\nAddress: \(outline.url)\n\n\(outline.outline)"
             if outline.truncated { text += "\n\n(The outline was cut short. Scroll or act on what is shown.)" }
@@ -261,8 +263,10 @@ extension BrowserMacAgents {
         guard (1_000...100_000).contains(limit) else {
             throw .invalidArguments("max_chars must be between 1000 and 100000.")
         }
-        return try await serially(on: reading.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: reading.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: reading.tab, call)
+            try self.ensureActive(reading.tab, call)
             let read = try await self.run(BrowserAgentPageScript.readText(limit: limit), on: page).decoded(
                 PageText.self)
             var text = "Page: \(read.title)\nAddress: \(read.url)\n\n\(read.text)"
@@ -273,16 +277,20 @@ extension BrowserMacAgents {
 
     func screenshot(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let capture = try call.arguments(Capture.self)
-        return try await serially(on: capture.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: capture.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: capture.tab, call)
             let png: Data?
             if let uid = capture.uid {
                 let located = try await self.locate(uid, on: page)
+                try self.ensureActive(capture.tab, call)
                 png = await page.enginePage.capture(
                     area: CGRect(x: located.left, y: located.top, width: located.width, height: located.height))
             } else if capture.fullPage == true {
+                try self.ensureActive(capture.tab, call)
                 png = try? await page.enginePage.export(.png)
             } else {
+                try self.ensureActive(capture.tab, call)
                 png = await page.enginePage.capture()
             }
             guard let png, !png.isEmpty else { throw .refused("The page showed nothing to capture.") }
@@ -296,9 +304,11 @@ extension BrowserMacAgents {
 
     func click(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let click = try call.arguments(Click.self)
-        return try await serially(on: click.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: click.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: click.tab, call)
             let located = try await self.locate(click.uid, on: page)
+            try self.ensureActive(click.tab, call)
             let point = PagePoint(x: located.x, y: located.y)
             page.pointAgent(at: point, presses: true)
             let delivered = try await self.deliver(
@@ -310,9 +320,11 @@ extension BrowserMacAgents {
 
     func hover(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let reference = try call.arguments(ElementReference.self)
-        return try await serially(on: reference.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: reference.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: reference.tab, call)
             let located = try await self.locate(reference.uid, on: page)
+            try self.ensureActive(reference.tab, call)
             let point = PagePoint(x: located.x, y: located.y)
             page.pointAgent(at: point, presses: false)
             let delivered = try await self.deliver(.hover(at: point), to: page, tab: reference.tab, call)
@@ -322,14 +334,17 @@ extension BrowserMacAgents {
 
     func fill(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let fill = try call.arguments(Fill.self)
-        return try await serially(on: fill.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: fill.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: fill.tab, call)
             // The pointer goes to the field first, as a person's would.
             if let located = try? await self.locate(fill.uid, on: page) {
+                try self.ensureActive(fill.tab, call)
                 page.pointAgent(at: PagePoint(x: located.x, y: located.y), presses: true)
             }
             // Focusing the field is the agent's input too.
             return try await page.whileAgentActs { () async throws(BrowserAgentFailure) -> AgentToolResult in
+                try self.ensureActive(fill.tab, call)
                 let prepared = try await self.run(
                     BrowserAgentPageScript.prepareFill(fill.uid, value: fill.value), on: page)
                 if let refusal = BrowserAgentFillRefusal.named(prepared["error"]?.string) {
@@ -345,7 +360,8 @@ extension BrowserMacAgents {
 
     func typeText(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let typing = try call.arguments(Typing.self)
-        return try await serially(on: typing.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: typing.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: typing.tab, call)
             let delivered = try await self.deliver(.type(typing.text), to: page, tab: typing.tab, call)
             return .message(Self.done("Typed the text.", delivered))
@@ -359,7 +375,8 @@ extension BrowserMacAgents {
                 "\(press.key) is not a key Ohm knows; use a KeyboardEvent key such as Enter or a.")
         }
         let modifiers = (press.modifiers ?? []).reduce(into: KeyModifiers()) { $0.formUnion($1.keys) }
-        return try await serially(on: press.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: press.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: press.tab, call)
             let delivered = try await self.deliver(
                 .press(key.pageKey, modifiers: modifiers), to: page, tab: press.tab, call)
@@ -369,11 +386,13 @@ extension BrowserMacAgents {
 
     func scroll(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let scrolling = try call.arguments(Scrolling.self)
-        return try await serially(on: scrolling.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: scrolling.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: scrolling.tab, call)
             var point = PagePoint(x: 10, y: 10)
             if let uid = scrolling.uid {
                 let located = try await self.locate(uid, on: page)
+                try self.ensureActive(scrolling.tab, call)
                 point = PagePoint(x: located.x, y: located.y)
                 page.pointAgent(at: point, presses: false)
             }
@@ -389,10 +408,12 @@ extension BrowserMacAgents {
         let waiting = try call.arguments(Waiting.self)
         guard waiting.text == nil || waiting.url == nil else { throw .invalidArguments("give text or url, not both.") }
         let timeout = Duration.milliseconds(Int(min(max(waiting.timeout ?? 10_000, 0), 60_000)))
-        return try await serially(on: waiting.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: waiting.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: waiting.tab, call)
             let deadline = ContinuousClock.now + timeout
             repeat {
+                try self.ensureActive(waiting.tab, call)
                 if let address = waiting.url {
                     if page.live.url?.contains(address) == true {
                         return .message("The tab is at \(page.live.url ?? address).")
@@ -401,6 +422,7 @@ extension BrowserMacAgents {
                     return .message(waiting.text.map { "The page shows \($0)." } ?? "The page finished loading.")
                 }
                 try? await Task.sleep(for: .milliseconds(250))
+                try self.ensureActive(waiting.tab, call)
             } while ContinuousClock.now < deadline
             if let address = waiting.url {
                 throw .refused("The tab's address didn't come to contain \(address) in time.")
@@ -421,6 +443,7 @@ extension BrowserMacAgents {
         guard let asked = page.scriptDialog, asked.question.kind != .beforeUnload else {
             throw .refused("The page shows no dialog an agent may answer.")
         }
+        try ensureActive(answer.tab, call)
         page.corePage.answer(AnswerScriptDialog(promptID: asked.promptID, accepted: answer.accept, text: answer.text))
         return .message(answer.accept ? "Accepted the page's dialog." : "Dismissed the page's dialog.")
     }
@@ -429,8 +452,10 @@ extension BrowserMacAgents {
 
     func listConsoleMessages(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let since = try call.arguments(Since.self)
-        return try await serially(on: since.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: since.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: since.tab, call)
+            try self.ensureActive(since.tab, call)
             let log = page.enginePage.console(after: since.since ?? 0)
             let messages = log.messages.map {
                 ConsoleListing(
@@ -443,8 +468,10 @@ extension BrowserMacAgents {
 
     func listNetworkRequests(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let since = try call.arguments(Since.self)
-        return try await serially(on: since.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: since.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: since.tab, call)
+            try self.ensureActive(since.tab, call)
             let log = page.enginePage.network(after: since.since ?? 0)
             let requests = log.requests.map(RequestListing.init)
             return .data(["requests": requests])
@@ -453,8 +480,10 @@ extension BrowserMacAgents {
 
     func getNetworkRequest(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let reference = try call.arguments(RequestReference.self)
-        return try await serially(on: reference.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: reference.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let page = try await self.settledPage(for: reference.tab, call)
+            try self.ensureActive(reference.tab, call)
             guard
                 let request = page.enginePage.network(after: reference.id - 1).requests.first(where: {
                     $0.sequence == reference.id
@@ -469,7 +498,8 @@ extension BrowserMacAgents {
     func evaluateScript(_ call: BrowserAgentCall) async throws(BrowserAgentFailure) -> AgentToolResult {
         let script = try call.arguments(Script.self)
         guard core.state.agentPreferences.runsScripts else { throw .scriptsOff }
-        return try await serially(on: script.tab) { () async throws(BrowserAgentFailure) -> AgentToolResult in
+        return try await serially(on: script.tab, sessionID: call.sessionID) {
+            () async throws(BrowserAgentFailure) -> AgentToolResult in
             let blocked = BrowserAgentFailure.refused(
                 "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
             let originMismatch = BrowserAgentFailure.refused(
@@ -477,6 +507,7 @@ extension BrowserMacAgents {
             let vault = self.vault
             if vault.hasTrackedSecrets(forTab: script.tab) { throw blocked }
             let page = try await self.settledPage(for: script.tab, call)
+            try self.ensureActive(script.tab, call)
             let (space, _) = try self.claim(script.tab, call)
             let isPrivate =
                 self.core.state.workspaces.values.first { $0.spaces.model(space.id) != nil }?.kind.isPrivate ?? true
@@ -519,7 +550,8 @@ extension BrowserMacAgents {
                 throw blocked
             }
 
-            // Re-validate privacy, Space lock, document identity, Vault state, and canonical origin after preflight.
+            // Re-validate cancellation, session ownership, privacy, Space lock, document identity, Vault state, and canonical origin after preflight.
+            try self.ensureActive(script.tab, call)
             let (recheckedSpace, _) = try self.claim(script.tab, call)
             let recheckedPrivate =
                 self.core.state.workspaces.values.first { $0.spaces.model(recheckedSpace.id) != nil }?.kind.isPrivate
@@ -627,16 +659,20 @@ extension BrowserMacAgents {
     {
         let page = try page(for: tabID, call)
         if let input = call.link.lastInput.removeValue(forKey: tabID) {
-            while !page.live.isLoading, page.live.pendingURL == nil, ContinuousClock.now < input + Self.loadGrace {
+            while !Task.isCancelled, !page.live.isLoading, page.live.pendingURL == nil,
+                ContinuousClock.now < input + Self.loadGrace
+            {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
         let deadline = ContinuousClock.now + Self.settleTimeout
-        while page.committedNavigationCount == 0 || page.live.isLoading || page.live.pendingURL != nil,
+        while !Task.isCancelled,
+            page.committedNavigationCount == 0 || page.live.isLoading || page.live.pendingURL != nil,
             ContinuousClock.now < deadline
         {
             try? await Task.sleep(for: .milliseconds(100))
         }
+        try ensureActive(tabID, call)
         // The page renders for the agent from now on, at the size of the window
         // over its Space, once its engine made it; a page still being made is
         // asked again on the agent's next call.
@@ -646,10 +682,12 @@ extension BrowserMacAgents {
             let size =
                 frontWindow(over: try claim(tabID, call).0)?.pages.presentationWindow?.contentLayoutRect.size
                 ?? CGSize(width: 1280, height: 800)
+            try ensureActive(tabID, call)
             if page.enginePage.holdRendering(true, size: size) {
                 call.link.heldPages[tabID] = page.enginePage.id
                 // A page that took a size lays out again before it is read.
                 try? await Task.sleep(for: .milliseconds(150))
+                try ensureActive(tabID, call)
             }
         }
         return page
@@ -695,6 +733,7 @@ extension BrowserMacAgents {
         async throws(BrowserAgentFailure) -> PageInputDelivered
     {
         let delivered = try await page.whileAgentActs { () async throws(BrowserAgentFailure) -> PageInputDelivered in
+            try self.ensureActive(tabID, call)
             guard let delivered = await page.enginePage.deliver(input, timeout: Self.inputTimeout),
                 delivered.delivered
             else {
