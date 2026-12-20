@@ -71,6 +71,7 @@ final class OhmAgentVaultController {
     var importError: String?
     var isImportingCXF = false
     private(set) var isCommittingCXF = false
+    @ObservationIgnored private var cxfGeneration: UInt64 = 0
 
     // MARK: - Initializers
 
@@ -158,11 +159,17 @@ final class OhmAgentVaultController {
         }
     }
 
-    func deleteSpaceVault(in spaceID: UUID, clearPerCredentialPolicies: Bool = true) async throws {
-        let passkeysToClear = clearPerCredentialPolicies ? try await passkeyStore.passkeys(in: spaceID) : []
+    func deleteSpaceVault(in spaceID: UUID, successorID: UUID? = nil) async throws {
+        let sourcePasskeys = try await passkeyStore.passkeys(in: spaceID)
+        let retainedIDs: Set<UUID>
+        if let successorID {
+            retainedIDs = Set(try await passkeyStore.passkeys(in: successorID).map(\.id))
+        } else {
+            retainedIDs = []
+        }
         try await passkeyStore.deleteAll(in: spaceID)
         defaults?.removeObject(forKey: Self.spacePolicyPrefix + spaceID.uuidString.lowercased())
-        for passkey in passkeysToClear {
+        for passkey in sourcePasskeys where !retainedIDs.contains(passkey.id) {
             defaults?.removeObject(forKey: Self.credentialPolicyPrefix + passkey.id.uuidString.lowercased())
         }
     }
@@ -538,6 +545,8 @@ final class OhmAgentVaultController {
         guard !isCommittingCXF else {
             throw OhmVaultError.fillFailed("An Apple Passwords import is already in progress.")
         }
+        cxfGeneration &+= 1
+        let stageGeneration = cxfGeneration
         let existingCredentials = try await browser.credentialInventory(in: spaceID)
         var existingLogins: [CXFExistingLoginRecord] = []
         existingLogins.reserveCapacity(existingCredentials.count)
@@ -561,8 +570,8 @@ final class OhmAgentVaultController {
             existingLogins: existingLogins,
             existingPasskeys: existingPasskeys
         )
-        guard !isCommittingCXF else {
-            throw OhmVaultError.fillFailed("An Apple Passwords import is already in progress.")
+        guard !isCommittingCXF, cxfGeneration == stageGeneration else {
+            throw OhmVaultError.fillFailed("Apple Passwords import state changed while preparing preview.")
         }
         pendingCXF = PendingCXFImport(id: UUID(), spaceID: spaceID, batch: batch, plan: plan)
     }
@@ -584,6 +593,7 @@ final class OhmAgentVaultController {
             throw OhmVaultError.fillFailed("Staged Apple Passwords import belongs to a different Space.")
         }
 
+        cxfGeneration &+= 1
         isCommittingCXF = true
         defer { isCommittingCXF = false }
 
@@ -731,6 +741,7 @@ final class OhmAgentVaultController {
 
     func cancelPendingImport() {
         guard !isCommittingCXF else { return }
+        cxfGeneration &+= 1
         pendingCXF = nil
     }
 }

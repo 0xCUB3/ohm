@@ -478,30 +478,55 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             ),
             privateKeyData: privateKey.derRepresentation
         )
+        let duplicateSourceRecord = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: sourceSpace,
+                credentialID: Data([0xDD, 0xEE, 0xFF]),
+                rpId: "dup.example",
+                userHandle: Data("dup".utf8),
+                userName: "bob",
+                userDisplayName: "Bob"
+            ),
+            privateKeyData: P256.Signing.PrivateKey().derRepresentation
+        )
+        let existingSuccessorDuplicate = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: successorSpace,
+                credentialID: Data([0xDD, 0xEE, 0xFF]),
+                rpId: "dup.example",
+                userHandle: Data("dup".utf8),
+                userName: "bob",
+                userDisplayName: "Bob"
+            ),
+            privateKeyData: P256.Signing.PrivateKey().derRepresentation
+        )
         await store.savePasskey(record, in: sourceSpace)
+        await store.savePasskey(duplicateSourceRecord, in: sourceSpace)
+        await store.savePasskey(existingSuccessorDuplicate, in: successorSpace)
         controller.setSpaceDefaultPolicy(.always, for: sourceSpace)
         controller.setSpaceDefaultPolicy(.always, for: successorSpace)
         controller.setCredentialPolicy(.never, for: record.metadata.id)
+        controller.setCredentialPolicy(.never, for: duplicateSourceRecord.metadata.id)
 
-        // Transferring to a successor preserves passkey ID and explicit `.never` override.
+        // Transferring to a successor preserves copied passkey ID + `.never` override, while cleaning up
+        // the orphaned override of a source passkey skipped as a duplicate under a different successor ID.
         try await controller.copySpaceVault(from: sourceSpace, to: successorSpace)
-        try await controller.deleteSpaceVault(in: sourceSpace, clearPerCredentialPolicies: false)
+        try await controller.deleteSpaceVault(in: sourceSpace, successorID: successorSpace)
 
         let remainingSource = await store.passkeys(in: sourceSpace)
         let copiedSuccessor = await store.passkeys(in: successorSpace)
         XCTAssertTrue(remainingSource.isEmpty)
-        XCTAssertEqual(copiedSuccessor.count, 1)
-        XCTAssertEqual(copiedSuccessor.first?.id, record.metadata.id)
-        XCTAssertEqual(copiedSuccessor.first?.spaceID, successorSpace)
-        XCTAssertEqual(copiedSuccessor.first?.rpId, "example.com")
-        XCTAssertEqual(copiedSuccessor.first?.credentialID, Data([0xAA, 0xBB, 0xCC]))
+        XCTAssertEqual(copiedSuccessor.count, 2)
+        XCTAssertTrue(copiedSuccessor.contains(where: { $0.id == record.metadata.id && $0.spaceID == successorSpace }))
+        XCTAssertTrue(copiedSuccessor.contains(where: { $0.id == existingSuccessorDuplicate.metadata.id }))
         XCTAssertEqual(controller.spaceDefaultPolicy(for: sourceSpace), .never)
         XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .always)
         XCTAssertEqual(controller.credentialPolicyOverride(for: record.metadata.id), .never)
         XCTAssertEqual(controller.effectivePolicy(for: record.metadata.id, in: successorSpace), .never)
+        XCTAssertNil(controller.credentialPolicyOverride(for: duplicateSourceRecord.metadata.id))
 
         // Deleting a Space without a successor removes its per-passkey override from defaults.
-        try await controller.deleteSpaceVault(in: successorSpace, clearPerCredentialPolicies: true)
+        try await controller.deleteSpaceVault(in: successorSpace)
         XCTAssertNil(controller.credentialPolicyOverride(for: record.metadata.id))
         XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .never)
     }
@@ -781,6 +806,45 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(summary.newLogins, 1)
         XCTAssertFalse(controller.isCommittingCXF)
         XCTAssertNil(controller.pendingCXFPlan)
+
+        // Staging suspended across a full commit cycle is invalidated and cannot publish a stale plan.
+        try await controller.stageImportBatch(otherBatch, into: spaceID, browser: browser)
+        let stagePauseState = PauseState()
+        let stageEntered = Task { @MainActor in
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                stagePauseState.enteredSave = continuation
+            }
+        }
+        await vault.setDescriptorsPauseHook {
+            await MainActor.run {
+                stagePauseState.enteredSave?.resume()
+                stagePauseState.enteredSave = nil
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                Task { @MainActor in
+                    stagePauseState.releaseSave = continuation
+                }
+            }
+        }
+        let staleStageTask = Task {
+            try await controller.stageImportBatch(otherBatch, into: spaceID, browser: browser)
+        }
+        await stageEntered.value
+        let committedWhileStaging = try await controller.commitPendingImport(into: spaceID, browser: browser)
+        XCTAssertEqual(committedWhileStaging.newLogins, 1)
+        XCTAssertFalse(controller.isCommittingCXF)
+        while stagePauseState.releaseSave == nil {
+            await Task.yield()
+        }
+        stagePauseState.releaseSave?.resume()
+        stagePauseState.releaseSave = nil
+        do {
+            try await staleStageTask.value
+            XCTFail("Expected stale stageImportBatch to be rejected after intervening commit")
+        } catch let error as OhmVaultError {
+            if case .fillFailed = error {} else { XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertNil(controller.pendingCXFPlan)
     }
 }
 
@@ -793,6 +857,7 @@ private actor FailingOnceCredentialVault: CredentialVault {
     private var saveCount = 0
     private var failOnSave: Int?
     private var savePauseHook: (@Sendable () async -> Void)?
+    private var descriptorsPauseHook: (@Sendable () async -> Void)?
 
     func failOnSaveNumber(_ index: Int) {
         failOnSave = index
@@ -802,8 +867,16 @@ private actor FailingOnceCredentialVault: CredentialVault {
         savePauseHook = hook
     }
 
+    func setDescriptorsPauseHook(_ hook: (@Sendable () async -> Void)?) {
+        descriptorsPauseHook = hook
+    }
+
     func descriptors(in spaceID: UUID) async throws -> [CredentialDescriptor] {
-        await base.descriptors(in: spaceID)
+        if let hook = descriptorsPauseHook {
+            descriptorsPauseHook = nil
+            await hook()
+        }
+        return await base.descriptors(in: spaceID)
     }
 
     func descriptors(matching origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
