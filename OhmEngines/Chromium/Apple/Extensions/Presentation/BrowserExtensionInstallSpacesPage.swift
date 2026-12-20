@@ -7,7 +7,7 @@ struct BrowserExtensionInstallSpacesPage: View {
     let goBack: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: OhmSpacing.large) {
+        VStack(alignment: .leading, spacing: 16) {
             Button("Back", systemImage: "chevron.left", action: goBack)
             Text("Install in Other Spaces")
                 .font(.title2.bold())

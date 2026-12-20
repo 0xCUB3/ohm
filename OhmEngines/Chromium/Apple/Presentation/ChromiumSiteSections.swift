@@ -6,25 +6,6 @@
     // compiled into a target, so the shared presentation layer composes these
     // without naming an engine or asking a compile-time condition of its own.
 
-    /// Ohm's per-Space record decides site permissions on this engine too. Each
-    /// open page's `BrowserPageSitePermissionSession` applies a change to the engine
-    /// at once rather than on the next page load.
-    struct BrowserEngineSitePermissionsSection: View {
-        let page: BrowserPage
-        let origin: SiteOrigin
-        let permissionCenter: BrowserSitePermissionCenter
-        @Binding var isExpanded: Bool
-
-        var body: some View {
-            BrowserSitePermissionDisclosure(
-                origin: origin,
-                spaceID: page.spaceID,
-                permissionCenter: permissionCenter,
-                isExpanded: $isExpanded
-            )
-        }
-    }
-
     /// The page's extension tiles in Site Controls, while it runs in Chromium.
     struct BrowserEngineSiteControlsTiles: View {
         let page: BrowserPage

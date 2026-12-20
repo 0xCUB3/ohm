@@ -31,12 +31,10 @@ struct BrowserPinnedExtensionStripContent: View {
             height: actions.count > 0 ? Self.sectionHeight : 0
         )
         .background {
-            OhmSurfaceLayer(
-                shape: .rect(cornerRadius: BrowserSidebarMetrics.layerCornerRadius(), style: .continuous))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
         }
-        // The same scheme as the address field and the pins around it.
-        .modifier(SurfaceToneAppearance())
-        .padding(.horizontal, BrowserSidebarMetrics.layerInset)
+        .padding(.horizontal, 8)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pinned Extensions")
         .accessibilityIdentifier("browser-pinned-extensions")

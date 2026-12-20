@@ -16,7 +16,7 @@ struct BrowserSiteExtensionsSection: View {
     let openPage: () -> Void
 
     var body: some View {
-        let columns = BrowserSiteControlMetrics.extensionColumnCount
+        let columns = BrowserExtensionsMetrics.siteExtensionColumnCount
         let extra = (install == nil ? 0 : 1)
         let overflows = actions.count + extra > columns
         let shown = Array(actions.prefix(overflows ? columns - 1 - extra : columns))
@@ -25,13 +25,13 @@ struct BrowserSiteExtensionsSection: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 2)
-                .frame(height: BrowserSiteControlMetrics.extensionActionHeight)
+                .frame(height: BrowserExtensionsMetrics.siteExtensionActionHeight)
         } else {
             LazyVGrid(
                 columns: Array(
-                    repeating: GridItem(.flexible(), spacing: BrowserSiteControlMetrics.extensionGridSpacing),
+                    repeating: GridItem(.flexible(), spacing: BrowserExtensionsMetrics.siteExtensionGridSpacing),
                     count: columns),
-                spacing: BrowserSiteControlMetrics.extensionGridSpacing
+                spacing: BrowserExtensionsMetrics.siteExtensionGridSpacing
             ) {
                 ForEach(shown) { action in
                     BrowserSiteExtensionActionButton(
@@ -60,16 +60,30 @@ struct BrowserSiteExtensionsSection: View {
 
     private func tile(_ title: LocalizedStringResource, systemImage: String, action: @escaping () -> Void) -> some View
     {
+        SiteExtensionTileButton(title: title, systemImage: systemImage, action: action)
+    }
+}
+
+private struct SiteExtensionTileButton: View {
+    let title: LocalizedStringResource
+    let systemImage: String
+    let action: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: BrowserSiteControlMetrics.extensionGlyphSize - 3, weight: .medium))
+                .font(.system(size: BrowserExtensionsMetrics.siteExtensionGlyphSize - 3, weight: .medium))
                 .frame(maxWidth: .infinity)
-                .frame(height: BrowserSiteControlMetrics.extensionActionHeight)
+                .frame(height: BrowserExtensionsMetrics.siteExtensionActionHeight)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(isHovering ? 0.12 : 0.06))
+                }
                 .contentShape(.rect)
         }
-        .buttonStyle(
-            OhmChromeButtonStyle(controlSize: nil, cornerRadius: OhmRadius.compact, showsRestingFill: true)
-        )
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
         .accessibilityLabel(Text(title))
         .help(Text(title))
     }

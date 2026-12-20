@@ -8,7 +8,7 @@ struct BrowserExtensionInstallAccessGroup: View {
     var defaultAllowance: (String) -> Bool = { _ in true }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: OhmSpacing.small) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("\(title) (\(values.count))")
                 .font(.caption.weight(.semibold))
             if values.isEmpty {

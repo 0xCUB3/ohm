@@ -15,8 +15,9 @@ struct BrowserPinnedExtensionActionButton: View {
     /// Runs the action as soon as the button is on screen to open its popup
     /// from, as when a Quick Window moves it out of its overflow to run it.
     var performsOnceAnchored = false
+    /// Whether a tile is being dragged along the strip, suppressing hover and click.
+    var isCarrying = false
 
-    @Environment(BrowserExtensionTileLiftState.self) private var tileLift: BrowserExtensionTileLiftState?
     @State private var isHovering = false
     @State private var popupAnchor: BrowserExtensionPopupAnchor?
 
@@ -26,7 +27,10 @@ struct BrowserPinnedExtensionActionButton: View {
                 guard state.allSatisfy({ $0 }) else { return }
                 performAction()
             }
-            .ohmInteractiveSurface(isSelected: false, isHovering: isHovering, cornerRadius: OhmRadius.compact)
+            .background {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isHovering ? 0.08 : 0))
+            }
             .contentShape(.rect)
             .onHover(perform: hoverChanged)
     }
@@ -78,14 +82,14 @@ struct BrowserPinnedExtensionActionButton: View {
     /// A tile a carried tile slides under is not one the person pointed at,
     /// so it neither lights up nor gets ready to run.
     private func hoverChanged(_ isHovering: Bool) {
-        self.isHovering = isHovering && tileLift?.isCarrying != true
+        self.isHovering = isHovering && !isCarrying
         guard self.isHovering, action.isEnabled, !action.isLoading else { return }
         prepare()
     }
 
     /// Runs the action, unless the click ends a drag that carried a tile.
     private func performAction() {
-        guard tileLift?.suppressesActivation != true else { return }
+        guard !isCarrying else { return }
         perform(popupAnchor)
     }
 }

@@ -1,4 +1,27 @@
 import AppKit
+import SwiftUI
+
+/// How strongly an extension action's anchor view stands for its action when
+/// more than one copy is visible in the same window.
+enum BrowserExtensionAnchorStanding: Int, Comparable, Hashable, Sendable {
+    case window = 0
+    case toolbar = 1
+    case sidebar = 2
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// A view that reports how strongly it stands for an extension action.
+@MainActor
+protocol BrowserExtensionAnchorStandingView: NSView {
+    var standing: BrowserExtensionAnchorStanding { get set }
+}
+
+extension EnvironmentValues {
+    @Entry var browserExtensionAnchorStanding = BrowserExtensionAnchorStanding.window
+}
 
 @MainActor
 final class BrowserExtensionPopupAnchorView: NSView, BrowserExtensionAnchorStandingView {

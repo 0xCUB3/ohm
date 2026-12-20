@@ -6,10 +6,10 @@ struct BrowserSiteExtensionActionLabel: View {
     var body: some View {
         BrowserExtensionActionArtwork(
             action: action,
-            glyphSize: BrowserSiteControlMetrics.extensionGlyphSize
+            glyphSize: BrowserExtensionsMetrics.siteExtensionGlyphSize
         )
         .frame(maxWidth: .infinity)
-        .frame(height: BrowserSiteControlMetrics.extensionActionHeight)
+        .frame(height: BrowserExtensionsMetrics.siteExtensionActionHeight)
         .contentShape(.rect)
     }
 }

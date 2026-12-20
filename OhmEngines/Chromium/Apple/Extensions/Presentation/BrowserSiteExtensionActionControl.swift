@@ -9,14 +9,18 @@ struct BrowserSiteExtensionActionControl: View {
     /// Whether the action can run now, as the pinned tile decides: the page
     /// allows it and the extension has finished loading.
     private var canRun: Bool { action.isEnabled && !action.isLoading }
+    @State private var isHovering = false
 
     var body: some View {
         Button(action: perform) {
             BrowserSiteExtensionActionLabel(action: action)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(isHovering && canRun ? 0.12 : 0.06))
+                }
         }
-        .buttonStyle(
-            OhmChromeButtonStyle(controlSize: nil, cornerRadius: OhmRadius.compact, showsRestingFill: true)
-        )
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
         // Only running the action waits on the page and on the extension
         // loading: an extension it can't run there still opens its menu and
         // can be pinned.

@@ -14,6 +14,11 @@ enum BrowserExtensionsMetrics {
     static let badgeMinimumSize: CGFloat = 12
     static let badgeHorizontalPadding: CGFloat = 3
     static let badgeOffset: CGFloat = 5
+    /// Site Controls extension tile grid geometry.
+    static let siteExtensionColumnCount = 5
+    static let siteExtensionGridSpacing: CGFloat = 6
+    static let siteExtensionGlyphSize: CGFloat = 18
+    static let siteExtensionActionHeight: CGFloat = 32
 
     static func maximumDecodedPixelSize(for size: CGFloat) -> Int {
         max(
