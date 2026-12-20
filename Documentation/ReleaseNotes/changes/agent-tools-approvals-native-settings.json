@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "agent-readable-tool-labels",
+      "category": "fixed",
+      "message": "Show clear, readable labels for browser and memory actions in the Ask timeline across Claude, Codex, and Antigravity.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "unified-agent-approval-controls",
+      "category": "improved",
+      "message": "Unify approval controls across Ask, agent popovers, and command-line prompts, with expandable change details and an Always Allow option for trusted sites.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "native-mac-settings-and-updates",
+      "category": "improved",
+      "message": "Redesign macOS Settings with a native searchable sidebar, fix provider sign-in method selection, wire History and Downloads menu commands, and use native software update dialogs.",
+      "platforms": ["mac"]
+    }
+  ]
+}

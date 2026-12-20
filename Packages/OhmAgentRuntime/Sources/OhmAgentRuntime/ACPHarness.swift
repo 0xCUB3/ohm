@@ -592,12 +592,13 @@ public actor ACPHarness: HarnessTransport {
                 ?? (update["id"] as? String)
                 ?? (isStart ? UUID().uuidString : "")
             let unwrappedMCP = unwrapMCPToolCall(from: update)
-            let name =
+            let rawName =
                 unwrappedMCP?.toolName
                 ?? (update["title"] as? String)
                 ?? (update["name"] as? String)
                 ?? (isStart ? (update["tool"] as? String) ?? (update["kind"] as? String) : toolNames[callID])
                 ?? "tool"
+            let name = HarnessToolKind.canonicalOhmToolName(rawName)
             let hasDetailFields =
                 unwrappedMCP != nil
                 || update["kind"] != nil
@@ -684,11 +685,7 @@ public actor ACPHarness: HarnessTransport {
         cachedKind: HarnessToolKind? = nil
     ) -> (kind: HarnessToolKind, target: String?, count: Int?) {
         if let mcp = unwrapMCPToolCall(from: update) {
-            let lowerTool = mcp.toolName.lowercased()
-            let mappedKind: HarnessToolKind =
-                if lowerTool.contains("search") { .webSearch } else if lowerTool.contains("fetch") {
-                    .fetch
-                } else if lowerTool.hasPrefix("browser_") { .browser } else { .mcp }
+            let mappedKind = HarnessToolKind.ohmToolKind(for: mcp.toolName, server: mcp.server) ?? .mcp
             let extracted = HarnessToolKind.extractTarget(
                 from: mcp.arguments,
                 keys: ["query", "url", "urls", "file_path", "path", "pattern", "command", "cmd"])
@@ -702,6 +699,16 @@ public actor ACPHarness: HarnessTransport {
             ($0["path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }.first { !$0.isEmpty }
         let rawInput = (update["rawInput"] as? [String: Any]) ?? (update["arguments"] as? [String: Any])
+
+        if let ohmKind = HarnessToolKind.ohmToolKind(for: name) {
+            let target =
+                locationPath
+                ?? HarnessToolKind.extractTarget(
+                    from: rawInput, keys: ["url", "urls", "file_path", "path", "query", "pattern", "command", "cmd"]
+                ).target
+            let count = (locations?.count ?? 0) > 1 ? locations?.count : nil
+            return (ohmKind, target.map(HarnessToolKind.scrubURLTarget), count)
+        }
 
         let explicitKind: HarnessToolKind? =
             switch rawKind {

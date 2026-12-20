@@ -832,7 +832,7 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     case reasoningDelta(String)
     case modelResolved(String)
     case toolCallStarted(id: String, toolName: String)
-    case toolCallDetail(id: String, detail: String)
+    case toolCallDetail(id: String, detail: String, kind: String? = nil)
     case toolCallFinished(id: String, isError: Bool)
     case approvalRequired(RemoteChatApproval)
     case completed(finalText: String?)
@@ -841,6 +841,108 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
 
     public static let capabilityID = "agents"
     public static let wireKind = "agent.stream"
+
+    private enum CodingKeys: String, CodingKey {
+        case textDelta, reasoningDelta, modelResolved, toolCallStarted, toolCallDetail, toolCallFinished
+        case approvalRequired, completed, failed, stopped
+    }
+
+    private enum SingleValueKeys: String, CodingKey { case _0 }
+    private enum ToolStartKeys: String, CodingKey { case id, toolName }
+    private enum ToolDetailKeys: String, CodingKey { case id, detail, kind }
+    private enum ToolFinishKeys: String, CodingKey { case id, isError }
+    private enum CompletedKeys: String, CodingKey { case finalText }
+    private enum FailedKeys: String, CodingKey { case message }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let key = container.allKeys.first else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Empty RemoteAgentStreamEvent"))
+        }
+        switch key {
+        case .textDelta:
+            self = .textDelta(
+                try container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .textDelta).decode(
+                    String.self, forKey: ._0))
+        case .reasoningDelta:
+            self = .reasoningDelta(
+                try container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .reasoningDelta).decode(
+                    String.self, forKey: ._0))
+        case .modelResolved:
+            self = .modelResolved(
+                try container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .modelResolved).decode(
+                    String.self, forKey: ._0))
+        case .toolCallStarted:
+            let nested = try container.nestedContainer(keyedBy: ToolStartKeys.self, forKey: .toolCallStarted)
+            self = .toolCallStarted(
+                id: try nested.decode(String.self, forKey: .id),
+                toolName: try nested.decode(String.self, forKey: .toolName))
+        case .toolCallDetail:
+            let nested = try container.nestedContainer(keyedBy: ToolDetailKeys.self, forKey: .toolCallDetail)
+            self = .toolCallDetail(
+                id: try nested.decode(String.self, forKey: .id),
+                detail: try nested.decode(String.self, forKey: .detail),
+                kind: try nested.decodeIfPresent(String.self, forKey: .kind))
+        case .toolCallFinished:
+            let nested = try container.nestedContainer(keyedBy: ToolFinishKeys.self, forKey: .toolCallFinished)
+            self = .toolCallFinished(
+                id: try nested.decode(String.self, forKey: .id),
+                isError: try nested.decode(Bool.self, forKey: .isError))
+        case .approvalRequired:
+            self = .approvalRequired(
+                try container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .approvalRequired).decode(
+                    RemoteChatApproval.self, forKey: ._0))
+        case .completed:
+            let nested = try container.nestedContainer(keyedBy: CompletedKeys.self, forKey: .completed)
+            self = .completed(finalText: try nested.decodeIfPresent(String.self, forKey: .finalText))
+        case .failed:
+            let nested = try container.nestedContainer(keyedBy: FailedKeys.self, forKey: .failed)
+            self = .failed(message: try nested.decode(String.self, forKey: .message))
+        case .stopped:
+            _ = try container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .stopped)
+            self = .stopped
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .textDelta(let value):
+            var nested = container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .textDelta)
+            try nested.encode(value, forKey: ._0)
+        case .reasoningDelta(let value):
+            var nested = container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .reasoningDelta)
+            try nested.encode(value, forKey: ._0)
+        case .modelResolved(let value):
+            var nested = container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .modelResolved)
+            try nested.encode(value, forKey: ._0)
+        case .toolCallStarted(let id, let toolName):
+            var nested = container.nestedContainer(keyedBy: ToolStartKeys.self, forKey: .toolCallStarted)
+            try nested.encode(id, forKey: .id)
+            try nested.encode(toolName, forKey: .toolName)
+        case .toolCallDetail(let id, let detail, let kind):
+            var nested = container.nestedContainer(keyedBy: ToolDetailKeys.self, forKey: .toolCallDetail)
+            try nested.encode(id, forKey: .id)
+            try nested.encode(detail, forKey: .detail)
+            try nested.encodeIfPresent(kind, forKey: .kind)
+        case .toolCallFinished(let id, let isError):
+            var nested = container.nestedContainer(keyedBy: ToolFinishKeys.self, forKey: .toolCallFinished)
+            try nested.encode(id, forKey: .id)
+            try nested.encode(isError, forKey: .isError)
+        case .approvalRequired(let approval):
+            var nested = container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .approvalRequired)
+            try nested.encode(approval, forKey: ._0)
+        case .completed(let finalText):
+            var nested = container.nestedContainer(keyedBy: CompletedKeys.self, forKey: .completed)
+            try nested.encodeIfPresent(finalText, forKey: .finalText)
+        case .failed(let message):
+            var nested = container.nestedContainer(keyedBy: FailedKeys.self, forKey: .failed)
+            try nested.encode(message, forKey: .message)
+        case .stopped:
+            _ = container.nestedContainer(keyedBy: SingleValueKeys.self, forKey: .stopped)
+        }
+    }
 
     public func toLinkEvent(
         sessionID: UUID,

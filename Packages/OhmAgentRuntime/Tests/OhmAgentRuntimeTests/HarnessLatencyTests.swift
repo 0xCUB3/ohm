@@ -264,7 +264,7 @@ struct ACPLatencyTests {
         let claudeFetchDetail = ClaudeCodeHarness.toolDetail(
             name: "mcp__ohm__browser_fetch",
             input: ["urls": ["https://www.reddit.com/?token=SECRET#frag", "https://old.reddit.com/"]])
-        #expect(claudeFetchDetail.kind == .mcp)
+        #expect(claudeFetchDetail.kind == .fetch)
         #expect(claudeFetchDetail.target == "https://www.reddit.com/")
         #expect(claudeFetchDetail.count == 2)
     }

@@ -198,31 +198,72 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
     )
 
     private static let exactTools: [String: ToolMeta] = [
+        "browser_focus": ToolMeta(category: .browser, done: "Focused tab", active: "Focusing tab"),
         "focus": ToolMeta(category: .browser, done: "Focused tab", active: "Focusing tab"),
+        "browser_tabs": ToolMeta(category: .browser, done: "Listed tabs", active: "Listing tabs"),
         "tabs": ToolMeta(category: .browser, done: "Listed tabs", active: "Listing tabs"),
+        "browser_close": ToolMeta(category: .browser, done: "Closed tab", active: "Closing tab"),
         "close": ToolMeta(category: .browser, done: "Closed tab", active: "Closing tab"),
+        "browser_navigate": ToolMeta(category: .browser, done: "Navigated", active: "Navigating"),
         "navigate": ToolMeta(category: .browser, done: "Navigated", active: "Navigating"),
+        "browser_console": ToolMeta(category: .browser, done: "Checked console", active: "Checking console"),
         "console": ToolMeta(category: .browser, done: "Checked console", active: "Checking console"),
+        "browser_network": ToolMeta(category: .browser, done: "Checked network", active: "Checking network"),
         "network": ToolMeta(category: .browser, done: "Checked network", active: "Checking network"),
+        "browser_spaces": ToolMeta(category: .browser, done: "Checked spaces", active: "Checking spaces"),
         "spaces": ToolMeta(category: .browser, done: "Checked spaces", active: "Checking spaces"),
+        "browser_fetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
         "fetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
+        "webfetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
+        "web_fetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
+        "browser_open": ToolMeta(category: .browser, done: "Opened tab", active: "Opening tab"),
         "open": ToolMeta(category: .browser, done: "Opened tab", active: "Opening tab"),
+        "browser_search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
+        "websearch": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
+        "web_search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
+        "browser_snapshot": ToolMeta(category: .browser, done: "Inspected page", active: "Inspecting page"),
         "snapshot": ToolMeta(category: .browser, done: "Inspected page", active: "Inspecting page"),
         "browser_read": ToolMeta(category: .browser, done: "Read page", active: "Reading page"),
+        "browser_act": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
         "act": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
+        "browser_batch": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
         "batch": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
+        "browser_repl": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
         "repl": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
+        "browser_evaluate": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
         "evaluate": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
+        "browser_screenshot": ToolMeta(category: .browser, done: "Captured screenshot", active: "Capturing screenshot"),
         "screenshot": ToolMeta(category: .browser, done: "Captured screenshot", active: "Capturing screenshot"),
         "read": ToolMeta(category: .read, done: "Read file", active: "Reading"),
+        "read_file": ToolMeta(category: .read, done: "Read file", active: "Reading"),
         "workspace_read": ToolMeta(category: .read, done: "Read file", active: "Reading"),
         "write": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
         "edit": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
+        "multiedit": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
+        "edit_file": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
+        "write_file": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
         "workspace_write": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
         "workspace_edit": ToolMeta(category: .edit, done: "Edited file", active: "Editing"),
-        "workspace_list": ToolMeta(category: .other, done: "Listed files", active: "Listing files"),
-        "locate": ToolMeta(category: .other, done: "Listed files", active: "Listing files"),
+        "workspace_create": ToolMeta(category: .edit, done: "Created project", active: "Creating project"),
+        "workspace_list": ToolMeta(category: .read, done: "Listed files", active: "Listing files"),
+        "workspace_locate": ToolMeta(category: .read, done: "Located project", active: "Locating project"),
+        "locate": ToolMeta(category: .read, done: "Listed files", active: "Listing files"),
+        "workspace_run": ToolMeta(category: .command, done: "Ran command", active: "Running"),
+        "skills_list": ToolMeta(category: .read, done: "Listed skills", active: "Listing skills"),
+        "skills_show": ToolMeta(category: .read, done: "Read skill", active: "Reading skill"),
+        "vault_list": ToolMeta(category: .memory, done: "Checked saved logins", active: "Checking saved logins"),
+        "vault_search": ToolMeta(category: .memory, done: "Searched vault", active: "Searching vault"),
+        "vault_fill": ToolMeta(category: .memory, done: "Filled login", active: "Filling login"),
+        "vault_totp": ToolMeta(category: .memory, done: "Used verification code", active: "Using verification code"),
+        "vault_passkey": ToolMeta(category: .memory, done: "Used passkey", active: "Using passkey"),
+        "memory_recall": ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory"),
+        "memory_search": ToolMeta(category: .memory, done: "Searched memory", active: "Searching memory"),
+        "memory_read": ToolMeta(category: .memory, done: "Read memory", active: "Reading memory"),
+        "memory_remember": ToolMeta(category: .memory, done: "Saved memory", active: "Saving memory"),
+        "memory_forget": ToolMeta(category: .memory, done: "Forgot memory", active: "Forgetting memory"),
+        "grep": ToolMeta(category: .search, done: "Searched code", active: "Searching code"),
+        "glob": ToolMeta(category: .search, done: "Searched files", active: "Searching files"),
         "curl": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "bash": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "shell": ToolMeta(category: .command, done: "Ran command", active: "Running"),
@@ -239,7 +280,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         case read = 2
         case search = 3
         case browser = 4
-        case other = 5
+        case memory = 5
+        case other = 6
 
         var symbol: String {
             switch self {
@@ -248,6 +290,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .read: "eye"
             case .search: "magnifyingglass"
             case .browser: "globe"
+            case .memory: "brain.head.profile"
             case .other: "wrench.and.screwdriver"
             }
         }
@@ -274,6 +317,10 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 count == 1
                     ? String(localized: "used browser once")
                     : String(localized: "used browser \(count) times")
+            case .memory:
+                count == 1
+                    ? String(localized: "checked memory")
+                    : String(localized: "checked memory \(count) times")
             case .other:
                 count == 1
                     ? String(localized: "performed 1 other action")
@@ -298,27 +345,38 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 
     static func normalizedToolName(_ toolName: String) -> String {
         let trimmed = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return trimmed.hasPrefix("ohm/") ? String(trimmed.dropFirst(4)) : trimmed
+        for prefix in ["mcp__ohm__", "ohm/", "ohm__"] where trimmed.hasPrefix(prefix) {
+            return String(trimmed.dropFirst(prefix.count))
+        }
+        return trimmed
     }
 
-    static func category(for toolName: String) -> Category {
-        resolveMeta(for: toolName).category
+    static func category(for toolName: String, kind: String? = nil) -> Category {
+        resolveMeta(for: toolName, kind: kind).category
     }
 
-    static func actionLabel(for toolName: String) -> String {
-        resolveMeta(for: toolName).done
+    static func actionLabel(for toolName: String, kind: String? = nil) -> String {
+        resolveMeta(for: toolName, kind: kind).done
     }
 
-    static func activeActionLabel(for toolName: String) -> String {
-        resolveMeta(for: toolName).active
+    static func activeActionLabel(for toolName: String, kind: String? = nil) -> String {
+        resolveMeta(for: toolName, kind: kind).active
     }
 
-    static func symbol(for toolName: String) -> String {
+    static func symbol(for toolName: String, kind: String? = nil) -> String {
         let name = normalizedToolName(toolName)
-        if name == "workspace_list" || name == "locate" {
+        if name == "workspace_list" || name == "locate" || name == "workspace_locate" {
             return "magnifyingglass"
         }
-        return resolveMeta(for: toolName).category.symbol
+        return resolveMeta(for: toolName, kind: kind).category.symbol
+    }
+
+    static func liveStepSummary(for step: BrowserAskStep) -> String {
+        let label = activeActionLabel(for: step.toolName, kind: step.kind)
+        guard let detail = scrubbedDetail(for: step) else { return "\(label)…" }
+        let singleLine = detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? detail
+        let trimmed = singleLine.count > 64 ? String(singleLine.prefix(63)) + "…" : singleLine
+        return "\(label) \(trimmed)"
     }
 
     static func scrubbedDetail(for step: BrowserAskStep) -> String? {
@@ -329,7 +387,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         let lowerTool = step.toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let normTool = normalizedToolName(step.toolName)
         if lowerDetail == lowerTool || lowerDetail == "ohm/\(lowerTool)" || lowerDetail == normTool
-            || lowerDetail == "ohm/\(normTool)"
+            || lowerDetail == "ohm/\(normTool)" || lowerDetail == "mcp__ohm__\(normTool)"
+            || lowerDetail == "ohm__\(normTool)"
         {
             return nil
         }
@@ -353,7 +412,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             if step.isError {
                 failedCount += 1
             } else {
-                counts[category(for: step.toolName), default: 0] += 1
+                counts[category(for: step.toolName, kind: step.kind), default: 0] += 1
             }
         }
 
@@ -443,64 +502,36 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             .joined(separator: " ")
     }
 
-    private static func resolveMeta(for toolName: String) -> ToolMeta {
+    private static func resolveMeta(for toolName: String, kind: String? = nil) -> ToolMeta {
         let name = normalizedToolName(toolName)
         if let exact = exactTools[name] {
             return exact
         }
-        if name.hasPrefix("browser_") {
-            let base = String(name.dropFirst(8))
-            if base != "read", let entry = exactTools[base], entry.category == .browser || entry.category == .search {
-                return entry
+        if let kind {
+            switch kind {
+            case "browser": return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
+            case "webSearch": return ToolMeta(category: .search, done: "Searched web", active: "Searching web")
+            case "codeSearch": return ToolMeta(category: .search, done: "Searched code", active: "Searching code")
+            case "fetch": return ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page")
+            case "memory": return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
+            case "read": return ToolMeta(category: .read, done: "Read file", active: "Reading")
+            case "edit": return ToolMeta(category: .edit, done: "Edited file", active: "Editing")
+            case "command": return ToolMeta(category: .command, done: "Ran command", active: "Running")
+            default: break
             }
         }
-        let tokens = Set(name.split { $0 == "_" || $0 == "-" || $0 == "/" || $0 == " " }.map(String.init))
-        if !tokens.isDisjoint(with: ["curl", "bash", "shell", "run", "exec", "terminal"]) {
-            return ToolMeta(category: .command, done: "Ran command", active: "Running")
+        if name.hasPrefix("browser_") {
+            return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
         }
-        if !tokens.isDisjoint(with: ["write", "edit"]) {
-            return ToolMeta(category: .edit, done: "Edited file", active: "Editing")
+        if name.hasPrefix("vault_") || name.hasPrefix("memory_") {
+            return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
         }
-        if (tokens.contains("workspace") && tokens.contains("list")) || tokens.contains("locate") {
-            return ToolMeta(category: .other, done: "Listed files", active: "Listing files")
-        }
-        if tokens.contains("browser") && tokens.contains("read") {
-            return ToolMeta(category: .browser, done: "Read page", active: "Reading page")
-        }
-        if (tokens.contains("workspace") && tokens.contains("read"))
-            || (tokens.contains("read") && !tokens.contains("browser"))
-            || (name.hasPrefix("file ") && name.contains("/"))
-        {
+        if name.hasPrefix("skills_") || name.hasPrefix("workspace_") {
             return ToolMeta(category: .read, done: "Read file", active: "Reading")
-        }
-        if !tokens.isDisjoint(with: ["search", "web"]) {
-            return ToolMeta(category: .search, done: "Searched web", active: "Searching web")
-        }
-        if tokens.contains("fetch") {
-            return ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page")
-        }
-        if tokens.contains("open") { return ToolMeta(category: .browser, done: "Opened tab", active: "Opening tab") }
-        if tokens.contains("snapshot") {
-            return ToolMeta(category: .browser, done: "Inspected page", active: "Inspecting page")
-        }
-        if tokens.contains("screenshot") {
-            return ToolMeta(category: .browser, done: "Captured screenshot", active: "Capturing screenshot")
-        }
-        if tokens.contains("focus") { return ToolMeta(category: .browser, done: "Focused tab", active: "Focusing tab") }
-        if tokens.contains("navigate") { return ToolMeta(category: .browser, done: "Navigated", active: "Navigating") }
-        if !tokens.isDisjoint(with: ["act", "batch"]) {
-            return ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page")
-        }
-        if !tokens.isDisjoint(with: ["repl", "evaluate"]) {
-            return ToolMeta(category: .browser, done: "Ran page script", active: "Running page script")
-        }
-        if tokens.contains("memory") {
-            return ToolMeta(category: .other, done: "Checked memory", active: "Checking memory")
         }
         let humanized = name.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
         let label = humanized.first.map { $0.uppercased() + humanized.dropFirst() } ?? toolName
-        let category: Category = tokens.contains("browser") ? .browser : .other
-        return ToolMeta(category: category, done: label, active: label)
+        return ToolMeta(category: .other, done: label, active: label)
     }
 }
 
@@ -827,11 +858,11 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         let isActive = !step.isFinished && !step.isError
         let label =
             isActive
-            ? OrbitAskWorkSummary.activeActionLabel(for: step.toolName)
-            : OrbitAskWorkSummary.actionLabel(for: step.toolName)
+            ? OrbitAskWorkSummary.activeActionLabel(for: step.toolName, kind: step.kind)
+            : OrbitAskWorkSummary.actionLabel(for: step.toolName, kind: step.kind)
 
         return HStack(spacing: 6) {
-            Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName))
+            Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind))
                 .font(.orbitAsk(11.5, iOS: .caption))
                 .foregroundStyle(.secondary)
                 .frame(width: 20, alignment: .center)

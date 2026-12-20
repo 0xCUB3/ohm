@@ -52,9 +52,8 @@ struct OrbitDevicesSettingsPane: View {
                 }
 
                 let pairedIDStrings = Set(deviceLink.paired.map { $0.id.uuidString.lowercased() })
-                let pairedNames = Set(deviceLink.paired.map { $0.name.lowercased() })
                 let unlinkedNearby = deviceLink.nearby.filter {
-                    !pairedIDStrings.contains($0.id.lowercased()) && !pairedNames.contains($0.name.lowercased())
+                    !pairedIDStrings.contains($0.id.lowercased())
                 }
                 Section {
                     if unlinkedNearby.isEmpty {
@@ -100,9 +99,11 @@ struct OrbitDevicesSettingsPane: View {
                 } header: {
                     Text("Pair a Mac")
                 } footer: {
-                    Text(
-                        "On your Mac, open Ohm Settings → Devices, turn on Allow Linked Devices, and click Show Pairing Invite."
-                    )
+                    #if os(iOS)
+                        Text(
+                            "On your Mac, open Ohm Settings → Devices, turn on Allow Linked Devices, and click Show Pairing Invite."
+                        )
+                    #endif
                 }
 
                 Section("Linked Devices") {
@@ -116,7 +117,7 @@ struct OrbitDevicesSettingsPane: View {
                                 Spacer()
                                 Text(device.isReachable ? "Online" : "Offline")
                                     .font(.caption)
-                                    .foregroundStyle(device.isReachable ? .green : .secondary)
+                                    .foregroundStyle(device.isReachable ? OhmStatusTone.success.color : .secondary)
                                 Button("Remove", role: .destructive) {
                                     pendingRemoveDevice = device
                                 }

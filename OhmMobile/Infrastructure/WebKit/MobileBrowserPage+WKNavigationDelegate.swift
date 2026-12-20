@@ -182,17 +182,9 @@ extension MobileBrowserPage: WKNavigationDelegate {
     }
 
     /// Hands a download the page's web view started to WebKit's binding, which
-    /// runs it as the engine's own, and shows it leaving from where the
-    /// person started it. Only Ohm's trusted activation bridge counts it as
-    /// the person's own.
+    /// runs it as the engine's own. Only Ohm's trusted activation bridge counts
+    /// it as the person's own.
     private func startDownload(_ download: WKDownload, feedbackSource: BrowserDownloadFeedbackSource?) {
-        if let feedbackSource {
-            downloadCenter.presentFeedback(
-                BrowserDownloadFeedbackEvent(
-                    id: UUID(), profileID: profileID, spaceID: spaceID,
-                    filename: download.originalRequest?.url?.lastPathComponent.nilIfEmpty ?? "download",
-                    source: feedbackSource))
-        }
         webKitPage.startDownload(
             download,
             isUserInitiated: feedbackSource != nil)

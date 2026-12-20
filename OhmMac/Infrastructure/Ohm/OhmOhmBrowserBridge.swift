@@ -156,11 +156,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             compatibility ? core.state.engines?.engines.map(\.kind).first(where: { $0 != standard }) : standard
         guard let target else { return false }
         if current == target {
-            do {
-                _ = try await probe(page).evaluate("location.reload()")
-            } catch {
-                return false
-            }
+            page.reload()
             forget(tabID)
             await settle(page)
             return true
@@ -179,9 +175,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         case "goto":
             guard let url, url.webScheme != nil else { throw BrowserBridgeError.navigationFailed("Missing URL") }
             page.load(URLRequest(url: url))
-        case "back": _ = try await probe(page).evaluate("history.back()")
-        case "forward": _ = try await probe(page).evaluate("history.forward()")
-        case "reload": _ = try await probe(page).evaluate("location.reload()")
+        case "back": page.goBack()
+        case "forward": page.goForward()
+        case "reload": page.reload()
         default: throw BrowserBridgeError.unsupportedAction("navigate(\(action))")
         }
         forget(tabID)

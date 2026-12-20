@@ -439,8 +439,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .reasoningDelta(let text): continuation.yield(.reasoningDelta(text))
             case .modelResolved(let model): continuation.yield(.modelResolved(catalog.displayName(for: model)))
             case .toolCallStarted(let name, let callID): continuation.yield(.stepStarted(id: callID, toolName: name))
-            case .toolCallDetail(let callID, _, let target, _):
-                if let target { continuation.yield(.stepDetail(id: callID, detail: target)) }
+            case .toolCallDetail(let callID, let kind, let target, _):
+                continuation.yield(.stepDetail(id: callID, detail: target, kind: kind.rawValue))
             case .toolCallFinished(_, let callID, let isError):
                 continuation.yield(.stepFinished(id: callID, isError: isError))
             case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))

@@ -1,7 +1,74 @@
 import Foundation
 import SwiftUI
 
-/// An extra button an approval card shows between its primary action and Skip.
+/// Single source of truth for approval prompts, subtitles, primary button titles,
+/// and available secondary actions across Ask transcripts, agent popovers, and iOS.
+struct OrbitApprovalPresentation: Equatable, Sendable {
+    // MARK: - Variables
+
+    let prompt: String
+    let subtitle: String?
+    let primaryTitle: String
+    let folderPath: String?
+    let canAlwaysAllow: Bool
+    let canTakeOver: Bool
+
+    // MARK: - Initializers
+
+    init(
+        approval: BrowserAskApproval,
+        thread: BrowserAskThread? = nil,
+        isRemoteHost: Bool = false,
+        usesLocalPicker: Bool = true
+    ) {
+        let rawFolder = approval.candidatePath ?? thread?.workspacePath
+        let cleanFolder = rawFolder?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let abbreviatedFolder = cleanFolder.flatMap { $0.isEmpty ? nil : AskSessionStore.abbreviateHome($0) }
+
+        switch approval.kind {
+        case .workspaceWrite:
+            self.prompt =
+                abbreviatedFolder.map { String(localized: "Allow access to \($0)?") }
+                ?? approval.summary
+            self.subtitle = approval.toolName.isEmpty ? nil : approval.toolName
+            self.primaryTitle = String(localized: "Use Folder")
+            self.folderPath = abbreviatedFolder
+            self.canAlwaysAllow = false
+            self.canTakeOver = false
+
+        case .workspaceMissing:
+            self.prompt = approval.summary
+            self.subtitle = abbreviatedFolder ?? (approval.toolName.isEmpty ? nil : approval.toolName)
+            self.primaryTitle =
+                (!isRemoteHost && usesLocalPicker)
+                ? String(localized: "Choose Folder…")
+                : String(localized: "Allow")
+            self.folderPath = abbreviatedFolder
+            self.canAlwaysAllow = false
+            self.canTakeOver = false
+
+        case .action:
+            self.prompt = approval.summary
+            if !approval.site.isEmpty {
+                self.subtitle = approval.toolName.isEmpty ? approval.site : "\(approval.toolName) · \(approval.site)"
+            } else {
+                self.subtitle = approval.toolName.isEmpty ? nil : approval.toolName
+            }
+            if !approval.fieldDiffs.isEmpty {
+                self.primaryTitle = String(localized: "Commit")
+            } else if let verb = approval.actionVerb?.trimmingCharacters(in: .whitespacesAndNewlines), !verb.isEmpty {
+                self.primaryTitle = verb
+            } else {
+                self.primaryTitle = String(localized: "Allow")
+            }
+            self.folderPath = nil
+            self.canAlwaysAllow = !isRemoteHost && approval.isUndoable && !approval.site.isEmpty
+            self.canTakeOver = thread?.boundTabID != nil
+        }
+    }
+}
+
+/// An extra button an approval card shows alongside Don’t Allow and Allow.
 struct OrbitApprovalSecondaryAction: Identifiable {
     let title: String
     let action: () -> Void
@@ -10,9 +77,10 @@ struct OrbitApprovalSecondaryAction: Identifiable {
 
 /// The one approval surface Orbit shows wherever an agent waits on you: the macOS
 /// "Needs you" popover, the Agents card row, and inline Ask transcripts across Mac and iOS.
-/// - Tier 1 (staged dry-run, `fieldDiffs` non-empty): up to four `field → value` rows and **Commit**.
+/// - Tier 1 (staged dry-run, `fieldDiffs` non-empty): up to four `field → value` rows (any
+///   remaining fields expand inside Details) and **Commit**.
 /// - Tier 2 (irreversible): the action's own verb (`Send`, `Pay`) or **Allow**.
-/// Click-first buttons only; no window-wide key equivalents can grant an action.
+/// Click-first native controls only; no window-wide key equivalents can grant an action.
 struct OrbitApprovalCard<Accessory: View>: View {
     // MARK: - Types
 
@@ -22,29 +90,6 @@ struct OrbitApprovalCard<Accessory: View>: View {
         let field: String
         let value: String
         var id: String { field }
-    }
-
-    private struct DismissButtonStyle: ButtonStyle {
-        let isHovered: Bool
-        let isDark: Bool
-
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .foregroundStyle(isHovered || configuration.isPressed ? Color.primary : Color.secondary)
-                .background {
-                    Circle()
-                        .fill(
-                            Color.primary.opacity(
-                                configuration.isPressed
-                                    ? (isDark ? 0.16 : 0.12)
-                                    : (isHovered ? (isDark ? 0.10 : 0.07) : 0)
-                            )
-                        )
-                }
-                .scaleEffect(configuration.isPressed ? 0.92 : 1)
-                .animation(.easeOut(duration: 0.12), value: isHovered)
-                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
-        }
     }
 
     // MARK: - Static Variables
@@ -74,13 +119,14 @@ struct OrbitApprovalCard<Accessory: View>: View {
     var usesBuiltInSurface: Bool = true
     var accessibilityPrefix: String = "orbit-approval"
     var secondaryActions: [SecondaryAction] = []
+    var allowAlways: (() -> Void)? = nil
+    var takeOver: (() -> Void)? = nil
     let onPrimary: () -> Void
     let onSkip: () -> Void
     var onDismiss: (() -> Void)? = nil
     @ViewBuilder var accessory: () -> Accessory
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isDismissHovered = false
     @State private var showsDetail = false
 
     private var isDark: Bool { colorScheme == .dark }
@@ -92,25 +138,21 @@ struct OrbitApprovalCard<Accessory: View>: View {
         return raw
     }
 
-    private var resolvedPrimaryTitle: String {
-        if let primaryTitle { return primaryTitle }
-        if !approval.fieldDiffs.isEmpty { return String(localized: "Commit") }
-        if let verb = approval.actionVerb?.trimmingCharacters(in: .whitespacesAndNewlines), !verb.isEmpty {
-            return verb
-        }
-        return String(localized: "Allow")
-    }
-
     private var sortedDiffs: [DiffRow] {
         approval.fieldDiffs.keys.sorted().map { DiffRow(field: $0, value: approval.fieldDiffs[$0] ?? "") }
     }
 
-    private var buttonHitShape: some Shape {
-        #if os(iOS)
-            Rectangle().inset(by: -9)
-        #else
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-        #endif
+    private var overflowDiffs: [DiffRow] {
+        Array(sortedDiffs.dropFirst(Self.maxVisibleDiffs))
+    }
+
+    private var hasExpandableDetails: Bool {
+        inspectableDetail != nil || !overflowDiffs.isEmpty
+    }
+
+    private var resolvedPrimaryTitle: String {
+        if let primaryTitle { return primaryTitle }
+        return OrbitApprovalPresentation(approval: approval).primaryTitle
     }
 
     // MARK: - Body
@@ -140,17 +182,31 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 diffRows
             }
 
-            if showsDetail, let detail = inspectableDetail {
-                ScrollView {
-                    Text(verbatim: detail)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            if hasExpandableDetails {
+                DisclosureGroup(showsDetail ? "Hide Details" : "Details", isExpanded: $showsDetail) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !overflowDiffs.isEmpty {
+                            diffList(overflowDiffs)
+                        }
+                        if let detail = inspectableDetail {
+                            ScrollView {
+                                Text(verbatim: detail)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: 160)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.top, 4)
                 }
-                .frame(maxHeight: 160)
-                .padding(8)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("\(accessibilityPrefix)-details")
             }
 
             accessory()
@@ -220,11 +276,9 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .medium))
-                        .frame(width: 20, height: 20)
-                        .contentShape(buttonHitShape)
                 }
-                .buttonStyle(DismissButtonStyle(isHovered: isDismissHovered, isDark: isDark))
-                .onHover { isDismissHovered = $0 }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
                 .accessibilityLabel(String(localized: "Dismiss"))
                 .help(String(localized: "Dismiss"))
                 .accessibilityIdentifier("\(accessibilityPrefix)-dismiss")
@@ -234,45 +288,6 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     private var actionRow: some View {
         HStack(spacing: Self.actionSpacing) {
-            if showsPrimary {
-                let disabled = primaryDisabled || isResolving
-                Button(action: onPrimary) {
-                    Text(verbatim: resolvedPrimaryTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 4.5)
-                        #if os(iOS)
-                            .frame(minHeight: 26)
-                        #endif
-                        .background(
-                            Color.accentColor,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .contentShape(buttonHitShape)
-                }
-                .buttonStyle(.plain)
-                .disabled(disabled)
-                .opacity(disabled ? 0.45 : 1)
-                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
-            }
-
-            if inspectableDetail != nil {
-                secondaryButton(showsDetail ? String(localized: "Hide") : String(localized: "Details")) {
-                    showsDetail.toggle()
-                }
-                .accessibilityIdentifier("\(accessibilityPrefix)-details")
-            }
-
-            ForEach(secondaryActions) { item in
-                secondaryButton(item.title, action: item.action)
-            }
-
-            secondaryButton(String(localized: "Skip"), action: onSkip)
-                .accessibilityIdentifier("\(accessibilityPrefix)-skip")
-
-            Spacer(minLength: 0)
-
             if approval.isUndoable {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.system(size: 10, weight: .medium))
@@ -280,14 +295,81 @@ struct OrbitApprovalCard<Accessory: View>: View {
                     .help("Can be undone")
                     .accessibilityLabel("Can be undone")
             }
+
+            ForEach(secondaryActions) { item in
+                Button(item.title, action: item.action)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isResolving)
+            }
+
+            Spacer(minLength: 0)
+
+            Button(String(localized: "Don’t Allow"), action: onSkip)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isResolving)
+                .accessibilityIdentifier("\(accessibilityPrefix)-skip")
+
+            if showsPrimary {
+                primaryControl
+            }
         }
         .padding(.top, 1)
     }
 
+    @ViewBuilder
+    private var primaryControl: some View {
+        let disabled = primaryDisabled || isResolving
+        if allowAlways != nil || takeOver != nil {
+            Menu {
+                Group {
+                    if let allowAlways {
+                        Button(action: allowAlways) {
+                            Label("Always Allow on \(approval.site)", systemImage: "checkmark.shield")
+                        }
+                    }
+                    if let takeOver {
+                        Button(action: takeOver) {
+                            Label("Take Over", systemImage: "hand.raised")
+                        }
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+            } label: {
+                Text(verbatim: resolvedPrimaryTitle)
+            } primaryAction: {
+                onPrimary()
+            }
+            .menuStyle(.button)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(disabled)
+            .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+        } else {
+            Button(action: onPrimary) {
+                Text(verbatim: resolvedPrimaryTitle)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(disabled)
+            .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+        }
+    }
+
     private var diffRows: some View {
-        let diffs = sortedDiffs
-        return VStack(alignment: .leading, spacing: 3) {
-            ForEach(diffs.prefix(Self.maxVisibleDiffs)) { diff in
+        diffList(Array(sortedDiffs.prefix(Self.maxVisibleDiffs)))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .accessibilityElement(children: .combine)
+    }
+
+    private func diffList(_ diffs: [DiffRow]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(diffs) { diff in
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(verbatim: diff.field)
                         .font(.system(size: 11))
@@ -305,17 +387,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
                         .truncationMode(.middle)
                 }
             }
-            if diffs.count > Self.maxVisibleDiffs {
-                Text("+\(diffs.count - Self.maxVisibleDiffs) more")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -329,27 +401,6 @@ struct OrbitApprovalCard<Accessory: View>: View {
             shape.fill(Color.primary.opacity(isDark ? 0.055 : 0.035))
         }
     }
-
-    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(verbatim: title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4.5)
-                #if os(iOS)
-                    .frame(minHeight: 26)
-                #endif
-                .background(
-                    Color.primary.opacity(0.07),
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-                .contentShape(buttonHitShape)
-        }
-        .buttonStyle(.plain)
-        .disabled(isResolving)
-        .opacity(isResolving ? 0.5 : 1)
-    }
 }
 
 extension OrbitApprovalCard where Accessory == EmptyView {
@@ -360,7 +411,9 @@ extension OrbitApprovalCard where Accessory == EmptyView {
         isResolving: Bool = false, resolvingMessage: String = String(localized: "Sending…"),
         errorMessage: String? = nil, isElevated: Bool = false, usesBuiltInSurface: Bool = true,
         accessibilityPrefix: String = "orbit-approval",
-        secondaryActions: [SecondaryAction] = [], onPrimary: @escaping () -> Void, onSkip: @escaping () -> Void,
+        secondaryActions: [SecondaryAction] = [],
+        allowAlways: (() -> Void)? = nil, takeOver: (() -> Void)? = nil,
+        onPrimary: @escaping () -> Void, onSkip: @escaping () -> Void,
         onDismiss: (() -> Void)? = nil
     ) {
         self.init(
@@ -369,7 +422,7 @@ extension OrbitApprovalCard where Accessory == EmptyView {
             showsPrimary: showsPrimary, primaryDisabled: primaryDisabled, isResolving: isResolving,
             resolvingMessage: resolvingMessage, errorMessage: errorMessage, isElevated: isElevated,
             usesBuiltInSurface: usesBuiltInSurface, accessibilityPrefix: accessibilityPrefix,
-            secondaryActions: secondaryActions, onPrimary: onPrimary,
-            onSkip: onSkip, onDismiss: onDismiss, accessory: { EmptyView() })
+            secondaryActions: secondaryActions, allowAlways: allowAlways, takeOver: takeOver,
+            onPrimary: onPrimary, onSkip: onSkip, onDismiss: onDismiss, accessory: { EmptyView() })
     }
 }

@@ -922,12 +922,6 @@ final class AskSessionStore {
         }
     }
 
-    /// Allows or denies the approval `approvalID` a turn waits on. An allow
-    /// spends one grant of the thread's lease, so a page the person took
-    /// over denies it. Browser action decisions and workspace skips record a
-    /// factual receipt correlated by `approvalID`; workspace allows wait for
-    /// the host's confirmed `.workspaceBound` event so no false or duplicate
-    /// receipt is recorded before the host validates and binds the folder.
     /// Allows the approval `approvalID` and every later one like it on its
     /// site, which the person now trusts.
     func allowAlways(_ approvalID: UUID) {
@@ -937,6 +931,12 @@ final class AskSessionStore {
         answer(approvalID, allowed: true)
     }
 
+    /// Allows or denies the approval `approvalID` a turn waits on. An allow
+    /// spends one grant of the thread's lease, so a page the person took
+    /// over denies it. Browser action decisions and workspace skips record a
+    /// factual receipt correlated by `approvalID`; workspace allows wait for
+    /// the host's confirmed `.workspaceBound` event so no false or duplicate
+    /// receipt is recorded before the host validates and binds the folder.
     func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
         guard !resolvingApprovalIDs.contains(approvalID), let context = approvalContext(for: approvalID) else { return }
         let hostDeviceID = context.thread.hostDeviceID
@@ -1376,9 +1376,15 @@ final class AskSessionStore {
                     )
                 }
             }
-        case .stepDetail(let callID, let detail):
+        case .stepDetail(let callID, let detail, let kind):
             setTurn(turnID, in: id) { turn in
-                if let index = turn.steps.firstIndex(where: { $0.id == callID }) { turn.steps[index].detail = detail }
+                guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
+                if let detail, !detail.isEmpty {
+                    turn.steps[index].detail = detail
+                }
+                if let kind, !kind.isEmpty {
+                    turn.steps[index].kind = kind
+                }
             }
         case .stepFinished(let callID, let isError):
             setTurn(turnID, in: id) { turn in
@@ -1590,7 +1596,7 @@ final class AskSessionStore {
             && isDirectory.boolValue
     }
 
-    static func abbreviateHome(_ path: String) -> String {
+    nonisolated static func abbreviateHome(_ path: String) -> String {
         let home = NSHomeDirectory()
         if path == home { return "~" }
         if path.hasPrefix(home + "/") {

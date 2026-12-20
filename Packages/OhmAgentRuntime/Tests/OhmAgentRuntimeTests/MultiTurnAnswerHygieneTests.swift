@@ -53,7 +53,7 @@ struct MultiTurnAnswerHygieneTests {
             claudeResult("Jensen first, Jackson last"),
         ]) { ClaudeCodeHarness(executablePath: $0) }
         #expect(deltas(events) == ["Jensen first, Jackson last"])
-        #expect(events.contains(.toolCallStarted(name: "mcp__ohm__browser_read", callID: "toolu_1")))
+        #expect(events.contains(.toolCallStarted(name: "browser_read", callID: "toolu_1")))
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
 

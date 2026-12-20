@@ -354,7 +354,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .reasoningDelta(let chunk): return .reasoningDelta(chunk)
         case .modelResolved(let label): return .modelResolved(label)
         case .stepStarted(let id, let toolName): return .toolCallStarted(id: id, toolName: toolName)
-        case .stepDetail(let id, let detail): return .toolCallDetail(id: id, detail: detail)
+        case .stepDetail(let id, let detail, let kind):
+            return .toolCallDetail(id: id, detail: detail ?? "", kind: kind)
         case .stepFinished(let id, let isError): return .toolCallFinished(id: id, isError: isError)
         case .approval(let approval): return .approvalRequired(Self.approval(approval))
         case .completed(let finalText):

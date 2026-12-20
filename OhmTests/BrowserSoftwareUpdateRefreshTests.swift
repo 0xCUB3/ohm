@@ -7,16 +7,12 @@ import XCTest
 final class BrowserSoftwareUpdateRefreshTests: XCTestCase {
     func testLaunchAndActivationRespectAutomaticPreferenceAndMinimumInterval() {
         let now = Date(timeIntervalSinceReferenceDate: 40_000)
-        let model = BrowserSoftwareUpdateModel()
         let updater = TestSoftwareUpdateChecker()
         updater.automaticallyChecksForUpdates = true
         updater.lastUpdateCheckDate = now.addingTimeInterval(
             -BrowserSoftwareUpdateRefreshCoordinator.minimumAutomaticCheckInterval
         )
-        let coordinator = BrowserSoftwareUpdateRefreshCoordinator(
-            updater: updater,
-            model: model
-        )
+        let coordinator = BrowserSoftwareUpdateRefreshCoordinator(updater: updater)
 
         coordinator.updaterDidStart(at: now)
         XCTAssertEqual(updater.backgroundCheckCount, 1)

@@ -799,12 +799,10 @@ private actor HeadlessAgentRunner {
                 await emit(
                     .toolCallStarted(id: callID, toolName: name),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
-            case .toolCallDetail(let callID, _, let target, _):
-                if let target {
-                    await emit(
-                        .toolCallDetail(id: callID, detail: target),
-                        sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
-                }
+            case .toolCallDetail(let callID, let kind, let target, _):
+                await emit(
+                    .toolCallDetail(id: callID, detail: target ?? "", kind: kind.rawValue),
+                    sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .toolCallFinished(_, let callID, let isError):
                 await emit(
                     .toolCallFinished(id: callID, isError: isError),

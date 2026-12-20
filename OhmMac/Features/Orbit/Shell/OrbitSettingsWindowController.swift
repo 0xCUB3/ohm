@@ -5,19 +5,35 @@ import SwiftUI
 /// than an in-tab Settings page, matching Orbit's strict macOS restraint.
 @MainActor
 final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
-    static let shared = OrbitSettingsWindowController()
-
-    private var window: NSWindow?
-    private let sectionStore = SectionStore()
+    // MARK: - Types
 
     @Observable
     @MainActor
     final class SectionStore {
         var section: OrbitSettingsView.SectionID = .general
+        var focusedProviderID: String?
     }
+
+    // MARK: - Static Variables
+
+    static let shared = OrbitSettingsWindowController()
+
+    // MARK: - Variables
+
+    private var window: NSWindow?
+    private let sectionStore = SectionStore()
+
+    // MARK: - Initializers
 
     private override init() {
         super.init()
+    }
+
+    // MARK: - Actions
+
+    /// Requests that the Providers pane auto-expand and focus `providerID`.
+    func focusProvider(_ providerID: String?) {
+        sectionStore.focusedProviderID = providerID
     }
 
     /// Shows or brings forward the single native macOS Settings window,
@@ -49,11 +65,6 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         settingsWindow.identifier = NSUserInterfaceItemIdentifier("orbit.settings")
         settingsWindow.minSize = NSSize(width: 740, height: 520)
         settingsWindow.toolbarStyle = .unified
-        settingsWindow.titleVisibility = .hidden
-        settingsWindow.titlebarAppearsTransparent = true
-        settingsWindow.titlebarSeparatorStyle = .none
-        settingsWindow.isOpaque = false
-        settingsWindow.backgroundColor = .clear
         settingsWindow.isMovableByWindowBackground = false
         settingsWindow.isReleasedWhenClosed = false
         settingsWindow.tabbingMode = .disallowed
@@ -97,14 +108,11 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private struct OrbitSettingsHost: View {
-        let sectionStore: SectionStore
+        @Bindable var sectionStore: SectionStore
         let browser: BrowserStore
         let spaceAccess: BrowserSpaceAccessController
         let dataDeleter: any BrowserSpaceDataDeleting
         let shortcuts: BrowserShortcutStore
-
-        @Environment(\.colorScheme) private var colorScheme
-        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
         var body: some View {
             OrbitSettingsView(
@@ -112,24 +120,9 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
                 spaceAccess: spaceAccess,
                 dataDeleter: dataDeleter,
                 shortcuts: shortcuts,
-                initialSection: sectionStore.section
+                selection: $sectionStore.section,
+                focusedProviderID: $sectionStore.focusedProviderID
             )
-            .background {
-                if reduceTransparency {
-                    Color(nsColor: .windowBackgroundColor)
-                        .ignoresSafeArea()
-                } else {
-                    ZStack {
-                        OrbitVisualEffectRepresentable(
-                            material: .sidebar,
-                            blendingMode: .behindWindow,
-                            state: .followsWindowActiveState
-                        )
-                        OrbitTokens.windowTint(for: colorScheme)
-                    }
-                    .ignoresSafeArea()
-                }
-            }
         }
     }
 }

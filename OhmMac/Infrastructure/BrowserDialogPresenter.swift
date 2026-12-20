@@ -555,22 +555,34 @@ final class BrowserDialogPresenter {
         }
     }
 
-    /// Whether the agent may do what it asks, this once. Refusing is the
-    /// default, and Ohm comes forward, since the person is likely in the
-    /// agent's terminal when it asks.
+    /// Whether the agent may do what it asks, this once (or on this site from
+    /// now on when the action is undoable and the user checks the box).
+    /// Refusing is the default, and Ohm comes forward, since the person is
+    /// likely in the agent's terminal when it asks.
     func approveAction(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             let alert = NSAlert()
             alert.messageText = String(localized: "Let “\(Self.shown(action.agentName))” do this?")
+            let site = Self.shown(address: action.site)
             let summary = Self.printable(action.summary).prefix(400)
-            alert.informativeText = [String(summary), Self.shown(address: action.site)]
+            alert.informativeText = [String(summary), site]
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
             alert.alertStyle = .warning
             alert.addButton(withTitle: String(localized: "Don’t Allow"))
             alert.addButton(withTitle: String(localized: "Allow"))
+            if action.isUndoable, !site.isEmpty {
+                alert.showsSuppressionButton = true
+                alert.suppressionButton?.title = String(localized: "Always allow on \(site)")
+            }
             if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
-            present(alert, comesForward: true, dismissal: dismissal) { response in
-                continuation.resume(returning: response == .alertSecondButtonReturn)
+            present(alert, comesForward: true, dismissal: dismissal) { [weak alert] response in
+                let allowed = response == .alertSecondButtonReturn
+                if allowed, action.isUndoable, !site.isEmpty, alert?.suppressionButton?.state == .on {
+                    var trust = OhmAskTrust.saved
+                    trust.trust(site)
+                    trust.save()
+                }
+                continuation.resume(returning: allowed)
             }
         }
     }

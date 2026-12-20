@@ -131,8 +131,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                         continuation.yield(.modelResolved(label))
                     case .toolCallStarted(let id, let toolName):
                         continuation.yield(.stepStarted(id: id, toolName: toolName))
-                    case .toolCallDetail(let id, let detail):
-                        continuation.yield(.stepDetail(id: id, detail: detail))
+                    case .toolCallDetail(let id, let detail, let kind):
+                        continuation.yield(.stepDetail(id: id, detail: detail.isEmpty ? nil : detail, kind: kind))
                     case .toolCallFinished(let id, let isError):
                         continuation.yield(.stepFinished(id: id, isError: isError))
                     case .approvalRequired(let approval):

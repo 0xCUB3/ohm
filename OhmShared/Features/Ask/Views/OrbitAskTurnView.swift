@@ -357,28 +357,12 @@ struct OrbitAskApprovalView: View {
         folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var primaryTitle: String? {
-        switch approval.kind {
-        case .workspaceWrite:
-            return String(localized: "Use folder")
-        case .workspaceMissing:
-            return usesLocalPicker ? String(localized: "Choose folder…") : String(localized: "Allow")
-        case .action:
-            let legacySend =
-                approval.fieldDiffs.isEmpty && approval.actionVerb == nil
-                && approval.summary.lowercased().hasPrefix("send")
-            return legacySend ? String(localized: "Send") : nil
-        }
-    }
-
-    private var subtitle: String? {
-        if let candidate = approval.candidatePath, !candidate.isEmpty {
-            return AskSessionStore.abbreviateHome(candidate)
-        }
-        if !approval.site.isEmpty {
-            return approval.toolName.isEmpty ? approval.site : "\(approval.toolName) · \(approval.site)"
-        }
-        return approval.toolName.isEmpty ? nil : approval.toolName
+    private var presentation: OrbitApprovalPresentation {
+        OrbitApprovalPresentation(
+            approval: approval,
+            isRemoteHost: isRemoteHost,
+            usesLocalPicker: usesLocalPicker
+        )
     }
 
     private var secondaryActions: [OrbitApprovalSecondaryAction] {
@@ -395,36 +379,29 @@ struct OrbitAskApprovalView: View {
                     showsPathEntry = true
                 }
             ]
-        case .workspaceMissing:
+        case .workspaceMissing, .action:
             return []
-        case .action:
-            var actions: [OrbitApprovalSecondaryAction] = []
-            if let takeOver {
-                actions.append(OrbitApprovalSecondaryAction(title: String(localized: "Take Over"), action: takeOver))
-            }
-            if let allowAlways {
-                actions.append(
-                    OrbitApprovalSecondaryAction(
-                        title: String(localized: "Always Allow on \(approval.site)"), action: allowAlways))
-            }
-            return actions
         }
     }
 
     // MARK: - Body
 
     var body: some View {
+        let model = presentation
         OrbitApprovalCard(
             approval: approval,
             queuePositionText: pendingApprovalCount > 1 ? String(localized: "1 of \(pendingApprovalCount)") : nil,
-            subtitle: subtitle,
-            primaryTitle: primaryTitle,
+            prompt: model.prompt,
+            subtitle: model.subtitle,
+            primaryTitle: model.primaryTitle,
             primaryDisabled: needsPathInput && !trimmedPath.hasPrefix("/"),
             isResolving: isResolving,
             resolvingMessage: isRemoteHost ? String(localized: "Waiting for Mac…") : String(localized: "Sending…"),
             errorMessage: errorMessage,
             accessibilityPrefix: "orbit-ask-approval",
             secondaryActions: secondaryActions,
+            allowAlways: model.canAlwaysAllow ? allowAlways : nil,
+            takeOver: approval.kind == .action ? takeOver : nil,
             onPrimary: primaryAction,
             onSkip: { answer(false, nil) },
             accessory: { approvalAccessory }

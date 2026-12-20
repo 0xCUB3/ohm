@@ -26,6 +26,14 @@ struct BrowserAgentAction: Equatable, Sendable {
     let agentName: String
     let summary: String
     let site: String
+    let isUndoable: Bool
+
+    init(agentName: String, summary: String, site: String, isUndoable: Bool = false) {
+        self.agentName = agentName
+        self.summary = summary
+        self.site = site
+        self.isUndoable = isUndoable
+    }
 }
 
 /// How the person answered an agent's question: no, yes this once, or yes

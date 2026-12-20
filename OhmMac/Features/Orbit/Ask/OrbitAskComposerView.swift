@@ -184,10 +184,13 @@ struct OrbitAskComposerView: View {
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     if let onOpenSettings {
-                        Button("Settings") { onOpenSettings(.ask) }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.primary)
+                        Button("Settings") {
+                            OrbitSettingsWindowController.shared.focusProvider(resolvedModelSelection.providerID)
+                            onOpenSettings(.ask)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
                     }
                 }
                 .frame(maxWidth: readingWidth)
@@ -337,6 +340,31 @@ struct OrbitAskComposerView: View {
         }
     }
 
+    static func pickLocalFolder(
+        startingAt currentPath: String? = nil,
+        completion: @escaping (String) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "Choose Project Folder")
+        panel.prompt = String(localized: "Select Folder")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        if let currentPath, !currentPath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true)
+        }
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            completion(url.path)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handler)
+        } else {
+            panel.begin(completionHandler: handler)
+        }
+    }
+
     static func chooseWorkspaceFolder(
         currentPath: String?,
         originThreadID: UUID?,
@@ -346,7 +374,7 @@ struct OrbitAskComposerView: View {
         ensureThread: @escaping () -> BrowserAskThread
     ) {
         let panel = NSOpenPanel()
-        panel.title = String(localized: "Choose Workspace Folder")
+        panel.title = String(localized: "Choose Project Folder")
         panel.prompt = String(localized: "Select Folder")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -406,9 +434,10 @@ struct OrbitAskComposerView: View {
                         )
                     } label: {
                         Label(
-                            thread?.workspaceName == nil ? "Bind Workspace Folder…" : "Change Workspace Folder…",
+                            thread?.workspaceName == nil ? "Choose Project Folder…" : "Change Project Folder…",
                             systemImage: "folder.badge.plus")
                     }
+                    .disabled(thread?.isRunning == true)
                     if let path = thread?.workspacePath {
                         Button {
                             NSWorkspace.shared.activateFileViewerSelecting([
@@ -420,8 +449,9 @@ struct OrbitAskComposerView: View {
                         Button(role: .destructive) {
                             if let id = thread?.id { ask.setWorkspace(nil, for: id) }
                         } label: {
-                            Label("Clear Workspace Folder", systemImage: "xmark.circle")
+                            Label("Clear Project Folder", systemImage: "xmark.circle")
                         }
+                        .disabled(thread?.isRunning == true)
                     }
                     if let activePage = currentWebPageContext {
                         Divider()
@@ -464,8 +494,9 @@ struct OrbitAskComposerView: View {
                     Button(role: .destructive) {
                         if let id = thread?.id { ask.setWorkspace(nil, for: id) }
                     } label: {
-                        Label("Clear Workspace Folder", systemImage: "xmark.circle")
+                        Label("Clear Project Folder", systemImage: "xmark.circle")
                     }
+                    .disabled(thread?.isRunning == true)
                 }
             }
             .labelStyle(.titleAndIcon)
@@ -931,7 +962,16 @@ struct OrbitAskComposerView: View {
                     ForEach(ask.providers) { p in
                         Section(p.title) {
                             if !p.isReady {
-                                Label(p.readiness.title, systemImage: "exclamationmark.circle")
+                                if let onOpenSettings {
+                                    Button {
+                                        OrbitSettingsWindowController.shared.focusProvider(p.id)
+                                        onOpenSettings(.ask)
+                                    } label: {
+                                        Label("\(p.readiness.title) — Sign In…", systemImage: "exclamationmark.circle")
+                                    }
+                                } else {
+                                    Label(p.readiness.title, systemImage: "exclamationmark.circle")
+                                }
                             } else if p.id == "pi", p.models.count > 8 {
                                 modelChoices(p.models.filter(\.isDefault), provider: p, selected: model?.id)
                                 let groups = Dictionary(grouping: p.models.filter { !$0.isDefault }) {

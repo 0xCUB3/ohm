@@ -21,7 +21,6 @@ struct OrbitTopbarView: View {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isDownloadsPresented = false
     @State private var fadesLeadingEdge = false
     @State private var fadesTrailingEdge = false
 
@@ -120,7 +119,7 @@ struct OrbitTopbarView: View {
 
     private var showsDownloadsButton: Bool {
         guard !isActiveSpaceLocked else { return false }
-        return hasLiveDownload || !model.newUtilityDownloads.isEmpty || isDownloadsPresented
+        return hasLiveDownload || !model.newUtilityDownloads.isEmpty || model.chrome.isDownloadsPresented
     }
 
     var body: some View {
@@ -287,7 +286,7 @@ struct OrbitTopbarView: View {
         .frame(maxWidth: .infinity)
         .onChange(of: isActiveSpaceLocked, initial: true) { _, locked in
             if locked {
-                isDownloadsPresented = false
+                model.chrome.isDownloadsPresented = false
             }
         }
     }
@@ -340,22 +339,22 @@ struct OrbitTopbarView: View {
         return OrbitButton(
             systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle",
             accessibilityLabel: "Downloads",
-            isActive: isDownloadsPresented && !isActiveSpaceLocked,
+            isActive: model.chrome.isDownloadsPresented && !isActiveSpaceLocked,
             action: {
                 guard !isActiveSpaceLocked else {
-                    isDownloadsPresented = false
+                    model.chrome.isDownloadsPresented = false
                     return
                 }
-                isDownloadsPresented.toggle()
-                if isDownloadsPresented, let profileID = activeSpace?.profileID {
+                model.chrome.isDownloadsPresented.toggle()
+                if model.chrome.isDownloadsPresented, let profileID = activeSpace?.profileID {
                     _ = model.pages.downloadCenter.acknowledgeItems(for: profileID)
                 }
             }
         )
         .popover(
             isPresented: Binding(
-                get: { isDownloadsPresented && !isActiveSpaceLocked },
-                set: { isDownloadsPresented = $0 && !isActiveSpaceLocked }
+                get: { model.chrome.isDownloadsPresented && !isActiveSpaceLocked },
+                set: { model.chrome.isDownloadsPresented = $0 && !isActiveSpaceLocked }
             ),
             arrowEdge: .bottom
         ) {
@@ -441,19 +440,27 @@ private struct OrbitDownloadsPopoverView: View {
                 .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                 .frame(height: 0.5)
 
-            ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(downloads) { item in
-                        OrbitDownloadRow(
-                            item: item,
-                            downloadCenter: downloadCenter,
-                            canAccessFiles: canAccessFiles
-                        )
+            if downloads.isEmpty {
+                Text("No downloads")
+                    .font(.system(size: 12))
+                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 20)
+            } else {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(downloads) { item in
+                            OrbitDownloadRow(
+                                item: item,
+                                downloadCenter: downloadCenter,
+                                canAccessFiles: canAccessFiles
+                            )
+                        }
                     }
+                    .padding(6)
                 }
-                .padding(6)
+                .frame(maxHeight: 280)
             }
-            .frame(maxHeight: 280)
         }
         .frame(width: 280)
     }

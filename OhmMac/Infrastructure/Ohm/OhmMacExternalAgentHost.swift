@@ -310,7 +310,7 @@ final class OhmMacExternalAgentHost {
         let agent = names.count == 1 ? names.first : nil
         let action = BrowserAgentAction(
             agentName: agent ?? String(localized: "A command line agent"), summary: request.actionSummary,
-            site: request.domain)
+            site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let question = Question()
         return await withTaskCancellationHandler {
             await approvals.allows(action, for: ObjectIdentifier(question))

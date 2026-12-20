@@ -21,24 +21,23 @@ extension SPUUpdater: BrowserSoftwareUpdateChecking {}
 /// verifies, downloads, resumes, skips, or installs an update.
 @MainActor
 final class BrowserSoftwareUpdateRefreshCoordinator {
+    // MARK: - Static Variables
+
     static let minimumAutomaticCheckInterval: TimeInterval = 60 * 60
 
+    // MARK: - Variables
+
     private let updater: any BrowserSoftwareUpdateChecking
-    private let model: BrowserSoftwareUpdateModel
     private var pendingCheck: BrowserSoftwareUpdateCheck?
-    private var downloadsNextOffer = false
     private var lastAutomaticRefreshRequestDate: Date?
 
-    init(
-        updater: any BrowserSoftwareUpdateChecking,
-        model: BrowserSoftwareUpdateModel
-    ) {
+    // MARK: - Initializers
+
+    init(updater: any BrowserSoftwareUpdateChecking) {
         self.updater = updater
-        self.model = model
-        model.refreshBeforeDownload = { [weak self] in
-            self?.downloadLatestUpdate()
-        }
     }
+
+    // MARK: - Actions
 
     func updaterDidStart(at date: Date = Date()) {
         requestAutomaticRefreshIfDue(at: date)
@@ -52,40 +51,16 @@ final class BrowserSoftwareUpdateRefreshCoordinator {
         _ = request(.userInitiated)
     }
 
-    func updateWasFound() {
-        guard downloadsNextOffer else { return }
-        downloadsNextOffer = false
-        model.installPresentedUpdate()
-    }
-
-    private func downloadLatestUpdate() {
-        _ = request(.downloadLatest)
-    }
-
     func channelDidChange() {
-        downloadsNextOffer = false
         updater.resetUpdateCycleAfterShortDelay()
-
         guard updater.sessionInProgress else { return }
         pendingCheck = updater.automaticallyChecksForUpdates ? .background : nil
-        guard model.beginRefreshingAvailableUpdate() else {
-            pendingCheck = nil
-            return
-        }
     }
 
     func updateCycleDidFinish() {
-        guard let pendingCheck else {
-            downloadsNextOffer = false
-            model.finishRefreshIfNeeded()
-            return
-        }
-
+        guard let pendingCheck else { return }
         self.pendingCheck = nil
-        guard start(pendingCheck) else {
-            model.finishRefreshIfNeeded()
-            return
-        }
+        _ = start(pendingCheck)
     }
 
     private func requestAutomaticRefreshIfDue(at date: Date) {
@@ -115,18 +90,8 @@ final class BrowserSoftwareUpdateRefreshCoordinator {
         }
         if updater.sessionInProgress {
             pendingCheck = check
-            if model.beginRefreshingAvailableUpdate(cancellation: { [weak self] in
-                self?.pendingCheck = nil
-                self?.downloadsNextOffer = false
-            }) {
-                return true
-            }
-
-            pendingCheck = nil
-            if check.isUserInitiated {
-                if updater.canCheckForUpdates {
-                    updater.checkForUpdates()
-                }
+            if check.isUserInitiated, updater.canCheckForUpdates {
+                updater.checkForUpdates()
             }
             return false
         }
@@ -137,9 +102,6 @@ final class BrowserSoftwareUpdateRefreshCoordinator {
     private func start(_ check: BrowserSoftwareUpdateCheck) -> Bool {
         guard !updater.sessionInProgress, updater.canCheckForUpdates else {
             return false
-        }
-        if check.downloadsOffer {
-            downloadsNextOffer = true
         }
         check.start(on: updater)
         return true
