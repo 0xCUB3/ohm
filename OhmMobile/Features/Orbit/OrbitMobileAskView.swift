@@ -148,6 +148,7 @@ private struct OrbitMobileAskContent: View {
     @State private var hasUnseenUpdates = false
     @State private var isRetryingHost = false
     @State private var scrollToBottomRequest = 0
+    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @FocusState private var isComposerFocused: Bool
 
     private var draftBinding: Binding<String> {
@@ -270,9 +271,8 @@ private struct OrbitMobileAskContent: View {
     private var headerBar: some View {
         HStack(spacing: 8) {
             Menu {
-                let layout = AskSidebarRowLayoutStore.shared.layout
                 let buckets = ask.triageBuckets(
-                    workingShelfEnabled: layout.workingShelfEnabled,
+                    workingShelfEnabled: workingShelfEnabled,
                     isSpaceLocked: isSpaceLocked,
                     spaceIDForTab: spaceIDForTab
                 )
@@ -839,7 +839,7 @@ struct OrbitMobileAskHostMenu: View {
         } label: {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(currentMac?.isReachable == true ? Color.green.opacity(0.85) : palette.secondaryText)
+                    .fill(currentMac?.isReachable == true ? Color.accentColor.opacity(0.85) : palette.secondaryText)
                     .frame(width: 6, height: 6)
                 Text(currentMac?.name ?? String(localized: "Mac"))
                     .font(.caption)

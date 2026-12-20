@@ -202,7 +202,7 @@ struct OrbitSelectionDotOverlay: View {
     let controller: OrbitSelectionDotController
     let ohm: OhmIntelligenceHost?
     let spaceID: UUID?
-    let onOpenInSplit: (UUID) -> Void
+    let onOpenInDrawer: (UUID) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -387,9 +387,9 @@ struct OrbitSelectionDotOverlay: View {
                 }
 
                 if controller.activeThreadID != nil {
-                    Button("Open in Ask", systemImage: "sidebar.right") {
-                        if let id = controller.promote() { onOpenInSplit(id) }
-                    }.labelStyle(.iconOnly).buttonStyle(.plain).help("Open in Ask")
+                    Button("Open in Side", systemImage: "sidebar.right") {
+                        if let id = controller.promote() { onOpenInDrawer(id) }
+                    }.labelStyle(.iconOnly).buttonStyle(.plain).help("Open in Side")
                 }
                 Button {
                     stagedSources = []

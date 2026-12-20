@@ -61,6 +61,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     let approval: BrowserAskApproval
     var threadTag: String? = nil
+    var queuePositionText: String? = nil
     var prompt: String? = nil
     var subtitle: String? = nil
     var primaryTitle: String? = nil
@@ -117,7 +118,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let card = VStack(alignment: .leading, spacing: 8) {
-            if threadTag != nil || onDismiss != nil {
+            if threadTag != nil || queuePositionText != nil || onDismiss != nil {
                 headerRow
             }
 
@@ -210,6 +211,11 @@ struct OrbitApprovalCard<Accessory: View>: View {
                     .truncationMode(.tail)
             }
             Spacer(minLength: 4)
+            if let queuePositionText, !queuePositionText.isEmpty {
+                Text(verbatim: queuePositionText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             if let onDismiss {
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
@@ -348,7 +354,8 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
 extension OrbitApprovalCard where Accessory == EmptyView {
     init(
-        approval: BrowserAskApproval, threadTag: String? = nil, prompt: String? = nil, subtitle: String? = nil,
+        approval: BrowserAskApproval, threadTag: String? = nil, queuePositionText: String? = nil, prompt: String? = nil,
+        subtitle: String? = nil,
         primaryTitle: String? = nil, showsPrimary: Bool = true, primaryDisabled: Bool = false,
         isResolving: Bool = false, resolvingMessage: String = String(localized: "Sending…"),
         errorMessage: String? = nil, isElevated: Bool = false, usesBuiltInSurface: Bool = true,
@@ -357,7 +364,8 @@ extension OrbitApprovalCard where Accessory == EmptyView {
         onDismiss: (() -> Void)? = nil
     ) {
         self.init(
-            approval: approval, threadTag: threadTag, prompt: prompt, subtitle: subtitle, primaryTitle: primaryTitle,
+            approval: approval, threadTag: threadTag, queuePositionText: queuePositionText, prompt: prompt,
+            subtitle: subtitle, primaryTitle: primaryTitle,
             showsPrimary: showsPrimary, primaryDisabled: primaryDisabled, isResolving: isResolving,
             resolvingMessage: resolvingMessage, errorMessage: errorMessage, isElevated: isElevated,
             usesBuiltInSurface: usesBuiltInSurface, accessibilityPrefix: accessibilityPrefix,

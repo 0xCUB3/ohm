@@ -25,9 +25,9 @@ final class OrbitAgentBeadsController {
     var focusedThreadID: UUID?
     var urgentApprovalThreadID: UUID?
     var activeHost: OrbitAgentBeadsHost = .topbar
-    /// 1-click handler: opens a live thread in the side drawer (or switches the Ask tab).
+    /// 1-click handler: opens a live thread in Ask Side (or switches the Ask Tab).
     @ObservationIgnored var onSelectThread: ((UUID) -> Void)?
-    @ObservationIgnored var onOpenInSplit: ((UUID) -> Void)?
+    @ObservationIgnored var onOpenInDrawer: ((UUID) -> Void)?
     @ObservationIgnored var onOpenInTab: ((UUID) -> Void)?
     var lastAutoPoppedApprovalID: UUID?
     var lockedSpaceIDs: Set<UUID> = []
@@ -124,8 +124,8 @@ final class OrbitAgentBeadsController {
 /// Borderless-safe single adaptive status pill living in Orbit's Topbar or Sidebar footer.
 /// - Zero pixels when idle OR when already viewing the Ask full tab.
 /// - Surfaces only live threads from `AskSessionStore.shellStatusThreads` in priority order:
-///   `Needs input` (amber) -> `Working` (spinner) -> `Failed` (red) -> `Done` (green).
-/// - Clicking with 1 live thread opens it straight in the side drawer; 2+ opens the compact popover.
+///   `Needs input` (warning) -> `Working` (spinner) -> `Failed` (danger) -> `Done` (positive).
+/// - Clicking with 1 live thread opens it straight in Ask Side; 2+ opens the compact popover.
 struct OrbitAgentBeadsButton: View {
     let ohm: OhmIntelligenceHost?
     let controller: OrbitAgentBeadsController
@@ -294,13 +294,13 @@ struct OrbitAgentBeadsButton: View {
                         controller.closeCard()
                     }
                 },
-                onOpenInSplit: { id in
+                onOpenInDrawer: { id in
                     var t = Transaction()
                     t.disablesAnimations = true
                     withTransaction(t) {
                         controller.closeCard()
                     }
-                    controller.onOpenInSplit?(id)
+                    controller.onOpenInDrawer?(id)
                 },
                 onOpenInTab: { id in
                     var t = Transaction()
@@ -425,7 +425,7 @@ private struct OrbitAgentBeadsPopover: View {
     let onAnswerApproval: (BrowserAskThread, BrowserAskApproval, Bool) -> Void
     let onStopThread: (UUID) -> Void
     let onSettleThread: (UUID) -> Void
-    let onOpenInSplit: (UUID) -> Void
+    let onOpenInDrawer: (UUID) -> Void
     let onOpenInTab: (UUID) -> Void
     let onSettleAllDone: () -> Void
     let onClose: () -> Void
@@ -592,7 +592,7 @@ private struct OrbitAgentBeadsPopover: View {
                         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(secondaryInk)
-                    Button("Open in Ask") { onOpenInSplit(thread.id) }
+                    Button("Open in Side") { onOpenInDrawer(thread.id) }
                         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(primaryInk.opacity(0.85))
@@ -614,7 +614,7 @@ private struct OrbitAgentBeadsPopover: View {
                 .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
 
                 HStack(spacing: 8) {
-                    Button("Open in Ask") { onOpenInSplit(thread.id) }
+                    Button("Open in Side") { onOpenInDrawer(thread.id) }
                         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 5))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(primaryInk.opacity(0.9))
@@ -625,7 +625,7 @@ private struct OrbitAgentBeadsPopover: View {
                                 .fill(primaryInk.opacity(0.08))
                         }
 
-                    Button("Open as Full Tab") { onOpenInTab(thread.id) }
+                    Button("Open in Tab") { onOpenInTab(thread.id) }
                         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(secondaryInk)

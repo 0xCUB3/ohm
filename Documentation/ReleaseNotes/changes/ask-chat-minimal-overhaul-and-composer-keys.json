@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-minimal-sidebar-rows",
+      "category": "improved",
+      "message": "Ask thread lists now use a cleaner, consistent two-line layout across macOS and iOS.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-composer-queue-keys-and-approval-counter",
+      "category": "improved",
+      "message": "Ask on macOS now queues follow-ups on Return, steers active turns on Command-Return, recalls the last prompt on Up Arrow, shows an approval count when multiple prompts wait, simplifies the composer menu by removing Compare Open Tabs, and keeps threads active while restoring page focus when closing Ask Side.",
+      "platforms": ["mac"]
+    }
+  ]
+}

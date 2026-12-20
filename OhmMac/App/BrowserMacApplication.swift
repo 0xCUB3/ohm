@@ -38,7 +38,26 @@ final class BrowserMacApplication {
     /// settings show it.
     let agentEndpoint = BrowserAgentEndpointStatus()
     /// Ohm's Ask and Device Link, which hold nothing until first used.
-    private(set) lazy var ohm = OhmIntelligenceHost.mac(self)
+    private(set) lazy var ohm: OhmIntelligenceHost = {
+        let base = OhmIntelligenceHost.mac(self)
+        return OhmIntelligenceHost { [weak self] in
+            let made = base.activate()
+            made.ask.isSpaceLocked = { [weak self] spaceID in
+                guard let self, let space = self.browser.spaceModel(spaceID) else { return true }
+                return self.spaceAccess.isLocked(space)
+            }
+            made.ask.spaceIDForTab = { [weak self] tabID in
+                guard let self else { return nil }
+                for workspace in self.browser.core.state.workspaces.values {
+                    for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                        return space.id
+                    }
+                }
+                return nil
+            }
+            return made
+        }
+    }()
     let shortcuts: BrowserShortcutStore
     let softwareUpdates: BrowserSoftwareUpdateService
     let pagePoolRegistry: BrowserPagePoolRegistry
