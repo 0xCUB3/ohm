@@ -66,8 +66,7 @@ struct OrbitAskTabView: View {
     /// Optional independent thread binding (used by the Companion Ask Drawer so it never collides
     /// with the full Ask tab's `ask.selectedThreadID`).
     var boundThreadID: Binding<UUID?>? = nil
-    var isDrawerPresented: Bool = false
-    var isSourcePickerPresented: Binding<Bool>? = nil
+    var isDrawerPresented: Bool = true
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
     var onDockToSidebar: ((UUID) -> Void)? = nil
@@ -84,7 +83,6 @@ struct OrbitAskTabView: View {
                     ask: ask,
                     boundThreadID: boundThreadID,
                     isDrawerPresented: isDrawerPresented,
-                    externalSourcePickerPresented: isSourcePickerPresented,
                     onOpenSettings: onOpenSettings,
                     onExpandToFullTab: onExpandToFullTab,
                     onDockToSidebar: onDockToSidebar,
@@ -124,7 +122,6 @@ private struct OrbitAskTabContent: View {
     let ask: AskSessionStore
     let boundThreadID: Binding<UUID?>?
     let isDrawerPresented: Bool
-    let externalSourcePickerPresented: Binding<Bool>?
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onExpandToFullTab: (() -> Void)?
     let onDockToSidebar: ((UUID) -> Void)?
@@ -136,8 +133,7 @@ private struct OrbitAskTabContent: View {
     @FocusState private var isComposerFocused: Bool
     @State private var chosen: [BrowserAskPageContext.Source] = []
     @State private var sourceError = false
-    @State private var localShowsSourcePicker = false
-    @State private var submitRequest = 0
+    @State private var showsSourcePicker = false
     @AppStorage("orbit.ask.showsThreadSidebar") private var showsThreadSidebar = true
     @AppStorage("orbit.ask.threadSidebarWidth") private var storedThreadSidebarWidth: Double = 248
     @State private var liveThreadSidebarWidth: Double?
@@ -147,6 +143,7 @@ private struct OrbitAskTabContent: View {
     @State private var isNearBottom = true
     @State private var hasUnseenUpdates = false
     @State private var scrollToBottomRequest = 0
+    @State private var threadPendingDeletion: BrowserAskThread?
 
     private var isDrawer: Bool { onCloseDrawer != nil }
     private var activeThreadID: UUID? {
@@ -176,13 +173,6 @@ private struct OrbitAskTabContent: View {
                 max(Self.threadSidebarWidthRange.lowerBound, liveThreadSidebarWidth ?? storedThreadSidebarWidth)
             )
         )
-    }
-    private var showsSourcePickerBinding: Binding<Bool> {
-        externalSourcePickerPresented ?? $localShowsSourcePicker
-    }
-    private var showsSourcePicker: Bool {
-        get { showsSourcePickerBinding.wrappedValue }
-        nonmutating set { showsSourcePickerBinding.wrappedValue = newValue }
     }
 
     // MARK: - Body
@@ -232,7 +222,8 @@ private struct OrbitAskTabContent: View {
                                         range: Self.threadSidebarWidthRange,
                                         defaultWidth: Self.defaultThreadSidebarWidth,
                                         invertDelta: false,
-                                        liveWidth: $liveThreadSidebarWidth
+                                        liveWidth: $liveThreadSidebarWidth,
+                                        accessibilityLabelText: "Resize Thread Sidebar"
                                     )
                                 }
                                 .zIndex(1)
@@ -250,41 +241,31 @@ private struct OrbitAskTabContent: View {
                         Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
                     }
                     if isCenteredEmpty {
-                        ZStack(alignment: .bottomLeading) {
-                            VStack(spacing: 14) {
-                                Spacer(minLength: 0)
-                                if let contextLabel = thread?.workspaceName {
-                                    Label(contextLabel, systemImage: "folder")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
-                                } else if let host, !host.isLocal {
-                                    Label(host.name, systemImage: host.symbol)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.secondary)
-                                }
-                                composerBar.frame(width: width)
-                                if !favoriteTabs.isEmpty, let model {
-                                    OrbitStartFavoritesGrid(tabs: favoriteTabs, model: model)
-                                        .frame(maxWidth: width)
-                                        .padding(.top, 6)
-                                }
-                                Spacer(minLength: 0)
-                                Spacer(minLength: 0)
+                        VStack(spacing: 14) {
+                            Spacer(minLength: 0)
+                            if let contextLabel = thread?.workspaceName {
+                                Label(contextLabel, systemImage: "folder")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            } else if let host, !host.isLocal {
+                                Label(host.name, systemImage: host.symbol)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
                             }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                            sourcePickerOverlay(
-                                leading: max(OrbitTokens.inset, (mainWidth - width) / 2 + OrbitTokens.inset),
-                                bottom: 18)
+                            composerBar.frame(width: width)
+                            if !favoriteTabs.isEmpty, let model {
+                                OrbitStartFavoritesGrid(tabs: favoriteTabs, model: model)
+                                    .frame(maxWidth: width)
+                                    .padding(.top, 6)
+                            }
+                            Spacer(minLength: 0)
+                            Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ZStack(alignment: .bottomLeading) {
-                            transcriptArea(width: width).frame(width: width).frame(maxHeight: .infinity)
-                            sourcePickerOverlay(leading: OrbitTokens.inset, bottom: 6)
-                        }
-                        .frame(width: width)
-                        .frame(maxHeight: .infinity)
+                        transcriptArea(width: width)
+                            .frame(width: width)
+                            .frame(maxHeight: .infinity)
                         if let thread, let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
                             OrbitAskHandoffRow(
                                 from: pending.from,
@@ -308,14 +289,13 @@ private struct OrbitAskTabContent: View {
                         Color(nsColor: .textBackgroundColor)
                         OrbitSpaceAtmosphere(
                             style: .canvas,
-                            spaceTint: OrbitWindowBackgroundView.spaceTint(for: model)
+                            spaceTint: model?.activeSpaceTint
                         )
                         .opacity(isUniversalNewTab ? 1 : 0)
                     }
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: isUniversalNewTab)
                 }
             }
-            .onExitCommand { if showsSourcePicker { showsSourcePicker = false } }
         }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)
@@ -347,6 +327,7 @@ private struct OrbitAskTabContent: View {
             }
         }
         .onChange(of: isDrawerPresented, initial: true) { _, presented in
+            if !presented { showsSourcePicker = false }
             guard isDrawer else { return }
             if presented {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -355,6 +336,25 @@ private struct OrbitAskTabContent: View {
             } else {
                 isComposerFocused = false
             }
+        }
+        .confirmationDialog(
+            "Delete Thread?",
+            isPresented: Binding(
+                get: { threadPendingDeletion != nil },
+                set: { if !$0 { threadPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: threadPendingDeletion
+        ) { thread in
+            Button("Delete", role: .destructive) {
+                ask.deleteThread(thread.id)
+                threadPendingDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {
+                threadPendingDeletion = nil
+            }
+        } message: { thread in
+            Text("“\(thread.title)” will be permanently deleted.")
         }
     }
 
@@ -371,128 +371,14 @@ private struct OrbitAskTabContent: View {
             isFullTab: !isDrawer,
             showsFolderInHeader: showsFolderInHeader,
             readingWidth: Self.readingWidth,
-            submitRequest: submitRequest,
             isComposerFocused: $isComposerFocused,
             chosen: $chosen,
             sourceError: $sourceError,
-            showsSourcePicker: showsSourcePickerBinding,
+            showsSourcePicker: $showsSourcePicker,
             onOpenSettings: onOpenSettings,
             currentThreadID: { activeThreadID },
             ensureActiveThread: ensureActiveThread
         )
-    }
-
-    @ViewBuilder
-    private func sourcePickerOverlay(leading: CGFloat, bottom: CGFloat) -> some View {
-        if showsSourcePicker {
-            Color.clear.contentShape(Rectangle()).onTapGesture { showsSourcePicker = false }
-            sourcePickerPopover
-                .orbitFloatCard(cornerRadius: OrbitTokens.peekCornerRadius, colorScheme: colorScheme)
-                .padding(.leading, leading)
-                .padding(.bottom, bottom)
-                .transition(.orbitFluidPop(anchor: .bottomLeading))
-        }
-    }
-
-    private var sourcePickerPopover: some View {
-        let openSources = model?.browser.shownSpace?.tabs.models.compactMap { model?.askSource($0.id) } ?? []
-        return VStack(alignment: .leading, spacing: 2) {
-            if chosen.isEmpty, let turn = thread?.turns.last, !turn.state.isRunning,
-                let sources = turn.attachedPage?.sources, !sources.isEmpty
-            {
-                Button {
-                    chosen = sources
-                    sourceError = false
-                    showsSourcePicker = false
-                    isComposerFocused = true
-                    if trimmedPrompt.isEmpty { ask.setDraft(turn.prompt, for: thread?.id) }
-                } label: {
-                    Label("Edit Compared Tabs", systemImage: "pencil").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-
-                Button {
-                    chosen = sources
-                    showsSourcePicker = false
-                    ask.setDraft(turn.prompt, for: thread?.id)
-                    submitRequest += 1
-                } label: {
-                    Label("Refresh Comparison", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .disabled(!trimmedPrompt.isEmpty || ask.sendBlocker(in: thread) != nil)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-
-                Divider().padding(.vertical, 4)
-            }
-
-            if openSources.isEmpty {
-                Text("No open web pages to compare")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-            } else {
-                let sourceRows = VStack(alignment: .leading, spacing: 2) {
-                    ForEach(openSources) { source in
-                        let picked = chosen.contains { $0.id == source.id }
-                        Button {
-                            sourceError = false
-                            if picked {
-                                chosen.removeAll { $0.id == source.id }
-                            } else if chosen.count < 6 {
-                                chosen.append(source)
-                            }
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: picked ? "checkmark" : "rectangle.on.rectangle")
-                                    .font(.system(size: 11, weight: picked ? .semibold : .regular))
-                                    .foregroundStyle(picked ? Color.accentColor : Color.secondary)
-                                    .frame(width: 14)
-                                Text(verbatim: source.title)
-                                    .font(.system(size: 12.5))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!picked && chosen.count >= 6)
-                    }
-                }
-                ViewThatFits(in: .vertical) {
-                    sourceRows
-                    ScrollView { sourceRows }.frame(maxHeight: 220)
-                }
-            }
-
-            if !chosen.isEmpty {
-                Divider().padding(.vertical, 4)
-                Button {
-                    chosen = []
-                    sourceError = false
-                    showsSourcePicker = false
-                } label: {
-                    Label("Clear Tabs", systemImage: "xmark")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-            }
-        }
-        .font(.system(size: 12.5))
-        .padding(8)
-        .frame(width: 260)
     }
 
     // MARK: - Actions - Header & Threads
@@ -527,7 +413,10 @@ private struct OrbitAskTabContent: View {
                                     Button {
                                         OrbitAskComposerView.chooseWorkspaceFolder(
                                             currentPath: thread.workspacePath,
+                                            originThreadID: thread.id,
+                                            originHostDeviceID: thread.hostDeviceID,
                                             ask: ask,
+                                            currentThreadID: { activeThreadID },
                                             ensureThread: ensureActiveThread
                                         )
                                     } label: {
@@ -727,7 +616,7 @@ private struct OrbitAskTabContent: View {
                         Label(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin")
                     }
                     Button(role: .destructive) {
-                        ask.deleteThread(thread.id)
+                        threadPendingDeletion = thread
                     } label: {
                         Label("Delete Thread", systemImage: "trash")
                     }

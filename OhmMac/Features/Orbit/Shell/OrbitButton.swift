@@ -98,6 +98,7 @@ struct OrbitCircularGlassButton: View {
     var action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -115,11 +116,11 @@ struct OrbitCircularGlassButton: View {
                         )
                 }
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.24 : 0.10), radius: 8, y: 2)
-                .scaleEffect(isHovered ? 1.05 : 1.0)
+                .scaleEffect(isHovered && !reduceMotion ? 1.05 : 1.0)
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) {
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
                 isHovered = hovering
             }
         }

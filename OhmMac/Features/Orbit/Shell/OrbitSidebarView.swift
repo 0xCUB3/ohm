@@ -23,7 +23,7 @@ struct OrbitSidebarView: View {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isNewTabHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var spaces: [SpaceModel] {
         model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
@@ -122,7 +122,7 @@ struct OrbitSidebarView: View {
                     .transition(.opacity)
             }
         }
-        .animation(OrbitTokens.microSpring, value: showsAgentFooter)
+        .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: showsAgentFooter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -213,28 +213,20 @@ struct OrbitSidebarView: View {
 
                 Text("New Tab")
                     .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(
-                        isNewTabHovered
-                            ? OrbitTokens.primaryInk(for: colorScheme)
-                            : OrbitTokens.secondaryInk(for: colorScheme)
-                    )
+                    .foregroundStyle(OrbitTokens.secondaryInk(for: colorScheme))
 
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 7)
             .frame(height: OrbitTokens.controlHeight)
-            .background {
-                if isNewTabHovered {
-                    RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                        .fill(OrbitTokens.hoverFill(for: colorScheme))
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isNewTabHovered = hovering }
-        }
+        .buttonStyle(
+            OrbitPressButtonStyle(
+                pressedScale: 0.985,
+                cornerRadius: OrbitTokens.tabCornerRadius,
+                showsHoverFill: true
+            )
+        )
         .accessibilityIdentifier("orbit-sidebar-new-tab")
     }
 
@@ -389,6 +381,7 @@ private struct OrbitSidebarFolderRow: View {
     let depth: Int
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var childRows: [SidebarRow] {
@@ -398,7 +391,7 @@ private struct OrbitSidebarFolderRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(OrbitTokens.disclosureSpring) {
+                withAnimation(reduceMotion ? nil : OrbitTokens.disclosureSpring) {
                     _ = model.browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
                 }
             } label: {
@@ -424,19 +417,19 @@ private struct OrbitSidebarFolderRow: View {
                 }
                 .padding(.horizontal, 7)
                 .frame(height: OrbitTokens.controlHeight)
-                .background {
-                    if isHovered {
-                        RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                            .fill(OrbitTokens.hoverFill(for: colorScheme))
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                OrbitPressButtonStyle(
+                    pressedScale: 0.985,
+                    cornerRadius: OrbitTokens.tabCornerRadius,
+                    showsHoverFill: true
+                )
+            )
             .padding(.leading, CGFloat(depth) * OrbitTokens.folderIndent)
             .onHover { hovering in
-                withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
+                withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
             }
+            .accessibilityValue(folder.isCollapsed ? "Collapsed" : "Expanded")
 
             if !folder.isCollapsed, !childRows.isEmpty {
                 OrbitSidebarRowList(

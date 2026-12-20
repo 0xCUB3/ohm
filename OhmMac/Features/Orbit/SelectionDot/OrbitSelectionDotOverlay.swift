@@ -29,7 +29,14 @@ final class OrbitSelectionDotController {
     var draft: String = ""
     private(set) var activeThreadID: UUID?
     private weak var askStore: AskSessionStore?
+    @ObservationIgnored private weak var previousResponder: NSResponder?
+    @ObservationIgnored private weak var previousWindow: NSWindow?
+    @ObservationIgnored private weak var cardTextField: NSTextField?
     private var unavailable = false
+
+    func setCardTextField(_ field: NSTextField?) {
+        cardTextField = field
+    }
     var turn: BrowserAskTurn? { activeThreadID.flatMap { askStore?.thread($0)?.turns.last } }
     var isStreaming: Bool { turn?.state.isRunning == true }
     var answer: String {
@@ -49,6 +56,11 @@ final class OrbitSelectionDotController {
 
     func expandFromDot() {
         guard anchor != nil else { return }
+        if !isExpanded, let win = NSApp.keyWindow {
+            previousWindow = win
+            let responder = win.firstResponder
+            previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
+        }
         isExpanded = true
         draft = ""
     }
@@ -90,14 +102,41 @@ final class OrbitSelectionDotController {
         unavailable = false
         draft = ""
         anchor = nil
+        previousResponder = nil
+        previousWindow = nil
+        cardTextField = nil
         return id
     }
 
     func dismiss() {
         // Closing via × or Esc is always safe: preserve any submitted conversation and only discard empty threads.
+        restorePreviousResponder()
         if let id = promote(), askStore?.thread(id)?.turns.isEmpty == true {
             askStore?.deleteThread(id)
         }
+    }
+
+    private func restorePreviousResponder() {
+        let prev = previousResponder
+        let win = previousWindow
+        let field = cardTextField
+        previousResponder = nil
+        previousWindow = nil
+        cardTextField = nil
+
+        guard let prev, let win, prev !== win,
+            win.isKeyWindow,
+            win.attachedSheet == nil,
+            NSApp.modalWindow == nil
+        else { return }
+        if let prevView = prev as? NSView, prevView.window !== win { return }
+        let current = win.firstResponder
+        let focusIsInCardOrNil =
+            current == nil
+            || current === win
+            || (field != nil && (current === field || current === field?.currentEditor()))
+        guard focusIsInCardOrNil else { return }
+        win.makeFirstResponder(prev)
     }
 }
 
@@ -249,13 +288,13 @@ struct OrbitSelectionDotOverlay: View {
                     .frame(width: 10, height: 10)
             }
             .orbitElevatedShadow(colorScheme: colorScheme, prominence: .pill)
-            .scaleEffect(isDotHovered ? 1.15 : 1)
+            .scaleEffect(isDotHovered && !reduceMotion ? 1.15 : 1)
             .frame(width: 26, height: 26)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            withAnimation(OrbitTokens.selectorSpring) { isDotHovered = hovering }
+            withAnimation(reduceMotion ? nil : OrbitTokens.selectorSpring) { isDotHovered = hovering }
         }
         .position(point)
         .accessibilityIdentifier("orbit-selection-dot")
@@ -328,9 +367,13 @@ struct OrbitSelectionDotOverlay: View {
                     onReturn: { flags in
                         guard !checking else { return }
                         submitSelection(anchor: anchor, background: flags.contains(.command))
-                    }, onEscape: {
+                    },
+                    onEscape: {
                         stagedSources = []
                         controller.dismiss()
+                    },
+                    onFieldChange: { field in
+                        controller.setCardTextField(field)
                     }
                 )
                 .frame(height: 20)
@@ -368,10 +411,7 @@ struct OrbitSelectionDotOverlay: View {
         .orbitGlassSurface(
             in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
         )
-        .overlay {
-            RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-        }
+        .orbitHairlineRim(cornerRadius: OrbitTokens.peekCornerRadius)
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
         .frame(height: max(1, size.height - 32), alignment: below ? .top : .bottom)
         .offset(
@@ -523,17 +563,16 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
             }
 
             if let keyMon = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-                guard let self, let win = self.window, event.window === win, !self.isPalettePresented else {
-                    return event
-                }
-                if event.keyCode == 53 && self.isDotExpanded {
-                    if let tv = win.firstResponder as? NSTextView, tv.hasMarkedText() {
-                        return event
-                    }
-                    self.onEscape?()
-                    return nil
-                }
-                return event
+                guard let self, let win = self.window, event.window === win, win.isKeyWindow,
+                    win.attachedSheet == nil, NSApp.modalWindow == nil,
+                    !self.isPalettePresented, self.isDotExpanded,
+                    event.keyCode == 53,
+                    event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                        .subtracting([.capsLock, .numericPad, .function]).isEmpty,
+                    (win.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
+                else { return event }
+                self.onEscape?()
+                return nil
             } {
                 monitors.append(keyMon)
             }

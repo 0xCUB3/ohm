@@ -17,6 +17,8 @@ import UniformTypeIdentifiers
 struct OrbitWebContentSurface: View {
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
+    var peekExpandRequest: Int = 0
+    var isOverlayActive: Bool = false
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
@@ -105,6 +107,7 @@ struct OrbitWebContentSurface: View {
             if let peekRequest = activePeekRequest {
                 OrbitPeekOverlayView(
                     request: peekRequest,
+                    expandRequest: peekExpandRequest,
                     model: model,
                     coordinator: transientBrowsing
                 )
@@ -166,7 +169,11 @@ struct OrbitWebContentSurface: View {
     @ViewBuilder
     private var mainContent: some View {
         if let space = activeSpace, isSpaceLocked {
-            OrbitLockedSpaceCard(space: space, spaceAccess: model.spaceAccess) {
+            OrbitLockedSpaceCard(
+                space: space,
+                spaceAccess: model.spaceAccess,
+                allowsDefaultAction: !isOverlayActive && activePeekRequest == nil
+            ) {
                 model.synchronizeAfterLockChange()
             }
             .orbitWebCardStyle(colorScheme: colorScheme)
@@ -224,12 +231,24 @@ struct OrbitWebContentSurface: View {
                 ForEach(0..<max(0, count - 1), id: \.self) { dividerIndex in
                     let xOffset = leadingOffset(forDivider: dividerIndex, widths: widths, gap: gap)
                     OrbitSplitDividerHandle(
+                        index: dividerIndex,
+                        count: count,
+                        fraction: fractions[dividerIndex],
+                        adjacentFraction: fractions[dividerIndex + 1],
                         onDragChanged: { deltaX in
                             updateSplitDrag(
                                 dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth, count: count)
                         },
                         onDragEnded: {
                             commitSplitDrag()
+                        },
+                        onAdjustFraction: { deltaFraction in
+                            adjustSplitFraction(
+                                dividerIndex: dividerIndex,
+                                deltaFraction: deltaFraction,
+                                usableWidth: usableWidth,
+                                count: count
+                            )
                         },
                         onDoubleClick: {
                             equalizeSplitFractions(count: count)
@@ -306,18 +325,49 @@ struct OrbitWebContentSurface: View {
         if dragStartFractions == nil {
             dragStartFractions = base
         }
-        guard dividerIndex >= 0, dividerIndex + 1 < base.count else { return }
+        guard
+            let updated = clampedSplitFractions(
+                from: base,
+                dividerIndex: dividerIndex,
+                deltaFraction: deltaX / max(1, usableWidth),
+                usableWidth: usableWidth
+            )
+        else { return }
+        splitFractions = updated
+    }
 
-        let deltaFraction = deltaX / max(1, usableWidth)
+    private func adjustSplitFraction(
+        dividerIndex: Int,
+        deltaFraction: CGFloat,
+        usableWidth: CGFloat,
+        count: Int
+    ) {
+        guard
+            let updated = clampedSplitFractions(
+                from: normalizedFractions(for: count),
+                dividerIndex: dividerIndex,
+                deltaFraction: deltaFraction,
+                usableWidth: usableWidth
+            )
+        else { return }
+        splitFractions = updated
+        commitSplitDrag()
+    }
+
+    private func clampedSplitFractions(
+        from base: [CGFloat],
+        dividerIndex: Int,
+        deltaFraction: CGFloat,
+        usableWidth: CGFloat
+    ) -> [CGFloat]? {
+        guard dividerIndex >= 0, dividerIndex + 1 < base.count else { return nil }
         let minFraction: CGFloat = min(0.22, 220 / max(1, usableWidth))
         let pairSum = base[dividerIndex] + base[dividerIndex + 1]
         let nextLeft = min(max(base[dividerIndex] + deltaFraction, minFraction), pairSum - minFraction)
-        let nextRight = pairSum - nextLeft
-
         var updated = base
         updated[dividerIndex] = nextLeft
-        updated[dividerIndex + 1] = nextRight
-        splitFractions = updated
+        updated[dividerIndex + 1] = pairSum - nextLeft
+        return updated
     }
 
     private func commitSplitDrag() {
@@ -339,7 +389,7 @@ struct OrbitWebContentSurface: View {
     private func equalizeSplitFractions(count: Int) {
         guard count > 1 else { return }
         OrbitHaptics.alignment()
-        withAnimation(OrbitTokens.morphSpring) {
+        withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
             splitFractions = Array(repeating: 1.0 / CGFloat(count), count: count)
         }
         commitSplitDrag()
@@ -857,6 +907,7 @@ private struct OrbitLiveWebPane: View {
     let focusRestorationGate: BrowserWebFocusRestorationGate
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -875,19 +926,23 @@ private struct OrbitLiveWebPane: View {
                 OrbitFloatingFindPill(page: page, isPageActive: isPageActive)
                     .padding(8)
                     .transition(
-                        .orbitFluidPop(
-                            anchor: .topTrailing,
-                            appearScale: 0.75,
-                            dismissScale: 0.50,
-                            appearBlur: 4,
-                            dismissBlur: 6
-                        )
+                        reduceMotion
+                            ? .opacity
+                            : .orbitFluidPop(
+                                anchor: .topTrailing,
+                                appearScale: 0.75,
+                                dismissScale: 0.50,
+                                appearBlur: 4,
+                                dismissBlur: 6
+                            )
                     )
                     .zIndex(20)
             }
         }
         .animation(
-            page.isFindPresented ? OrbitTokens.findBarAppearSpring : OrbitTokens.findBarDismissSpring,
+            reduceMotion
+                ? nil
+                : (page.isFindPresented ? OrbitTokens.findBarAppearSpring : OrbitTokens.findBarDismissSpring),
             value: page.isFindPresented
         )
     }
@@ -950,7 +1005,7 @@ private struct OrbitFloatingFindPill: View {
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(
                         page.findMatchState.readsAsFailure
-                            ? Color.red.opacity(0.85)
+                            ? Color(nsColor: .systemRed).opacity(0.85)
                             : OrbitTokens.secondaryInk(for: colorScheme)
                     )
             }
@@ -985,10 +1040,7 @@ private struct OrbitFloatingFindPill: View {
         .padding(.trailing, 6)
         .frame(height: 32)
         .orbitGlassSurface(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
-        }
+        .orbitHairlineRim(cornerRadius: 10)
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .pill)
         .onKeyPress(.escape) {
             page.dismissFind()
@@ -1008,6 +1060,7 @@ private struct OrbitFloatingFindPill: View {
 
 private struct OrbitPeekOverlayView: View {
     let request: BrowserPeekRequest
+    let expandRequest: Int
     let model: BrowserRootModel
     let coordinator: BrowserTransientBrowsingCoordinator
 
@@ -1017,10 +1070,12 @@ private struct OrbitPeekOverlayView: View {
 
     init(
         request: BrowserPeekRequest,
+        expandRequest: Int,
         model: BrowserRootModel,
         coordinator: BrowserTransientBrowsingCoordinator
     ) {
         self.request = request
+        self.expandRequest = expandRequest
         self.model = model
         self.coordinator = coordinator
         _peekModel = State(
@@ -1044,6 +1099,7 @@ private struct OrbitPeekOverlayView: View {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { dismissPeek() }
+                    .accessibilityHidden(true)
 
                 HStack(alignment: .top, spacing: 10) {
                     // Centered 72% × 78% floating Peek card (`floatCornerRadius`, continuous).
@@ -1058,7 +1114,7 @@ private struct OrbitPeekOverlayView: View {
                                 )
                             )
                         } else {
-                            (colorScheme == .dark ? Color(white: 0.11) : Color.white)
+                            Color(nsColor: .windowBackgroundColor)
                                 .overlay {
                                     OrbitQuietProgressRing(size: 20)
                                 }
@@ -1089,7 +1145,6 @@ private struct OrbitPeekOverlayView: View {
                             accessibilityLabel: "Expand to Tab",
                             action: expandToTab
                         )
-                        .keyboardShortcut(.return, modifiers: .command)
                         OrbitCircularGlassButton(
                             systemImage: "rectangle.split.2x1",
                             accessibilityLabel: "Open in Split",
@@ -1101,9 +1156,8 @@ private struct OrbitPeekOverlayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onKeyPress(.escape) {
-            dismissPeek()
-            return .handled
+        .onChange(of: expandRequest) { _, _ in
+            expandToTab()
         }
         .task(id: request.id) {
             _ = peekModel.preparePage(isActive: scenePhase == .active)
@@ -1141,11 +1195,17 @@ private struct OrbitPeekOverlayView: View {
 // MARK: - Split Divider Drag Handle
 
 private struct OrbitSplitDividerHandle: View {
+    let index: Int
+    let count: Int
+    let fraction: CGFloat
+    let adjacentFraction: CGFloat
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: () -> Void
+    let onAdjustFraction: (CGFloat) -> Void
     let onDoubleClick: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isDragging = false
 
@@ -1156,7 +1216,7 @@ private struct OrbitSplitDividerHandle: View {
                 .fill(OrbitTokens.secondaryInk(for: colorScheme).opacity(isDragging ? 0.55 : 0.30))
                 .frame(width: 3, height: 34)
                 .opacity(isHovered || isDragging ? 1 : 0)
-                .scaleEffect(y: isDragging ? 1.12 : (isHovered ? 1 : 0.72))
+                .scaleEffect(y: reduceMotion ? 1 : (isDragging ? 1.12 : (isHovered ? 1 : 0.72)))
                 .allowsHitTesting(false)
         }
         .frame(width: 14)
@@ -1164,22 +1224,39 @@ private struct OrbitSplitDividerHandle: View {
         .contentShape(Rectangle())
         .pointerStyle(.columnResize)
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
         }
         .onTapGesture(count: 2) { onDoubleClick() }
         .gesture(
             DragGesture(minimumDistance: 2, coordinateSpace: .global)
                 .onChanged { value in
                     if !isDragging {
-                        withAnimation(OrbitTokens.microSpring) { isDragging = true }
+                        withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isDragging = true }
                     }
                     onDragChanged(value.translation.width)
                 }
                 .onEnded { _ in
-                    withAnimation(OrbitTokens.microSpring) { isDragging = false }
+                    withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isDragging = false }
                     onDragEnded()
                 }
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(count > 2 ? "Resize Split Divider \(index + 1)" : "Resize Split Panes")
+        .accessibilityValue(
+            count > 2
+                ? "\(Int((fraction * 100).rounded()))% and \(Int((adjacentFraction * 100).rounded()))%"
+                : "\(Int((fraction * 100).rounded()))%"
+        )
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                onAdjustFraction(0.05)
+            case .decrement:
+                onAdjustFraction(-0.05)
+            @unknown default:
+                break
+            }
+        }
         .accessibilityIdentifier("orbit-split-seam-handle")
     }
 }
@@ -1211,7 +1288,7 @@ private struct OrbitPageFailureView: View {
             Button("Try Again") {
                 page.performReload(.standard)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 7))
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
             .padding(.horizontal, 14)
@@ -1222,13 +1299,14 @@ private struct OrbitPageFailureView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(colorScheme == .dark ? Color(white: 0.10) : Color(white: 0.98))
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
 private struct OrbitLockedSpaceCard: View {
     let space: SpaceModel
     let spaceAccess: BrowserSpaceAccessController
+    var allowsDefaultAction: Bool = true
     let onUnlocked: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1253,7 +1331,8 @@ private struct OrbitLockedSpaceCard: View {
                     if unlocked { onUnlocked() }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 7))
+            .keyboardShortcut(allowsDefaultAction ? .defaultAction : nil)
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
             .padding(.horizontal, 14)

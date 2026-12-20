@@ -45,9 +45,7 @@ struct OrbitSpaceAtmosphere: View {
             switch style {
             case .window:
                 if reduceTransparency {
-                    (isDark
-                        ? Color(red: 28 / 255, green: 28 / 255, blue: 32 / 255)
-                        : Color(red: 244 / 255, green: 243 / 255, blue: 240 / 255))
+                    Color(nsColor: .windowBackgroundColor)
                 } else {
                     OrbitVisualEffectRepresentable(
                         material: .sidebar,
@@ -93,12 +91,6 @@ struct OrbitWindowBackgroundView: View {
     var spaceTint: Color? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-
-    /// Active Space's primary look color, or `nil` for private, locked, or missing Spaces.
-    @MainActor
-    static func spaceTint(for model: BrowserRootModel?) -> Color? {
-        model?.activeSpaceTint
-    }
 
     var body: some View {
         OrbitSpaceAtmosphere(style: .window, spaceTint: spaceTint)
@@ -184,6 +176,7 @@ struct OrbitSidebarResizeHandle: View {
     var invertDelta: Bool = false
     /// Optional transient binding receiving live drag widths before `onEnded` commits `width`.
     var liveWidth: Binding<Double?>? = nil
+    var accessibilityLabelText: String = "Resize Sidebar"
 
     @State private var dragStartWidth: Double?
     @State private var dragLiveWidth: Double?
@@ -227,6 +220,21 @@ struct OrbitSidebarResizeHandle: View {
                 dragLiveWidth = nil
                 liveWidth?.wrappedValue = nil
                 width = defaultWidth
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityLabelText)
+            .accessibilityValue(
+                "\(Int(min(range.upperBound, max(range.lowerBound, dragLiveWidth ?? width)).rounded())) points"
+            )
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment:
+                    width = min(range.upperBound, max(range.lowerBound, width + 16))
+                case .decrement:
+                    width = min(range.upperBound, max(range.lowerBound, width - 16))
+                @unknown default:
+                    break
+                }
             }
     }
 }

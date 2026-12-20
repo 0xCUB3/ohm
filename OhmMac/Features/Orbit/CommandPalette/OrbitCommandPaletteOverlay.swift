@@ -137,13 +137,16 @@ struct OrbitCommandPaletteOverlay: View {
                             .ignoresSafeArea()
                             .contentShape(Rectangle())
                             .onTapGesture { controller.dismiss() }
+                            .accessibilityHidden(true)
 
                         paletteCard(items: items)
                             .padding(.top, topInset)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onExitCommand { controller.dismiss() }
-                    .background { OrbitPaletteEscapeFallback(onEscape: { controller.dismiss() }) }
+                    .orbitEscapeMonitor(isActive: controller.isPresented) {
+                        controller.dismiss()
+                    }
                 }
                 .transition(
                     reduceMotion
@@ -259,6 +262,9 @@ struct OrbitCommandPaletteOverlay: View {
                 },
                 onDeleteInlineCompletion: {
                     allowsInlineCompletion = false
+                },
+                onFieldChange: { field in
+                    controller.setPaletteTextField(field)
                 }
             )
             .frame(maxWidth: .infinity)
@@ -361,7 +367,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     @ViewBuilder
     private func rowIcon(for item: OrbitPaletteItem) -> some View {
-        if let data = item.faviconData, let nsImage = OrbitPaletteNavigationItem.faviconImage(for: data) {
+        if let data = item.faviconData, let nsImage = OrbitFaviconCache.shared.image(for: data) {
             Image(nsImage: nsImage)
                 .resizable()
                 .interpolation(.high)
@@ -469,7 +475,7 @@ struct OrbitCommandPaletteOverlay: View {
             hostDeviceID: host,
             select: destination == .fullTab
         )
-        controller.dismiss()
+        controller.dismiss(restoreFocus: destination == .background)
         switch destination {
         case .fullTab:
             onOpenInTab(thread.id)
@@ -483,18 +489,18 @@ struct OrbitCommandPaletteOverlay: View {
     private func executeSearchItem(_ item: OrbitPaletteItem, openInNewTab: Bool) {
         switch item.action {
         case .command(let run):
-            controller.dismiss()
+            controller.dismiss(restoreFocus: false)
             run()
         case .navigation(let action):
             if action.execute(in: model, openInNewTab: openInNewTab) {
-                controller.dismiss()
+                controller.dismiss(restoreFocus: false)
             }
         }
     }
 
     private func navigateDirect(_ input: String, openInNewTab: Bool) {
         if OrbitPaletteNavigationAction.openAddress(input).execute(in: model, openInNewTab: openInNewTab) {
-            controller.dismiss()
+            controller.dismiss(restoreFocus: false)
         }
     }
 
@@ -608,7 +614,7 @@ struct OrbitCommandPaletteOverlay: View {
         }
 
         if items.isEmpty, !raw.isEmpty {
-            let looksURL = Self.looksLikeURL(raw)
+            let looksURL = OrbitNewTabOmniboxRouter.looksLikeAddress(raw)
             items.append(
                 OrbitPaletteItem(
                     id: "direct-\(raw)",
@@ -620,7 +626,7 @@ struct OrbitCommandPaletteOverlay: View {
             )
         }
 
-        if raw.count >= 2 && !Self.looksLikeURL(raw) && activeInlineCompletion == nil {
+        if raw.count >= 2 && !OrbitNewTabOmniboxRouter.looksLikeAddress(raw) && activeInlineCompletion == nil {
             if let topCommand = matchedBrowserCommands(matching: raw, allowAllWhenEmpty: false).first {
                 items.insert(topCommand, at: min(items.count, 1))
             }
@@ -639,15 +645,6 @@ struct OrbitCommandPaletteOverlay: View {
             onOpenSettings: onOpenSettings
         )
         .map(OrbitPaletteItem.init(command:))
-    }
-
-    private static func looksLikeURL(_ text: String) -> Bool {
-        guard !text.contains(" ") else { return false }
-        let lower = text.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("localhost") {
-            return true
-        }
-        return text.contains(".") && !text.hasPrefix(".") && !text.hasSuffix(".")
     }
 }
 
@@ -782,14 +779,8 @@ enum OrbitPaletteNavigationAction {
     }
 }
 
-/// Shared ranked-row presentation model and bounded favicon decoder cache.
+/// Shared ranked-row presentation model backed by `OrbitFaviconCache`.
 struct OrbitPaletteNavigationItem: Identifiable {
-    // MARK: - Static Variables
-
-    @MainActor private static var faviconCache: [Data: NSImage] = [:]
-    @MainActor private static var faviconOrder: [Data] = []
-    private static let maxCachedFavicons = 96
-
     // MARK: - Variables
 
     let id: String
@@ -804,15 +795,7 @@ struct OrbitPaletteNavigationItem: Identifiable {
 
     @MainActor
     static func faviconImage(for data: Data) -> NSImage? {
-        if let cached = faviconCache[data] { return cached }
-        guard let image = NSImage(data: data) else { return nil }
-        faviconCache[data] = image
-        faviconOrder.append(data)
-        if faviconOrder.count > maxCachedFavicons {
-            let evicted = faviconOrder.removeFirst()
-            faviconCache.removeValue(forKey: evicted)
-        }
-        return image
+        OrbitFaviconCache.shared.image(for: data)
     }
 
     static func stripWWW(_ host: String) -> String {
@@ -1110,6 +1093,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     var onTab: (() -> Bool)? = nil
     var onAcceptInlineCompletion: (() -> Void)? = nil
     var onDeleteInlineCompletion: (() -> Void)? = nil
+    var onFieldChange: ((NSTextField?) -> Void)? = nil
 
     func makeNSView(context: Context) -> FocusablePaletteTextField {
         let field = FocusablePaletteTextField(string: text)
@@ -1125,6 +1109,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         field.delegate = context.coordinator
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         context.coordinator.field = field
+        onFieldChange?(field)
         return field
     }
 
@@ -1174,6 +1159,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
     static func dismantleNSView(_ field: FocusablePaletteTextField, coordinator: Coordinator) {
         coordinator.stopMonitor()
+        coordinator.parent.onFieldChange?(nil)
         if field.delegate === coordinator { field.delegate = nil }
     }
 
@@ -1362,7 +1348,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
                     if Self.returnKeyCodes.contains(keyCode),
                         !mods.intersection([.command, .shift, .option]).isEmpty,
-                        (editor as? NSTextView)?.hasMarkedText() != true
+                        (editor as? NSTextInputClient)?.hasMarkedText() != true
                     {
                         self.syncLiveText()
                         self.parent.onReturn(mods)
@@ -1386,52 +1372,6 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             if let keyMonitor {
                 NSEvent.removeMonitor(keyMonitor)
             }
-        }
-    }
-}
-
-/// Ensures Escape always dismisses the open palette even if focus has not yet transferred from WKWebView.
-private struct OrbitPaletteEscapeFallback: NSViewRepresentable {
-    let onEscape: () -> Void
-
-    func makeNSView(context: Context) -> MonitorView {
-        let view = MonitorView()
-        view.onEscape = onEscape
-        return view
-    }
-
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        nsView.onEscape = onEscape
-    }
-
-    final class MonitorView: NSView {
-        var onEscape: (() -> Void)?
-        nonisolated(unsafe) private var monitor: Any?
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let win = self.window, event.window === win else { return event }
-                guard event.keyCode == 53,
-                    event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-                else { return event }
-                if let tv = win.firstResponder as? NSTextView, tv.hasMarkedText() {
-                    return event
-                }
-                self.onEscape?()
-                return nil
-            }
-        }
-
-        deinit {
-            if let monitor { NSEvent.removeMonitor(monitor) }
         }
     }
 }

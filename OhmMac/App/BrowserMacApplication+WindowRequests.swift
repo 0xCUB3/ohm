@@ -35,12 +35,9 @@ extension BrowserMacApplication {
 
     func openSettings(in window: UUID) {
         let host = hostWindow(window)
-        let space = host?.browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
         OrbitSettingsWindowController.shared.show(
             application: self,
-            browser: host?.browser,
-            pages: host?.pages,
-            spaceAssignment: space
+            browser: host?.browser
         )
     }
 
@@ -55,9 +52,7 @@ extension BrowserMacApplication {
         OrbitSettingsWindowController.shared.show(
             application: self,
             browser: host?.browser,
-            pages: host?.pages,
-            destination: destination,
-            spaceAssignment: space
+            destination: destination
         )
     }
 
@@ -68,18 +63,19 @@ extension BrowserMacApplication {
         }
         let preferredWindowIDs = [source?.host?.windowID, sourceWindowID].compactMap { $0 }
         let host = (preferredWindowIDs + stackedWindowIDs).lazy.compactMap(hostWindow).first
-        let space = host?.browser.shownSpace.map(BrowserSpaceRuntimeAssignment.init(space:))
         OrbitSettingsWindowController.shared.show(
             application: self,
             browser: host?.browser,
-            pages: host?.pages,
-            destination: .general,
-            spaceAssignment: space
+            destination: .general
         )
     }
 
     func openGettingStarted(in window: UUID) {
-        openSettings(.general, for: BrowserSpaceRuntimeAssignment(spaceID: browser.selectedSpaceID ?? UUID(), profileID: browser.shownSpace?.profileID ?? UUID()), in: window)
+        openSettings(
+            .general,
+            for: BrowserSpaceRuntimeAssignment(
+                spaceID: browser.selectedSpaceID ?? UUID(), profileID: browser.shownSpace?.profileID ?? UUID()),
+            in: window)
     }
 
     func flushPendingPersistenceBeforeQuit() async {

@@ -25,9 +25,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
     func show(
         application: BrowserMacApplication,
         browser: BrowserStore? = nil,
-        pages: BrowserPagePool? = nil,
-        destination: BrowserSettingsDestination? = nil,
-        spaceAssignment: BrowserSpaceRuntimeAssignment? = nil
+        destination: BrowserSettingsDestination? = nil
     ) {
         let resolvedBrowser = (browser ?? application.browser).profileSettingsBrowser
         if let destination {

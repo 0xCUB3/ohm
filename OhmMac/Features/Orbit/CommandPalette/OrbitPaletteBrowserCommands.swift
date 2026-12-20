@@ -136,7 +136,7 @@ enum OrbitPaletteBrowserCommands {
                     symbol: adBlockAction.systemImage,
                     keywords: ["adblock", "ad blocker", "pause", "resume", "shield", "ads"],
                     action: { [model] in
-                        adBlockAction.perform(core: model.browser.core, pages: model.pages)
+                        adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: activeWebPage)
                     }
                 ))
         }
@@ -163,7 +163,7 @@ enum OrbitPaletteBrowserCommands {
                     title: "New Split Pane",
                     symbol: "rectangle.split.2x1",
                     keywords: ["split", "split pane", "new split", "side by side"],
-                    action: { [model] in performNewSplitPane(model: model) }
+                    action: { actions.splitWithNextTab() }
                 ))
         }
 
@@ -218,30 +218,5 @@ enum OrbitPaletteBrowserCommands {
         let before = URLComponents(url: original, resolvingAgainstBaseURL: false)?.queryItems?.count ?? 0
         let after = URLComponents(url: cleaned, resolvingAgainstBaseURL: false)?.queryItems?.count ?? 0
         return max(0, before - after)
-    }
-
-    @MainActor
-    private static func performNewSplitPane(model: BrowserRootModel) {
-        guard let space = model.browser.shownSpace,
-            let selectedID = model.browser.selectedTabID(in: space.id),
-            let selectedTab = space.shownTab(selectedID),
-            !selectedTab.isStartPage
-        else { return }
-        let candidates = [
-            model.browser.nextSplitJoinCandidate,
-            model.browser.swipeNeighbors.previousTabID,
-            model.browser.swipeNeighbors.nextTabID,
-        ].compactMap { $0 }.filter { $0 != selectedID }
-
-        for candidate in candidates {
-            if model.browser.addTabToSplit(
-                BrowserTabDragItem(tabID: candidate, spaceID: space.id, profileID: space.profileID),
-                joining: selectedID,
-                at: nil
-            ) {
-                model.pages.select()
-                return
-            }
-        }
     }
 }

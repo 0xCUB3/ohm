@@ -14,6 +14,7 @@ struct OrbitSpacePickerView: View {
     var style: Style = .topbarPill
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPresented = false
     @State private var isHovered = false
 
@@ -33,7 +34,7 @@ struct OrbitSpacePickerView: View {
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.97))
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) {
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
                 isHovered = hovering
             }
         }

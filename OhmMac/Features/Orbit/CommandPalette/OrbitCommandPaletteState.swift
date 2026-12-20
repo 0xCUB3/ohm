@@ -20,6 +20,14 @@ final class OrbitCommandPaletteController {
     /// True only when opened with prefilled text (such as `⌘L` editing the current URL).
     private(set) var selectAllOnFocus: Bool = false
 
+    @ObservationIgnored private weak var previousResponder: NSResponder?
+    @ObservationIgnored private weak var previousWindow: NSWindow?
+    @ObservationIgnored private weak var paletteTextField: NSTextField?
+
+    func setPaletteTextField(_ field: NSTextField?) {
+        paletteTextField = field
+    }
+
     func open(
         mode explicitMode: OrbitCommandBarMode? = nil,
         canUseAsk: Bool = true,
@@ -28,6 +36,11 @@ final class OrbitCommandPaletteController {
         initialQuery: String = "",
         attachPage: Bool = true
     ) {
+        if !isPresented {
+            previousWindow = NSApp.keyWindow
+            let responder = previousWindow?.firstResponder
+            previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
+        }
         let requested = explicitMode ?? defaultMode
         mode = (requested == .ask && !canUseAsk) ? .search : requested
         self.opensInNewTab = opensInNewTab
@@ -61,8 +74,30 @@ final class OrbitCommandPaletteController {
         return true
     }
 
-    func dismiss() {
+    func dismiss(restoreFocus: Bool = true) {
+        let window = previousWindow
+        let responder = previousResponder
+        let field = paletteTextField
+        previousWindow = nil
+        previousResponder = nil
         isPresented = false
+
+        guard restoreFocus,
+            let window,
+            window.isKeyWindow,
+            window.attachedSheet == nil,
+            NSApp.modalWindow == nil,
+            let responder
+        else { return }
+        let responderInWindow = (responder === window) || ((responder as? NSView)?.window === window)
+        guard responderInWindow else { return }
+        let current = window.firstResponder
+        let focusIsInPaletteOrNil =
+            current == nil
+            || current === window
+            || (field != nil && (current === field || current === field?.currentEditor()))
+        guard focusIsInPaletteOrNil else { return }
+        window.makeFirstResponder(responder)
     }
 }
 

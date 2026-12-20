@@ -424,12 +424,8 @@ struct OrbitAskApprovalView: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .onSubmit(submitRemoteFolder)
                 Button("Allow", action: submitRemoteFolder)
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                     .disabled(!remoteFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"))
             }
         }
@@ -454,8 +450,15 @@ struct OrbitAskApprovalView: View {
         if let candidate = approval.candidatePath {
             panel.directoryURL = URL(fileURLWithPath: candidate, isDirectory: true).deletingLastPathComponent()
         }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        answer(true, url.path)
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .OK, let url = panel.url else { return }
+            answer(true, url.path)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            panel.begin(completionHandler: handleResponse)
+        }
     }
 
     private func submitRemoteFolder() {
@@ -521,6 +524,7 @@ struct OrbitAskMemoryFootnote: View {
     let turn: BrowserAskTurn
 
     @State private var isPresented = false
+    @State private var notePendingForget: (receipt: BrowserAskMemoryReceipt, spaceID: UUID)?
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.colorScheme) private var colorScheme
 
@@ -566,10 +570,9 @@ struct OrbitAskMemoryFootnote: View {
 
                                     if turn.remoteMessageID == nil, let spaceID = turn.spaceID {
                                         Button("Forget") {
-                                            Task {
-                                                guard let memory = ohm?.activate().memory else { return }
-                                                memory.access = BrowserMemoryAccess(spaceID: spaceID, isPrivate: false)
-                                                await memory.forget(blockID: receipt.id)
+                                            isPresented = false
+                                            Task { @MainActor in
+                                                notePendingForget = (receipt, spaceID)
                                             }
                                         }
                                         .buttonStyle(.plain)
@@ -592,6 +595,29 @@ struct OrbitAskMemoryFootnote: View {
             .frame(width: 280)
             .frame(maxHeight: 280)
             .orbitPopoverSurface(colorScheme: colorScheme)
+        }
+        .confirmationDialog(
+            "Forget Memory Note?",
+            isPresented: Binding(
+                get: { notePendingForget != nil },
+                set: { if !$0 { notePendingForget = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: notePendingForget
+        ) { pending in
+            Button("Forget", role: .destructive) {
+                Task {
+                    guard let memory = ohm?.activate().memory else { return }
+                    memory.access = BrowserMemoryAccess(spaceID: pending.spaceID, isPrivate: false)
+                    await memory.forget(blockID: pending.receipt.id)
+                }
+                notePendingForget = nil
+            }
+            Button("Cancel", role: .cancel) {
+                notePendingForget = nil
+            }
+        } message: { pending in
+            Text("“\(pending.receipt.title)” will be removed from memory.")
         }
     }
 }
