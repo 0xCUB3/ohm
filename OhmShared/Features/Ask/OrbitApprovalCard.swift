@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import SwiftUI
 
 /// Single source of truth for approval prompts, subtitles, primary button titles,
@@ -23,7 +24,9 @@ struct OrbitApprovalPresentation: Equatable, Sendable {
     ) {
         let rawFolder = approval.candidatePath ?? thread?.workspacePath
         let cleanFolder = rawFolder?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let abbreviatedFolder = cleanFolder.flatMap { $0.isEmpty ? nil : AskSessionStore.abbreviateHome($0) }
+        let abbreviatedFolder = cleanFolder.flatMap {
+            $0.isEmpty ? nil : ApprovalTextSanitizer.sanitize(AskSessionStore.abbreviateHome($0))
+        }
 
         switch approval.kind {
         case .workspaceWrite:

@@ -1317,7 +1317,7 @@ final class AskSessionStore {
                 id: approvalID,
                 outcome: .skipped,
                 summary: String(localized: "Skipped folder access"),
-                detail: approval.candidatePath.map(Self.abbreviateHome)
+                detail: approval.candidatePath.map { ApprovalTextSanitizer.sanitize(Self.abbreviateHome($0)) }
             )
         }
         let summary =
@@ -1604,7 +1604,7 @@ final class AskSessionStore {
                         outcome: .skipped,
                         summary: String(localized: "Timed out: \(approval.summary)"),
                         detail: approval.site.isEmpty
-                            ? approval.candidatePath.map(Self.abbreviateHome)
+                            ? approval.candidatePath.map { ApprovalTextSanitizer.sanitize(Self.abbreviateHome($0)) }
                             : approval.site
                     )
                 }
