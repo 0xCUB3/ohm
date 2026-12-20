@@ -408,7 +408,7 @@ private actor HeadlessAgentRunner {
 
     private let server: DeviceLinkHostServer
     private let providerSettings: LocalProviderSettingsService
-    private let approvalBroker = RemoteApprovalBroker(timeout: .seconds(180))
+    private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(180))
     private var sessions: [UUID: SessionState] = [:]
 
     init(
@@ -456,14 +456,16 @@ private actor HeadlessAgentRunner {
         }
     }
 
-    func answerApproval(_ decision: RemoteApprovalDecisionRequest) async -> Bool {
-        let result = await approvalBroker.answer(
-            approvalID: decision.approvalID,
-            approved: decision.approved,
-            isTurnActive: { [weak self] sessionID, turnID in
-                await self?.isTurnActive(sessionID: sessionID, turnID: turnID) ?? false
-            }
-        )
+    func answerApproval(_ decision: RemoteApprovalDecisionRequest) -> Bool {
+        guard
+            let result = approvalLedger.resolve(
+                approvalID: decision.approvalID,
+                approved: decision.approved,
+                isTurnActive: { sid, tid in self.sessions[sid]?.activeTurnID == tid }
+            )
+        else { return false }
+        removePendingApproval(
+            approvalID: decision.approvalID, sessionID: result.sessionID, messageID: result.messageID)
         return result.answered
     }
 
@@ -509,49 +511,54 @@ private actor HeadlessAgentRunner {
 
         let switchedProvider =
             sessions[sessionID].map { $0.transport != nil && $0.providerID != selected.providerID } ?? false
+        let reusableTransport: (any HarnessTransport)? = {
+            guard let existing = sessions[sessionID],
+                existing.activeTurnID == nil,
+                let kept = existing.transport,
+                existing.providerID == selected.providerID,
+                existing.runtimeFingerprint == nextFingerprint
+            else { return nil }
+            return kept
+        }()
 
-        // Reserve clientTurnID before any transport teardown suspension so duplicate retries
-        // arriving during `stop()` hit deduplication instead of starting a second turn.
-        if let clientTurnID, var existing = sessions[sessionID] {
-            Self.recordClientTurnID(clientTurnID, in: &existing)
-            sessions[sessionID] = existing
-        }
-
-        // Always stop any prior active turn cleanly and deny its approvals before starting its replacement.
-        if let existing = sessions[sessionID], existing.activeTurnID != nil {
+        // Reserve turn ownership and clientTurnID synchronously BEFORE any transport teardown suspension
+        // so duplicate retries hit deduplication and a racing `send` or `stop` cannot be clobbered on resume.
+        let transportToStop: (any HarnessTransport)?
+        if var existing = sessions[sessionID] {
             let oldTurnID = existing.activeTurnID
             let oldTask = existing.task
             let oldTransport = existing.transport
-            await approvalBroker.denyAll(sessionID: sessionID, turnID: oldTurnID)
-            oldTask?.cancel()
-            if let oldTransport {
-                if sessions[sessionID]?.transport === oldTransport {
-                    sessions[sessionID]?.transport = nil
-                    sessions[sessionID]?.runtimeFingerprint = nil
-                }
-                await oldTransport.stop()
+            Self.recordClientTurnID(clientTurnID, in: &existing)
+            existing.activeTurnID = turnID
+            existing.activeTurnWireID = turnWireID
+            existing.task = nil
+            existing.nextSequence = 0
+            if reusableTransport == nil {
+                transportToStop = oldTransport
+                existing.transport = nil
+                existing.runtimeFingerprint = nil
+            } else {
+                transportToStop = nil
             }
+            sessions[sessionID] = existing
+            if let oldTurnID {
+                denyPendingApprovals(sessionID: sessionID, turnID: oldTurnID)
+                oldTask?.cancel()
+            }
+        } else {
+            transportToStop = nil
+        }
+
+        if let transportToStop {
+            await transportToStop.stop()
+            guard sessions[sessionID]?.activeTurnID == turnID else { return nil }
         }
 
         let ohmPath = URL(fileURLWithPath: OhmCLIArgParser.currentExecutablePath())
             .deletingLastPathComponent()
             .appendingPathComponent("ohm")
             .path
-        let transport: any HarnessTransport
-        if let existing = sessions[sessionID],
-            let kept = existing.transport,
-            existing.providerID == selected.providerID,
-            existing.runtimeFingerprint == nextFingerprint
-        {
-            transport = kept
-        } else {
-            if let old = sessions[sessionID]?.transport {
-                sessions[sessionID]?.transport = nil
-                sessions[sessionID]?.runtimeFingerprint = nil
-                await old.stop()
-            }
-            transport = selected.makeTransport(ohmBinaryPath: ohmPath)
-        }
+        let transport = reusableTransport ?? selected.makeTransport(ohmBinaryPath: ohmPath)
 
         var state =
             sessions[sessionID]
@@ -664,7 +671,7 @@ private actor HeadlessAgentRunner {
             workspaceName: state.summary.workspaceName, workspacePath: state.summary.workspacePath,
             updatedAt: Date(), isRunning: false, messageCount: state.messages.count)
         sessions[id] = state
-        await approvalBroker.denyAll(sessionID: id, turnID: stoppedTurnID)
+        denyPendingApprovals(sessionID: id, turnID: stoppedTurnID)
         if let transport {
             await transport.stop()
         }
@@ -763,16 +770,12 @@ private actor HeadlessAgentRunner {
                 await emit(.failed(message: message), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             }
         }
-        await approvalBroker.denyAll(sessionID: sessionID, turnID: turnID)
+        denyPendingApprovals(sessionID: sessionID, turnID: turnID)
         if sessions[sessionID]?.activeTurnID == turnID {
             sessions[sessionID]?.activeTurnID = nil
             sessions[sessionID]?.activeTurnWireID = nil
             sessions[sessionID]?.task = nil
         }
-    }
-
-    private func isTurnActive(sessionID: UUID, turnID: UUID) -> Bool {
-        sessions[sessionID]?.activeTurnID == turnID
     }
 
     private func requestApproval(
@@ -789,37 +792,59 @@ private actor HeadlessAgentRunner {
             summary: request.actionSummary,
             site: request.domain,
             toolName: request.toolName,
+            detail: request.detail,
             isUndoable: request.proposedAction.tier < .tier2Irreversible
         )
-        return await approvalBroker.request(
-            approvalID: approvalID,
-            sessionID: sessionID,
-            turnID: turnID,
-            messageID: messageID,
-            onRegistered: { [weak self] in
-                await self?.registerPendingApproval(
-                    wire, sessionID: sessionID, turnID: turnID, turnWireID: turnWireID, messageID: messageID)
-            },
-            onCleared: { [weak self] clearedSessionID, clearedMessageID in
-                await self?.removePendingApproval(
-                    approvalID: approvalID, sessionID: clearedSessionID, messageID: clearedMessageID)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, self.sessions[sessionID]?.activeTurnID == turnID else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.approvalLedger.register(
+                    approvalID: approvalID,
+                    sessionID: sessionID,
+                    turnID: turnID,
+                    messageID: messageID,
+                    continuation: continuation,
+                    onTimeout: { [weak self] id in
+                        await self?.cancelPendingApproval(id)
+                    }
+                )
+                self.appendPendingApproval(wire, sessionID: sessionID, messageID: messageID)
+                Task { [weak self] in
+                    await self?.emitPendingApprovalIfActive(
+                        wire, approvalID: approvalID, sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                }
             }
-        )
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancelPendingApproval(approvalID)
+            }
+        }
     }
 
-    private func registerPendingApproval(
+    private func emitPendingApprovalIfActive(
         _ approval: RemoteChatApproval,
+        approvalID: UUID,
         sessionID: UUID,
         turnID: UUID,
-        turnWireID: String,
-        messageID: UUID
+        turnWireID: String
     ) async {
-        guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else {
-            await approvalBroker.cancel(approvalID: approval.id)
-            return
-        }
-        appendPendingApproval(approval, sessionID: sessionID, messageID: messageID)
+        guard approvalLedger.isPending(approvalID), sessions[sessionID]?.activeTurnID == turnID else { return }
         await emit(.approvalRequired(approval), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+    }
+
+    private func cancelPendingApproval(_ approvalID: UUID) {
+        guard let cleared = approvalLedger.cancel(approvalID: approvalID) else { return }
+        removePendingApproval(approvalID: approvalID, sessionID: cleared.sessionID, messageID: cleared.messageID)
+    }
+
+    private func denyPendingApprovals(sessionID: UUID, turnID: UUID?) {
+        for cleared in approvalLedger.denyAll(sessionID: sessionID, turnID: turnID) {
+            removePendingApproval(
+                approvalID: cleared.approvalID, sessionID: cleared.sessionID, messageID: cleared.messageID)
+        }
     }
 
     private func appendPendingApproval(_ approval: RemoteChatApproval, sessionID: UUID, messageID: UUID) {

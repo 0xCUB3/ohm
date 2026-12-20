@@ -7,7 +7,7 @@
         "mac",
         "ios"
       ],
-      "message": "Fixed Guard Mode tool permission prompts in headless and paired-Mac Ask sessions so they ask for approval and time out safely instead of auto-declining or hanging."
+      "message": "Updated Guard Mode tool permission prompts across Mac, paired-Mac, and headless Ask sessions to show inspectable command details, prompt for one-time approval, and time out safely if unanswered."
     }
   ]
 }

@@ -313,12 +313,11 @@ public actor ACPHarness: HarnessTransport {
                     if finalText.isEmpty,
                         stopReason == "cancelled" || stopReason == "refused" || deniedPermissionInTurn
                     {
-                        continuation.yield(
-                            .failed(
-                                message:
-                                    "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
-                            )
-                        )
+                        let failureMessage =
+                            request.policyContext.approvalHandler != nil
+                            ? "\(agentName)'s local action was denied in Guard Mode."
+                            : "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
+                        continuation.yield(.failed(message: failureMessage))
                     } else {
                         continuation.yield(.completed(finalText: finalText))
                     }
@@ -867,19 +866,26 @@ public actor ACPHarness: HarnessTransport {
             return (methodNotFoundReply(method: method, id: id), false)
         }
         let allow: Bool
+        let wasPrompted: Bool
         if allowsWithoutPrompt(permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall) {
             allow = true
+            wasPrompted = false
         } else if !policyContext.isPrivateSpace,
             policyContext.trustDialMode != .look,
             let handler = policyContext.approvalHandler
         {
-            let approval = makeApprovalRequest(toolCall: parsed.toolCall, kind: parsed.kind)
-            let approved = await clock.withWatchdogPaused { await handler(approval) }
-            allow = approved && !Task.isCancelled
+            wasPrompted = true
+            if let approval = makeApprovalRequest(toolCall: parsed.toolCall, kind: parsed.kind) {
+                let approved = await clock.withWatchdogPaused { await handler(approval) }
+                allow = approved && !Task.isCancelled
+            } else {
+                allow = false
+            }
         } else {
             allow = false
+            wasPrompted = false
         }
-        return permissionOutcomeReply(id: id, options: parsed.options, allow: allow)
+        return permissionOutcomeReply(id: id, options: parsed.options, allow: allow, wasPrompted: wasPrompted)
     }
 
     private static func allowsWithoutPrompt(
@@ -911,9 +917,15 @@ public actor ACPHarness: HarnessTransport {
     private static func permissionOutcomeReply(
         id: Any,
         options: [[String: Any]],
-        allow: Bool
+        allow: Bool,
+        wasPrompted: Bool = false
     ) -> (payload: [String: Any], deniedPermission: Bool) {
-        let preferred = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
+        let preferred: [String]
+        if wasPrompted {
+            preferred = allow ? ["allow_once"] : ["reject_once"]
+        } else {
+            preferred = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
+        }
         let optionID = preferred.lazy.compactMap { wanted in
             options.first { ($0["kind"] as? String) == wanted }?["optionId"] as? String
         }.first
@@ -922,24 +934,95 @@ public actor ACPHarness: HarnessTransport {
         return (["jsonrpc": "2.0", "id": id, "result": ["outcome": outcome]], !allow)
     }
 
-    private static func makeApprovalRequest(toolCall: [String: Any]?, kind: String) -> AgentApprovalRequest {
-        let toolName =
-            [toolCall?["toolName"] as? String, toolCall?["name"] as? String]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
-            ?? (kind.isEmpty ? "tool" : kind)
-        let summaryCandidate =
-            [toolCall?["title"] as? String, toolCall?["name"] as? String, toolCall?["toolName"] as? String]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
-            ?? (kind.isEmpty ? "tool" : kind)
-        let actionSummary =
-            summaryCandidate.count > 240 ? String(summaryCandidate.prefix(240)) : summaryCandidate
+    private static func sanitizedNonEmpty(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = ApprovalTextSanitizer.sanitize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
+    }
+
+    private static func sanitizeJSONValue(_ value: Any) -> Any {
+        if let string = value as? String {
+            return ApprovalTextSanitizer.sanitize(string)
+        }
+        if let dict = value as? [String: Any] {
+            var sanitized: [String: Any] = [:]
+            sanitized.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                sanitized[ApprovalTextSanitizer.sanitize(k)] = sanitizeJSONValue(v)
+            }
+            return sanitized
+        }
+        if let array = value as? [Any] {
+            return array.map(sanitizeJSONValue)
+        }
+        return value
+    }
+
+    private static func extractRealOperation(from rawInput: Any?) -> (summary: String, detail: String)? {
+        guard let rawInput else { return nil }
+        if let string = rawInput as? String {
+            guard let clean = sanitizedNonEmpty(string) else { return nil }
+            return (clean, clean)
+        }
+        if let dict = rawInput as? [String: Any] {
+            guard !dict.isEmpty else { return nil }
+            let primaryKeys = ["command", "cmd", "script", "path", "filePath", "url", "code"]
+            var primary: String?
+            for key in primaryKeys {
+                if let str = sanitizedNonEmpty(dict[key] as? String) {
+                    primary = str
+                    break
+                }
+                if let arr = dict[key] as? [String],
+                    let joined = sanitizedNonEmpty(arr.joined(separator: " "))
+                {
+                    primary = joined
+                    break
+                }
+            }
+            let sanitizedDict = sanitizeJSONValue(dict)
+            guard JSONSerialization.isValidJSONObject(sanitizedDict),
+                let data = try? JSONSerialization.data(
+                    withJSONObject: sanitizedDict, options: [.sortedKeys, .withoutEscapingSlashes]),
+                let json = sanitizedNonEmpty(String(data: data, encoding: .utf8))
+            else {
+                return primary.map { ($0, $0) }
+            }
+            return (primary ?? json, json)
+        }
+        if let array = rawInput as? [Any] {
+            guard !array.isEmpty else { return nil }
+            let sanitizedArray = sanitizeJSONValue(array)
+            guard JSONSerialization.isValidJSONObject(sanitizedArray),
+                let data = try? JSONSerialization.data(
+                    withJSONObject: sanitizedArray, options: [.sortedKeys, .withoutEscapingSlashes]),
+                let json = sanitizedNonEmpty(String(data: data, encoding: .utf8))
+            else {
+                return nil
+            }
+            return (json, json)
+        }
+        return nil
+    }
+
+    private static func makeApprovalRequest(toolCall: [String: Any]?, kind: String) -> AgentApprovalRequest? {
+        guard let toolCall else { return nil }
+        let rawInput = toolCall["rawInput"] ?? toolCall["args"] ?? toolCall["arguments"]
+        guard let operation = extractRealOperation(from: rawInput) else { return nil }
+
+        let rawToolName =
+            [toolCall["toolName"] as? String, toolCall["name"] as? String]
+            .compactMap(sanitizedNonEmpty)
+            .first
+            ?? (sanitizedNonEmpty(kind) ?? "tool")
+        let toolName = String(rawToolName.prefix(64))
+
         return AgentApprovalRequest(
             toolName: toolName,
             domain: "",
-            actionSummary: actionSummary,
-            reversibility: .irreversible
+            actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
+            reversibility: .irreversible,
+            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 4000)
         )
     }
 }

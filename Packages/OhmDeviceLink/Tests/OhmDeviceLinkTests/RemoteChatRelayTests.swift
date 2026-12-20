@@ -1008,32 +1008,29 @@ struct RemoteChatRelayTests {
         await server.stopHosting()
     }
 
-    @Test("RemoteApprovalBroker resolves answers once, times out cleanly, and scopes turn cancellation")
-    func remoteApprovalBrokerResolvesTimeoutAndTurnCancellation() async throws {
-        let broker = RemoteApprovalBroker(timeout: .milliseconds(120))
+    @Test("RemoteApprovalLedger resolves once, guards answer-after-stop, skips cancelled emits, and times out cleanly")
+    func remoteApprovalLedgerResolvesTimeoutAndTurnCancellation() async throws {
+        let host = TestApprovalHost(timeout: .milliseconds(120))
         let sessionID = UUID()
         let turnA = UUID()
         let turnB = UUID()
         let messageA = UUID()
+        let messageStale = UUID()
         let messageTimeout = UUID()
         let messageCancel = UUID()
         let messageB = UUID()
+        await host.setActiveTurn(turnA, for: sessionID)
 
-        // 1. Answering an active approval resumes once, rejects duplicate answers, and invokes cleanup.
+        // 1. Answering an active approval resumes once, rejects duplicate resolve/cancel, and cleans up exactly once.
         let answeredID = UUID()
         let registered = LockedBox<Set<UUID>>([])
-        let cleared = LockedBox<Set<UUID>>([])
         let answerTask = Task<Bool, Never> {
-            await broker.request(
+            await host.request(
                 approvalID: answeredID,
                 sessionID: sessionID,
                 turnID: turnA,
                 messageID: messageA,
-                onRegistered: { registered.mutate { $0.insert(answeredID) } },
-                onCleared: { s, m in
-                    #expect(s == sessionID)
-                    cleared.mutate { $0.insert(m) }
-                }
+                onRegistered: { registered.mutate { $0.insert(answeredID) } }
             )
         }
         for _ in 0..<200 {
@@ -1041,87 +1038,123 @@ struct RemoteChatRelayTests {
             try await Task.sleep(for: .milliseconds(1))
         }
         #expect(registered.value.contains(answeredID))
+        #expect(await host.isPending(answeredID))
 
-        let first = await broker.answer(approvalID: answeredID, approved: true)
-        #expect(first.answered && first.sessionID == sessionID && first.messageID == messageA)
+        let first = await host.resolve(approvalID: answeredID, approved: true)
+        #expect(first?.answered == true && first?.sessionID == sessionID && first?.messageID == messageA)
         #expect(await answerTask.value == true)
-        #expect(cleared.value.contains(messageA))
+        #expect(await !host.isPending(answeredID))
+        #expect(await host.clearCount(for: messageA) == 1)
 
-        let duplicate = await broker.answer(approvalID: answeredID, approved: false)
-        #expect(!duplicate.answered && duplicate.sessionID == nil && duplicate.messageID == nil)
+        #expect(await host.resolve(approvalID: answeredID, approved: false) == nil)
+        #expect(await host.cancel(approvalID: answeredID) == nil)
+        #expect(await host.clearCount(for: messageA) == 1)
 
-        // 2. Unanswered approval times out promptly, resumes false, and cleans up.
+        // 2. Answer-after-stop: resolve returns answered: false and resumes false when isTurnActive is false.
+        let staleID = UUID()
+        let staleTask = Task<Bool, Never> {
+            await host.request(
+                approvalID: staleID,
+                sessionID: sessionID,
+                turnID: turnA,
+                messageID: messageStale,
+                onRegistered: { registered.mutate { $0.insert(staleID) } }
+            )
+        }
+        for _ in 0..<200 {
+            if registered.value.contains(staleID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        await host.setActiveTurn(nil, for: sessionID)
+        let staleResult = await host.resolve(approvalID: staleID, approved: true)
+        #expect(
+            staleResult?.answered == false && staleResult?.sessionID == sessionID
+                && staleResult?.messageID == messageStale)
+        #expect(await staleTask.value == false)
+        #expect(await host.clearCount(for: messageStale) == 1)
+        #expect(await host.resolve(approvalID: staleID, approved: true) == nil)
+        #expect(await host.clearCount(for: messageStale) == 1)
+
+        // 3. Unanswered approval times out promptly, resumes false, and cleans up exactly once.
+        await host.setActiveTurn(turnA, for: sessionID)
         let timedOutID = UUID()
         let timeoutTask = Task<Bool, Never> {
-            await broker.request(
+            await host.request(
                 approvalID: timedOutID,
                 sessionID: sessionID,
                 turnID: turnA,
                 messageID: messageTimeout,
-                onRegistered: { registered.mutate { $0.insert(timedOutID) } },
-                onCleared: { s, m in
-                    #expect(s == sessionID)
-                    cleared.mutate { $0.insert(m) }
-                }
+                onRegistered: { registered.mutate { $0.insert(timedOutID) } }
             )
         }
         #expect(await timeoutTask.value == false)
-        #expect(cleared.value.contains(messageTimeout))
-        #expect(await !broker.answer(approvalID: timedOutID, approved: true).answered)
+        #expect(await !host.isPending(timedOutID))
+        #expect(await host.clearCount(for: messageTimeout) == 1)
+        #expect(await host.resolve(approvalID: timedOutID, approved: true) == nil)
+        #expect(await host.cancel(approvalID: timedOutID) == nil)
+        #expect(await host.clearCount(for: messageTimeout) == 1)
 
-        // 3. denyAll(sessionID:turnID:) denies only matching turn approvals and leaves other turns pending.
+        // 4. denyAll clears only matching turn approvals synchronously, drops isPending immediately,
+        //    skips queued broadcast emits, and cleans each card exactly once.
         let cancelID = UUID()
         let keepID = UUID()
         let cancelTask = Task<Bool, Never> {
-            await broker.request(
+            await host.request(
                 approvalID: cancelID,
                 sessionID: sessionID,
                 turnID: turnA,
                 messageID: messageCancel,
-                onRegistered: { registered.mutate { $0.insert(cancelID) } },
-                onCleared: { s, m in
-                    #expect(s == sessionID)
-                    cleared.mutate { $0.insert(m) }
-                }
+                onRegistered: { registered.mutate { $0.insert(cancelID) } }
             )
         }
+        for _ in 0..<200 {
+            if registered.value.contains(cancelID) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(registered.value.contains(cancelID))
+
+        await host.setActiveTurn(turnB, for: sessionID)
         let keepTask = Task<Bool, Never> {
-            await broker.request(
+            await host.request(
                 approvalID: keepID,
                 sessionID: sessionID,
                 turnID: turnB,
                 messageID: messageB,
-                onRegistered: { registered.mutate { $0.insert(keepID) } },
-                onCleared: { s, m in
-                    #expect(s == sessionID)
-                    cleared.mutate { $0.insert(m) }
-                }
+                onRegistered: { registered.mutate { $0.insert(keepID) } }
             )
         }
         for _ in 0..<200 {
-            if registered.value.contains(cancelID) && registered.value.contains(keepID) { break }
+            if registered.value.contains(keepID) { break }
             try await Task.sleep(for: .milliseconds(1))
         }
-        #expect(registered.value.contains(cancelID) && registered.value.contains(keepID))
+        #expect(registered.value.contains(keepID))
 
-        await broker.denyAll(sessionID: sessionID, turnID: turnA)
+        let deniedAndSkipped = await host.denyAndCheckEmitSkipped(
+            sessionID: sessionID, turnID: turnA, approvalID: cancelID)
+        #expect(deniedAndSkipped)
         #expect(await cancelTask.value == false)
-        #expect(cleared.value.contains(messageCancel))
-        #expect(!cleared.value.contains(messageB))
-        let keptAnswer = await broker.answer(approvalID: keepID, approved: true)
-        #expect(keptAnswer.answered && keptAnswer.sessionID == sessionID && keptAnswer.messageID == messageB)
+        #expect(await host.clearCount(for: messageCancel) == 1)
+        #expect(await host.cancel(approvalID: cancelID) == nil)
+        #expect(await host.clearCount(for: messageCancel) == 1)
+        #expect(await host.isPending(keepID))
+        #expect(await host.clearCount(for: messageB) == 0)
+
+        let keptAnswer = await host.resolve(approvalID: keepID, approved: true)
+        #expect(keptAnswer?.answered == true && keptAnswer?.sessionID == sessionID && keptAnswer?.messageID == messageB)
         #expect(await keepTask.value == true)
-        #expect(cleared.value.contains(messageB))
+        #expect(await host.clearCount(for: messageB) == 1)
     }
 
-    @Test("ApprovalsLinkCapability answers active requests and rejects timed-out approvals over SecureChannel")
+    @Test(
+        "ApprovalsLinkCapability round-trips detail/isUndoable, answers active requests, and rejects timed-out approvals"
+    )
     func approvalsCapabilityAnswersAndTimesOutOverSecureChannel() async throws {
-        let broker = RemoteApprovalBroker(timeout: .milliseconds(150))
+        let approvalHost = TestApprovalHost(timeout: .milliseconds(150))
         let relay = AgentRelayCapability(
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
         )
         let approvals = ApprovalsLinkCapability { decision, _ in
-            await broker.answer(approvalID: decision.approvalID, approved: decision.approved).answered
+            await approvalHost.resolve(approvalID: decision.approvalID, approved: decision.approved)?.answered == true
         }
         let (host, clientSession, _) = try await connect(scope: .approve, relay)
         await host.register(approvals)
@@ -1131,48 +1164,168 @@ struct RemoteChatRelayTests {
         let turnID = UUID()
         let liveMessageID = UUID()
         let expiredMessageID = UUID()
-        let registered = LockedBox<Set<UUID>>([])
-        let clearedMessages = LockedBox<Set<UUID>>([])
+        await approvalHost.setActiveTurn(turnID, for: sessionID)
+
+        let frameStream = await client.subscribeAgentFrames(sessionID: sessionID)
+        let frameCollector = Task<RemoteChatApproval?, Never> {
+            for await frame in frameStream {
+                if case .approvalRequired(let approval) = frame.event {
+                    return approval
+                }
+            }
+            return nil
+        }
 
         let liveID = UUID()
+        let wireApproval = RemoteChatApproval(
+            id: liveID,
+            summary: "Run swift test",
+            site: "",
+            toolName: "workspace_run",
+            detail: "swift test --package-path Packages/OhmDeviceLink",
+            isUndoable: true
+        )
+        let registered = LockedBox<Set<UUID>>([])
         let liveTask = Task<Bool, Never> {
-            await broker.request(
+            await approvalHost.request(
                 approvalID: liveID,
                 sessionID: sessionID,
                 turnID: turnID,
                 messageID: liveMessageID,
-                onRegistered: { registered.mutate { $0.insert(liveID) } },
-                onCleared: { _, m in clearedMessages.mutate { $0.insert(m) } }
+                onRegistered: { registered.mutate { $0.insert(liveID) } }
             )
         }
         for _ in 0..<200 {
             if registered.value.contains(liveID) { break }
             try await Task.sleep(for: .milliseconds(1))
         }
+        try await host.emit(
+            event: try RemoteAgentStreamEvent.approvalRequired(wireApproval).toLinkEvent(
+                sessionID: sessionID, turnID: turnID.uuidString, sequence: 1),
+            requiredScope: .approve
+        )
+        let receivedApproval = await frameCollector.value
+        #expect(receivedApproval == wireApproval)
+        #expect(receivedApproval?.detail == "swift test --package-path Packages/OhmDeviceLink")
+        #expect(receivedApproval?.isUndoable == true)
+
         try await client.respondApproval(approvalID: liveID, approved: true)
         #expect(await liveTask.value == true)
-        #expect(clearedMessages.value.contains(liveMessageID))
+        #expect(await approvalHost.clearCount(for: liveMessageID) == 1)
 
         let expiredID = UUID()
         let expiredTask = Task<Bool, Never> {
-            await broker.request(
+            await approvalHost.request(
                 approvalID: expiredID,
                 sessionID: sessionID,
                 turnID: turnID,
                 messageID: expiredMessageID,
-                onRegistered: { registered.mutate { $0.insert(expiredID) } },
-                onCleared: { _, m in clearedMessages.mutate { $0.insert(m) } }
+                onRegistered: { registered.mutate { $0.insert(expiredID) } }
             )
         }
         #expect(await expiredTask.value == false)
-        #expect(clearedMessages.value.contains(expiredMessageID))
+        #expect(await approvalHost.clearCount(for: expiredMessageID) == 1)
 
         await #expect(throws: (any Error).self) {
             try await client.respondApproval(approvalID: expiredID, approved: true)
         }
+        #expect(await approvalHost.clearCount(for: expiredMessageID) == 1)
 
         await clientSession.close()
         await host.close()
+    }
+}
+
+private actor TestApprovalHost {
+    private let ledger: RemoteApprovalLedger
+    private var activeTurns: [UUID: UUID] = [:]
+    private(set) var clearCounts: [UUID: Int] = [:]
+    private(set) var emittedApprovalIDs: [UUID] = []
+
+    init(timeout: Duration = .milliseconds(120)) {
+        self.ledger = RemoteApprovalLedger(timeout: timeout)
+    }
+
+    func setActiveTurn(_ turnID: UUID?, for sessionID: UUID) {
+        activeTurns[sessionID] = turnID
+    }
+
+    func isPending(_ approvalID: UUID) -> Bool {
+        ledger.isPending(approvalID)
+    }
+
+    func clearCount(for messageID: UUID) -> Int {
+        clearCounts[messageID, default: 0]
+    }
+
+    func request(
+        approvalID: UUID,
+        sessionID: UUID,
+        turnID: UUID,
+        messageID: UUID,
+        onRegistered: @Sendable () -> Void = {}
+    ) async -> Bool {
+        guard !Task.isCancelled, activeTurns[sessionID] == turnID else { return false }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, self.activeTurns[sessionID] == turnID else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.ledger.register(
+                    approvalID: approvalID,
+                    sessionID: sessionID,
+                    turnID: turnID,
+                    messageID: messageID,
+                    continuation: continuation,
+                    onTimeout: { [weak self] id in
+                        await self?.cancel(approvalID: id)
+                    }
+                )
+                onRegistered()
+                Task { [weak self] in
+                    await self?.emitIfPending(approvalID: approvalID, sessionID: sessionID, turnID: turnID)
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.cancel(approvalID: approvalID)
+            }
+        }
+    }
+
+    func emitIfPending(approvalID: UUID, sessionID: UUID, turnID: UUID) {
+        guard ledger.isPending(approvalID), activeTurns[sessionID] == turnID else { return }
+        emittedApprovalIDs.append(approvalID)
+    }
+
+    func resolve(approvalID: UUID, approved: Bool) -> (answered: Bool, sessionID: UUID, messageID: UUID)? {
+        guard
+            let result = ledger.resolve(
+                approvalID: approvalID,
+                approved: approved,
+                isTurnActive: { sid, tid in self.activeTurns[sid] == tid }
+            )
+        else { return nil }
+        clearCounts[result.messageID, default: 0] += 1
+        return result
+    }
+
+    @discardableResult
+    func cancel(approvalID: UUID) -> (sessionID: UUID, messageID: UUID)? {
+        guard let cleared = ledger.cancel(approvalID: approvalID) else { return nil }
+        clearCounts[cleared.messageID, default: 0] += 1
+        return cleared
+    }
+
+    func denyAndCheckEmitSkipped(sessionID: UUID, turnID: UUID?, approvalID: UUID) -> Bool {
+        let countBefore = emittedApprovalIDs.count
+        for cleared in ledger.denyAll(sessionID: sessionID, turnID: turnID) {
+            clearCounts[cleared.messageID, default: 0] += 1
+        }
+        let stillPending = ledger.isPending(approvalID)
+        emitIfPending(approvalID: approvalID, sessionID: sessionID, turnID: turnID ?? UUID())
+        return !stillPending && emittedApprovalIDs.count == countBefore
     }
 }
 

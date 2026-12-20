@@ -245,18 +245,19 @@ public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable 
     }
 }
 
-/// Tracks pending remote tool approvals with bounded timeouts and cancellation safety,
-/// guaranteeing every registered continuation resumes exactly once.
-public actor RemoteApprovalBroker {
+/// Tracks pending remote tool approvals synchronously inside a single owning actor
+/// (zero cross-actor suspension windows), guaranteeing every registered continuation
+/// resumes exactly once and bounded timeouts fire cleanly.
+public final class RemoteApprovalLedger {
     // MARK: - Types
 
     private struct Entry {
+        let id: UUID
         let sessionID: UUID
         let turnID: UUID
         let messageID: UUID
         let continuation: CheckedContinuation<Bool, Never>
         var timeoutTask: Task<Void, Never>?
-        let onCleared: @Sendable (UUID, UUID) async -> Void
     }
 
     // MARK: - Variables
@@ -272,97 +273,78 @@ public actor RemoteApprovalBroker {
 
     // MARK: - Actions
 
-    public func request(
+    public func register(
         approvalID: UUID,
         sessionID: UUID,
         turnID: UUID,
         messageID: UUID,
-        onRegistered: @Sendable @escaping () async -> Void = {},
-        onCleared: @Sendable @escaping (UUID, UUID) async -> Void = { _, _ in }
-    ) async -> Bool {
-        guard !Task.isCancelled else { return false }
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard !Task.isCancelled else {
-                    continuation.resume(returning: false)
-                    return
-                }
-                if let displaced = entries.removeValue(forKey: approvalID) {
-                    displaced.timeoutTask?.cancel()
-                    Task { await displaced.onCleared(displaced.sessionID, displaced.messageID) }
-                    displaced.continuation.resume(returning: false)
-                }
-                let timeoutDuration = timeout
-                let timeoutTask = Task { [weak self] in
-                    do {
-                        try await Task.sleep(for: timeoutDuration)
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled else { return }
-                    await self?.cancel(approvalID: approvalID)
-                }
-                entries[approvalID] = Entry(
-                    sessionID: sessionID,
-                    turnID: turnID,
-                    messageID: messageID,
-                    continuation: continuation,
-                    timeoutTask: timeoutTask,
-                    onCleared: onCleared
-                )
-                Task { [weak self] in
-                    guard let self, await self.isPending(approvalID: approvalID) else { return }
-                    await onRegistered()
-                    if await !self.isPending(approvalID: approvalID) {
-                        await onCleared(sessionID, messageID)
-                    }
-                }
-            }
-        } onCancel: {
-            Task { await self.cancel(approvalID: approvalID) }
+        continuation: CheckedContinuation<Bool, Never>,
+        onTimeout: @escaping @Sendable (UUID) async -> Void
+    ) {
+        if let displaced = entries.removeValue(forKey: approvalID) {
+            displaced.timeoutTask?.cancel()
+            displaced.continuation.resume(returning: false)
         }
+        let timeoutDuration = timeout
+        let timeoutTask = Task {
+            do {
+                try await Task.sleep(for: timeoutDuration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            await onTimeout(approvalID)
+        }
+        entries[approvalID] = Entry(
+            id: approvalID,
+            sessionID: sessionID,
+            turnID: turnID,
+            messageID: messageID,
+            continuation: continuation,
+            timeoutTask: timeoutTask
+        )
     }
 
-    public func answer(
+    public func isPending(_ approvalID: UUID) -> Bool {
+        entries[approvalID] != nil
+    }
+
+    public func resolve(
         approvalID: UUID,
         approved: Bool,
-        isTurnActive: @Sendable (UUID, UUID) async -> Bool = { _, _ in true }
-    ) async -> (answered: Bool, sessionID: UUID?, messageID: UUID?) {
-        guard let entry = entries[approvalID] else {
-            return (false, nil, nil)
+        isTurnActive: (UUID, UUID) -> Bool = { _, _ in true }
+    ) -> (answered: Bool, sessionID: UUID, messageID: UUID)? {
+        guard let entry = entries.removeValue(forKey: approvalID) else {
+            return nil
         }
-        let active = await isTurnActive(entry.sessionID, entry.turnID)
-        guard let resolved = entries.removeValue(forKey: approvalID) else {
-            return (false, nil, nil)
-        }
-        resolved.timeoutTask?.cancel()
-        await resolved.onCleared(resolved.sessionID, resolved.messageID)
-        resolved.continuation.resume(returning: active ? approved : false)
-        return (active, resolved.sessionID, resolved.messageID)
-    }
-
-    public func cancel(approvalID: UUID) async {
-        guard let entry = entries.removeValue(forKey: approvalID) else { return }
         entry.timeoutTask?.cancel()
-        await entry.onCleared(entry.sessionID, entry.messageID)
+        let active = isTurnActive(entry.sessionID, entry.turnID)
+        entry.continuation.resume(returning: active ? approved : false)
+        return (answered: active, sessionID: entry.sessionID, messageID: entry.messageID)
+    }
+
+    public func cancel(approvalID: UUID) -> (sessionID: UUID, messageID: UUID)? {
+        guard let entry = entries.removeValue(forKey: approvalID) else {
+            return nil
+        }
+        entry.timeoutTask?.cancel()
         entry.continuation.resume(returning: false)
+        return (sessionID: entry.sessionID, messageID: entry.messageID)
     }
 
-    public func denyAll(sessionID: UUID, turnID: UUID?) async {
-        var matching: [Entry] = []
-        for (id, entry) in entries where entry.sessionID == sessionID && (turnID == nil || entry.turnID == turnID) {
-            matching.append(entry)
-            entries.removeValue(forKey: id)
+    public func denyAll(sessionID: UUID, turnID: UUID?) -> [(approvalID: UUID, sessionID: UUID, messageID: UUID)] {
+        let matchingIDs = entries.compactMap { id, entry in
+            entry.sessionID == sessionID && (turnID == nil || entry.turnID == turnID) ? id : nil
         }
-        for entry in matching {
+        var cleared: [(approvalID: UUID, sessionID: UUID, messageID: UUID)] = []
+        cleared.reserveCapacity(matchingIDs.count)
+        for id in matchingIDs {
+            guard let entry = entries.removeValue(forKey: id) else { continue }
             entry.timeoutTask?.cancel()
-            await entry.onCleared(entry.sessionID, entry.messageID)
             entry.continuation.resume(returning: false)
+            cleared.append((approvalID: id, sessionID: entry.sessionID, messageID: entry.messageID))
         }
-    }
-
-    private func isPending(approvalID: UUID) -> Bool {
-        entries[approvalID] != nil
+        return cleared
     }
 }
 

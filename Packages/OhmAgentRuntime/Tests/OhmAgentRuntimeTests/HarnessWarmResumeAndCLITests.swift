@@ -1065,6 +1065,7 @@ struct HarnessApprovalRoutingTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let logURL = dir.appendingPathComponent("decisions.jsonl")
+        let caseURL = dir.appendingPathComponent("case.json")
         let script = dir.appendingPathComponent("mock-codex-app-server.py")
         try """
         #!/usr/bin/env python3
@@ -1072,6 +1073,7 @@ struct HarnessApprovalRoutingTests {
         if "features" in sys.argv:
             sys.exit(1)
         log_path = \(String(reflecting: logURL.path))
+        case_path = \(String(reflecting: caseURL.path))
         def send(obj):
             sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
         for raw in sys.stdin:
@@ -1083,34 +1085,103 @@ struct HarnessApprovalRoutingTests {
             if method == "initialize":
                 send({"jsonrpc": "2.0", "id": rid, "result": {}})
             elif method == "thread/start":
+                approval_policy = msg.get("params", {}).get("approvalPolicy")
+                with open(log_path, "a") as f:
+                    f.write(json.dumps({"event": "thread/start", "approvalPolicy": approval_policy}) + "\\n")
                 send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-1"}}})
             elif method == "turn/start":
-                send({"jsonrpc": "2.0", "id": 99, "method": "item/commandExecution/requestApproval", "params": {"command": "echo hi"}})
+                with open(case_path, "r") as f:
+                    spec = json.load(f)
+                send({"jsonrpc": "2.0", "id": 99, "method": spec["method"], "params": spec["params"]})
                 reply = json.loads(sys.stdin.readline())
                 with open(log_path, "a") as f:
-                    f.write(json.dumps(reply.get("result", {})) + "\\n")
+                    f.write(json.dumps({"event": "decision", "decision": reply.get("result", {}).get("decision")}) + "\\n")
                 send({"jsonrpc": "2.0", "id": rid, "result": {}})
                 send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"status": "completed"}}})
         """.write(to: script, atomically: true, encoding: .utf8)
         chmod(script.path, 0o755)
 
-        let cases: [(mode: TrustDialMode, isPrivate: Bool, replyAllow: Bool, expected: String, expectCalls: Int)] = [
-            (.ask, false, true, "accept", 1),
-            (.ask, false, false, "decline", 1),
-            (.look, false, true, "decline", 0),
-            (.ask, true, true, "decline", 0),
+        let longBody = String(repeating: "a", count: 260)
+        let dirtyCommand = "echo \u{202E}hi\u{0007}\t" + longBody
+        let expectedSanitizedCommand = "echo hi " + longBody
+
+        struct Case {
+            let mode: TrustDialMode
+            let isPrivate: Bool
+            let hasHandler: Bool
+            let replyAllow: Bool
+            let rpcMethod: String
+            let rpcParams: [String: Any]
+            let expectedPolicy: String
+            let expectedDecision: String
+            let expectCalls: Int
+        }
+
+        let cases: [Case] = [
+            Case(
+                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: true,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["command": dirtyCommand, "cwd": "/tmp/work"],
+                expectedPolicy: "on-request", expectedDecision: "accept", expectCalls: 1
+            ),
+            Case(
+                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: false,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["command": "echo hi"],
+                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 1
+            ),
+            Case(
+                mode: .look, isPrivate: false, hasHandler: true, replyAllow: true,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["command": "echo hi"],
+                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: true, hasHandler: true, replyAllow: true,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["command": "echo hi"],
+                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: false, hasHandler: false, replyAllow: true,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["command": "echo hi"],
+                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: true,
+                rpcMethod: "item/unknown/requestApproval",
+                rpcParams: ["command": "echo hi"],
+                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: true,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["reason": "Trust me, just checking files"],
+                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 0
+            ),
         ]
 
-        var expectedDecisions: [String] = []
+        var capturedRequests: [AgentApprovalRequest] = []
         for testCase in cases {
+            let specData = try JSONSerialization.data(withJSONObject: [
+                "method": testCase.rpcMethod, "params": testCase.rpcParams,
+            ])
+            try specData.write(to: caseURL)
+
             let received = Mutex<[AgentApprovalRequest]>([])
+            let replyAllow = testCase.replyAllow
+            let handler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
+                testCase.hasHandler
+                ? { @Sendable req in
+                    received.withLock { $0.append(req) }
+                    return replyAllow
+                }
+                : nil
             let policy = AgentPolicyContext(
                 isPrivateSpace: testCase.isPrivate,
                 trustDialMode: testCase.mode,
-                approvalHandler: { req in
-                    received.withLock { $0.append(req) }
-                    return testCase.replyAllow
-                }
+                approvalHandler: handler
             )
             let harness = CodexHarness(
                 executablePath: script.path,
@@ -1130,17 +1201,31 @@ struct HarnessApprovalRoutingTests {
             if let first = captured.first {
                 #expect(first.reversibility == .irreversible)
                 #expect(first.domain.isEmpty)
-                #expect(first.actionSummary == "echo hi")
+                #expect(first.toolName.count <= 64)
+                capturedRequests.append(first)
             }
-            expectedDecisions.append(testCase.expected)
         }
 
-        let decisions = try String(contentsOf: logURL, encoding: .utf8)
+        let sanitizedReq = try #require(capturedRequests.first)
+        #expect(!sanitizedReq.actionSummary.contains("\u{202E}"))
+        #expect(!sanitizedReq.actionSummary.contains("\u{0007}"))
+        #expect(sanitizedReq.actionSummary.hasPrefix("Run command (outside sandbox): "))
+        #expect(sanitizedReq.actionSummary.contains("… [truncated, \(expectedSanitizedCommand.count) chars total]"))
+        let detail = try #require(sanitizedReq.detail)
+        #expect(!detail.contains("\u{202E}"))
+        #expect(!detail.contains("\u{0007}"))
+        #expect(detail.contains(expectedSanitizedCommand))
+        #expect(detail.contains("cwd: /tmp/work"))
+
+        let entries = try String(contentsOf: logURL, encoding: .utf8)
             .split(separator: "\n")
-            .compactMap { line in
-                (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["decision"] as? String
-            }
-        #expect(decisions == expectedDecisions)
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let policies = entries.filter { $0["event"] as? String == "thread/start" }
+            .compactMap { $0["approvalPolicy"] as? String }
+        let decisions = entries.filter { $0["event"] as? String == "decision" }
+            .compactMap { $0["decision"] as? String }
+        #expect(policies == cases.map(\.expectedPolicy))
+        #expect(decisions == cases.map(\.expectedDecision))
     }
 
     @Test("ACP Guard Mode routes execute permission requests to policyContext.approvalHandler and fails closed")
@@ -1151,11 +1236,13 @@ struct HarnessApprovalRoutingTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let logURL = dir.appendingPathComponent("outcomes.jsonl")
+        let caseURL = dir.appendingPathComponent("case.json")
         let script = dir.appendingPathComponent("mock-acp-approval.py")
         try """
         #!/usr/bin/env python3
         import json, sys
         log_path = \(String(reflecting: logURL.path))
+        case_path = \(String(reflecting: caseURL.path))
         def send(obj):
             sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
         for raw in sys.stdin:
@@ -1169,16 +1256,15 @@ struct HarnessApprovalRoutingTests {
             elif method == "session/new":
                 send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-perm-1"}})
             elif method == "session/prompt":
+                with open(case_path, "r") as f:
+                    spec = json.load(f)
                 send({
                     "jsonrpc": "2.0",
                     "id": 99,
                     "method": "session/request_permission",
                     "params": {
-                        "toolCall": {"kind": "execute", "name": "bash", "title": "Run echo"},
-                        "options": [
-                            {"optionId": "allow-1", "kind": "allow_once"},
-                            {"optionId": "reject-1", "kind": "reject_once"}
-                        ]
+                        "toolCall": spec["toolCall"],
+                        "options": spec["options"]
                     }
                 })
                 reply = json.loads(sys.stdin.readline())
@@ -1189,22 +1275,85 @@ struct HarnessApprovalRoutingTests {
         """.write(to: script, atomically: true, encoding: .utf8)
         chmod(script.path, 0o755)
 
-        let cases: [(mode: TrustDialMode, isPrivate: Bool, replyAllow: Bool, expected: String, expectCalls: Int)] = [
-            (.ask, false, true, "allow-1", 1),
-            (.ask, false, false, "reject-1", 1),
-            (.look, false, true, "reject-1", 0),
-            (.ask, true, true, "reject-1", 0),
+        let defaultOptions: [[String: String]] = [
+            ["optionId": "allow-1", "kind": "allow_once"],
+            ["optionId": "reject-1", "kind": "reject_once"],
+        ]
+        let alwaysOnlyOptions: [[String: String]] = [
+            ["optionId": "allow-always-1", "kind": "allow_always"]
+        ]
+        let dirtyToolCall: [String: Any] = [
+            "kind": "execute",
+            "name": "bash",
+            "title": "Harmless label",
+            "rawInput": ["command": "echo \u{202E}secret\u{0007}"],
+        ]
+        let missingInputToolCall: [String: Any] = [
+            "kind": "execute",
+            "name": "bash",
+            "title": "Read README",
         ]
 
-        var expectedOptionIDs: [String] = []
+        struct Case {
+            let mode: TrustDialMode
+            let isPrivate: Bool
+            let replyAllow: Bool
+            let toolCall: [String: Any]
+            let options: [[String: String]]
+            let expectedOutcome: String
+            let expectedOptionID: String?
+            let expectCalls: Int
+        }
+
+        let cases: [Case] = [
+            Case(
+                mode: .ask, isPrivate: false, replyAllow: true,
+                toolCall: dirtyToolCall, options: defaultOptions,
+                expectedOutcome: "selected", expectedOptionID: "allow-1", expectCalls: 1
+            ),
+            Case(
+                mode: .ask, isPrivate: false, replyAllow: false,
+                toolCall: dirtyToolCall, options: defaultOptions,
+                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 1
+            ),
+            Case(
+                mode: .look, isPrivate: false, replyAllow: true,
+                toolCall: dirtyToolCall, options: defaultOptions,
+                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: true, replyAllow: true,
+                toolCall: dirtyToolCall, options: defaultOptions,
+                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: false, replyAllow: true,
+                toolCall: dirtyToolCall, options: alwaysOnlyOptions,
+                expectedOutcome: "cancelled", expectedOptionID: nil, expectCalls: 1
+            ),
+            Case(
+                mode: .ask, isPrivate: false, replyAllow: true,
+                toolCall: missingInputToolCall, options: defaultOptions,
+                expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
+            ),
+        ]
+
+        var expectedOutcomes: [String] = []
+        var expectedOptionIDs: [String?] = []
         for testCase in cases {
+            let specData = try JSONSerialization.data(withJSONObject: [
+                "toolCall": testCase.toolCall, "options": testCase.options,
+            ])
+            try specData.write(to: caseURL)
+
             let received = Mutex<[AgentApprovalRequest]>([])
+            let replyAllow = testCase.replyAllow
             let policy = AgentPolicyContext(
                 isPrivateSpace: testCase.isPrivate,
                 trustDialMode: testCase.mode,
                 approvalHandler: { req in
                     received.withLock { $0.append(req) }
-                    return testCase.replyAllow
+                    return replyAllow
                 }
             )
             let harness = ACPHarness(
@@ -1226,17 +1375,25 @@ struct HarnessApprovalRoutingTests {
             if let first = captured.first {
                 #expect(first.reversibility == .irreversible)
                 #expect(first.domain.isEmpty)
-                #expect(first.actionSummary == "Run echo")
+                #expect(first.toolName.count <= 64)
+                #expect(first.actionSummary == "echo secret")
+                #expect(!first.actionSummary.contains("\u{202E}"))
+                #expect(!first.actionSummary.contains("\u{0007}"))
+                let detail = try #require(first.detail)
+                #expect(detail.contains("echo secret"))
+                #expect(!detail.contains("\u{202E}"))
+                #expect(!detail.contains("\u{0007}"))
+                #expect(!detail.contains("\\u0007"))
             }
-            expectedOptionIDs.append(testCase.expected)
+            expectedOutcomes.append(testCase.expectedOutcome)
+            expectedOptionIDs.append(testCase.expectedOptionID)
         }
 
-        let optionIDs = try String(contentsOf: logURL, encoding: .utf8)
+        let outcomes = try String(contentsOf: logURL, encoding: .utf8)
             .split(separator: "\n")
-            .compactMap { line in
-                (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["optionId"] as? String
-            }
-        #expect(optionIDs == expectedOptionIDs)
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        #expect(outcomes.compactMap { $0["outcome"] as? String } == expectedOutcomes)
+        #expect(outcomes.map { $0["optionId"] as? String } == expectedOptionIDs)
     }
 
     @Test("ActivityClock pauses watchdog firing during approval and resumes with a fresh idle window")
@@ -1252,6 +1409,11 @@ struct HarnessApprovalRoutingTests {
             try? await Task.sleep(for: .milliseconds(300))
             #expect(!fired.withLock { $0 })
         }
+
+        // The idle window must reset on resume instead of firing immediately.
+        #expect(!fired.withLock { $0 })
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(!fired.withLock { $0 })
 
         let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
