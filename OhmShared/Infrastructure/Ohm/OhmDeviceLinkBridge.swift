@@ -201,6 +201,8 @@ final class OhmDeviceLinkBridge {
         _ id: UUID, retryOnTransportError: Bool = false,
         _ body: @escaping @Sendable (DeviceLinkClient) async throws -> T
     ) async throws -> T {
+        let startEpoch = closeEpoch
+        let startGeneration = dialGenerations[id, default: 0]
         guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
         let wasKept = links[id] != nil
         let link = try await connect(device)
@@ -213,7 +215,11 @@ final class OhmDeviceLinkBridge {
             await drop(id, link)
             guard retryOnTransportError, wasKept else { throw error }
             try Task.checkCancellation()
-            guard let current = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
+            guard isCurrentDial(id, epoch: startEpoch, generation: startGeneration),
+                let current = devices.first(where: { $0.id == id })
+            else {
+                throw CancellationError()
+            }
             let fresh = try await connect(current)
             let value = try await body(DeviceLinkClient(session: fresh.session))
             seen(id)

@@ -29,6 +29,60 @@ private func isMissingFileError(_ error: Error) -> Bool {
     return false
 }
 
+@discardableResult
+private func withFileLock<T>(
+    at lockURL: URL,
+    createDirectory: Bool = true,
+    label: String = "file",
+    directoryAttributes: [FileAttributeKey: Any]? = nil,
+    _ body: () throws -> T
+) throws -> T {
+    guard lockURL.isFileURL else {
+        return try body()
+    }
+    let dir = lockURL.deletingLastPathComponent()
+    if createDirectory {
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: directoryAttributes
+        )
+    } else if !FileManager.default.fileExists(atPath: dir.path) {
+        return try body()
+    }
+    let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    guard fd >= 0 else {
+        let code = errno
+        throw NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(code),
+            userInfo: [
+                NSFilePathErrorKey: lockURL.path,
+                NSLocalizedDescriptionKey:
+                    "Failed to open \(label) lock file: \(String(cString: strerror(code)))",
+            ]
+        )
+    }
+    defer {
+        flock(fd, LOCK_UN)
+        close(fd)
+    }
+    while flock(fd, LOCK_EX) != 0 {
+        if errno == EINTR { continue }
+        let code = errno
+        throw NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(code),
+            userInfo: [
+                NSFilePathErrorKey: lockURL.path,
+                NSLocalizedDescriptionKey:
+                    "Failed to acquire \(label) lock: \(String(cString: strerror(code)))",
+            ]
+        )
+    }
+    return try body()
+}
+
 public enum AntigravityProfileSupport {
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "AntigravityProfile")
     private static let profileLock = NSLock()
@@ -102,6 +156,10 @@ public enum AntigravityProfileSupport {
         acpDirectory(for: profileDir).appendingPathComponent(".signed-out")
     }
 
+    public static func lockFileURL(for profileDir: URL) -> URL {
+        profileDir.appendingPathComponent(".profile.lock")
+    }
+
     public static func globalTokenFileURL(
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
@@ -163,51 +221,65 @@ public enum AntigravityProfileSupport {
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
         profileLock.withLock {
-            let fm = FileManager.default
-            let acpDir = acpDirectory(for: profileDir)
             let dirAttrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-            for dir in [profileDir, acpDir] {
-                do {
-                    try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
-                    try fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
-                } catch {
-                    logger.error(
-                        "Failed to prepare Antigravity directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                    )
-                }
-            }
+            do {
+                try withFileLock(
+                    at: lockFileURL(for: profileDir),
+                    createDirectory: true,
+                    label: "Antigravity profile",
+                    directoryAttributes: dirAttrs
+                ) {
+                    let fm = FileManager.default
+                    let acpDir = acpDirectory(for: profileDir)
+                    for dir in [profileDir, acpDir] {
+                        do {
+                            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
+                            try fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
+                        } catch {
+                            logger.error(
+                                "Failed to prepare Antigravity directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                            )
+                        }
+                    }
 
-            let effectiveMethod = normalizedAuthMethod(authMethod)
-            let settingsURL = settingsFileURL(for: profileDir)
-            if let data = settingsJSONData(
-                authMethod: effectiveMethod,
-                gcpProject: gcpProject,
-                gcpLocation: gcpLocation
-            ) {
-                do {
-                    try data.write(to: settingsURL, options: .atomic)
-                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
-                } catch {
-                    logger.error(
-                        "Failed to write Antigravity settings: \(error.localizedDescription, privacy: .public)")
-                }
-            }
+                    let effectiveMethod = normalizedAuthMethod(authMethod)
+                    let settingsURL = settingsFileURL(for: profileDir)
+                    if let data = settingsJSONData(
+                        authMethod: effectiveMethod,
+                        gcpProject: gcpProject,
+                        gcpLocation: gcpLocation
+                    ) {
+                        do {
+                            try data.write(to: settingsURL, options: .atomic)
+                            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+                        } catch {
+                            logger.error(
+                                "Failed to write Antigravity settings: \(error.localizedDescription, privacy: .public)")
+                        }
+                    }
 
-            let tokenURL = tokenFileURL(for: profileDir)
-            let markerURL = signedOutMarkerURL(for: profileDir)
-            let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
-            if !fm.fileExists(atPath: tokenURL.path),
-                !fm.fileExists(atPath: markerURL.path),
-                fm.fileExists(atPath: globalTokenURL.path)
-            {
-                do {
-                    let data = try Data(contentsOf: globalTokenURL)
-                    try data.write(to: tokenURL, options: .atomic)
-                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
-                } catch {
-                    logger.error(
-                        "Failed to copy global Antigravity token: \(error.localizedDescription, privacy: .public)")
+                    let tokenURL = tokenFileURL(for: profileDir)
+                    let markerURL = signedOutMarkerURL(for: profileDir)
+                    let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
+                    if !fm.fileExists(atPath: tokenURL.path),
+                        !fm.fileExists(atPath: markerURL.path),
+                        fm.fileExists(atPath: globalTokenURL.path)
+                    {
+                        do {
+                            let data = try Data(contentsOf: globalTokenURL)
+                            try data.write(to: tokenURL, options: .atomic)
+                            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+                        } catch {
+                            logger.error(
+                                "Failed to copy global Antigravity token: \(error.localizedDescription, privacy: .public)"
+                            )
+                        }
+                    }
                 }
+            } catch {
+                logger.error(
+                    "Failed to lock Antigravity profile \(profileDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
             }
 
             return profileDir
@@ -225,24 +297,32 @@ public enum AntigravityProfileSupport {
 
     public static func markSignedOutOrThrow(profileDir: URL) throws {
         try profileLock.withLock {
-            let fm = FileManager.default
-            let acpDir = acpDirectory(for: profileDir)
-            try fm.createDirectory(
-                at: acpDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            // Write the signed-out marker before removing the token so readers always treat
-            // the profile as signed out even if token removal fails.
-            let markerURL = signedOutMarkerURL(for: profileDir)
-            try Data().write(to: markerURL, options: .atomic)
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
+            let dirAttrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            try withFileLock(
+                at: lockFileURL(for: profileDir),
+                createDirectory: true,
+                label: "Antigravity profile",
+                directoryAttributes: dirAttrs
+            ) {
+                let fm = FileManager.default
+                let acpDir = acpDirectory(for: profileDir)
+                try fm.createDirectory(
+                    at: acpDir,
+                    withIntermediateDirectories: true,
+                    attributes: dirAttrs
+                )
+                // Write the signed-out marker before removing the token so readers always treat
+                // the profile as signed out even if token removal fails.
+                let markerURL = signedOutMarkerURL(for: profileDir)
+                try Data().write(to: markerURL, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
 
-            let tokenURL = tokenFileURL(for: profileDir)
-            do {
-                try fm.removeItem(at: tokenURL)
-            } catch  where isMissingFileError(error) {
-                // Token already absent.
+                let tokenURL = tokenFileURL(for: profileDir)
+                do {
+                    try fm.removeItem(at: tokenURL)
+                } catch  where isMissingFileError(error) {
+                    // Token already absent.
+                }
             }
         }
     }
@@ -258,10 +338,16 @@ public enum AntigravityProfileSupport {
 
     public static func clearSignedOutMarkerOrThrow(profileDir: URL) throws {
         try profileLock.withLock {
-            do {
-                try FileManager.default.removeItem(at: signedOutMarkerURL(for: profileDir))
-            } catch  where isMissingFileError(error) {
-                // Marker already absent.
+            try withFileLock(
+                at: lockFileURL(for: profileDir),
+                createDirectory: false,
+                label: "Antigravity profile"
+            ) {
+                do {
+                    try FileManager.default.removeItem(at: signedOutMarkerURL(for: profileDir))
+                } catch  where isMissingFileError(error) {
+                    // Marker already absent.
+                }
             }
         }
     }
@@ -331,12 +417,31 @@ public enum AntigravityProfileSupport {
         let hasProject = !(gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasLocation = !(gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasToken = profileLock.withLock {
-            // Signed-out marker is authoritative even if a stale profile token file remains.
-            if fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path) {
-                return false
+            let check = {
+                // Signed-out marker is authoritative even if a stale profile token file remains.
+                if fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path) {
+                    return false
+                }
+                return fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
+                    || fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
             }
-            return fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
-                || fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
+            // Skip creating the profile directory or lock file during read-only probes.
+            guard fm.fileExists(atPath: profileDir.path) else {
+                return check()
+            }
+            do {
+                return try withFileLock(
+                    at: lockFileURL(for: profileDir),
+                    createDirectory: false,
+                    label: "Antigravity profile",
+                    check
+                )
+            } catch {
+                logger.error(
+                    "Failed to lock Antigravity profile for auth probe: \(error.localizedDescription, privacy: .public)"
+                )
+                return check()
+            }
         }
 
         switch effectiveMethod {
@@ -1127,46 +1232,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 _lastPersistenceError = error.localizedDescription
                 Self.logger.error(
                     "Failed to lock provider settings for read: \(error.localizedDescription, privacy: .public)")
-                return (try? readConfigUnlocked(failOnCorrupt: false)) ?? MacProviderSettingsData()
-            }
-        }
-    }
-
-    public func saveConfig(_ config: MacProviderSettingsData) throws {
-        try lock.withLock { _ in
-            var appliedWrites: [(id: String, previous: String?, wasUnmigrated: Bool)] = []
-            do {
-                try Self.withConfigFileLock(for: storageURL) {
-                    var secretDeletes: [String] = []
-                    for (id, entry) in config.providers {
-                        let clean = entry.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        if clean.isEmpty {
-                            secretDeletes.append(id)
-                        } else {
-                            let previous = secretStore.read(for: id)
-                            try secretStore.write(clean, for: id)
-                            let wasUnmigrated = unmigratedPlaintextProviderIDs.remove(id) != nil
-                            appliedWrites.append((id: id, previous: previous, wasUnmigrated: wasUnmigrated))
-                        }
-                    }
-                    try writeConfigUnlocked(config)
-                    // Only delete cleared secrets after providers.json commits cleanly.
-                    for id in secretDeletes {
-                        try secretStore.delete(for: id)
-                        unmigratedPlaintextProviderIDs.remove(id)
-                    }
-                }
-                _lastPersistenceError = nil
-            } catch {
-                for entry in appliedWrites.reversed() {
-                    restoreSecret(entry.previous, for: entry.id)
-                    if entry.wasUnmigrated {
-                        unmigratedPlaintextProviderIDs.insert(entry.id)
-                    }
-                }
-                _lastPersistenceError = error.localizedDescription
-                Self.logger.error("Failed to save provider settings: \(error.localizedDescription, privacy: .public)")
-                throw error
+                return (try? readConfigUnlocked(failOnCorrupt: false, allowMigration: false))
+                    ?? MacProviderSettingsData()
             }
         }
     }
@@ -1355,11 +1422,19 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         }
                         throw error
                     }
+                    var deleteError: String?
                     if let secretDeleteID {
-                        try secretStore.delete(for: secretDeleteID)
-                        unmigratedPlaintextProviderIDs.remove(secretDeleteID)
+                        do {
+                            try secretStore.delete(for: secretDeleteID)
+                            unmigratedPlaintextProviderIDs.remove(secretDeleteID)
+                        } catch {
+                            deleteError = error.localizedDescription
+                            Self.logger.error(
+                                "Failed to delete Keychain secret for \(secretDeleteID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                            )
+                        }
                     }
-                    _lastPersistenceError = nil
+                    _lastPersistenceError = deleteError
                     return (config, prepareID)
                 }
             } catch {
@@ -1762,44 +1837,13 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         guard storageURL.isFileURL else {
             return try body()
         }
-        let dir = storageURL.deletingLastPathComponent()
-        if createDirectory {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        } else if !FileManager.default.fileExists(atPath: dir.path) {
-            return try body()
-        }
-        let lockURL = dir.appendingPathComponent(".providers.lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard fd >= 0 else {
-            let code = errno
-            throw NSError(
-                domain: NSPOSIXErrorDomain,
-                code: Int(code),
-                userInfo: [
-                    NSFilePathErrorKey: lockURL.path,
-                    NSLocalizedDescriptionKey:
-                        "Failed to open provider config lock file: \(String(cString: strerror(code)))",
-                ]
-            )
-        }
-        defer {
-            flock(fd, LOCK_UN)
-            close(fd)
-        }
-        while flock(fd, LOCK_EX) != 0 {
-            if errno == EINTR { continue }
-            let code = errno
-            throw NSError(
-                domain: NSPOSIXErrorDomain,
-                code: Int(code),
-                userInfo: [
-                    NSFilePathErrorKey: lockURL.path,
-                    NSLocalizedDescriptionKey:
-                        "Failed to acquire provider config lock: \(String(cString: strerror(code)))",
-                ]
-            )
-        }
-        return try body()
+        let lockURL = storageURL.deletingLastPathComponent().appendingPathComponent(".providers.lock")
+        return try withFileLock(
+            at: lockURL,
+            createDirectory: createDirectory,
+            label: "provider config",
+            body
+        )
     }
 
     private func restoreSecret(_ previous: String?, for providerID: String) {
@@ -1816,7 +1860,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         }
     }
 
-    private func readConfigUnlocked(failOnCorrupt: Bool) throws -> MacProviderSettingsData {
+    private func readConfigUnlocked(failOnCorrupt: Bool, allowMigration: Bool = true) throws
+        -> MacProviderSettingsData
+    {
         let data: Data
         do {
             data = try Data(contentsOf: storageURL)
@@ -1844,45 +1890,53 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         }
 
         // Migrate and scrub any legacy plaintext API keys from providers.json into `secretStore`.
-        var needsScrubRewrite = false
-        var allMigrated = true
-        for id in Array(decoded.providers.keys) {
-            if let legacyKey = decoded.providers[id]?.apiKey {
-                let trimmed = legacyKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    do {
-                        try secretStore.write(trimmed, for: id)
+        if allowMigration {
+            var needsScrubRewrite = false
+            var allMigrated = true
+            for id in Array(decoded.providers.keys) {
+                if let legacyKey = decoded.providers[id]?.apiKey {
+                    let trimmed = legacyKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        do {
+                            try secretStore.write(trimmed, for: id)
+                            unmigratedPlaintextProviderIDs.remove(id)
+                            decoded.providers[id]?.apiKey = nil
+                            needsScrubRewrite = true
+                        } catch {
+                            unmigratedPlaintextProviderIDs.insert(id)
+                            allMigrated = false
+                            _lastPersistenceError = error.localizedDescription
+                            Self.logger.error(
+                                "Failed to migrate API key for \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                            )
+                        }
+                    } else {
                         unmigratedPlaintextProviderIDs.remove(id)
                         decoded.providers[id]?.apiKey = nil
                         needsScrubRewrite = true
-                    } catch {
-                        unmigratedPlaintextProviderIDs.insert(id)
-                        allMigrated = false
-                        _lastPersistenceError = error.localizedDescription
-                        Self.logger.error(
-                            "Failed to migrate API key for \(id, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                        )
                     }
                 } else {
                     unmigratedPlaintextProviderIDs.remove(id)
-                    decoded.providers[id]?.apiKey = nil
-                    needsScrubRewrite = true
                 }
-            } else {
-                unmigratedPlaintextProviderIDs.remove(id)
             }
-        }
-        if needsScrubRewrite, allMigrated {
-            do {
-                try writeConfigUnlocked(decoded)
-            } catch {
-                _lastPersistenceError = error.localizedDescription
-                Self.logger.error(
-                    "Failed to rewrite scrubbed provider settings: \(error.localizedDescription, privacy: .public)")
+            if needsScrubRewrite, allMigrated {
+                do {
+                    try writeConfigUnlocked(decoded)
+                } catch {
+                    _lastPersistenceError = error.localizedDescription
+                    Self.logger.error(
+                        "Failed to rewrite scrubbed provider settings: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
 
         for id in Array(decoded.providers.keys) where !unmigratedPlaintextProviderIDs.contains(id) {
+            if !allowMigration,
+                let pending = decoded.providers[id]?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !pending.isEmpty
+            {
+                continue
+            }
             if let stored = secretStore.read(for: id), !stored.isEmpty {
                 decoded.providers[id]?.apiKey = stored
             }

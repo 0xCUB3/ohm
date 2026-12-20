@@ -492,9 +492,13 @@ struct ACPAuthAndEnvironmentTests {
         }
 
         let storageURL = dir.appendingPathComponent("providers.json")
+        let agyBase = root.appendingPathComponent("agy-profiles", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
         let secretStore = InMemoryProviderSecretStore()
         let service = LocalProviderSettingsService(
             storageURL: storageURL,
+            antigravityBaseDirectory: agyBase,
+            userHomeDirectory: fakeHome,
             secretStore: secretStore,
             scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
         )

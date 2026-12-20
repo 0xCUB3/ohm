@@ -511,18 +511,47 @@ private actor HeadlessAgentRunner {
         let assistantMessageID = UUID()
         let now = Date()
 
+        let switchedProvider =
+            sessions[sessionID].map { $0.transport != nil && $0.providerID != selected.providerID } ?? false
+
+        // Reserve clientTurnID before any transport teardown suspension so duplicate retries
+        // arriving during `stop()` hit deduplication instead of starting a second turn.
+        if let clientTurnID, var existing = sessions[sessionID] {
+            Self.recordClientTurnID(clientTurnID, in: &existing)
+            sessions[sessionID] = existing
+        }
+
         // Always stop any prior active turn cleanly and deny its approvals before starting its replacement.
         if let existing = sessions[sessionID], existing.activeTurnID != nil {
-            if let clientTurnID {
-                var updated = existing
-                Self.recordClientTurnID(clientTurnID, in: &updated)
-                sessions[sessionID] = updated
-            }
             denyPendingApprovals(sessionID: sessionID, turnID: existing.activeTurnID)
             existing.task?.cancel()
             if let oldTransport = existing.transport {
+                if sessions[sessionID]?.transport === oldTransport {
+                    sessions[sessionID]?.transport = nil
+                    sessions[sessionID]?.runtimeFingerprint = nil
+                }
                 await oldTransport.stop()
             }
+        }
+
+        let ohmPath = URL(fileURLWithPath: OhmCLIArgParser.currentExecutablePath())
+            .deletingLastPathComponent()
+            .appendingPathComponent("ohm")
+            .path
+        let transport: any HarnessTransport
+        if let existing = sessions[sessionID],
+            let kept = existing.transport,
+            existing.providerID == selected.providerID,
+            existing.runtimeFingerprint == nextFingerprint
+        {
+            transport = kept
+        } else {
+            if let old = sessions[sessionID]?.transport {
+                sessions[sessionID]?.transport = nil
+                sessions[sessionID]?.runtimeFingerprint = nil
+                await old.stop()
+            }
+            transport = selected.makeTransport(ohmBinaryPath: ohmPath)
         }
 
         var state =
@@ -543,42 +572,9 @@ private actor HeadlessAgentRunner {
                 messages: []
             )
 
-        state.messages.append(RemoteChatMessage(id: UUID(), role: "user", text: request.prompt, timestamp: now))
-        state.messages.append(
-            RemoteChatMessage(
-                id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true,
-                routeLabel: selected.displayName))
-        state.summary = RemoteChatSessionSummary(
-            id: sessionID,
-            title: state.summary.title,
-            spaceName: state.summary.spaceName,
-            preview: state.summary.preview,
-            modelLabel: selected.displayName,
-            workspaceName: validatedWorkspace.map { URL(fileURLWithPath: $0).lastPathComponent },
-            workspacePath: validatedWorkspace,
-            updatedAt: now,
-            isRunning: true,
-            messageCount: state.messages.count
-        )
-
-        let ohmPath = URL(fileURLWithPath: OhmCLIArgParser.currentExecutablePath())
-            .deletingLastPathComponent()
-            .appendingPathComponent("ohm")
-            .path
-        let transport: any HarnessTransport
-        let switchedProvider = state.transport != nil && state.providerID != selected.providerID
-        if let kept = state.transport,
-            state.providerID == selected.providerID,
-            state.runtimeFingerprint == nextFingerprint
-        {
-            transport = kept
-        } else {
-            if let old = state.transport { await old.stop() }
-            transport = selected.makeTransport(ohmBinaryPath: ohmPath)
-        }
         var effectivePrompt = request.prompt
         if switchedProvider {
-            let priorMessages = state.messages.dropLast(2).map { msg in
+            let priorMessages = state.messages.map { msg in
                 HarnessHandoffTurn(
                     id: msg.id,
                     role: msg.role == "user" ? .user : .assistant,
@@ -596,6 +592,24 @@ private actor HeadlessAgentRunner {
                 effectivePrompt = packet.wrapping(request.prompt)
             }
         }
+
+        state.messages.append(RemoteChatMessage(id: UUID(), role: "user", text: request.prompt, timestamp: now))
+        state.messages.append(
+            RemoteChatMessage(
+                id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true,
+                routeLabel: selected.displayName))
+        state.summary = RemoteChatSessionSummary(
+            id: sessionID,
+            title: state.summary.title,
+            spaceName: state.summary.spaceName,
+            preview: state.summary.preview,
+            modelLabel: selected.displayName,
+            workspaceName: validatedWorkspace.map { URL(fileURLWithPath: $0).lastPathComponent },
+            workspacePath: validatedWorkspace,
+            updatedAt: now,
+            isRunning: true,
+            messageCount: state.messages.count
+        )
         state.activeTurnID = turnID
         state.activeTurnWireID = turnWireID
         Self.recordClientTurnID(clientTurnID, in: &state)
@@ -1027,14 +1041,18 @@ private actor DaemonLocalControlServer {
                 close(clientFD)
                 return
             }
-            var timeout = timeval(tv_sec: Self.clientIOTimeoutSeconds, tv_usec: 0)
-            _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-            _ = setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            let flags = fcntl(clientFD, F_GETFL, 0)
+            guard flags >= 0, fcntl(clientFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                close(clientFD)
+                return
+            }
             guard let self, self.registerClientFD(clientFD) else {
                 close(clientFD)
                 return
             }
-            self.handleClientOffActor(fd: clientFD)
+            self.queue.async {
+                self.handleClientOffActor(fd: clientFD)
+            }
         }
         source.setCancelHandler {
             close(fd)
@@ -1046,15 +1064,11 @@ private actor DaemonLocalControlServer {
     func stop() {
         acceptSource?.cancel()
         acceptSource = nil
-        let openFDs = clientState.withLock { state -> [Int32] in
+        clientState.withLock { state in
             state.stopped = true
-            let remaining = Array(state.fds)
-            state.fds.removeAll()
-            return remaining
-        }
-        for fd in openFDs {
-            Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
+            for fd in state.fds {
+                Darwin.shutdown(fd, SHUT_RDWR)
+            }
         }
         unlink(socketURL.path)
     }
@@ -1081,22 +1095,28 @@ private actor DaemonLocalControlServer {
     }
 
     nonisolated private func handleClientOffActor(fd: Int32) {
+        let readDeadline = ContinuousClock.now + .seconds(Self.clientIOTimeoutSeconds)
         guard !isStopped(),
-            let line = Self.readLineBounded(fd: fd, maxBytes: Self.maxControlLineBytes)
+            let line = Self.readLineBounded(
+                fd: fd,
+                maxBytes: Self.maxControlLineBytes,
+                deadline: readDeadline,
+                isStopped: { self.isStopped() }
+            )
         else {
             closeClientFD(fd)
             return
         }
-        Task { [weak self] in
-            guard let self else { return }
+        Task {
             guard let data = await self.dispatchLine(line) else {
                 self.closeClientFD(fd)
                 return
             }
-            self.queue.async { [weak self] in
-                defer { self?.closeClientFD(fd) }
-                guard let self, !self.isStopped() else { return }
-                _ = OhmMCPStdioBridge.writeAll(fd: fd, data: data)
+            self.queue.async {
+                defer { self.closeClientFD(fd) }
+                guard !self.isStopped() else { return }
+                let writeDeadline = ContinuousClock.now + .seconds(Self.clientIOTimeoutSeconds)
+                _ = Self.writeAll(fd: fd, data: data, deadline: writeDeadline, isStopped: { self.isStopped() })
             }
         }
     }
@@ -1109,17 +1129,43 @@ private actor DaemonLocalControlServer {
         return Data((OhmJSON.string(reply) + "\n").utf8)
     }
 
-    private static func readLineBounded(fd: Int32, maxBytes: Int) -> String? {
+    private static func remainingMilliseconds(until deadline: ContinuousClock.Instant) -> Int32? {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else { return nil }
+        let (seconds, attoseconds) = remaining.components
+        let clampedSeconds = min(seconds, Int64(Int32.max / 1000))
+        let ms = clampedSeconds * 1000 + (attoseconds + 999_999_999_999_999) / 1_000_000_000_000_000
+        return Int32(clamping: max(1, ms))
+    }
+
+    private static func readLineBounded(
+        fd: Int32,
+        maxBytes: Int,
+        deadline: ContinuousClock.Instant,
+        isStopped: () -> Bool
+    ) -> String? {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
+            guard !isStopped(), let timeoutMs = remainingMilliseconds(until: deadline) else { return nil }
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&pfd, 1, timeoutMs)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                return nil
+            }
+            if ready == 0 { return nil }
+            guard !isStopped() else { return nil }
+            let readable = (pfd.revents & Int16(POLLIN | POLLHUP)) != 0
+            if !readable { return nil }
+            guard remainingMilliseconds(until: deadline) != nil else { return nil }
             let remaining = maxBytes - data.count + 1
             let toRead = min(buffer.count, remaining)
             let n = buffer.withUnsafeMutableBytes { rawBuf in
                 Darwin.read(fd, rawBuf.baseAddress!, toRead)
             }
             if n < 0 {
-                if errno == EINTR { continue }
+                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
                 return nil
             }
             if n == 0 {
@@ -1134,6 +1180,43 @@ private actor DaemonLocalControlServer {
                 return nil
             }
             data.append(contentsOf: buffer[..<n])
+            guard remainingMilliseconds(until: deadline) != nil else { return nil }
+        }
+    }
+
+    private static func writeAll(
+        fd: Int32,
+        data: Data,
+        deadline: ContinuousClock.Instant,
+        isStopped: () -> Bool
+    ) -> Bool {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return true }
+            var sent = 0
+            while sent < data.count {
+                guard !isStopped(), let timeoutMs = remainingMilliseconds(until: deadline) else { return false }
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, timeoutMs)
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if ready == 0 { return false }
+                guard !isStopped() else { return false }
+                if (pfd.revents & Int16(POLLOUT)) == 0 {
+                    if (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 { return false }
+                    continue
+                }
+                guard remainingMilliseconds(until: deadline) != nil else { return false }
+                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
+                if n < 0 {
+                    if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
+                    return false
+                }
+                if n == 0 { return false }
+                sent += n
+            }
+            return true
         }
     }
 
