@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "ios-agents-sheet-keyboard-fix",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Keep the Agents sheet open when typing in an approval folder field on iPhone and allow expanding it to full height."
+    },
+    {
+      "id": "ipad-split-pane-focus-and-divider",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Let taps focus Ask, Start Page, and empty panes in iPad split view and narrow the split divider hit zone so links near the edge stay responsive."
+    },
+    {
+      "id": "ios-locked-bar-unlock-and-voiceover",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Tap the locked address bar on iPhone to unlock the Space directly, and announce page hosts and tab actions on the tucked navigation pill."
+    },
+    {
+      "id": "ios-liquid-glass-morph-and-native-sheets",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Adopt native iOS 26 Liquid Glass morphs for the iPhone navigation bar, native sheet presentation for the iPhone Command Palette, native swipeable tab lists, and a unified Space picker menu on iPad."
+    }
+  ]
+}

@@ -18,9 +18,10 @@ struct OrbitMobileShellView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mobileOpenInPrivateBrowsing) private var openInPrivateBrowsing
-    @Environment(\.colorScheme) private var colorScheme
 
     @State private var paletteRequest: OrbitCommandPaletteRequest?
+    @State private var isPaletteAskRunning = false
+    @State private var isAgentsSheetPresented = false
     @State private var downloadsAssignment: BrowserSpaceRuntimeAssignment?
     @State private var isAddressEditing = false
     @State private var storedSidebarWidth: Double = Double(OrbitMobileTokens.ipadSidebarWidth)
@@ -68,7 +69,7 @@ struct OrbitMobileShellView: View {
     var body: some View {
         let commandContext = buildCommandContext()
         shellStack
-            .animation(reduceMotion ? nil : OrbitMobileTokens.paletteSpring, value: paletteRequest != nil)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: !isCompact && paletteRequest != nil)
             .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
             .environment(\.mobileBrowserCommandContext, commandContext)
             .sheet(isPresented: settingsSheetBinding) {
@@ -80,6 +81,23 @@ struct OrbitMobileShellView: View {
                     onDismiss: { model.showsSettings = false }
                 )
                 .presentationSizing(.page)
+            }
+            .sheet(isPresented: $isAgentsSheetPresented) {
+                OrbitMobileAgentsSheet(
+                    model: model,
+                    onOpenAsk: {
+                        isAgentsSheetPresented = false
+                        model.openAskTab()
+                    },
+                    onDismiss: { isAgentsSheetPresented = false }
+                )
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(item: compactPaletteBinding, onDismiss: { isPaletteAskRunning = false }) { request in
+                commandPaletteView(for: request)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .interactiveDismissDisabled(isPaletteAskRunning)
             }
             .onAppear {
                 guard !hasSyncedInitialIPadLayout else { return }
@@ -130,7 +148,7 @@ struct OrbitMobileShellView: View {
                     onOpenSettings: { model.openSettings() },
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                    onPresentAgents: { presentAgents() },
                     onToggleAdBlockerForTab: { tab, blockingSwitch in
                         Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
                     }
@@ -147,37 +165,44 @@ struct OrbitMobileShellView: View {
                     onOpenSettings: { model.openSettings() },
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                    onPresentAgents: { presentAgents() },
                     onToggleAdBlockerForTab: { tab, blockingSwitch in
                         Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
                     }
                 )
             }
 
-            if let request = paletteRequest {
-                OrbitMobileCommandPalette(
-                    request: request,
-                    browser: browser,
-                    pages: pages,
-                    isCompact: isCompact,
-                    supportsSplit: !isCompact,
-                    pageContext: model.askPageContext,
-                    onDismiss: { paletteRequest = nil },
-                    onOpenSettings: { model.openSettings() },
-                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
-                    onToggleLayout: isCompact ? nil : { toggleIPadLayout() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlocker: { blockingSwitch in
-                        await toggleAdBlocker(blockingSwitch, for: browser.shownTab?.id)
-                    },
-                    onDidNavigate: { model.activateSelectedTab() },
-                    onPromoteAskToTab: { model.openAskTab() },
-                    onPromoteAskToSplit: { promoteAskToSplit() }
-                )
-                .zIndex(30)
-                .transition(.opacity)
+            if !isCompact, let request = paletteRequest {
+                commandPaletteView(for: request)
+                    .zIndex(30)
+                    .transition(.opacity)
             }
         }
+    }
+
+    private func commandPaletteView(for request: OrbitCommandPaletteRequest) -> some View {
+        OrbitMobileCommandPalette(
+            request: request,
+            model: model,
+            isCompact: isCompact,
+            supportsSplit: !isCompact,
+            pageContext: model.askPageContext,
+            onDismiss: {
+                paletteRequest = nil
+                isPaletteAskRunning = false
+            },
+            onOpenSettings: { model.openSettings() },
+            onOpenDevicesSettings: { model.openSettings(section: .devices) },
+            onToggleLayout: isCompact ? nil : { toggleIPadLayout() },
+            onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+            onToggleAdBlocker: { blockingSwitch in
+                await toggleAdBlocker(blockingSwitch, for: browser.shownTab?.id)
+            },
+            onDidNavigate: { model.activateSelectedTab() },
+            onPromoteAskToTab: { model.openAskTab() },
+            onPromoteAskToSplit: { promoteAskToSplit() },
+            onActiveInlineAskChanged: { isPaletteAskRunning = $0 }
+        )
     }
 
     private var shellObservers: some ViewModifier {
@@ -188,6 +213,8 @@ struct OrbitMobileShellView: View {
             transientBrowsing: transientBrowsing,
             suspendsCompactPagePresentation: suspendsCompactPagePresentation,
             paletteRequest: $paletteRequest,
+            isPaletteAskRunning: $isPaletteAskRunning,
+            isAgentsSheetPresented: $isAgentsSheetPresented,
             availableRootSize: $availableRootSize
         )
     }
@@ -199,6 +226,23 @@ struct OrbitMobileShellView: View {
             get: { model.showsSettings },
             set: { model.showsSettings = $0 }
         )
+    }
+
+    private var compactPaletteBinding: Binding<OrbitCommandPaletteRequest?> {
+        Binding(
+            get: { isCompact ? paletteRequest : nil },
+            set: { newValue in
+                paletteRequest = newValue
+                if newValue == nil {
+                    isPaletteAskRunning = false
+                }
+            }
+        )
+    }
+
+    private func presentAgents() {
+        guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
+        isAgentsSheetPresented = true
     }
 
     private func toggleIPadLayout() {
@@ -215,7 +259,7 @@ struct OrbitMobileShellView: View {
     }
 
     private func presentDownloads() {
-        guard let space = browser.shownSpace, !spaceAccess.isLocked(space) else { return }
+        guard let space = browser.shownSpace, !model.selectedSpaceIsLocked else { return }
         _ = pages.downloadCenter.acknowledgeItems(for: space.profileID)
         downloadsAssignment = BrowserSpaceRuntimeAssignment(space: space)
     }
@@ -223,7 +267,7 @@ struct OrbitMobileShellView: View {
     private func toggleAdBlocker(_ blockingSwitch: SiteContentBlockingSwitch, for tabID: UUID?) async {
         guard let space = browser.shownSpace,
             space.id == blockingSwitch.spaceID,
-            !spaceAccess.isLocked(space),
+            !model.selectedSpaceIsLocked,
             let targetID = tabID ?? browser.shownTab?.id,
             let tab = space.shownTab(targetID),
             tab.surface == .webPage
@@ -251,18 +295,14 @@ struct OrbitMobileShellView: View {
         }
     }
 
-    private var isSelectedSpaceLocked: Bool {
-        browser.shownSpace.map { spaceAccess.isLocked($0) } ?? false
-    }
-
     private func openPalette(_ request: OrbitCommandPaletteRequest) {
-        guard !isSelectedSpaceLocked else { return }
+        guard !model.selectedSpaceIsLocked else { return }
         if case .ask = request, browser.isPrivateBrowsing { return }
         paletteRequest = request
     }
 
     private func promoteAskToSplit() {
-        guard !browser.isPrivateBrowsing, !isSelectedSpaceLocked else { return }
+        guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
         guard let space = browser.shownSpace else {
             model.openAskTab()
             return
@@ -289,7 +329,7 @@ struct OrbitMobileShellView: View {
             openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
             openNewTab: { openPalette(.newTab) },
             openLocation: {
-                guard !isSelectedSpaceLocked else { return }
+                guard !model.selectedSpaceIsLocked else { return }
                 let address = pages.activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
                 openPalette(.editLocation(address))
             },
@@ -311,6 +351,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let suspendsCompactPagePresentation: Bool
     @Binding var paletteRequest: OrbitCommandPaletteRequest?
+    @Binding var isPaletteAskRunning: Bool
+    @Binding var isAgentsSheetPresented: Bool
     @Binding var availableRootSize: CGSize
 
     func body(content: Content) -> some View {
@@ -332,17 +374,30 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
             .onChange(of: model.lockedSpaceIDs) {
                 model.settings.reconcile()
-                if browser.shownSpace.map({ model.spaceAccess.isLocked($0) }) == true {
+            }
+            .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
+                model.settings.reconcile()
+                if isLocked {
                     paletteRequest = nil
+                    isPaletteAskRunning = false
+                    isAgentsSheetPresented = false
+                }
+            }
+            .onChange(of: browser.isPrivateBrowsing) { _, isPrivate in
+                if isPrivate {
+                    isAgentsSheetPresented = false
+                }
+            }
+            .onChange(of: paletteRequest == nil) { _, isNil in
+                if isNil {
+                    isPaletteAskRunning = false
                 }
             }
             .onChange(of: model.ask.isPresented) { _, isPresented in
                 guard isPresented else { return }
                 let attachesPage = model.ask.attachesPage
                 model.ask.isPresented = false
-                guard !browser.isPrivateBrowsing,
-                    browser.shownSpace.map({ model.spaceAccess.isLocked($0) }) != true
-                else { return }
+                guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
                 paletteRequest = .ask(attachingPage: attachesPage)
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {

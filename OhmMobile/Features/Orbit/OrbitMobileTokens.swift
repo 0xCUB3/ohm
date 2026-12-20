@@ -49,17 +49,35 @@ enum OrbitMobileTokens {
         tab.nativeView != .gettingStarted
     }
 
-    /// Single source of truth for visible open tabs in a Space across iPhone & iPad.
+    /// Returns whether a tab represents a Start / Getting Started surface.
     @MainActor
-    static func orbitVisibleTabs(
-        in space: SpaceModel,
-        includeStartPage: Bool = false
-    ) -> [TabStateModel] {
-        space.tabs.models.filter { tab in
-            guard isVisibleMobileTab(tab) else { return false }
-            if !includeStartPage, tab.surface == .startPage { return false }
-            return true
+    static func isStartSurface(_ tab: TabStateModel) -> Bool {
+        tab.surface == .startPage || tab.nativeView == .gettingStarted
+    }
+
+    /// Unified display title for tabs across iPhone, iPad, and tab lists.
+    @MainActor
+    static func title(for tab: TabStateModel, ohm: OhmIntelligenceHost?, core: OhmKernel) -> String {
+        if isStartSurface(tab) {
+            return String(localized: "Start Page")
         }
+        if tab.nativeView == .ask {
+            let locked = lockedSpaceIDs(in: core)
+            return ohm?.intelligence?.ask.visibleSelectedThread(
+                isSpaceLocked: { locked.contains($0) },
+                spaceIDForTab: { spaceID(forTab: $0, in: core) }
+            )?.title ?? String(localized: "Ask")
+        }
+        if tab.nativeView == .settings {
+            return String(localized: "Settings")
+        }
+        if !tab.displayTitle.isEmpty {
+            return tab.displayTitle
+        }
+        if let host = displayHost(for: tab.url.flatMap(URL.init(string:))) {
+            return host
+        }
+        return String(localized: "New Tab")
     }
 
     /// Returns whether `space` requires authentication and lacks an unlock grant in `core`.
@@ -102,11 +120,13 @@ enum OrbitMobileTokens {
 
     // MARK: - Motion Physics
 
-    /// Signature Topbar ↔ Sidebar morph: snappy, plush, zero rubbery bounce.
-    static let morphSpring = Animation.spring(response: 0.38, dampingFraction: 0.88)
-    static let paletteSpring = Animation.spring(response: 0.28, dampingFraction: 0.90)
-    static let capsuleSpring = Animation.spring(response: 0.32, dampingFraction: 0.86)
-    static let drawerSpring = Animation.spring(response: 0.36, dampingFraction: 0.88)
+    /// Signature Topbar ↔ Sidebar morph and drawer/pill transitions using native presets.
+    static let morphSpring = Animation.smooth(duration: 0.28)
+    static let microSpring = Animation.snappy(duration: 0.22)
+    static let drawerSpring = Animation.smooth(duration: 0.26)
+    static let pillSpring = Animation.snappy(duration: 0.24)
+    static let paletteSpring = Animation.snappy(duration: 0.28)
+    static let capsuleSpring = Animation.snappy(duration: 0.26)
 
     // MARK: - Layout Mode
 
@@ -120,90 +140,27 @@ enum OrbitMobileTokens {
     }
 }
 
-/// Adaptive Orbit atmospheric glass colors for Light and Dark appearance.
-struct OrbitMobilePalette {
-    let colorScheme: ColorScheme
-
-    var isDark: Bool { colorScheme == .dark }
-
-    /// Behind-chrome warm charcoal (Dark) or milky-warm luminous tint (Light).
-    var chromeGlassTint: Color {
-        isDark
-            ? Color(red: 28 / 255, green: 28 / 255, blue: 32 / 255).opacity(0.58)
-            : Color.white.opacity(0.28)
-    }
-
-    var primaryText: Color { Color(uiColor: .label) }
-
-    var secondaryText: Color { Color(uiColor: .secondaryLabel) }
-
-    var disabledIcon: Color { Color(uiColor: .tertiaryLabel) }
-
-    /// Soft translucent pill fill used ONLY on the active tab (idle tabs stay 100% transparent).
-    var activeTabFill: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.075)
-    }
-
-    /// Subtle translucent fill for Favorites tiles and Space Picker trigger.
-    var subtleControlFill: Color {
-        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.05)
-    }
-
-    var spacePickerFill: Color {
-        Color(white: 0.5).opacity(0.14)
-    }
-
-    var hairline: Color { Color(uiColor: .separator) }
-
-    var specularRim: Color {
-        isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.45)
-    }
-
-    /// Command Palette crisp white (Light) or deep translucent charcoal (Dark).
-    var paletteSurface: Color {
-        isDark
-            ? Color(red: 26 / 255, green: 26 / 255, blue: 28 / 255).opacity(0.94)
-            : Color.white
-    }
-
-    var paletteRim: Color {
-        isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.06)
-    }
-
-    var paletteShadow: Color {
-        isDark ? Color.black.opacity(0.48) : Color.black.opacity(0.16)
-    }
-
-    var webViewAmbientShadow: Color {
-        isDark ? Color.black.opacity(0.28) : Color.black.opacity(0.10)
-    }
-}
-
 /// Self-contained warm atmospheric backdrop subtly tinted by the active Space
 /// and the active webpage's theme/under-page color, so the bezel breathes calmly
 /// with the page instead of framing it in a flat black box.
 struct OrbitAtmosphericBackdrop: View {
     let space: SpaceModel?
     var pageColor: UIColor? = nil
+    var ignoresSafeArea: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
-        let tint = Self.spaceTintColor(for: space, isDark: palette.isDark)
+        let isDark = colorScheme == .dark
+        let tint = Self.spaceTintColor(for: space, isDark: isDark)
 
-        ZStack {
+        let stack = ZStack {
             LinearGradient(
-                colors: palette.isDark
-                    ? [
-                        Color(red: 30 / 255, green: 30 / 255, blue: 34 / 255),
-                        Color(red: 36 / 255, green: 35 / 255, blue: 40 / 255),
-                    ]
-                    : [
-                        Color(red: 238 / 255, green: 236 / 255, blue: 232 / 255),
-                        Color(red: 245 / 255, green: 244 / 255, blue: 240 / 255),
-                    ],
+                colors: [
+                    Color(uiColor: .secondarySystemBackground),
+                    Color(uiColor: .systemBackground),
+                ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -211,7 +168,7 @@ struct OrbitAtmosphericBackdrop: View {
             if !reduceTransparency {
                 RadialGradient(
                     colors: [
-                        tint.opacity(palette.isDark ? 0.22 : 0.16),
+                        tint.opacity(isDark ? 0.22 : 0.16),
                         tint.opacity(0),
                     ],
                     center: .topLeading,
@@ -221,13 +178,13 @@ struct OrbitAtmosphericBackdrop: View {
 
                 if let pageColor {
                     Color(uiColor: pageColor)
-                        .opacity(palette.isDark ? 0.14 : 0.12)
+                        .opacity(isDark ? 0.14 : 0.12)
                         .animation(.easeInOut(duration: 0.45), value: pageColor)
                 }
 
                 LinearGradient(
                     colors: [
-                        Color.white.opacity(palette.isDark ? 0.035 : 0.22),
+                        Color.white.opacity(isDark ? 0.035 : 0.22),
                         Color.clear,
                     ],
                     startPoint: .top,
@@ -235,18 +192,27 @@ struct OrbitAtmosphericBackdrop: View {
                 )
             }
         }
-        .ignoresSafeArea()
+
+        Group {
+            if ignoresSafeArea {
+                stack.ignoresSafeArea()
+            } else {
+                stack
+            }
+        }
         .accessibilityHidden(true)
     }
 
     static func spaceTintColor(for space: SpaceModel?, isDark: Bool) -> Color {
-        guard let space else {
-            return isDark
-                ? Color(red: 110 / 255, green: 118 / 255, blue: 138 / 255)
-                : Color(red: 185 / 255, green: 175 / 255, blue: 162 / 255)
-        }
+        guard let space else { return .secondary }
         let c = space.settings.look.primaryColor
         return Color(red: c.red, green: c.green, blue: c.blue)
+    }
+
+    static func spaceTintKey(for space: SpaceModel?) -> String? {
+        guard let space else { return nil }
+        let c = space.settings.look.primaryColor
+        return "\(space.id.uuidString):\(c.red),\(c.green),\(c.blue)"
     }
 }
 
@@ -258,10 +224,7 @@ struct OrbitMobileTabFavicon: View {
     var size: CGFloat = 18
     var cornerRadius: CGFloat = 4
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         Group {
             if let asset = favicons.icon(of: tab.id),
                 let image = OrbitMobileFaviconCache.shared.image(for: asset)
@@ -274,19 +237,19 @@ struct OrbitMobileTabFavicon: View {
             } else if tab.nativeView == .ask {
                 Image(systemName: "sparkles")
                     .font(.system(size: size * 0.72, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
             } else if tab.nativeView == .settings {
                 Image(systemName: "gearshape")
                     .font(.system(size: size * 0.72, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
             } else if !tab.symbol.isEmpty, tab.symbol != "globe" {
                 Image(systemName: tab.symbol)
                     .font(.system(size: size * 0.72, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
             } else {
                 Image(systemName: "globe")
                     .font(.system(size: size * 0.72, weight: .regular))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(width: size, height: size)
@@ -421,36 +384,47 @@ struct OrbitMobilePageCardView: View {
     }
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         ZStack {
             if let space, spaceAccess.isLocked(space) {
                 OrbitMobileLockedSpaceView(space: space, spaceAccess: spaceAccess, cornerRadius: cornerRadius)
             } else if let tab {
                 if tab.surface == .startPage {
-                    OrbitMobileEmptyView(
-                        space: space,
-                        cornerRadius: cornerRadius,
-                        bottomCornerRadius: effectiveBottomCornerRadius,
-                        emblemSize: emptyEmblemSize,
-                        onTap: onOpenPalette
-                    )
+                    focusableNonWebSurface {
+                        emptyView(onTap: onFocusTap ?? onOpenPalette)
+                    }
                 } else if tab.surface == .nativeView {
-                    nativeSurface(for: tab)
+                    focusableNonWebSurface {
+                        nativeSurface(for: tab)
+                    }
                 } else {
                     webSurface(for: page)
                 }
             } else {
-                OrbitMobileEmptyView(
-                    space: space,
-                    cornerRadius: cornerRadius,
-                    bottomCornerRadius: effectiveBottomCornerRadius,
-                    emblemSize: emptyEmblemSize,
-                    onTap: onOpenPalette
-                )
+                focusableNonWebSurface {
+                    emptyView(onTap: onFocusTap ?? onOpenPalette)
+                }
             }
         }
         .clipShape(cardShape)
-        .shadow(color: palette.webViewAmbientShadow, radius: 4, x: 0, y: 1)
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.10), radius: 4, x: 0, y: 1)
+    }
+
+    private func focusableNonWebSurface<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content()
+            .simultaneousGesture(
+                TapGesture().onEnded { onFocusTap?() }
+            )
+    }
+
+    private func emptyView(onTap: @escaping () -> Void) -> some View {
+        OrbitMobileEmptyView(
+            space: space,
+            spaceAccess: spaceAccess,
+            cornerRadius: cornerRadius,
+            bottomCornerRadius: effectiveBottomCornerRadius,
+            emblemSize: emptyEmblemSize,
+            onTap: onTap
+        )
     }
 
     @ViewBuilder
@@ -458,7 +432,6 @@ struct OrbitMobilePageCardView: View {
         switch tab.nativeView {
         case .ask?:
             OrbitMobileAskView(
-                showsHeader: true,
                 space: space,
                 isPrivateBrowsing: isPrivateBrowsing,
                 pageContext: isPrivateBrowsing ? nil : askPageContext,
@@ -466,45 +439,24 @@ struct OrbitMobilePageCardView: View {
                 onOpenDevicesSettings: onOpenDevicesSettings ?? onOpenSettings
             )
         case .settings?:
-            OrbitMobileEmptyView(
-                space: space,
-                cornerRadius: cornerRadius,
-                bottomCornerRadius: effectiveBottomCornerRadius,
-                emblemSize: emptyEmblemSize,
-                onTap: onOpenSettings
-            )
+            emptyView(onTap: onFocusTap ?? onOpenSettings)
         default:
-            OrbitMobileEmptyView(
-                space: space,
-                cornerRadius: cornerRadius,
-                bottomCornerRadius: effectiveBottomCornerRadius,
-                emblemSize: emptyEmblemSize,
-                onTap: onOpenPalette
-            )
+            emptyView(onTap: onFocusTap ?? onOpenPalette)
         }
     }
 
     @ViewBuilder
     private func webSurface(for page: MobileBrowserPage?) -> some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         if let page {
             if let failure = page.live.failure, page.committedNavigationCount == 0 {
-                VStack(spacing: 14) {
-                    Image(systemName: failure.error.symbol)
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(palette.secondaryText)
-                    Text(failure.error.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.primaryText)
-                        .multilineTextAlignment(.center)
-                    Text(failure.error.message)
-                        .font(.system(size: 13))
-                        .foregroundStyle(palette.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 320)
-                    HStack(spacing: 10) {
+                focusableNonWebSurface {
+                    ContentUnavailableView {
+                        Label(failure.error.title, systemImage: failure.error.symbol)
+                    } description: {
+                        Text(failure.error.message)
+                    } actions: {
                         Button("Try Again") { page.retryAfterNavigationFailure() }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.bordered)
                             .buttonBorderShape(.capsule)
                             .controlSize(.small)
                         if page.canReturnFromNavigationFailure {
@@ -514,11 +466,9 @@ struct OrbitMobilePageCardView: View {
                                 .controlSize(.small)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemBackground))
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(palette.isDark ? Color(red: 24 / 255, green: 24 / 255, blue: 27 / 255) : Color.white)
-                .onTapGesture { onFocusTap?() }
             } else {
                 ZStack {
                     Color(uiColor: page.themeColor ?? page.underPageColor ?? .systemBackground)
@@ -532,12 +482,9 @@ struct OrbitMobilePageCardView: View {
                 }
             }
         } else {
-            OrbitMobileEmptyView(
-                space: space,
-                cornerRadius: cornerRadius,
-                emblemSize: emptyEmblemSize,
-                onTap: onOpenPalette
-            )
+            focusableNonWebSurface {
+                emptyView(onTap: onFocusTap ?? onOpenPalette)
+            }
         }
     }
 }
@@ -548,65 +495,58 @@ struct OrbitMobileLockedSpaceView: View {
     let spaceAccess: BrowserSpaceAccessController
     let cornerRadius: CGFloat
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isUnlocking = false
+    private var isAuthenticating: Bool {
+        spaceAccess.isAuthenticating(space)
+    }
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         ZStack {
             OrbitMobileEmptyView(
                 space: space,
+                spaceAccess: spaceAccess,
                 cornerRadius: cornerRadius,
                 emblemSize: 64,
                 onTap: unlock
             )
             .opacity(0.35)
 
-            VStack(spacing: 12) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
-                Text(space.settings.name)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.primaryText)
-                Button(isUnlocking ? "Unlocking…" : "Unlock Space", action: unlock)
+            ContentUnavailableView {
+                Label(space.settings.name, systemImage: "lock.fill")
+            } actions: {
+                Button(isAuthenticating ? "Unlocking…" : "Unlock", action: unlock)
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
-                    .disabled(isUnlocking)
+                    .disabled(isAuthenticating)
             }
         }
     }
 
     private func unlock() {
-        guard !isUnlocking else { return }
-        isUnlocking = true
+        guard !isAuthenticating else { return }
         Task {
             _ = await spaceAccess.unlock(space)
-            isUnlocking = false
         }
     }
 }
 
-/// Minimal floating frosted Find-in-Page pill tucked 8 pt from top-right of the active WebView.
+/// Minimal floating Liquid Glass Find-in-Page pill tucked 8 pt from top-right of the active WebView.
 struct OrbitMobileFindPill: View {
     let page: MobileBrowserPage
     var isObscuredByOverlay: Bool = false
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12.5))
-                .foregroundStyle(palette.secondaryText)
+                .foregroundStyle(.secondary)
 
             TextField("Find in page", text: $query)
                 .font(.system(size: 13.5))
-                .foregroundStyle(palette.primaryText)
+                .foregroundStyle(.primary)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($isFocused)
@@ -621,7 +561,7 @@ struct OrbitMobileFindPill: View {
             } label: {
                 Image(systemName: "chevron.up")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle().inset(by: -10))
             }
@@ -633,7 +573,7 @@ struct OrbitMobileFindPill: View {
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle().inset(by: -10))
             }
@@ -645,7 +585,7 @@ struct OrbitMobileFindPill: View {
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle().inset(by: -10))
             }
@@ -655,9 +595,7 @@ struct OrbitMobileFindPill: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 36)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(palette.specularRim, lineWidth: 0.5))
-        .shadow(color: palette.paletteShadow, radius: 12, x: 0, y: 4)
+        .glassEffect(.regular, in: .capsule)
         .onAppear {
             query = page.findQuery
             isFocused = true
@@ -675,12 +613,11 @@ struct OrbitMobileCircleIconButton: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: OrbitMobileTokens.ipadPeekButtonSize, height: OrbitMobileTokens.ipadPeekButtonSize)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .contentShape(Circle().inset(by: -6))
+                .frame(
+                    width: OrbitMobileTokens.ipadPeekButtonSize - 8, height: OrbitMobileTokens.ipadPeekButtonSize - 8)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
         .accessibilityLabel(Text(label))
     }
 }
@@ -712,7 +649,6 @@ struct OrbitMobilePeekOverlay: View {
                 let space = browser.spaceModel(matching: request.assignment),
                 !spaceAccess.isLocked(space)
             {
-                let palette = OrbitMobilePalette(colorScheme: colorScheme)
                 let dismissProgress = min(1, max(0, peekDragOffset / 240))
                 ZStack {
                     Color.black.opacity(0.32 * (1 - dismissProgress * 0.6))
@@ -768,11 +704,16 @@ struct OrbitMobilePeekOverlay: View {
                                                 }
                                             }
                                     )
-                                    .accessibilityLabel(Text("Drag down to close or up to open as tab"))
+                                    .accessibilityHidden(true)
                             }
                             .frame(width: cardWidth, height: cardHeight)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .shadow(color: palette.paletteShadow, radius: 24, x: 0, y: 12)
+                            .shadow(
+                                color: .black.opacity(colorScheme == .dark ? 0.48 : 0.16),
+                                radius: 24,
+                                x: 0,
+                                y: 12
+                            )
                             .offset(y: peekDragOffset * 0.85)
                             .animation(
                                 reduceMotion || peekDragOffset != 0 ? nil : OrbitMobileTokens.paletteSpring,
@@ -780,25 +721,23 @@ struct OrbitMobilePeekOverlay: View {
                             )
 
                             if !isCompact {
-                                VStack(spacing: 8) {
-                                    OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
-                                        dismissHapticCount += 1
-                                        coordinator.dismissPeek(request)
-                                    }
-                                    .keyboardShortcut(.cancelAction)
-                                    OrbitMobileCircleIconButton(
-                                        systemImage: "arrow.up.left.and.arrow.down.right",
-                                        label: "Expand to Tab"
-                                    ) {
-                                        promoteHapticCount += 1
-                                        expandToTab(request: request, space: space)
-                                    }
-                                    if supportsSplit {
+                                GlassEffectContainer(spacing: 8) {
+                                    VStack(spacing: 8) {
+                                        closePeekButton(request: request)
                                         OrbitMobileCircleIconButton(
-                                            systemImage: "rectangle.split.2x1",
-                                            label: "Open in Split"
+                                            systemImage: "arrow.up.left.and.arrow.down.right",
+                                            label: "Expand to Tab"
                                         ) {
-                                            openInSplit(request: request, space: space)
+                                            promoteHapticCount += 1
+                                            expandToTab(request: request, space: space)
+                                        }
+                                        if supportsSplit {
+                                            OrbitMobileCircleIconButton(
+                                                systemImage: "rectangle.split.2x1",
+                                                label: "Open in Split"
+                                            ) {
+                                                openInSplit(request: request, space: space)
+                                            }
                                         }
                                     }
                                 }
@@ -807,19 +746,17 @@ struct OrbitMobilePeekOverlay: View {
                         }
                         .overlay(alignment: .topTrailing) {
                             if isCompact {
-                                HStack(spacing: 8) {
-                                    OrbitMobileCircleIconButton(
-                                        systemImage: "arrow.up.left.and.arrow.down.right",
-                                        label: "Open as Tab"
-                                    ) {
-                                        promoteHapticCount += 1
-                                        expandToTab(request: request, space: space)
+                                GlassEffectContainer(spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        OrbitMobileCircleIconButton(
+                                            systemImage: "arrow.up.left.and.arrow.down.right",
+                                            label: "Open as Tab"
+                                        ) {
+                                            promoteHapticCount += 1
+                                            expandToTab(request: request, space: space)
+                                        }
+                                        closePeekButton(request: request)
                                     }
-                                    OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
-                                        dismissHapticCount += 1
-                                        coordinator.dismissPeek(request)
-                                    }
-                                    .keyboardShortcut(.cancelAction)
                                 }
                                 .padding(10)
                             }
@@ -836,6 +773,14 @@ struct OrbitMobilePeekOverlay: View {
         }
         .sensoryFeedback(.impact(weight: .light), trigger: dismissHapticCount)
         .sensoryFeedback(.selection, trigger: promoteHapticCount)
+    }
+
+    private func closePeekButton(request: BrowserPeekRequest) -> some View {
+        OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
+            dismissHapticCount += 1
+            coordinator.dismissPeek(request)
+        }
+        .keyboardShortcut(.cancelAction)
     }
 
     private func prepareLease(for request: BrowserPeekRequest, in space: SpaceModel) {

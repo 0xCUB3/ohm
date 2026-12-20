@@ -259,6 +259,36 @@ extension MobileBrowserRootModel {
         settings.routeSelectedSettingsAction()
     }
 
+    func selectSpace(_ id: UUID) {
+        browser.selectSpace(id)
+        synchronizeSelection()
+    }
+
+    func closeTab(_ id: UUID) {
+        guard browser.closeTab(id) else { return }
+        synchronizeSelection()
+    }
+
+    func reloadTab(_ id: UUID) {
+        if pages.activePage?.tabID == id {
+            pages.activePage?.reload()
+            return
+        }
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return }
+        let assignment = BrowserTabRuntimeAssignment(
+            tabID: id,
+            spaceID: space.id,
+            profileID: space.profileID
+        )
+        pages.residentPage(matching: assignment)?.reload()
+    }
+
+    func unlockSelectedSpace() async {
+        guard let space = browser.shownSpace, spaceAccess.isLocked(space) else { return }
+        _ = await spaceAccess.unlock(space)
+        synchronizeSelection()
+    }
+
     func switchSpace(
         _ direction: AdjacentDirection,
         reduceMotion: Bool
@@ -400,6 +430,23 @@ extension MobileBrowserRootModel {
     func focusSplitCard(_ tabID: UUID) {
         guard presentedSplitMembers.contains(where: { $0.id == tabID }) else { return }
         showInPlace(tabID)
+    }
+
+    @discardableResult
+    func separateSplit(containing tabID: UUID) -> Bool {
+        guard let space = browser.shownSpace,
+            !selectedSpaceIsLocked,
+            let tab = space.shownTab(tabID),
+            tab.splitGroupID != nil,
+            tabID != browser.shownTab?.id || browser.allows(.separateSplitTabs),
+            browser.dissolveSplit(
+                containing: tabID,
+                matching: BrowserSpaceRuntimeAssignment(space: space)
+            )
+        else { return false }
+        pages.reconcile()
+        synchronizeSelection()
+        return true
     }
 
     /// Shows the tab the address bar's swipe landed on, which the core chose

@@ -8,6 +8,7 @@ struct OrbitMobileEmptyView: View {
     // MARK: - Variables
 
     let space: SpaceModel?
+    var spaceAccess: BrowserSpaceAccessController? = nil
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
     let emblemSize: CGFloat
@@ -31,8 +32,12 @@ struct OrbitMobileEmptyView: View {
     }
 
     private var isSpaceLocked: Bool {
-        guard let space, space.settings.requiresAuthentication else { return false }
-        return core?.state.spaceAccess.first { $0.key.spaceID == space.id }?.value.isUnlocked != true
+        guard let space else { return false }
+        if let spaceAccess {
+            return spaceAccess.isLocked(space)
+        }
+        guard let core else { return space.settings.requiresAuthentication }
+        return OrbitMobileTokens.isSpaceLocked(space, in: core)
     }
 
     private var favoriteTabs: [TabStateModel] {
@@ -40,27 +45,17 @@ struct OrbitMobileEmptyView: View {
         return space.pinnedTabs.filter(OrbitMobileTokens.isVisibleMobileTab)
     }
 
-    private var activeSpaceTint: Color? {
-        guard let space, !isSpaceLocked else { return nil }
-        let color = space.settings.look.primaryColor
-        return Color(red: color.red, green: color.green, blue: color.blue)
-    }
-
     private var spaceTintKey: String? {
-        guard let space, !isSpaceLocked else { return nil }
-        let color = space.settings.look.primaryColor
-        return "\(space.id.uuidString):\(color.red),\(color.green),\(color.blue)"
+        OrbitAtmosphericBackdrop.spaceTintKey(for: isSpaceLocked ? nil : space)
     }
 
     // MARK: - Body
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
-        let tint = activeSpaceTint
         let favorites = favoriteTabs
 
         ZStack {
-            backdrop(palette: palette, tint: tint)
+            backdrop
                 .contentShape(shape)
                 .onTapGesture(perform: onTap)
                 .accessibilityElement(children: .ignore)
@@ -70,12 +65,12 @@ struct OrbitMobileEmptyView: View {
 
             VStack(spacing: 28) {
                 OrbitOhmEmblem(size: emblemSize)
-                    .foregroundStyle(palette.primaryText.opacity(0.20))
+                    .foregroundStyle(.primary.opacity(0.20))
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
                 if !favorites.isEmpty {
-                    favoritesGrid(favorites, palette: palette)
+                    favoritesGrid(favorites)
                 }
             }
             .padding(.horizontal, 24)
@@ -87,58 +82,18 @@ struct OrbitMobileEmptyView: View {
     // MARK: - Subviews
 
     @ViewBuilder
-    private func backdrop(palette: OrbitMobilePalette, tint: Color?) -> some View {
-        if reduceTransparency {
-            shape.fill(
-                palette.isDark
-                    ? Color(red: 32 / 255, green: 32 / 255, blue: 36 / 255)
-                    : Color(red: 248 / 255, green: 247 / 255, blue: 244 / 255)
-            )
-        } else {
-            ZStack {
-                LinearGradient(
-                    colors: palette.isDark
-                        ? [
-                            Color(red: 30 / 255, green: 30 / 255, blue: 34 / 255),
-                            Color(red: 36 / 255, green: 35 / 255, blue: 40 / 255),
-                        ]
-                        : [
-                            Color(red: 238 / 255, green: 236 / 255, blue: 232 / 255),
-                            Color(red: 245 / 255, green: 244 / 255, blue: 240 / 255),
-                        ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-
-                if let tint {
-                    RadialGradient(
-                        colors: [
-                            tint.opacity(palette.isDark ? 0.22 : 0.16),
-                            tint.opacity(0),
-                        ],
-                        center: .topLeading,
-                        startRadius: 16,
-                        endRadius: 520
-                    )
+    private var backdrop: some View {
+        OrbitAtmosphericBackdrop(space: isSpaceLocked ? nil : space, ignoresSafeArea: false)
+            .overlay {
+                if !reduceTransparency {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .opacity(colorScheme == .dark ? 0.58 : 0.64)
                 }
-
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(palette.isDark ? 0.035 : 0.20),
-                        Color.clear,
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(palette.isDark ? 0.58 : 0.64)
             }
-        }
     }
 
-    private func favoritesGrid(_ favorites: [TabStateModel], palette: OrbitMobilePalette) -> some View {
+    private func favoritesGrid(_ favorites: [TabStateModel]) -> some View {
         let maxColumns = min(favorites.count, 4)
         let columns = [GridItem(.adaptive(minimum: 68, maximum: 82), spacing: 10)]
 
@@ -147,12 +102,12 @@ struct OrbitMobileEmptyView: View {
                 OrbitStartFavoriteTileView(
                     title: tab.displayTitle,
                     cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
-                    fill: palette.subtleControlFill,
-                    borderColor: palette.hairline,
-                    titleColor: palette.secondaryText,
+                    fill: Color(uiColor: .tertiarySystemFill),
+                    borderColor: Color(uiColor: .separator),
+                    titleColor: .secondary,
                     action: { commandContext?.selectTab(tab.id) }
                 ) {
-                    favoriteIcon(for: tab, palette: palette)
+                    favoriteIcon(for: tab)
                 }
             }
         }
@@ -160,7 +115,7 @@ struct OrbitMobileEmptyView: View {
     }
 
     @ViewBuilder
-    private func favoriteIcon(for tab: TabStateModel, palette: OrbitMobilePalette) -> some View {
+    private func favoriteIcon(for tab: TabStateModel) -> some View {
         if let favicons = core?.state.favicons {
             OrbitMobileTabFavicon(
                 tab: tab,
@@ -171,7 +126,7 @@ struct OrbitMobileEmptyView: View {
         } else {
             Image(systemName: tab.symbol.isEmpty ? "globe" : tab.symbol)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(palette.secondaryText)
+                .foregroundStyle(.secondary)
                 .frame(width: 20, height: 20)
         }
     }

@@ -12,16 +12,14 @@ struct OrbitMobileAskView: View {
 
     // MARK: - Variables
 
-    var showsHeader: Bool = true
     var space: SpaceModel? = nil
-    var isPrivateBrowsing: Bool? = nil
+    var isPrivateBrowsing: Bool = false
     var pageContext: BrowserAskPageContext? = nil
     var bottomOverlayInset: CGFloat = 0
     var onOpenDevicesSettings: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(OhmKernel.self) private var core: OhmKernel?
-    @Environment(\.colorScheme) private var colorScheme
 
     static var prefersAttachingPage: Bool {
         UserDefaults.standard.object(forKey: attachesPageDefaultsKey) as? Bool ?? true
@@ -34,81 +32,28 @@ struct OrbitMobileAskView: View {
     var body: some View {
         Group {
             if let intelligence = ohm?.intelligence {
-                let state = resolvedSpaceState
-                let lockedIDs = lockedSpaceIDs
+                let effectiveSpace = isPrivateBrowsing ? nil : space
                 OrbitMobileAskContent(
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
                     core: core,
-                    showsHeader: showsHeader,
-                    space: state.space,
-                    isPrivateBrowsing: state.isPrivate,
-                    lockedSpaceIDs: lockedIDs,
-                    spaceIDForTab: spaceIDForTab,
-                    pageContext: state.isPrivate ? nil : pageContext,
+                    space: effectiveSpace,
+                    isPrivateBrowsing: isPrivateBrowsing,
+                    lockedSpaceIDs: OrbitMobileTokens.lockedSpaceIDs(in: core),
+                    spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: core) },
+                    pageContext: isPrivateBrowsing ? nil : pageContext,
                     bottomOverlayInset: bottomOverlayInset,
                     onOpenDevicesSettings: onOpenDevicesSettings
                 )
             } else {
                 ZStack {
-                    OrbitMobilePalette(colorScheme: colorScheme).chromeGlassTint
+                    Color(uiColor: .systemBackground)
                     ProgressView()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task { ohm?.activate() }
-    }
-
-    private var resolvedSpaceState: (space: SpaceModel?, isPrivate: Bool) {
-        if isPrivateBrowsing == true {
-            return (nil, true)
-        }
-        let candidate: SpaceModel?
-        if let space {
-            candidate = space
-        } else if let core, core.state.windows.count == 1, let window = core.state.windows.values.first {
-            candidate = core.state.workspaces[window.workspaceID]?.spaces.model(window.shownSpaceID)
-        } else {
-            candidate = nil
-        }
-        guard let core else { return (candidate, isPrivateBrowsing ?? false) }
-        if let candidate,
-            let workspace = core.state.workspaces.values.first(where: { $0.spaces.model(candidate.id) != nil }),
-            workspace.kind.isPrivate
-        {
-            return (nil, true)
-        }
-        if candidate == nil, isPrivateBrowsing == nil {
-            if core.state.windows.count == 1,
-                let window = core.state.windows.values.first,
-                core.state.workspaces[window.workspaceID]?.kind.isPrivate == true
-            {
-                return (nil, true)
-            }
-            if core.state.windows.count > 1,
-                core.state.windows.values.contains(where: {
-                    core.state.workspaces[$0.workspaceID]?.kind.isPrivate == true
-                })
-            {
-                return (nil, true)
-            }
-        }
-        if let candidate,
-            candidate.settings.requiresAuthentication,
-            core.state.spaceAccess.first(where: { $0.key.spaceID == candidate.id })?.value.isUnlocked != true
-        {
-            return (nil, false)
-        }
-        return (candidate, false)
-    }
-
-    private var lockedSpaceIDs: Set<UUID> {
-        OrbitMobileTokens.lockedSpaceIDs(in: core)
-    }
-
-    private func spaceIDForTab(_ tabID: UUID) -> UUID? {
-        OrbitMobileTokens.spaceID(forTab: tabID, in: core)
     }
 }
 
@@ -122,7 +67,6 @@ private struct OrbitMobileAskContent: View {
     let ask: AskSessionStore
     let deviceLink: DeviceLinkSessionStore
     let core: OhmKernel?
-    let showsHeader: Bool
     let space: SpaceModel?
     let isPrivateBrowsing: Bool
     let lockedSpaceIDs: Set<UUID>
@@ -155,15 +99,13 @@ private struct OrbitMobileAskContent: View {
 
     private var draft: String { ask.draft(for: activeThread?.id) }
 
-    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
-
     private var horizontalMargin: CGFloat {
         horizontalSizeClass == .regular ? 24 : 16
     }
 
     private var spaceTint: Color? {
         guard let space else { return nil }
-        return OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: palette.isDark)
+        return OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: colorScheme == .dark)
     }
 
     private var activeHost: BrowserAskHost? {
@@ -181,18 +123,6 @@ private struct OrbitMobileAskContent: View {
 
     private var reachableFallbackMacs: [BrowserLinkedDevice] {
         deviceLink.pairedMacs.filter { $0.isReachable && $0.id != activeHost?.id }
-    }
-
-    private var spaceTintKey: String? {
-        guard let space else { return nil }
-        let color = space.settings.look.primaryColor
-        return "\(space.id.uuidString):\(color.red),\(color.green),\(color.blue)"
-    }
-
-    private var baseSurfaceColor: Color {
-        palette.isDark
-            ? Color(red: 22 / 255, green: 22 / 255, blue: 25 / 255)
-            : Color(red: 251 / 255, green: 251 / 255, blue: 250 / 255)
     }
 
     private var activeThread: BrowserAskThread? {
@@ -213,10 +143,7 @@ private struct OrbitMobileAskContent: View {
                 pairingEmptyState
             } else {
                 VStack(spacing: 0) {
-                    if showsHeader {
-                        headerBar
-                    }
-
+                    headerBar
                     transcriptArea
                     composerBar
                 }
@@ -230,7 +157,9 @@ private struct OrbitMobileAskContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(askBackdrop)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTintKey)
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: 0.25), value: OrbitAtmosphericBackdrop.spaceTintKey(for: space)
+        )
         .onAppear(perform: installSpaceAuthorizationHooks)
         .task(id: core.map(ObjectIdentifier.init)) {
             installSpaceAuthorizationHooks()
@@ -238,33 +167,12 @@ private struct OrbitMobileAskContent: View {
     }
 
     private var askBackdrop: some View {
-        ZStack {
-            baseSurfaceColor
-
-            if !reduceTransparency {
-                if let spaceTint {
-                    LinearGradient(
-                        colors: [
-                            spaceTint.opacity(palette.isDark ? 0.14 : 0.10),
-                            spaceTint.opacity(palette.isDark ? 0.04 : 0.025),
-                            Color.clear,
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
-
-                LinearGradient(
-                    colors: [
-                        palette.chromeGlassTint.opacity(palette.isDark ? 0.24 : 0.34),
-                        Color.clear,
-                    ],
-                    startPoint: .top,
-                    endPoint: .center
-                )
+        OrbitAtmosphericBackdrop(space: space, ignoresSafeArea: false)
+            .overlay {
+                Color(uiColor: .systemBackground)
+                    .opacity(reduceTransparency ? 1 : (colorScheme == .dark ? 0.65 : 0.72))
             }
-        }
-        .accessibilityHidden(true)
+            .accessibilityHidden(true)
     }
 
     private var headerBar: some View {
@@ -291,15 +199,15 @@ private struct OrbitMobileAskContent: View {
                     OrbitProviderIcon(providerID: activeThread?.providerID ?? ask.defaultProviderID, size: 13)
                     Text(activeThread?.title ?? String(localized: "Ask"))
                         .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 28)
-                .background(palette.subtleControlFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
 
             Spacer(minLength: 8)
@@ -319,7 +227,7 @@ private struct OrbitMobileAskContent: View {
             } label: {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
                     .contentShape(Rectangle().inset(by: -8))
             }
@@ -334,7 +242,7 @@ private struct OrbitMobileAskContent: View {
             LinearGradient(
                 colors: [
                     Color.clear,
-                    palette.hairline.opacity(0.65),
+                    Color(uiColor: .separator).opacity(0.65),
                     Color.clear,
                 ],
                 startPoint: .leading,
@@ -383,7 +291,7 @@ private struct OrbitMobileAskContent: View {
                                 OrbitAskHandoffRow(
                                     from: handoff.from,
                                     to: handoff.to,
-                                    hairlineColor: palette.hairline
+                                    hairlineColor: Color(uiColor: .separator)
                                 )
                             }
                             OrbitAskTurnView(
@@ -418,7 +326,7 @@ private struct OrbitMobileAskContent: View {
                             from: pending.from,
                             to: pending.to,
                             isPending: true,
-                            hairlineColor: palette.hairline
+                            hairlineColor: Color(uiColor: .separator)
                         )
                     }
                 }
@@ -437,7 +345,7 @@ private struct OrbitMobileAskContent: View {
                                 .fill(
                                     RadialGradient(
                                         colors: [
-                                            spaceTint.opacity(palette.isDark ? 0.16 : 0.12),
+                                            spaceTint.opacity(colorScheme == .dark ? 0.16 : 0.12),
                                             Color.clear,
                                         ],
                                         center: .center,
@@ -448,11 +356,11 @@ private struct OrbitMobileAskContent: View {
                                 .frame(width: 112, height: 112)
                         }
                         OrbitOhmEmblem(size: 46)
-                            .foregroundStyle(palette.primaryText.opacity(0.18))
+                            .foregroundStyle(.primary.opacity(0.18))
                     }
                     Text("Ask anything")
                         .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: Self.readingColumnWidth)
                 .padding(.horizontal, horizontalMargin)
@@ -481,7 +389,7 @@ private struct OrbitMobileAskContent: View {
                 )
                 .lineLimit(1...5)
                 .font(.system(size: 14.5))
-                .foregroundStyle(palette.primaryText)
+                .foregroundStyle(.primary)
                 .focused($isComposerFocused)
                 .disabled(isPrivateBrowsing)
                 .onSubmit(send)
@@ -491,7 +399,7 @@ private struct OrbitMobileAskContent: View {
                 if isActiveHostOffline {
                     Image(systemName: "wifi.slash")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(.secondary)
                         .padding(.bottom, 12)
                         .accessibilityLabel(Text("Host offline"))
                 }
@@ -502,10 +410,10 @@ private struct OrbitMobileAskContent: View {
             }
             .background(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(palette.subtleControlFill)
+                    .fill(.fill.tertiary)
                     .overlay(
                         RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(palette.hairline, lineWidth: 0.5)
+                            .strokeBorder(Color(uiColor: .separator), lineWidth: 0.5)
                     )
             )
         }
@@ -519,11 +427,11 @@ private struct OrbitMobileAskContent: View {
     private func offlineHostStrip(_ host: BrowserAskHost) -> some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(palette.secondaryText.opacity(0.65))
+                .fill(.secondary.opacity(0.65))
                 .frame(width: 6, height: 6)
             Text("\(host.name) is offline. Your draft is saved.")
                 .font(.system(size: 12))
-                .foregroundStyle(palette.secondaryText)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
 
@@ -534,7 +442,7 @@ private struct OrbitMobileAskContent: View {
                     } label: {
                         Text("Use \(mac.name)")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
+                            .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
                 } else {
@@ -550,7 +458,7 @@ private struct OrbitMobileAskContent: View {
                     } label: {
                         Text("Switch Mac")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.primaryText)
+                            .foregroundStyle(.primary)
                     }
                 }
             }
@@ -564,7 +472,7 @@ private struct OrbitMobileAskContent: View {
                 } else {
                     Text("Retry")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.primaryText)
+                        .foregroundStyle(.primary)
                 }
             }
             .buttonStyle(.plain)
@@ -584,30 +492,19 @@ private struct OrbitMobileAskContent: View {
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
                     .frame(width: 28, height: 28)
-                    .background(palette.primaryText, in: Circle())
-                    .contentShape(Circle().inset(by: -8))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
             .accessibilityLabel(Text("Stop"))
         } else {
             Button(action: send) {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(
-                        sendDisabled
-                            ? palette.disabledIcon
-                            : (palette.isDark ? Color.black : Color.white)
-                    )
                     .frame(width: 28, height: 28)
-                    .background(
-                        sendDisabled ? palette.subtleControlFill : palette.primaryText,
-                        in: Circle()
-                    )
-                    .contentShape(Circle().inset(by: -8))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
             .disabled(sendDisabled)
             .keyboardShortcut(.return, modifiers: .command)
             .accessibilityLabel(Text("Send"))
@@ -689,10 +586,7 @@ struct OrbitMobileAskPageChip: View {
     @Binding var isAttached: Bool
     var compact: Bool = false
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         Toggle(isOn: $isAttached) {
             HStack(spacing: compact ? 4 : 5) {
                 if compact {
@@ -706,10 +600,12 @@ struct OrbitMobileAskPageChip: View {
                     .font(.caption)
                     .lineLimit(1)
             }
-            .foregroundStyle(isAttached ? palette.primaryText : palette.secondaryText)
+            .foregroundStyle(isAttached ? .primary : .secondary)
             .padding(.horizontal, compact ? 8 : 9)
             .frame(height: compact ? 22 : 24)
-            .background(isAttached ? palette.activeTabFill : palette.subtleControlFill, in: Capsule())
+            .background(
+                isAttached ? Color(uiColor: .secondarySystemFill) : Color(uiColor: .tertiarySystemFill), in: Capsule()
+            )
             .contentShape(Capsule().inset(by: -8))
         }
         .toggleStyle(.button)
@@ -724,10 +620,7 @@ struct OrbitMobileAskHostMenu: View {
     var isDisabled: Bool = false
     let onSelectHost: (UUID) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         Menu {
             ForEach(pairedMacs) { mac in
                 Button {
@@ -742,21 +635,21 @@ struct OrbitMobileAskHostMenu: View {
         } label: {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(currentMac?.isReachable == true ? Color.accentColor.opacity(0.85) : palette.secondaryText)
+                    .fill(currentMac?.isReachable == true ? Color.accentColor.opacity(0.85) : .secondary)
                     .frame(width: 6, height: 6)
                 Text(currentMac?.name ?? String(localized: "Mac"))
                     .font(.caption)
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if pairedMacs.count > 1 {
                     Image(systemName: "chevron.down")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(palette.secondaryText)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 24)
-            .background(palette.subtleControlFill, in: Capsule())
+            .background(.fill.tertiary, in: Capsule())
             .contentShape(Rectangle().inset(by: -8))
         }
         .disabled(isDisabled)
@@ -768,46 +661,33 @@ struct OrbitMobileAskPairingPrompt: View {
     var compact: Bool = false
     var onOpenDevicesSettings: (() -> Void)? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
         if compact {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
                     .font(.footnote)
-                    .foregroundStyle(palette.secondaryText)
+                    .foregroundStyle(.secondary)
                 if let onOpenDevicesSettings {
-                    ctaButton(palette: palette, font: .footnote.weight(.medium), action: onOpenDevicesSettings)
+                    ctaButton(font: .footnote.weight(.medium), action: onOpenDevicesSettings)
                 }
             }
         } else {
-            VStack(spacing: 16) {
-                OrbitOhmEmblem(size: 56)
-                    .foregroundStyle(palette.primaryText.opacity(0.22))
-                VStack(spacing: 6) {
-                    Text("Connect a Mac for Ask")
-                        .font(.headline)
-                        .foregroundStyle(palette.primaryText)
-                    Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
-                        .font(.subheadline)
-                        .foregroundStyle(palette.secondaryText)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 320)
-                }
+            ContentUnavailableView {
+                Label("Connect a Mac for Ask", systemImage: "desktopcomputer")
+            } description: {
+                Text("Pair a Mac running Ohm in Settings → Devices to ask about pages and projects.")
+            } actions: {
                 if let onOpenDevicesSettings {
-                    ctaButton(palette: palette, font: .subheadline.weight(.medium), action: onOpenDevicesSettings)
+                    ctaButton(font: .subheadline.weight(.medium), action: onOpenDevicesSettings)
                 }
             }
         }
     }
 
-    private func ctaButton(palette: OrbitMobilePalette, font: Font, action: @escaping () -> Void) -> some View {
+    private func ctaButton(font: Font, action: @escaping () -> Void) -> some View {
         Button("Open Devices Settings", action: action)
             .font(font)
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
-            .tint(palette.primaryText)
-            .foregroundStyle(palette.isDark ? Color.black : Color.white)
     }
 }
