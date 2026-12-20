@@ -195,11 +195,13 @@ struct OrbitIPadShellView: View {
 
             // 6. Trailing controls: borderless-safe agent beads (0 px when idle), optional downloads, settings, and quiet `+`.
             HStack(spacing: 4) {
-                OrbitMobileAgentBeadsPill(ohm: ohm) {
-                    guard !isSpaceLocked else { return }
-                    model.openAskTab()
+                if !browser.isPrivateBrowsing, !isSpaceLocked {
+                    OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
+                        guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
+                        model.openAskTab()
+                    }
+                    .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
                 }
-                .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
 
                 if hasActiveDownloads {
                     topbarIconButton("arrow.down.circle", label: "Downloads", isEnabled: true) {
@@ -437,11 +439,13 @@ struct OrbitIPadShellView: View {
 
             Spacer(minLength: 0)
 
-            OrbitMobileAgentBeadsPill(ohm: ohm) {
-                guard !isSpaceLocked else { return }
-                model.openAskTab()
+            if !browser.isPrivateBrowsing, !isSpaceLocked {
+                OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
+                    guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
+                    model.openAskTab()
+                }
+                .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
             }
-            .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
 
             topbarIconButton("plus", label: "New Tab", isEnabled: !isSpaceLocked) {
                 guard !isSpaceLocked else { return }

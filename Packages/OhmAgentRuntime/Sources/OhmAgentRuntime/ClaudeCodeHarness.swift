@@ -551,6 +551,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
             }
         } else if hasMCP {
             args.append(contentsOf: ["--allowedTools", "mcp__ohm__*", "--tools", "", "--disable-slash-commands"])
+        } else {
+            args.append(contentsOf: ["--tools", "", "--strict-mcp-config", "--disable-slash-commands"])
         }
         if !request.persistSession && request.resumeSessionID == nil {
             args.append("--no-session-persistence")

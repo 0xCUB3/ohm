@@ -3,7 +3,7 @@
     {
       "id": "harden-agent-runtime-guard-and-vault-isolation",
       "category": "fixed",
-      "message": "Agent automation now enforces Guard Mode approvals more strictly, verifies the active origin before JavaScript approvals, isolates Vault access from agent script endpoints, honors Stop requests reliably, redacts credentials from Git remote details, and bounds tool input sizes.",
+      "message": "Agent automation now enforces Guard Mode approvals more strictly, checks that the page is still on the approved site before running agent JavaScript, isolates Vault access from agent script endpoints, honors Stop requests reliably, redacts credentials from Git remote details, and bounds tool input sizes.",
       "platforms": ["mac"]
     },
     {

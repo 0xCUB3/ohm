@@ -77,10 +77,14 @@ private let jscClearExecutionTimeLimit: ClearTimeLimitFn? = {
 }()
 
 private final class TerminateFlag: Sendable {
-    private let state: Mutex<(shouldTerminate: Bool, deadline: Date)>
+    private let state: Mutex<(shouldTerminate: Bool, deadline: Date, pollLimit: Double)>
 
-    init(deadline: Date = .distantFuture) {
-        self.state = Mutex((false, deadline))
+    init(deadline: Date = .distantFuture, pollLimit: Double = 0.05) {
+        self.state = Mutex((false, deadline, max(0.01, pollLimit)))
+    }
+
+    var pollLimit: Double {
+        state.withLock { $0.pollLimit }
     }
 
     func requestTermination() {
@@ -92,10 +96,18 @@ private final class TerminateFlag: Sendable {
     }
 }
 
-private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool = { _, userData in
+private let jscTerminateCallback: @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> CBool = {
+    ctxRef, userData in
     guard let userData else { return true }
     let flag = Unmanaged<TerminateFlag>.fromOpaque(userData).takeUnretainedValue()
-    return flag.shouldStop()
+    if flag.shouldStop() {
+        return true
+    }
+    if let ctxRef, let groupRef = JSContextGetGroup(ctxRef) {
+        // JSC fires a watchdog callback only once when returning false unless explicitly re-armed.
+        jscSetExecutionTimeLimit?(groupRef, flag.pollLimit, jscTerminateCallback, userData)
+    }
+    return false
 }
 
 private final class EvaluationGate: Sendable {
@@ -111,16 +123,19 @@ private final class EvaluationGate: Sendable {
         let waiterID = UUID()
         let acquired = await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-                let acquiredImmediately = state.withLock { s -> Bool in
+                let immediateResult = state.withLock { s -> Bool? in
+                    if Task.isCancelled {
+                        return false
+                    }
                     if !s.isLocked {
                         s.isLocked = true
                         return true
                     }
                     s.waiters.append((waiterID, continuation))
-                    return false
+                    return nil
                 }
-                if acquiredImmediately {
-                    continuation.resume(returning: true)
+                if let immediateResult {
+                    continuation.resume(returning: immediateResult)
                 }
             }
         } onCancel: {
@@ -311,6 +326,7 @@ public final class OhmJSREPL: @unchecked Sendable {
     private let timeoutSeconds: TimeInterval
     private let artifactJail: ArtifactJail
     private var activeEvaluationToken: REPLEvaluationToken?
+    private var activeTerminateFlag: TerminateFlag?
 
     public init(
         dispatcher: AgentToolDispatcher,
@@ -416,7 +432,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         let box = self.box
         let token = REPLEvaluationToken(policyContext: policyContext)
         let dispatcher = self.dispatcher
-        let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout))
+        let terminateFlag = TerminateFlag(deadline: Date().addingTimeInterval(timeout), pollLimit: min(timeout, 0.05))
         let hostTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
         let controller = EvaluationController(
             token: token, terminateFlag: terminateFlag, dispatcher: dispatcher, hostTimer: hostTimer)
@@ -436,23 +452,23 @@ public final class OhmJSREPL: @unchecked Sendable {
                         return
                     }
                     self.activeEvaluationToken = token
+                    self.activeTerminateFlag = terminateFlag
                     let jsCtx = box.context
                     jsCtx.exception = nil
 
-                    let groupRef = JSContextGetGroup(jsCtx.jsGlobalContextRef)
                     let preparedScript = Self.prepareScript(code, in: jsCtx)
                     let pollLimit = min(timeout, 0.05)
-                    let rawResult: JSValue? = withExtendedLifetime(terminateFlag) {
-                        let flagPtr = Unmanaged.passUnretained(terminateFlag).toOpaque()
-                        jscSetExecutionTimeLimit?(groupRef, pollLimit, jscTerminateCallback, flagPtr)
-                        defer { jscClearExecutionTimeLimit?(groupRef) }
-                        return jsCtx.evaluateScript(preparedScript)
+                    let rawResult: JSValue? = self.runWithExecutionLimit(
+                        in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                    ) {
+                        jsCtx.evaluateScript(preparedScript)
                     }
 
                     if token.isRevoked {
                         jsCtx.exception = nil
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
+                            self.activeTerminateFlag = nil
                         }
                         controller.complete(.failure(CancellationError()))
                         return
@@ -462,6 +478,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                         jsCtx.exception = nil
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
+                            self.activeTerminateFlag = nil
                         }
                         let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
                         // JSC's own termination, not a script error that merely mentions "terminated".
@@ -481,32 +498,113 @@ public final class OhmJSREPL: @unchecked Sendable {
                         !thenProp.isUndefined
                     {
                         let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
+                            guard !token.isRevoked, self.activeEvaluationToken === token else {
+                                jsCtx.exception = nil
+                                return
+                            }
+                            let rawJSON = self.runWithExecutionLimit(
+                                in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                            ) {
+                                Self.serializeJSValue(resolvedValue, in: jsCtx)
+                            }
+                            let exception = jsCtx.exception
+                            jsCtx.exception = nil
                             if self.activeEvaluationToken === token {
                                 self.activeEvaluationToken = nil
+                                self.activeTerminateFlag = nil
                             }
                             guard !token.isRevoked else { return }
-                            let rawJSON = Self.serializeJSValue(resolvedValue, in: jsCtx)
+                            if let exception {
+                                let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                                if message == Self.terminationMessage {
+                                    controller.complete(.failure(token.timedOut(after: timeout)))
+                                } else {
+                                    controller.complete(.failure(token.failed(message)))
+                                }
+                                return
+                            }
                             controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                         }
                         let onReject: @convention(block) (JSValue) -> Void = { errValue in
+                            guard !token.isRevoked, self.activeEvaluationToken === token else {
+                                jsCtx.exception = nil
+                                return
+                            }
+                            let errMsg = self.runWithExecutionLimit(
+                                in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                            ) {
+                                SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
+                            }
+                            let exception = jsCtx.exception
+                            jsCtx.exception = nil
                             if self.activeEvaluationToken === token {
                                 self.activeEvaluationToken = nil
+                                self.activeTerminateFlag = nil
                             }
                             guard !token.isRevoked else { return }
-                            let errMsg = SecretRedactor.redact(errValue.toString() ?? "Promise rejected")
+                            if let exception {
+                                let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                                if message == Self.terminationMessage {
+                                    controller.complete(.failure(token.timedOut(after: timeout)))
+                                } else {
+                                    controller.complete(.failure(token.failed(message)))
+                                }
+                                return
+                            }
                             controller.complete(.failure(token.failed(errMsg)))
                         }
-                        rawResult.invokeMethod(
-                            "then",
-                            withArguments: [
-                                unsafeBitCast(onResolve, to: AnyObject.self),
-                                unsafeBitCast(onReject, to: AnyObject.self),
-                            ])
+                        _ = self.runWithExecutionLimit(
+                            in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                        ) {
+                            rawResult.invokeMethod(
+                                "then",
+                                withArguments: [
+                                    unsafeBitCast(onResolve, to: AnyObject.self),
+                                    unsafeBitCast(onReject, to: AnyObject.self),
+                                ])
+                        }
+                        if let exception = jsCtx.exception {
+                            jsCtx.exception = nil
+                            if self.activeEvaluationToken === token {
+                                self.activeEvaluationToken = nil
+                                self.activeTerminateFlag = nil
+                            }
+                            if token.isRevoked {
+                                controller.complete(.failure(CancellationError()))
+                                return
+                            }
+                            let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                            if message == Self.terminationMessage {
+                                controller.complete(.failure(token.timedOut(after: timeout)))
+                            } else {
+                                controller.complete(.failure(token.failed(message)))
+                            }
+                        }
                     } else {
+                        let rawJSON = self.runWithExecutionLimit(
+                            in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                        ) {
+                            Self.serializeJSValue(rawResult, in: jsCtx)
+                        }
+                        let exception = jsCtx.exception
+                        jsCtx.exception = nil
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
+                            self.activeTerminateFlag = nil
                         }
-                        let rawJSON = Self.serializeJSValue(rawResult, in: jsCtx)
+                        if token.isRevoked {
+                            controller.complete(.failure(CancellationError()))
+                            return
+                        }
+                        if let exception {
+                            let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                            if message == Self.terminationMessage {
+                                controller.complete(.failure(token.timedOut(after: timeout)))
+                            } else {
+                                controller.complete(.failure(token.failed(message)))
+                            }
+                            return
+                        }
                         controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
                     }
                 }
@@ -643,6 +741,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                         throw AgentDispatchError.privateSpaceReadBlocked
                     }
                 }
+                guard let token, !token.isRevoked, !Task.isCancelled else {
+                    throw OhmJSREPLError.bridgeFailed("Evaluation expired")
+                }
                 await self.dispatcher.setAttachedTabID(uuid)
                 return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
             }
@@ -662,6 +763,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                 let nonPrivate = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
                 guard nonPrivate.contains(where: { $0.id == active }) else {
                     throw AgentDispatchError.privateSpaceReadBlocked
+                }
+                guard let token, !token.isRevoked, !Task.isCancelled else {
+                    throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                 }
                 await self.dispatcher.setAttachedTabID(active)
                 return OhmJSON.string(["attached": active.uuidString, "id": active.uuidString])
@@ -1294,13 +1398,29 @@ public final class OhmJSREPL: @unchecked Sendable {
             """)
     }
 
+    private func runWithExecutionLimit<T>(
+        in jsCtx: JSContext,
+        terminateFlag: TerminateFlag,
+        pollLimit: Double,
+        _ work: () -> T
+    ) -> T {
+        let groupRef = JSContextGetGroup(jsCtx.jsGlobalContextRef)
+        return withExtendedLifetime(terminateFlag) {
+            let flagPtr = Unmanaged.passUnretained(terminateFlag).toOpaque()
+            jscSetExecutionTimeLimit?(groupRef, pollLimit, jscTerminateCallback, flagPtr)
+            defer { jscClearExecutionTimeLimit?(groupRef) }
+            return work()
+        }
+    }
+
     private func makePromise(
         token: REPLEvaluationToken?,
         operation: @escaping @Sendable () async throws -> String
     ) -> JSValue {
         let ctx = box.context
         let queue = self.queue
-        return JSValue(newPromiseIn: ctx) { resolve, reject in
+        let pollLimit = min(self.timeoutSeconds, 0.05)
+        return JSValue(newPromiseIn: ctx) { [weak self] resolve, reject in
             let resolveBox = UncheckedJSValueBox(resolve)
             let rejectBox = UncheckedJSValueBox(reject)
             guard let token, !token.isRevoked else {
@@ -1308,7 +1428,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 rejectBox.value?.call(withArguments: [errVal as Any])
                 return
             }
-            let launched = token.launchChildTask {
+            let launched = token.launchChildTask { [weak self] in
                 do {
                     guard !Task.isCancelled, !token.isRevoked else {
                         throw OhmJSREPLError.bridgeFailed("Evaluation expired")
@@ -1317,20 +1437,51 @@ public final class OhmJSREPL: @unchecked Sendable {
                     guard !Task.isCancelled, !token.isRevoked else {
                         throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                     }
-                    queue.async {
-                        if token.isRevoked {
-                            let errVal = JSValue(newErrorFromMessage: "Evaluation expired", in: ctx)
-                            rejectBox.value?.call(withArguments: [errVal as Any])
-                            return
-                        }
+                    queue.async { [weak self] in
+                        guard let self,
+                            !token.isRevoked,
+                            self.activeEvaluationToken === token,
+                            let terminateFlag = self.activeTerminateFlag
+                        else { return }
                         let parsed = Self.parseJSONIntoJSValue(jsonString, in: ctx)
-                        resolveBox.value?.call(withArguments: [parsed])
+                        self.runWithExecutionLimit(
+                            in: ctx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                        ) {
+                            _ = resolveBox.value?.call(withArguments: [parsed])
+                        }
+                        if ctx.exception != nil {
+                            ctx.exception = nil
+                            if token.isRevoked || terminateFlag.shouldStop(),
+                                self.activeEvaluationToken === token
+                            {
+                                self.activeEvaluationToken = nil
+                                self.activeTerminateFlag = nil
+                            }
+                        }
                     }
                 } catch {
                     let msg = (token.isRevoked || Task.isCancelled) ? "Evaluation expired" : "\(error)"
-                    queue.async {
+                    queue.async { [weak self] in
+                        guard let self,
+                            !token.isRevoked,
+                            self.activeEvaluationToken === token,
+                            let terminateFlag = self.activeTerminateFlag
+                        else { return }
                         let errVal = JSValue(newErrorFromMessage: msg, in: ctx)
-                        rejectBox.value?.call(withArguments: [errVal as Any])
+                        self.runWithExecutionLimit(
+                            in: ctx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                        ) {
+                            _ = rejectBox.value?.call(withArguments: [errVal as Any])
+                        }
+                        if ctx.exception != nil {
+                            ctx.exception = nil
+                            if token.isRevoked || terminateFlag.shouldStop(),
+                                self.activeEvaluationToken === token
+                            {
+                                self.activeEvaluationToken = nil
+                                self.activeTerminateFlag = nil
+                            }
+                        }
                     }
                 }
             }

@@ -33,12 +33,14 @@ struct OrbitMobileAskView: View {
     var body: some View {
         Group {
             if let intelligence = ohm?.intelligence {
+                let state = resolvedSpaceState
                 OrbitMobileAskContent(
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
                     showsHeader: showsHeader,
-                    space: resolvedSpace,
-                    pageContext: pageContext,
+                    space: state.space,
+                    isPrivateBrowsing: state.isPrivate,
+                    pageContext: state.isPrivate ? nil : pageContext,
                     bottomOverlayInset: bottomOverlayInset,
                     onOpenDevicesSettings: onOpenDevicesSettings
                 )
@@ -53,7 +55,7 @@ struct OrbitMobileAskView: View {
         .task { ohm?.activate() }
     }
 
-    private var resolvedSpace: SpaceModel? {
+    private var resolvedSpaceState: (space: SpaceModel?, isPrivate: Bool) {
         let candidate: SpaceModel?
         if let space {
             candidate = space
@@ -62,18 +64,27 @@ struct OrbitMobileAskView: View {
         } else {
             candidate = nil
         }
-        guard let candidate, let core else { return candidate }
-        if let workspace = core.state.workspaces.values.first(where: { $0.spaces.model(candidate.id) != nil }),
+        guard let core else { return (candidate, false) }
+        if let candidate,
+            let workspace = core.state.workspaces.values.first(where: { $0.spaces.model(candidate.id) != nil }),
             workspace.kind.isPrivate
         {
-            return nil
+            return (nil, true)
         }
-        if candidate.settings.requiresAuthentication,
+        if candidate == nil,
+            core.state.windows.count == 1,
+            let window = core.state.windows.values.first,
+            core.state.workspaces[window.workspaceID]?.kind.isPrivate == true
+        {
+            return (nil, true)
+        }
+        if let candidate,
+            candidate.settings.requiresAuthentication,
             core.state.spaceAccess.first(where: { $0.key.spaceID == candidate.id })?.value.isUnlocked != true
         {
-            return nil
+            return (nil, false)
         }
-        return candidate
+        return (candidate, false)
     }
 }
 
@@ -93,6 +104,7 @@ private struct OrbitMobileAskContent: View {
     let deviceLink: DeviceLinkSessionStore
     let showsHeader: Bool
     let space: SpaceModel?
+    let isPrivateBrowsing: Bool
     let pageContext: BrowserAskPageContext?
     let bottomOverlayInset: CGFloat
     let onOpenDevicesSettings: (() -> Void)?
@@ -551,6 +563,7 @@ private struct OrbitMobileAskContent: View {
                 .font(.system(size: 14.5))
                 .foregroundStyle(palette.primaryText)
                 .focused($isComposerFocused)
+                .disabled(isPrivateBrowsing)
                 .onSubmit(send)
                 .padding(.vertical, 6)
                 .padding(.leading, 12)
@@ -644,7 +657,7 @@ private struct OrbitMobileAskContent: View {
     @ViewBuilder
     private var composerActionButton: some View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let sendDisabled = trimmed.isEmpty || isActiveHostOffline
+        let sendDisabled = isPrivateBrowsing || trimmed.isEmpty || isActiveHostOffline
         if let thread = activeThread, let runningTurn = thread.runningTurn, trimmed.isEmpty {
             Button {
                 ask.stop(thread.id, turn: runningTurn.id)
@@ -694,12 +707,14 @@ private struct OrbitMobileAskContent: View {
     }
 
     private func ensureThread() {
+        guard !isPrivateBrowsing else { return }
         if activeThread == nil {
             _ = ask.startThread(on: defaultMacID)
         }
     }
 
     private func startNewThread() {
+        guard !isPrivateBrowsing else { return }
         let mac = defaultMacID
         let thread =
             ask.threads.first { $0.turns.isEmpty && $0.hostDeviceID == mac }
@@ -717,6 +732,7 @@ private struct OrbitMobileAskContent: View {
     }
 
     private func send() {
+        guard !isPrivateBrowsing else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isActiveHostOffline else { return }
         let thread = activeThread ?? ask.startThread(on: defaultMacID)

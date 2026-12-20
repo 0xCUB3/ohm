@@ -368,14 +368,103 @@ private final class BridgeConnection: Sendable {
     let fd: Int32
     /// Left once the reader thread has relayed its last reply; safe to wait on any number of times.
     let readerDone = DispatchGroup()
+    private let writeLock = Mutex<Void>(())
+    private let socketState = Mutex(SocketState())
     private let state = Mutex<(dead: Bool, pending: [MCPRequestID: String])>((false, [:]))
+
+    private struct SocketState: Sendable {
+        var closed = false
+        var readShutdown = false
+        var writeShutdown = false
+        var activeOps = 0
+    }
 
     init(fd: Int32) {
         self.fd = fd
         readerDone.enter()
     }
 
-    var isDead: Bool { state.withLock { $0.dead } }
+    var isDead: Bool {
+        state.withLock { $0.dead }
+            || socketState.withLock { $0.closed || ($0.readShutdown && $0.writeShutdown) }
+    }
+
+    private func beginWrite() -> Int32? {
+        socketState.withLock { s in
+            guard !s.closed, !s.writeShutdown else { return nil }
+            s.activeOps += 1
+            return fd
+        }
+    }
+
+    private func endOp() {
+        let shouldClose = socketState.withLock { s -> Bool in
+            s.activeOps -= 1
+            return s.closed && s.activeOps == 0
+        }
+        if shouldClose {
+            _ = Darwin.close(fd)
+        }
+    }
+
+    func writeFrame(_ data: Data) -> Bool {
+        writeLock.withLock { _ in
+            guard let targetFD = beginWrite() else { return false }
+            defer { endOp() }
+            if OhmMCPStdioBridge.writeAll(fd: targetFD, data: data) {
+                return true
+            }
+            shutdownSocket()
+            return false
+        }
+    }
+
+    func shutdownWrite() {
+        let targetFD = socketState.withLock { s -> Int32? in
+            guard !s.closed, !s.writeShutdown else { return nil }
+            s.writeShutdown = true
+            s.activeOps += 1
+            return fd
+        }
+        guard let targetFD else { return }
+        defer { endOp() }
+        _ = Darwin.shutdown(targetFD, SHUT_WR)
+    }
+
+    func shutdownSocket() {
+        let targetFD = socketState.withLock { s -> Int32? in
+            guard !s.closed, !(s.readShutdown && s.writeShutdown) else { return nil }
+            s.readShutdown = true
+            s.writeShutdown = true
+            s.activeOps += 1
+            return fd
+        }
+        guard let targetFD else { return }
+        defer { endOp() }
+        _ = Darwin.shutdown(targetFD, SHUT_RDWR)
+    }
+
+    func closeSocket() {
+        let action = socketState.withLock { s -> (shouldShutdown: Bool, shouldClose: Bool)? in
+            guard !s.closed else { return nil }
+            s.closed = true
+            let shouldShutdown = !(s.readShutdown && s.writeShutdown)
+            s.readShutdown = true
+            s.writeShutdown = true
+            if shouldShutdown {
+                s.activeOps += 1
+                return (true, false)
+            }
+            return (false, s.activeOps == 0)
+        }
+        guard let action else { return }
+        if action.shouldShutdown {
+            defer { endOp() }
+            _ = Darwin.shutdown(fd, SHUT_RDWR)
+        } else if action.shouldClose {
+            _ = Darwin.close(fd)
+        }
+    }
 
     /// False once the connection died, so the caller reconnects instead of waiting forever.
     func addPending(_ id: MCPRequestID, method: String) -> Bool {
@@ -434,7 +523,9 @@ private final class StdioSession {
         guard let rawID = message["id"] else {
             if method == "notifications/cancelled", let live = liveConnection {
                 live.removePending(MCPRequestID(raw: params?["requestId"]))
-                _ = OhmMCPStdioBridge.writeAll(fd: live.fd, data: encode(frame))
+                if !live.writeFrame(encode(frame)) {
+                    retire(live)
+                }
             } else if method != "notifications/initialized" {
                 forwardIfLive(frame)
             }
@@ -476,11 +567,20 @@ private final class StdioSession {
     func finish() {
         guard let connection else { return }
         if !connection.isDead {
-            _ = Darwin.shutdown(connection.fd, SHUT_WR)
+            connection.shutdownWrite()
         }
         connection.readerDone.wait()
-        Darwin.close(connection.fd)
+        connection.closeSocket()
         self.connection = nil
+    }
+
+    private func retire(_ connection: BridgeConnection) {
+        connection.shutdownSocket()
+        connection.readerDone.wait()
+        connection.closeSocket()
+        if self.connection === connection {
+            self.connection = nil
+        }
     }
 
     private var liveConnection: BridgeConnection? {
@@ -493,8 +593,8 @@ private final class StdioSession {
     }
 
     private func forwardIfLive(_ frame: MCPJSONRPCFraming.Frame) {
-        if let live = liveConnection {
-            _ = OhmMCPStdioBridge.writeAll(fd: live.fd, data: encode(frame))
+        if let live = liveConnection, !live.writeFrame(encode(frame)) {
+            retire(live)
         }
     }
 
@@ -510,11 +610,10 @@ private final class StdioSession {
                 live = connection
             }
             if live.addPending(id, method: method) {
-                if OhmMCPStdioBridge.writeAll(fd: live.fd, data: encode(frame)) { return }
+                if live.writeFrame(encode(frame)) { return }
                 live.removePending(id)
             }
-            _ = Darwin.shutdown(live.fd, SHUT_RDWR)
-            live.readerDone.wait()
+            retire(live)
         }
         reply(
             OhmMCPStdioBridge.unavailableReply(
@@ -529,9 +628,7 @@ private final class StdioSession {
     private func ensureConnection(launching: Bool = true) -> Result<BridgeConnection, ConnectFailure> {
         if let connection {
             if !connection.isDead { return .success(connection) }
-            connection.readerDone.wait()
-            Darwin.close(connection.fd)
-            self.connection = nil
+            retire(connection)
         }
 
         var fd = OhmMCPStdioBridge.connectUnixSocket(path: options.socketPath)

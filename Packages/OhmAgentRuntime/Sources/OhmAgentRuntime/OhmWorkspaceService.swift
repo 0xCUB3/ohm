@@ -520,7 +520,7 @@ public actor OhmWorkspaceService {
         var content = String(decoding: bytes.prefix(Self.maxReadBytes), as: UTF8.self)
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
         if startLine != nil || endLine != nil {
-            let first = max((startLine ?? 1) - 1, 0)
+            let first = max(1, startLine ?? 1) - 1
             let last = min(endLine ?? lines.count, lines.count)
             content = first < last ? lines[first..<last].joined(separator: "\n") : ""
         }

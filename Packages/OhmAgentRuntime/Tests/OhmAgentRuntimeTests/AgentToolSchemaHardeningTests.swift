@@ -301,7 +301,10 @@ struct AgentToolSchemaHardeningTests {
         #expect(!fillConfirm.isError)
 
         // Direct classifier checks for remaining verbs and word boundaries.
-        for label in ["Send", "Post", "Submit", "Publish", "Delete", "Remove", "Confirm", "Pay", "Buy"] {
+        for label in [
+            "Send", "Resend", "Post", "Repost", "Submit", "Resubmit", "Publish", "Delete", "Remove", "Confirm", "Pay",
+            "Buy",
+        ] {
             #expect(
                 AgentToolDispatcher.isSubmitSendOrDelete(action: "click", ref: "e9", targetName: label, text: nil),
                 "Expected \(label) to trigger reversible-submit Guard"
@@ -310,6 +313,71 @@ struct AgentToolSchemaHardeningTests {
         #expect(!AgentToolDispatcher.isSubmitSendOrDelete(action: "click", ref: "e9", targetName: "Next", text: nil))
         #expect(
             !AgentToolDispatcher.isSubmitSendOrDelete(action: "click", ref: "e9", targetName: "Descending", text: nil))
+    }
+
+    @Test("browser_evaluate refuses custom scripts when tab URL is missing or opaque")
+    func evaluateRefusesMissingOrOpaqueOrigin() async throws {
+        for rawURL in ["", "about:blank", "data:text/html,hi", "not a url"] {
+            let bridge = HardeningTestBridge(url: rawURL)
+            let dispatcher = AgentToolDispatcher(bridge: bridge)
+            let context = AgentPolicyContext(trustDialMode: .handsFree)
+            let result = await dispatcher.dispatch(
+                AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
+                context: context
+            )
+            #expect(result.isError, "Expected refusal for URL '\(rawURL)'")
+            let evals = await bridge.recordedEvaluations
+            #expect(evals.isEmpty, "Bridge must not execute script for URL '\(rawURL)'")
+        }
+    }
+
+    @Test("Default BrowserBridgeProtocol.evaluateScript refuses non-nil expectedOrigin")
+    func defaultEvaluateScriptRefusesUnverifiedOrigin() async throws {
+        struct UnverifiedBridge: OhmBrowserBridge {
+            let tabID = UUID()
+            func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
+            func activeTabID() async -> UUID? { tabID }
+            func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+                throw BrowserBridgeError.unsupportedAction("openTab")
+            }
+            func closeTab(id: UUID) async -> Bool { false }
+            func focusTab(id: UUID) async -> Bool { false }
+            func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
+            func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+                -> AgentSnapshotResult
+            {
+                throw BrowserBridgeError.unsupportedAction("snapshot")
+            }
+            func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+                throw BrowserBridgeError.unsupportedAction("readPage")
+            }
+            func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+                throw BrowserBridgeError.unsupportedAction("act")
+            }
+            func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
+            func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
+            func evaluateScript(tabID: UUID, expression: String) async throws -> String { "\"unchecked\"" }
+        }
+
+        let bridge = UnverifiedBridge()
+        await #expect(
+            throws: BrowserBridgeError.unsupportedAction(
+                "Origin-verified script evaluation is not supported by this bridge")
+        ) {
+            _ = try await bridge.evaluateScript(
+                tabID: bridge.tabID,
+                expression: "1 + 1",
+                inPageWorld: false,
+                expectedOrigin: "https://app.example"
+            )
+        }
+        let unchecked = try await bridge.evaluateScript(
+            tabID: bridge.tabID,
+            expression: "1 + 1",
+            inPageWorld: false,
+            expectedOrigin: nil
+        )
+        #expect(unchecked == "\"unchecked\"")
     }
 
     @Test("Numeric argument parsing rejects NaN, infinities, overflow, booleans, and clamps limits")
@@ -322,6 +390,8 @@ struct AgentToolSchemaHardeningTests {
         #expect(AgentToolDispatcher.intArg(Double(Int.max)) == nil)
         #expect(AgentToolDispatcher.intArg(true) == nil)
         #expect(AgentToolDispatcher.intArg(NSNumber(value: true)) == nil)
+        #expect(AgentToolDispatcher.intArg(NSNumber(value: 1)) == 1)
+        #expect(AgentToolDispatcher.intArg(NSNumber(value: 0)) == 0)
         #expect(AgentToolDispatcher.intArg(12.0) == 12)
         #expect(AgentToolDispatcher.intArg(" 42 ") == 42)
         #expect(AgentToolDispatcher.intArg("-5") == -5)
@@ -331,6 +401,8 @@ struct AgentToolSchemaHardeningTests {
         #expect(AgentToolDispatcher.doubleArg("Infinity") == nil)
         #expect(AgentToolDispatcher.doubleArg("NaN") == nil)
         #expect(AgentToolDispatcher.doubleArg(false) == nil)
+        #expect(AgentToolDispatcher.doubleArg(NSNumber(value: true)) == nil)
+        #expect(AgentToolDispatcher.doubleArg(NSNumber(value: 1)) == 1)
         #expect(AgentToolDispatcher.doubleArg(2.5) == 2.5)
 
         #expect(AgentToolDispatcher.listLimit(-5) == 1)

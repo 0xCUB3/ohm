@@ -956,7 +956,11 @@ extension OhmBrowserBridge {
     public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?)
         async throws -> String
     {
-        try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
+        guard expectedOrigin == nil else {
+            throw BrowserBridgeError.unsupportedAction(
+                "Origin-verified script evaluation is not supported by this bridge")
+        }
+        return try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
     }
 
     public func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {

@@ -227,10 +227,12 @@ struct OrbitIPhoneShellView: View {
                 }
             }
 
-            // Trailing: borderless-safe agent beads (0 px when idle) + quiet `+` button.
-            OrbitMobileAgentBeadsPill(ohm: ohm) {
-                guard !isSpaceLocked else { return }
-                model.openAskTab()
+            // Trailing: borderless-safe agent beads (0 px when idle, hidden in Private/locked Spaces) + quiet `+` button.
+            if !browser.isPrivateBrowsing, !isSpaceLocked {
+                OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
+                    guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
+                    model.openAskTab()
+                }
             }
 
             Button {

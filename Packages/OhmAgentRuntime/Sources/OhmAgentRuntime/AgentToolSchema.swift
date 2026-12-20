@@ -961,13 +961,19 @@ public actor AgentToolDispatcher {
                 guard world == "agent" || world == "page" else {
                     throw AgentDispatchError.invalidArguments("`world` must be agent or page")
                 }
-                let approvedOrigin = ProbeScript.originString(for: URL(string: tabURL))
+                guard let parsedTabURL = URL(string: tabURL),
+                    let approvedOrigin = ProbeScript.originString(for: parsedTabURL),
+                    approvedOrigin != "null"
+                else {
+                    throw AgentDispatchError.invalidArguments(
+                        "Cannot run custom JavaScript on a page without a verifiable origin.")
+                }
                 try await authorizeScriptEvaluation(tabID: tabID, tabURL: tabURL, context: context)
                 output = try await bridge.evaluateScript(
                     tabID: tabID,
                     expression: expression,
                     inPageWorld: world == "page",
-                    expectedOrigin: approvedOrigin
+                    expectedOrigin: approvedOrigin.lowercased()
                 )
                 payload["world"] = world
                 invalidatePendingGrantsOnMutation()
@@ -1246,8 +1252,10 @@ public actor AgentToolDispatcher {
         let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (isBatch ? 4_500 : 12_000), 1), 100_000)
         let maxLinks = min(max(Self.intArg(args["maxLinks"]) ?? (isBatch ? 12 : 40), 0), 200)
         let grepPattern = (args["grep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowedOrigins: Set<String>? = scopeTaintGate.readCredentialed ? inScopeOrigins : nil
         var pages = await BrowserFetchService.fetchMany(
-            urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern)
+            urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern,
+            allowedOrigins: allowedOrigins)
         if let bridge, !context.isPrivateSpace, context.trustDialMode != .look {
             let blocked = pages.enumerated().compactMap { idx, page -> (Int, String)? in
                 (page.needsBrowserFallback == true || [403, 429, 503].contains(page.status)) ? (idx, page.url) : nil
@@ -1955,7 +1963,8 @@ public actor AgentToolDispatcher {
         } else {
             latestRefsByTabID[tabID] = snap.refs
         }
-        if !context.isPrivateSpace, let snapURL = URL(string: snap.url), let origin = Self.canonicalOrigin(for: snapURL)
+        if !context.isPrivateSpace, !scopeTaintGate.readCredentialed, let snapURL = URL(string: snap.url),
+            let origin = Self.canonicalOrigin(for: snapURL)
         {
             inScopeOrigins.insert(origin)
         }
@@ -1978,7 +1987,7 @@ public actor AgentToolDispatcher {
             ? try await bridge.openBackgroundTab(url: url) : try await bridge.openTab(url: url, background: false)
         attachedTabIDs.insert(tab.id)
         if !background || attachedTabID == nil { attachedTabID = tab.id }
-        if !context.isPrivateSpace { inScopeOrigins.insert(targetOrigin) }
+        if !context.isPrivateSpace, !scopeTaintGate.readCredentialed { inScopeOrigins.insert(targetOrigin) }
         invalidatePendingGrantsOnMutation()
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         let encodedTab = try JSONEncoder().encode(tab)
@@ -2305,7 +2314,10 @@ public actor AgentToolDispatcher {
 
     static func isSubmitSendOrDelete(action: String, ref: String, targetName: String? = nil, text: String?) -> Bool {
         let words = wordBoundaryText("\(action) \(ref) \(targetName ?? "") \(text ?? "")")
-        let verbs = ["submit", "send", "post", "publish", "delete", "remove", "confirm", "pay", "buy"]
+        let verbs = [
+            "submit", "resubmit", "send", "resend", "post", "repost", "publish", "delete", "remove", "confirm", "pay",
+            "buy",
+        ]
         return verbs.contains { words.contains(" \($0)") }
     }
 

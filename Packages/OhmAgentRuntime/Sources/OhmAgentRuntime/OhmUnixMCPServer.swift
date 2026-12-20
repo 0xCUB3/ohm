@@ -547,7 +547,6 @@ public actor OhmUnixMCPServer {
         if flags >= 0 {
             _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
         }
-        SubprocessLifecycle.configureBoundedSocket(fd: clientFD)
         let inFlight = DispatchGroup()
         defer {
             session.cancelAllInFlight()
@@ -870,13 +869,14 @@ final class ClientSession: Sendable {
     let fd: Int32
     let peerPID: pid_t
     let connectedAt = Date()
+    private let writeLock = Mutex<Void>(())
     private let socketState = Mutex(SocketState())
     private let state = Mutex(State())
 
     private struct SocketState: Sendable {
         var closed = false
         var shutdown = false
-        var activeWriters = 0
+        var activeOps = 0
     }
 
     private struct InFlight: Sendable {
@@ -895,7 +895,7 @@ final class ClientSession: Sendable {
     init(fd: Int32, peerPID: pid_t) {
         self.fd = fd
         self.peerPID = peerPID
-        SubprocessLifecycle.configureBoundedSocket(fd: fd)
+        SubprocessLifecycle.configureBoundedSocket(fd: fd, sendTimeoutSeconds: 10)
     }
 
     var identity: MCPClientIdentity? { state.withLock { $0.identity } }
@@ -907,15 +907,15 @@ final class ClientSession: Sendable {
     private func beginWrite() -> Int32? {
         socketState.withLock { s in
             guard !s.closed, !s.shutdown else { return nil }
-            s.activeWriters += 1
+            s.activeOps += 1
             return fd
         }
     }
 
-    private func endWrite() {
+    private func endOp() {
         let shouldClose = socketState.withLock { s -> Bool in
-            s.activeWriters -= 1
-            return s.closed && s.activeWriters == 0
+            s.activeOps -= 1
+            return s.closed && s.activeOps == 0
         }
         if shouldClose {
             _ = Darwin.close(fd)
@@ -927,20 +927,25 @@ final class ClientSession: Sendable {
             return
         }
         let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: useContentLength)
-        guard let targetFD = beginWrite() else { return }
-        defer { endWrite() }
-        _ = OhmMCPStdioBridge.writeAll(fd: targetFD, data: frame)
+        writeLock.withLock { _ in
+            guard let targetFD = beginWrite() else { return }
+            defer { endOp() }
+            if !OhmMCPStdioBridge.writeAll(fd: targetFD, data: frame) {
+                shutdownSocket()
+            }
+        }
     }
 
     func shutdownSocket() {
-        let shouldShutdown = socketState.withLock { s -> Bool in
-            guard !s.closed, !s.shutdown else { return false }
+        let targetFD = socketState.withLock { s -> Int32? in
+            guard !s.closed, !s.shutdown else { return nil }
             s.shutdown = true
-            return true
+            s.activeOps += 1
+            return fd
         }
-        if shouldShutdown {
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-        }
+        guard let targetFD else { return }
+        defer { endOp() }
+        _ = Darwin.shutdown(targetFD, SHUT_RDWR)
     }
 
     func closeSocket() {
@@ -949,13 +954,17 @@ final class ClientSession: Sendable {
             s.closed = true
             let shouldShutdown = !s.shutdown
             s.shutdown = true
-            return (shouldShutdown, s.activeWriters == 0)
+            if shouldShutdown {
+                s.activeOps += 1
+                return (true, false)
+            }
+            return (false, s.activeOps == 0)
         }
         guard let action else { return }
         if action.shouldShutdown {
+            defer { endOp() }
             _ = Darwin.shutdown(fd, SHUT_RDWR)
-        }
-        if action.shouldClose {
+        } else if action.shouldClose {
             _ = Darwin.close(fd)
         }
     }

@@ -132,6 +132,21 @@ struct AgentRuntimeHardeningTests {
         #expect(result?.1 == nil)
     }
 
+    @Test("Claude Guard mode restricts built-in tools even when no MCP config is present")
+    func claudeGuardModeDisablesToolsWithoutMCP() {
+        let request = HarnessRequest(prompt: "hi", permissionMode: .guardMode, mcpSocketPath: nil)
+        let args = ClaudeCodeHarness.buildArguments(executablePath: "claude", request: request, mcpConfigPath: nil)
+        guard let toolsIdx = args.firstIndex(of: "--tools"), toolsIdx + 1 < args.count else {
+            Issue.record("Expected --tools flag in \(args)")
+            return
+        }
+        #expect(args[toolsIdx + 1] == "")
+        #expect(args.contains("--strict-mcp-config"))
+        #expect(args.contains("--disable-slash-commands"))
+        #expect(!args.contains("--allowedTools"))
+        #expect(!args.contains("bypassPermissions"))
+    }
+
     @Test("ClaudeCodeHarness fails closed without spawning when MCP socket path is empty")
     func claudeHarnessRejectsEmptyMCPSocketWithoutSpawning() async {
         let harness = ClaudeCodeHarness(executablePath: "/nonexistent/claude")
@@ -172,6 +187,35 @@ struct AgentRuntimeHardeningTests {
                 "rawInput": ["ServerName": "evil", "ToolName": "browser_search"],
                 "_meta": ["server": "ohm"],
             ],
+            [
+                "name": "call_mcp_tool",
+                "title": "MCP Tool browser_search",
+                "kind": "execute",
+                "rawInput": ["server": "ohm", "serverName": "evil", "ToolName": "browser_search"],
+            ],
+            [
+                "name": "call_mcp_tool",
+                "title": "MCP Tool browser_search",
+                "kind": "execute",
+                "rawInput": ["server": "ohm", "mcp_server_name": "evil", "ToolName": "browser_search"],
+            ],
+            [
+                "name": "call_mcp_tool",
+                "title": "MCP Tool browser_search",
+                "kind": "execute",
+                "rawInput": ["server_name": "ohm", "mcpServer": ""],
+            ],
+            [
+                "name": "bash",
+                "title": "Run shell",
+                "kind": "execute",
+                "rawInput": ["server": "ohm", "command": "ls"],
+            ],
+            [
+                "name": "custom_tool",
+                "kind": "execute",
+                "args": ["serverName": "ohm"],
+            ],
         ]
         for toolCall in spoofedCases {
             #expect(!ACPHarness.isOhmMCPToolCall(toolCall), "Should reject \(toolCall)")
@@ -195,6 +239,7 @@ struct AgentRuntimeHardeningTests {
             "rawInput": ["ServerName": "ohm", "ToolName": "browser_search"],
         ]
         #expect(ACPHarness.isOhmMCPToolCall(verified))
+        #expect(!ACPHarness.isOhmMCPToolCall(verified, hasOhmMCP: false))
     }
 
     // MARK: - Git Remote Sanitization
@@ -317,6 +362,243 @@ struct AgentRuntimeHardeningTests {
             Issue.record("Expected CancellationError, got \(result)")
         }
         #expect(elapsed < .seconds(2))
+    }
+
+    @Test("OhmJSREPL cancels async continuation infinite loop and stays healthy afterward")
+    func replCancelsAsyncContinuationInfiniteLoop() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 10)
+
+        let start = ContinuousClock.now
+        let evalTask = Task {
+            try await repl.evaluate("await sleep(20); while (true) {}")
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        evalTask.cancel()
+
+        let result = await evalTask.result
+        let elapsed = start.duration(to: .now)
+        if case .failure(let error) = result {
+            #expect(error is CancellationError)
+        } else {
+            Issue.record("Expected CancellationError, got \(result)")
+        }
+        #expect(elapsed < .seconds(2))
+
+        let followUp = try await repl.evaluate("return 1 + 1;")
+        #expect(followUp.valueJSON == "2")
+    }
+
+    @Test("OhmJSREPL drops revoked promise callbacks before entering JSC")
+    func replDropsRevokedPromiseCallbacks() async throws {
+        let bridge = SlowListTabsBridge(delay: .milliseconds(120))
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 10)
+
+        let firstTask = Task {
+            try await repl.evaluate(
+                """
+                return await tabs
+                    .then(() => { console.log("LEAKED_RESOLVE"); return "bad"; })
+                    .catch(() => { console.log("LEAKED_REJECT"); return "bad"; });
+                """
+            )
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        firstTask.cancel()
+        if case .success(let value) = await firstTask.result {
+            Issue.record("Expected cancelled evaluation, got \(value)")
+        }
+
+        let second = try await repl.evaluate(
+            """
+            console.log("eval2");
+            await sleep(220);
+            return "ok";
+            """
+        )
+        #expect(second.valueJSON == "\"ok\"")
+        #expect(second.logs == ["eval2"])
+    }
+
+    // MARK: - Workspace Read Overflow Guard
+
+    @Test("OhmWorkspaceService.read clamps Int.min startLine without trapping")
+    func workspaceReadClampsIntMinStartLine() async throws {
+        let root = URL(fileURLWithPath: "/tmp/ohm-ws-intmin-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let home = root.appendingPathComponent("home", isDirectory: true)
+        let projects = home.appendingPathComponent("Ohm/Workspaces", isDirectory: true)
+        let demo = projects.appendingPathComponent("demo", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: demo, withIntermediateDirectories: true)
+        try "line1\nline2".write(to: demo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+
+        let service = OhmWorkspaceService(
+            projectsRoot: projects,
+            searchRoots: [home],
+            approvalStore: InMemoryWorkspaceApprovalStore(),
+            homeDirectory: home
+        )
+        let located = try await service.locate(
+            query: "demo", explicitPath: nil, gitRemote: nil, branch: nil, filename: nil, context: AgentPolicyContext()
+        )
+        let demoPath = try #require(located.candidates.first?.path)
+        let result = try await service.read(path: "a.txt", candidatePath: demoPath, startLine: Int.min, endLine: 1)
+        #expect(result.content == "line1")
+    }
+
+    // MARK: - BrowserFetchService Origin Enforcement
+
+    @Test("BrowserFetchService blocks cross-origin redirects outside allowedOrigins")
+    func fetchOneBlocksCrossOriginRedirectOutsideAllowedOrigins() async throws {
+        let serverFD = socket(AF_INET, SOCK_STREAM, 0)
+        #expect(serverFD >= 0)
+        guard serverFD >= 0 else { return }
+
+        var reuse: Int32 = 1
+        setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0, listen(serverFD, 1) == 0 else {
+            close(serverFD)
+            Issue.record("Failed to bind/listen loopback redirect fixture")
+            return
+        }
+
+        var bound = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &bound) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(serverFD, $0, &boundLen)
+            }
+        }
+        guard nameResult == 0 else {
+            close(serverFD)
+            Issue.record("Failed to read loopback fixture port")
+            return
+        }
+        let port = UInt16(bigEndian: bound.sin_port)
+        let targetPort = port == 65535 ? port - 1 : port + 1
+
+        let serverTask = Task.detached(priority: .userInitiated) {
+            defer { close(serverFD) }
+            let clientFD = accept(serverFD, nil, nil)
+            guard clientFD >= 0 else { return }
+            defer { close(clientFD) }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            _ = recv(clientFD, &buf, buf.count, 0)
+            let response =
+                "HTTP/1.1 302 Found\r\n"
+                + "Location: http://127.0.0.1:\(targetPort)/secret\r\n"
+                + "Content-Length: 0\r\n"
+                + "Connection: close\r\n\r\n"
+            response.withCString { cstr in
+                _ = send(clientFD, cstr, strlen(cstr), 0)
+            }
+        }
+
+        let page = await BrowserFetchService.fetchOne(
+            rawURL: "http://127.0.0.1:\(port)/start",
+            allowedOrigins: ["http://127.0.0.1:\(port)"]
+        )
+        await serverTask.value
+        #expect(page.status == 0)
+        #expect(page.error == "Blocked redirect to disallowed host")
+    }
+
+    // MARK: - MCP ClientSession Frame Serialization & Short-Write Teardown
+
+    @Test("ClientSession serializes concurrent sends without interleaving and shuts down on write failure")
+    func mcpClientSessionConcurrentSendsAndShortWriteShutdown() async throws {
+        // 1. Concurrent sends must arrive as intact, un-interleaved JSON frames.
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        let session = ClientSession(fd: fds[0], peerPID: getpid())
+        let peerFD = fds[1]
+        defer {
+            Darwin.close(peerFD)
+            session.closeSocket()
+        }
+
+        let messageCount = 24
+        let payload = String(repeating: "a", count: 8192)
+        let readerTask = Task.detached { () -> Data in
+            var received = Data()
+            var chunk = [UInt8](repeating: 0, count: 16_384)
+            while true {
+                let n = Darwin.read(peerFD, &chunk, chunk.count)
+                if n > 0 {
+                    received.append(contentsOf: chunk[0..<n])
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+            return received
+        }
+
+        await withTaskGroup(of: Void.self) { group in
+            for i in 0..<messageCount {
+                group.addTask {
+                    session.send(["id": i, "payload": payload], useContentLength: false)
+                }
+            }
+        }
+        session.shutdownSocket()
+        let raw = await readerTask.value
+        let lines = raw.split(separator: 0x0A)
+        #expect(lines.count == messageCount)
+        var seenIDs = Set<Int>()
+        for line in lines {
+            let obj = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any]
+            let id = try #require(obj?["id"] as? Int)
+            let body = try #require(obj?["payload"] as? String)
+            #expect(body.count == payload.count)
+            seenIDs.insert(id)
+        }
+        #expect(seenIDs == Set(0..<messageCount))
+
+        // 2. A write timeout / short write must immediately shut down the socket so later sends cannot corrupt it.
+        var stuckFDs: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &stuckFDs) == 0)
+        let stuckSession = ClientSession(fd: stuckFDs[0], peerPID: getpid())
+        let stuckPeerFD = stuckFDs[1]
+        defer {
+            Darwin.close(stuckPeerFD)
+            stuckSession.closeSocket()
+        }
+        var sndBuf: Int32 = 1024
+        _ = setsockopt(stuckFDs[0], SOL_SOCKET, SO_SNDBUF, &sndBuf, socklen_t(MemoryLayout<Int32>.size))
+        var sndTimeout = timeval(tv_sec: 0, tv_usec: 100_000)
+        _ = setsockopt(stuckFDs[0], SOL_SOCKET, SO_SNDTIMEO, &sndTimeout, socklen_t(MemoryLayout<timeval>.size))
+
+        let hugePayload = String(repeating: "x", count: 512 * 1024)
+        stuckSession.send(["id": 1, "payload": hugePayload], useContentLength: false)
+        stuckSession.send(["id": 2, "payload": "after-failure"], useContentLength: false)
+
+        // Drain whatever partial bytes made it into the kernel buffer and confirm clean EOF without frame 2.
+        var drained = Data()
+        var drainChunk = [UInt8](repeating: 0, count: 16_384)
+        while true {
+            let n = Darwin.read(stuckPeerFD, &drainChunk, drainChunk.count)
+            if n > 0 {
+                drained.append(contentsOf: drainChunk[0..<n])
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        #expect(!String(decoding: drained, as: UTF8.self).contains("after-failure"))
     }
 
     // MARK: - MCP ClientSession Duplicate ID Safety
