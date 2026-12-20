@@ -207,18 +207,14 @@ struct OrbitFavoritesGridView: View {
                             size: 20,
                             cornerRadius: 4
                         )
-                        .frame(maxWidth: .infinity)
-                        .frame(height: OrbitMobileTokens.ipadFavoriteTileHeight)
-                        .background(
-                            RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius, style: .continuous)
-                                .fill(isSelected ? palette.activeTabFill : palette.subtleControlFill)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius, style: .continuous)
-                                .strokeBorder(isSelected ? palette.specularRim : Color.clear, lineWidth: 0.5)
+                        .orbitSidebarFavoriteTileChrome(
+                            cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
+                            height: OrbitMobileTokens.ipadFavoriteTileHeight,
+                            fill: isSelected ? palette.activeTabFill : palette.subtleControlFill,
+                            activeRim: isSelected ? palette.specularRim : nil
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
                     .contextMenu {
                         Button("Unpin Favorite", systemImage: "pin.slash") {
                             onUnpin(tab.id)
@@ -527,18 +523,29 @@ private struct OrbitSwipeableTabRow: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragOffset: CGFloat = 0
+    @GestureState private var dragOffset: CGFloat = 0
+    @State private var closingOffset: CGFloat = 0
     @State private var didCrossCloseThreshold = false
+
+    private static let closeThreshold: CGFloat = -68
+
+    private func clampedLeftDrag(_ value: DragGesture.Value) -> CGFloat? {
+        guard canClose,
+            value.translation.width < 0,
+            abs(value.translation.width) > abs(value.translation.height) * 1.5
+        else { return nil }
+        return max(-84, value.translation.width)
+    }
 
     var body: some View {
         let palette = OrbitMobilePalette(colorScheme: colorScheme)
         ZStack(alignment: .trailing) {
-            if canClose, dragOffset < -18 {
+            if canClose, dragOffset + closingOffset < -18 {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.red.opacity(0.85))
                     .padding(.trailing, 12)
-                    .opacity(min(1, Double(-dragOffset - 18) / 36))
+                    .opacity(min(1, Double(-(dragOffset + closingOffset) - 18) / 36))
             }
 
             HStack(spacing: 8) {
@@ -574,7 +581,7 @@ private struct OrbitSwipeableTabRow: View {
                     .fill(isActive ? palette.activeTabFill : Color.clear)
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .offset(x: dragOffset)
+            .offset(x: dragOffset + closingOffset)
             .onTapGesture(perform: onSelect)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text(title))
@@ -586,37 +593,41 @@ private struct OrbitSwipeableTabRow: View {
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
+                    .updating($dragOffset) { value, state, transaction in
+                        guard let clamped = clampedLeftDrag(value) else { return }
+                        transaction.disablesAnimations = true
+                        state = clamped
+                    }
                     .onChanged { value in
-                        guard canClose,
-                            value.translation.width < 0,
-                            abs(value.translation.width) > abs(value.translation.height) * 1.5
-                        else {
-                            return
-                        }
-                        let clamped = max(-84, value.translation.width)
-                        dragOffset = clamped
-                        didCrossCloseThreshold = clamped <= -64
+                        guard let clamped = clampedLeftDrag(value) else { return }
+                        didCrossCloseThreshold = clamped <= Self.closeThreshold
                     }
                     .onEnded { value in
                         defer { didCrossCloseThreshold = false }
-                        guard canClose,
-                            value.translation.width < -64,
-                            abs(value.translation.width) > abs(value.translation.height) * 1.5
+                        guard let clamped = clampedLeftDrag(value), canClose, closingOffset == 0,
+                            clamped <= Self.closeThreshold
                         else {
-                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
-                                dragOffset = 0
-                            }
                             return
                         }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            dragOffset = -120
+                        if reduceMotion {
+                            onClose()
+                        } else {
+                            withAnimation(OrbitMobileTokens.drawerSpring, completionCriteria: .logicallyComplete) {
+                                closingOffset = -120
+                            } completion: {
+                                onClose()
+                                closingOffset = 0
+                            }
                         }
-                        onClose()
                     }
             )
             .sensoryFeedback(.impact(weight: .light), trigger: didCrossCloseThreshold) { _, crossed in
                 crossed
             }
+        }
+        .animation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring, value: dragOffset)
+        .onChange(of: dragOffset) { _, offset in
+            if offset == 0 { didCrossCloseThreshold = false }
         }
     }
 }

@@ -29,7 +29,7 @@ struct OrbitIPhoneShellView: View {
     @State private var scrollObserver = OrbitWebViewScrollObserver()
     @State private var isKeyboardVisible = false
     @State private var bottomSafeAreaInset: CGFloat = 0
-    @State private var capsuleDragOffset: CGSize = .zero
+    @GestureState private var capsuleDragOffset: CGSize = .zero
     @State private var capsuleHapticCount = 0
 
     private var browser: BrowserStore { model.browser }
@@ -225,17 +225,19 @@ struct OrbitIPhoneShellView: View {
         .glassEffect(.regular.interactive(), in: .capsule)
         .shadow(color: palette.paletteShadow.opacity(0.65), radius: 14, x: 0, y: 6)
         .offset(reduceMotion ? .zero : capsuleDragOffset)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: capsuleDragOffset)
         .gesture(
             DragGesture(minimumDistance: 14)
-                .onChanged { value in
+                .updating($capsuleDragOffset) { value, state, transaction in
+                    transaction.disablesAnimations = true
                     let dx = value.translation.width
                     let dy = value.translation.height
                     if abs(dx) > abs(dy) {
-                        capsuleDragOffset = CGSize(width: max(-36, min(36, dx * 0.45)), height: 0)
+                        state = CGSize(width: max(-36, min(36, dx * 0.45)), height: 0)
                     } else if dy < 0 {
-                        capsuleDragOffset = CGSize(width: 0, height: max(-24, dy * 0.4))
+                        state = CGSize(width: 0, height: max(-24, dy * 0.4))
                     } else {
-                        capsuleDragOffset = .zero
+                        state = .zero
                     }
                 }
                 .onEnded { value in
@@ -251,9 +253,6 @@ struct OrbitIPhoneShellView: View {
                         if switchTabBySwipe(direction: delta) {
                             capsuleHapticCount += 1
                         }
-                    }
-                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring) {
-                        capsuleDragOffset = .zero
                     }
                 }
         )

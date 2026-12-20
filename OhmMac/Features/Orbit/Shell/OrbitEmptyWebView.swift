@@ -64,55 +64,23 @@ struct OrbitStartFavoritesGrid: View {
         let columns = Array(repeating: GridItem(.fixed(84), spacing: 10), count: min(tabs.count, 4))
         LazyVGrid(columns: columns, spacing: 12) {
             ForEach(tabs) { tab in
-                OrbitStartFavoriteTile(tab: tab, model: model)
-            }
-        }
-    }
-}
-
-private struct OrbitStartFavoriteTile: View {
-    let tab: TabStateModel
-    let model: BrowserRootModel
-
-    @State private var isHovered = false
-
-    var body: some View {
-        let title = tab.shownTitle(in: model.browser.core.state)
-        Button {
-            model.browser.selectTab(tab.id)
-            model.pages.select()
-        } label: {
-            VStack(spacing: 7) {
-                OrbitTabFaviconView(
-                    tab: tab, favicons: model.browser.core.state.favicons, size: 22, cornerRadius: 5
-                )
-                .frame(width: 44, height: 44)
-                .background {
-                    RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous)
-                                .strokeBorder(
-                                    Color(nsColor: .separatorColor).opacity(isHovered ? 0.8 : 0.45), lineWidth: 0.5)
-                        }
-                        .shadow(
-                            color: Color.black.opacity(isHovered ? 0.10 : 0.05), radius: isHovered ? 6 : 3, y: 1.5)
+                let title = tab.shownTitle(in: model.browser.core.state)
+                OrbitStartFavoriteTileView(
+                    title: title,
+                    cornerRadius: OrbitTokens.favoriteTileRadius,
+                    fill: Color(nsColor: .controlBackgroundColor),
+                    borderColor: Color(nsColor: .separatorColor).opacity(0.45),
+                    hoveredBorderColor: Color(nsColor: .separatorColor).opacity(0.8),
+                    action: {
+                        model.browser.selectTab(tab.id)
+                        model.pages.select()
+                    }
+                ) {
+                    OrbitTabFaviconView(
+                        tab: tab, favicons: model.browser.core.state.favicons, size: 22, cornerRadius: 5)
                 }
-                .offset(y: isHovered ? -1.5 : 0)
-                Text(verbatim: title)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                .help(title)
             }
-            .frame(width: 84)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
-        }
-        .help(title)
-        .accessibilityLabel(title)
     }
 }

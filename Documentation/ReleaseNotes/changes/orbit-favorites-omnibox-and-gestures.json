@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "orbit-shared-favorites-and-gesture-cancellation",
+      "category": "improved",
+      "message": "Favorites tiles now share consistent geometry and press feedback across Mac, iPhone, and iPad, and iPhone capsule and swipe-to-close gestures snap back cleanly if interrupted.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "orbit-new-tab-browser-commands",
+      "category": "improved",
+      "message": "Typing `>` in the Universal New Tab omnibox now searches and runs browser commands directly, matching the Command Bar.",
+      "platforms": ["mac"]
+    }
+  ]
+}

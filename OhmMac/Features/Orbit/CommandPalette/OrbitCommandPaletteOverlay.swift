@@ -451,7 +451,7 @@ struct OrbitCommandPaletteOverlay: View {
         if !items.isEmpty {
             let index = min(max(0, selectedIndex), items.count - 1)
             executeSearchItem(items[index], openInNewTab: openInNewTab)
-        } else if !trimmedQuery.isEmpty {
+        } else if !isCommandQuery, !trimmedQuery.isEmpty {
             navigateDirect(trimmedQuery, openInNewTab: openInNewTab)
         }
     }
@@ -630,235 +630,15 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func matchedBrowserCommands(matching filter: String, allowAllWhenEmpty: Bool) -> [OrbitPaletteItem] {
-        let commands = allBrowserCommands()
-        let needle = filter.lowercased()
-        if needle.isEmpty {
-            return allowAllWhenEmpty ? commands.map(\.item) : []
-        }
-        return
-            commands
-            .compactMap { entry -> (score: Int, item: OrbitPaletteItem)? in
-                let titleLower = entry.item.title.lowercased()
-                if titleLower.hasPrefix(needle) { return (0, entry.item) }
-                if titleLower.contains(needle) { return (1, entry.item) }
-                if entry.keywords.contains(where: { $0.contains(needle) || needle.contains($0) }) {
-                    return (2, entry.item)
-                }
-                return nil
-            }
-            .sorted { $0.score < $1.score }
-            .map(\.item)
-    }
-
-    private func allBrowserCommands() -> [(keywords: [String], item: OrbitPaletteItem)] {
-        var list: [(keywords: [String], item: OrbitPaletteItem)] = []
-        let space = model.browser.shownSpace
-        let actions = model.commandActions(windows: nil, layoutDirection: .leftToRight)
-
-        if let page = activeWebPage, page.live.documentURL != nil {
-            list.append(
-                (
-                    keywords: ["copy link", "clean link", "copy url", "share link", "super copy"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-copy-clean-link",
-                        title: "Copy Clean Link",
-                        symbol: "link",
-                        faviconData: nil,
-                        action: .command { [model] in Self.copyCleanLink(of: page, chrome: model.chrome) }
-                    )
-                ))
-            list.append(
-                (
-                    keywords: ["reader", "reader focus", "focus", "reading"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-reader-focus",
-                        title: "Toggle Reader Focus",
-                        symbol: "text.alignleft",
-                        faviconData: nil,
-                        action: .command { [model] in
-                            NotificationCenter.default.post(
-                                name: .orbitToggleReaderFocus,
-                                object: model.windowID
-                            )
-                        }
-                    )
-                ))
-        }
-
-        if let assignment = model.browser.shownTabAssignment,
-            let session = model.pages.mediaSession(matching: assignment)
-        {
-            let isMuted = session.isMuted
-            list.append(
-                (
-                    keywords: ["mute tab", "unmute", "silence"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-mute-tab",
-                        title: isMuted ? "Unmute Tab" : "Mute Tab",
-                        symbol: isMuted ? "speaker.wave.2" : "speaker.slash",
-                        faviconData: nil,
-                        action: .command { [model] in model.pages.setMuted(!isMuted, matching: assignment) }
-                    )
-                ))
-        }
-
-        if let tab = model.browser.shownTab, !tab.isStartPage {
-            let isPinned = tab.placement == .pinned
-            list.append(
-                (
-                    keywords: ["pin tab", "unpin", "favorite"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-pin-tab",
-                        title: isPinned ? "Unpin Tab" : "Pin Tab",
-                        symbol: isPinned ? "pin.slash" : "pin",
-                        faviconData: nil,
-                        action: .command { actions.toggleSelectedTabPinned() }
-                    )
-                ))
-        }
-
-        if space != nil {
-            list.append(
-                (
-                    keywords: ["reopen", "reopen tab", "undo close", "closed tab"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-reopen-closed-tab",
-                        title: "Reopen Closed Tab",
-                        symbol: "arrow.uturn.backward",
-                        faviconData: nil,
-                        action: .command { actions.reopenClosedTab() }
-                    )
-                ))
-        }
-
-        if let space, let pageURL = activeWebPage?.live.documentURL,
-            let adBlockAction = OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: pageURL)
-        {
-            list.append(
-                (
-                    keywords: ["adblock", "ad blocker", "pause", "resume", "shield", "ads"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-adblock-site",
-                        title: adBlockAction.title,
-                        symbol: adBlockAction.systemImage,
-                        faviconData: nil,
-                        action: .command { [model] in
-                            adBlockAction.perform(core: model.browser.core, pages: model.pages)
-                        }
-                    )
-                ))
-        }
-
-        list.append(
-            (
-                keywords: ["sidebar", "topbar", "layout", "toggle sidebar"],
-                item: OrbitPaletteItem(
-                    id: "cmd-toggle-sidebar",
-                    title: "Toggle Sidebar / Topbar",
-                    symbol: "sidebar.left",
-                    faviconData: nil,
-                    action: .command { onToggleSidebar() }
-                )
-            ))
-
-        list.append(
-            (
-                keywords: ["split", "split pane", "new split", "side by side"],
-                item: OrbitPaletteItem(
-                    id: "cmd-new-split",
-                    title: "New Split Pane",
-                    symbol: "rectangle.split.2x1",
-                    faviconData: nil,
-                    action: .command { [model] in performNewSplitPane(model: model) }
-                )
-            ))
-
-        if let page = activeWebPage, let otherEngine = page.corePage.otherEngines.first {
-            let engineName = String(localized: otherEngine.title)
-            list.append(
-                (
-                    keywords: ["engine", "switch engine", "webkit", "chromium"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-switch-engine-page",
-                        title: "Switch Engine to \(engineName)",
-                        symbol: "arrow.triangle.2.circlepath",
-                        faviconData: nil,
-                        action: .command { page.corePage.move(to: otherEngine) }
-                    )
-                ))
-        }
-
-        list.append(
-            (
-                keywords: ["settings", "preferences", "options", "extensions", "devices"],
-                item: OrbitPaletteItem(
-                    id: "cmd-settings",
-                    title: "Settings",
-                    symbol: "gearshape",
-                    faviconData: nil,
-                    action: .command { onOpenSettings(nil) }
-                )
-            ))
-
-        return list
-    }
-
-    private static func copyCleanLink(of page: BrowserPage, chrome: BrowserChromeState) {
-        let original = page.live.documentURL
-        let cleaned = page.linkToCopy?.url
-        guard page.copyPageLink() else {
-            chrome.showNotice(.failure("Couldn’t copy this page’s link."))
-            return
-        }
-        let removed = removedParameterCount(from: original, to: cleaned)
-        let message =
-            switch removed {
-            case 0: "Copied clean link"
-            case 1: "Copied clean link · 1 tracker removed"
-            default: "Copied clean link · \(removed) trackers removed"
-            }
-        chrome.showNotice(BrowserNotice(message: message, systemImage: "link"))
-    }
-
-    private static func removedParameterCount(from original: URL?, to cleaned: URL?) -> Int {
-        guard let original, let cleaned, original.host() == cleaned.host() else { return 0 }
-        let before = URLComponents(url: original, resolvingAgainstBaseURL: false)?.queryItems?.count ?? 0
-        let after = URLComponents(url: cleaned, resolvingAgainstBaseURL: false)?.queryItems?.count ?? 0
-        return max(0, before - after)
-    }
-
-    private func performNewSplitPane(model: BrowserRootModel) {
-        if let space = model.browser.shownSpace,
-            let selectedID = model.browser.selectedTabID(in: space.id)
-        {
-            let candidates = [
-                model.browser.nextSplitJoinCandidate,
-                model.browser.swipeNeighbors.previousTabID,
-                model.browser.swipeNeighbors.nextTabID,
-            ].compactMap { $0 }.filter { $0 != selectedID }
-
-            for candidate in candidates {
-                if model.browser.addTabToSplit(
-                    BrowserTabDragItem(tabID: candidate, spaceID: space.id, profileID: space.profileID),
-                    joining: selectedID,
-                    at: nil
-                ) {
-                    model.pages.select()
-                    return
-                }
-            }
-            if let newTabID = model.browser.openNewTab(), newTabID != selectedID {
-                _ = model.browser.addTabToSplit(
-                    BrowserTabDragItem(tabID: newTabID, spaceID: space.id, profileID: space.profileID),
-                    joining: selectedID,
-                    at: nil
-                )
-                model.pages.select()
-                return
-            }
-        }
-        _ = model.browser.openNewTab()
-        model.pages.select()
+        OrbitPaletteBrowserCommands.matched(
+            query: filter,
+            allowAllWhenEmpty: allowAllWhenEmpty,
+            model: model,
+            activeWebPage: activeWebPage,
+            onToggleSidebar: onToggleSidebar,
+            onOpenSettings: onOpenSettings
+        )
+        .map(OrbitPaletteItem.init(command:))
     }
 
     private static func looksLikeURL(_ text: String) -> Bool {
@@ -1123,7 +903,7 @@ struct OrbitPaletteNavigationItem: Identifiable {
 
 private struct OrbitPaletteItem: Identifiable {
     enum Action {
-        case command(() -> Void)
+        case command(@MainActor () -> Void)
         case navigation(OrbitPaletteNavigationAction)
     }
 
@@ -1150,6 +930,15 @@ private struct OrbitPaletteItem: Identifiable {
         self.symbol = item.symbol
         self.faviconData = item.faviconData
         self.action = .navigation(item.action)
+    }
+
+    init(command: OrbitPaletteBrowserCommand) {
+        self.id = command.id
+        self.title = command.title
+        self.subtitle = nil
+        self.symbol = command.symbol
+        self.faviconData = nil
+        self.action = .command(command.action)
     }
 }
 
