@@ -50,9 +50,6 @@ final class BrowserCredentialPageState<FillTarget> {
     /// on its site, so the key in the address field can offer it again.
     private(set) var heldSaveCandidate: BrowserCredentialSaveCandidate?
 
-    /// The login the page last filled, whose code the next step offers first.
-    @ObservationIgnored private(set) var lastFilledCredentialID: UUID?
-
     /// The login chosen on the username step, for the password step after it,
     /// once and only shortly after.
     @ObservationIgnored private var chosenAccount: BrowserCredentialChosenAccount?
@@ -68,10 +65,6 @@ final class BrowserCredentialPageState<FillTarget> {
             heldSaveCandidate = nil
         }
     }
-
-    /// An address or card a sent form proposed to keep, until the person
-    /// answers.
-    private(set) var autofillSaveCandidate: BrowserAutofillSaveCandidate?
 
     /// The latest key the page held back for the fill popup on show.
     private(set) var keyPress: BrowserCredentialKeyPress?
@@ -128,42 +121,11 @@ final class BrowserCredentialPageState<FillTarget> {
             return
         }
         if decision.clearsUsernameHint { clearUsernameHint() }
-        captureAutofill(message, frameOrigin: frameOrigin, topLevelOrigin: topLevelOrigin)
         decision.action.take(
             BrowserCredentialObservation(
                 message: message, frameOrigin: frameOrigin, topLevelOrigin: topLevelOrigin, fillTarget: fillTarget,
                 decision: decision, now: now),
             on: self)
-    }
-
-    /// A form sent from a secure page with an address or card the person
-    /// typed proposes to keep it, as the core reads the fields.
-    private func captureAutofill(
-        _ message: BrowserCredentialFormMessage, frameOrigin: CredentialOrigin, topLevelOrigin: CredentialOrigin
-    ) {
-        guard message.submission != nil, !message.values.isEmpty, frameOrigin.isSecure, topLevelOrigin.isSecure else {
-            return
-        }
-        let values = message.values.map { AutofillValue(field: $0.key, value: $0.value) }
-        guard let proposal = try? core.query(AutofillCapture(fields: message.fields, values: values)),
-            proposal.address != nil || proposal.card != nil
-        else { return }
-        autofillSaveCandidate = BrowserAutofillSaveCandidate(
-            id: UUID(),
-            address: proposal.address.map {
-                var address = $0
-                address.id = UUID()
-                return address
-            },
-            card: proposal.card.map {
-                var card = $0
-                card.id = UUID()
-                return card
-            })
-    }
-
-    func dismissAutofillSaveCandidate() {
-        autofillSaveCandidate = nil
     }
 
     /// A held key answers only the popup on show for the same form and frame.
@@ -235,7 +197,6 @@ final class BrowserCredentialPageState<FillTarget> {
 
     func completeFill(username: String, requestID: UUID, credentialID: UUID? = nil) {
         guard let request = fillRequest, request.id == requestID else { return }
-        if let credentialID { lastFilledCredentialID = credentialID }
         // A login chosen where only the username went in fills the password
         // step that follows; one whose password went in is done.
         chosenAccount = credentialID.flatMap { id in
@@ -330,7 +291,6 @@ final class BrowserCredentialPageState<FillTarget> {
     func reset() {
         dismissFillRequest()
         dismissSaveCandidate()
-        autofillSaveCandidate = nil
         heldSaveCandidate = nil
         chosenAccount = nil
         clearUsernameHint()

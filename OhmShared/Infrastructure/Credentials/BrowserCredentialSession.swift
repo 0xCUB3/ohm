@@ -40,9 +40,6 @@ final class BrowserCredentialSession {
     /// and its origin, kept until the popup gives them back: a closing
     /// popup's request has already lost its fill target.
     @ObservationIgnored private var heldKeys: (requestID: UUID, target: FillTarget, origin: CredentialOrigin)?
-    /// The frame whose field the person focused last, which the phone's
-    /// previous and next buttons move through.
-    @ObservationIgnored private var focusedFrame: BrowserContentFrame?
     /// The agents' inputs on their way to the page, by the name the page's
     /// documents were told each by, with the documents told besides the
     /// main one, which hear when it is through whatever they became since.
@@ -90,7 +87,6 @@ final class BrowserCredentialSession {
         // A frame the engine draws in its own view can't measure where it
         // sits in the page; the engine does, so its field can be pointed at.
         let message = frame.viewportOffset.map { decoded.placed(atFrameOffset: $0) } ?? decoded
-        if message.event == .focus { focusedFrame = frame }
 
         state.receive(
             message,
@@ -149,21 +145,6 @@ final class BrowserCredentialSession {
         state.completeGeneratedPasswordFill(requestID: requestID)
     }
 
-    /// Fills the values the core planned for a code, an address or a card
-    /// into the fields it named, by index.
-    func fillValues(_ values: [BrowserAutofillValue], for requestID: UUID, evaluate: Evaluate) async throws {
-        guard isEnabled,
-            let request = state.fillRequest,
-            request.id == requestID,
-            let target = state.fillTarget(for: requestID)
-        else {
-            throw BrowserCredentialFillError.staleOrMismatchedRequest
-        }
-        let entries = values.map { ["index": $0.field, "value": $0.value] as [String: Any] }
-        try await fill(entries, generated: false, into: target, expectedOrigin: request.origin, evaluate: evaluate)
-        state.dismissFillRequest()
-    }
-
     /// What the form's username field holds now, empty when the person
     /// cleared it, for a password Ohm makes before the form is sent; nil
     /// when the form has no username field or it can't be read.
@@ -211,16 +192,6 @@ final class BrowserCredentialSession {
         _ = try? await evaluate(
             "return globalThis.__ohmCredentialBridge?.holdKeys(formID, hold, false, expectedOrigin) === true;",
             ["formID": target.formID, "hold": hold, "expectedOrigin": origin.description], target.frame)
-    }
-
-    /// Moves focus to the form control before, -1, or after, 1, the focused
-    /// one, in the frame that holds it. Nil when no field has reported focus
-    /// or its frame is gone.
-    func focusAdjacentField(_ step: Int, evaluate: Evaluate) async -> Bool? {
-        guard let focusedFrame else { return nil }
-        return try? await evaluate(
-            "return globalThis.__ohmCredentialBridge?.focusAdjacent(step) === true;", ["step": step], focusedFrame)
-            as? Bool
     }
 
     // MARK: - Actions - Agents
