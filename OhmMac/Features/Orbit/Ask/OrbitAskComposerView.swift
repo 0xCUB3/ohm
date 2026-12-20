@@ -56,7 +56,10 @@ struct OrbitAskComposerView: View {
         isUniversalNewTab && OrbitNewTabOmniboxRouter.isCommandQuery(trimmedPrompt)
     }
     private var showsHybridResults: Bool {
-        isUniversalNewTab && !trimmedPrompt.isEmpty && !hybridDropdownDismissed && isComposerFocused
+        isUniversalNewTab && !trimmedPrompt.isEmpty
+    }
+    private var showsHybridDropdown: Bool {
+        showsHybridResults && !hybridDropdownDismissed && isComposerFocused
     }
     private var activeHybridIsAsk: Bool {
         OrbitNewTabOmniboxRouter.prefersAskByDefault(
@@ -207,7 +210,7 @@ struct OrbitAskComposerView: View {
                 composerCardHeight = $0
             }
             .overlay(alignment: .top) {
-                if !rows.isEmpty, composerCardHeight > 0, let meta = activeMeta {
+                if showsHybridDropdown, !rows.isEmpty, composerCardHeight > 0, let meta = activeMeta {
                     OrbitOmniboxSuggestionList(
                         rows: rows,
                         selectedID: $selectedHybridRowID,
@@ -710,7 +713,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func moveHybridSelection(by delta: Int) -> Bool {
-        guard showsHybridResults, !draftText.contains("\n") else { return false }
+        guard showsHybridDropdown, !draftText.contains("\n") else { return false }
         let rows = hybridOmniboxRows
         guard !rows.isEmpty else { return false }
         selectedHybridRowID = OrbitOmniboxRow.moveSelection(selectedHybridRowID, by: delta, in: rows)
@@ -725,7 +728,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func handleEscape() -> Bool {
-        if showsHybridResults {
+        if showsHybridDropdown {
             hybridDropdownDismissed = true
             resetHybridSelection(clearOverride: true)
             return true
