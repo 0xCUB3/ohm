@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "ask-side-keeps-attached-tab-on-first-send",
+      "category": "fixed",
+      "message": "Keep an attached tab when sending the first message in Ask Side instead of dropping it onto new-tab composers.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-unsaved-attached-tab-respects-space-lock",
+      "category": "fixed",
+      "message": "Hide and block an unsaved attached tab in the Ask composer as soon as its Space locks.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-composer-escape-preserves-draft",
+      "category": "fixed",
+      "message": "Preserve typed Ask drafts when pressing Escape instead of wiping the prompt without undo.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "chromium-fullscreen-video-escape",
+      "category": "fixed",
+      "message": "Let Escape exit Chromium full-screen video directly instead of being caught by Find or Reader Focus first.",
+      "platforms": ["mac"]
+    }
+  ]
+}

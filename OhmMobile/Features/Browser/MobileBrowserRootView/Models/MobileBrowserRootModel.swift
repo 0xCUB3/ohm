@@ -328,17 +328,6 @@ extension MobileBrowserRootModel {
         synchronizeSelection()
     }
 
-    func switchSpace(
-        _ direction: AdjacentDirection,
-        reduceMotion: Bool
-    ) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.9)) {
-            guard browser.selectAdjacentSpace(direction) != nil else { return }
-            pages.select()
-            address = browser.shownTab?.url ?? ""
-        }
-    }
-
 }
 
 // MARK: - Selection

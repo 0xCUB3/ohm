@@ -16,15 +16,9 @@ struct OrbitAdBlockAction {
     var isBlocking: Bool { siteSwitch.blocks }
     var host: String { siteSwitch.origin.host }
 
-    var title: String {
-        isBlocking
-            ? String(localized: "Pause Ad Blocker on \(host)")
-            : String(localized: "Resume Ad Blocker on \(host)")
-    }
+    var title: String { siteSwitch.menuTitle }
 
-    var systemImage: String {
-        isBlocking ? "shield.slash" : "shield.checkmark"
-    }
+    var systemImage: String { siteSwitch.menuSystemImage }
 
     /// Toggles per-site content blocking in `core`, reconciles blocking across
     /// active pages, and reloads the affected page.

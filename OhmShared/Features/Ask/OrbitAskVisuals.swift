@@ -417,7 +417,7 @@ struct OrbitAskChartCard: View {
                     }
                 }
             }
-            if let hoveredXLabel {
+            if let hoveredXLabel, hoveredReadout != nil {
                 RuleMark(x: .value("Hover", hoveredXLabel))
                     .foregroundStyle(Color.primary.opacity(0.18))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -430,26 +430,7 @@ struct OrbitAskChartCard: View {
         .chartLegend(spec.series.count > 1 ? .visible : .hidden)
         .chartXAxisLabel(spec.xLabel ?? "", alignment: .center)
         .chartYAxisLabel(spec.yLabel ?? "", alignment: .leading)
-        .chartOverlay { proxy in
-            GeometryReader { geo in
-                Rectangle()
-                    .fill(.clear)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            guard let plotFrame = proxy.plotFrame else { return }
-                            let origin = geo[plotFrame].origin
-                            let xPos = location.x - origin.x
-                            if let label: String = proxy.value(atX: xPos) {
-                                hoveredXLabel = label
-                            }
-                        case .ended:
-                            hoveredXLabel = nil
-                        }
-                    }
-            }
-        }
+        .chartXSelection(value: $hoveredXLabel)
     }
 
     private func formatValue(_ value: Double) -> String {

@@ -102,11 +102,7 @@ struct OrbitMobileTabMenu: View {
     var onSplitWithTab: ((UUID) -> Void)? = nil
 
     static func adBlockerAction(for blockingSwitch: SiteContentBlockingSwitch) -> (title: String, systemImage: String) {
-        if blockingSwitch.blocks {
-            (String(localized: "Pause Ad Blocker on \(blockingSwitch.origin.host)"), "shield.slash")
-        } else {
-            (String(localized: "Resume Ad Blocker on \(blockingSwitch.origin.host)"), "shield.checkmark")
-        }
+        (blockingSwitch.menuTitle, blockingSwitch.menuSystemImage)
     }
 
     var body: some View {

@@ -290,20 +290,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return false
     }
 
-    static func spaceID(forTabID tabID: UUID, in core: OhmKernel) -> UUID? {
-        for workspace in core.state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                return space.id
-            }
-        }
-        return nil
-    }
-
     static func isShareableThread(
         _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
     ) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        let ownership = thread.spaceOwnership { spaceID(forTabID: $0, in: core) }
+        let ownership = thread.spaceOwnership { core.state.spaceID(forTab: $0) }
         guard !ownership.hasUnresolvedReference else { return false }
         return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
     }

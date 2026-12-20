@@ -33,6 +33,7 @@ struct OrbitAskComposerView: View {
     @State private var selectedHybridRowID: String?
     @State private var hybridModeOverride: Bool?
     @State private var composerCardHeight: CGFloat = 0
+    @State private var hybridDropdownDismissed = false
 
     private static let hybridDropdownRowHeight: CGFloat = 31
 
@@ -46,12 +47,20 @@ struct OrbitAskComposerView: View {
         )
     }
     private var hasAskContext: Bool {
-        !attachments.isEmpty || ask.attachedPage(for: thread?.id) != nil || thread?.workspacePath != nil
+        !attachments.isEmpty
+            || ask.attachedPage(for: thread?.id) != nil
+            || ask.hasLockedAttachedPage(for: thread?.id)
+            || thread?.workspacePath != nil
     }
     private var isCommandQuery: Bool {
         isUniversalNewTab && OrbitNewTabOmniboxRouter.isCommandQuery(trimmedPrompt)
     }
-    private var showsHybridResults: Bool { isUniversalNewTab && !trimmedPrompt.isEmpty }
+    private var showsHybridResults: Bool {
+        isUniversalNewTab && !trimmedPrompt.isEmpty
+    }
+    private var showsHybridDropdown: Bool {
+        showsHybridResults && !hybridDropdownDismissed && isComposerFocused
+    }
     private var activeHybridIsAsk: Bool {
         OrbitNewTabOmniboxRouter.prefersAskByDefault(
             prompt: trimmedPrompt,
@@ -201,7 +210,7 @@ struct OrbitAskComposerView: View {
                 composerCardHeight = $0
             }
             .overlay(alignment: .top) {
-                if !rows.isEmpty, composerCardHeight > 0, let meta = activeMeta {
+                if showsHybridDropdown, !rows.isEmpty, composerCardHeight > 0, let meta = activeMeta {
                     OrbitOmniboxSuggestionList(
                         rows: rows,
                         selectedID: $selectedHybridRowID,
@@ -227,11 +236,16 @@ struct OrbitAskComposerView: View {
         .frame(minWidth: 0, maxWidth: .infinity)
         .onChange(of: model?.chrome.startPageFocusRequest) { _, _ in
             guard isFullTab else { return }
+            hybridDropdownDismissed = false
             resetHybridSelection(clearOverride: true)
         }
         .onChange(of: draftText) { _, newValue in
+            hybridDropdownDismissed = false
             resetHybridSelection(clearOverride: newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             scheduleHybridSearch(for: newValue)
+        }
+        .onChange(of: isComposerFocused) { _, focused in
+            if focused { hybridDropdownDismissed = false }
         }
         .onChange(of: hybridModeOverride) { _, _ in refreshHybridSearch() }
         .onChange(of: hasAskContext) { _, _ in refreshHybridSearch() }
@@ -699,7 +713,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func moveHybridSelection(by delta: Int) -> Bool {
-        guard showsHybridResults, !draftText.contains("\n") else { return false }
+        guard showsHybridDropdown, !draftText.contains("\n") else { return false }
         let rows = hybridOmniboxRows
         guard !rows.isEmpty else { return false }
         selectedHybridRowID = OrbitOmniboxRow.moveSelection(selectedHybridRowID, by: delta, in: rows)
@@ -714,23 +728,25 @@ struct OrbitAskComposerView: View {
     }
 
     private func handleEscape() -> Bool {
+        if showsHybridDropdown {
+            hybridDropdownDismissed = true
+            resetHybridSelection(clearOverride: true)
+            return true
+        }
         if selectedHybridRowID != nil || hybridModeOverride != nil {
             resetHybridSelection(clearOverride: true)
             return true
         }
-        if !draftText.isEmpty {
-            ask.setDraft("", for: thread?.id)
-            return true
-        }
-        if let thread, let turn = thread.runningTurn {
+        if let thread, let turn = thread.runningTurn, trimmedPrompt.isEmpty {
             ask.stop(thread.id, turn: turn.id)
             return true
         }
-        if let onCloseDrawer {
+        if !isFullTab, let onCloseDrawer {
             onCloseDrawer()
             return true
         }
-        return false
+        isComposerFocused = false
+        return true
     }
 
     private func recallLastUserPrompt() -> String? {
@@ -967,6 +983,7 @@ struct OrbitAskComposerView: View {
         guard
             (!trimmedPrompt.isEmpty || !attachments.isEmpty) && pendingImportCount == 0
                 && ask.sendBlocker(in: thread) == nil
+                && !ask.hasLockedAttachedPage(for: thread?.id)
         else { return }
         let pendingID = thread?.id
         let typedPrompt = trimmedPrompt

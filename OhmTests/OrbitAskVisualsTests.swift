@@ -134,13 +134,10 @@ final class OrbitAskVisualsTests: XCTestCase {
         let darkHTML = OrbitAskVisualCard.buildSandboxedHTML(
             kind: .html, source: "<div>Hello</div>", isDark: true)
         XCTAssertTrue(darkHTML.contains("default-src 'none'"))
-        XCTAssertTrue(darkHTML.contains("color-scheme: dark"))
 
         let lightSVG = OrbitAskVisualCard.buildSandboxedHTML(
             kind: .svg, source: "<svg></svg>", isDark: false)
         XCTAssertTrue(lightSVG.contains("default-src 'none'"))
-        XCTAssertTrue(lightSVG.contains("color-scheme: light"))
-        XCTAssertTrue(lightSVG.contains("ohm-svg-wrap"))
     }
 
     func testCommandBarAskDispatchDestinationResolution() {

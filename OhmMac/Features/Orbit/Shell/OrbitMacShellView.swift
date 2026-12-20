@@ -478,7 +478,7 @@ struct OrbitMacShellView: View {
     /// Single ordered Escape stack when no text view owns focus:
     /// palette -> selection dot -> peek -> edge peek -> Ask drawer -> reader focus -> find.
     private func canHandleOrderedEscape() -> Bool {
-        if NSApp.keyWindow?.firstResponder is NSTextView {
+        if isContentFullscreen || NSApp.keyWindow?.firstResponder is NSTextView {
             return false
         }
         if paletteController.isPresented
@@ -1177,12 +1177,7 @@ struct OrbitMacShellView: View {
     }
 
     private func spaceIDForTab(_ tabID: UUID) -> UUID? {
-        for workspace in model.browser.core.state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                return space.id
-            }
-        }
-        return nil
+        model.browser.core.state.spaceID(forTab: tabID)
     }
 
     private func toggleAskDrawer() {
@@ -1287,21 +1282,14 @@ struct OrbitMacShellView: View {
             .intersects(view.convert(view.bounds, to: nil))
     }
 
-    /// Evaluates Escape ownership live at key-down time so composer focus, running turns,
-    /// and non-empty drafts keep Escape before dismissing Ask Side.
+    /// Evaluates Escape ownership live at key-down time when a non-text responder inside Ask Side has focus.
     private func canDismissAskDrawerOnEscape() -> Bool {
         guard isAskDrawerVisible,
             let anchor = askDrawerAnchor.view,
             let window = anchor.window,
             window.isKeyWindow
         else { return false }
-        let responder = NSApp.keyWindow?.firstResponder
-        if responder is OrbitAskComposerNSTextView, let ask = ohm?.intelligence?.ask {
-            let thread = drawerSelectedThreadID.flatMap { ask.thread($0) }
-            let hasDraft = !ask.draft(for: drawerSelectedThreadID).isEmpty
-            if thread?.isRunning == true || hasDraft { return false }
-        }
-        return isResponderInsideAskDrawer(responder, in: window)
+        return isResponderInsideAskDrawer(NSApp.keyWindow?.firstResponder, in: window)
     }
 
     private func closeAskDrawer(restorePageFocus: Bool = true) {

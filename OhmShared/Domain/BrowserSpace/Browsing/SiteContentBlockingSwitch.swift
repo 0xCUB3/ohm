@@ -17,6 +17,19 @@ struct SiteContentBlockingSwitch: Equatable {
         blocks ? "Turn Off Blocking on \(origin.host)" : "Turn On Blocking on \(origin.host)"
     }
 
+    /// Localized label for Orbit's per-site Ad Blocker menus and command palettes (distinct from `title`,
+    /// which uses the core's "Turn Off/On Blocking" wording for site controls).
+    var menuTitle: String {
+        blocks
+            ? String(localized: "Pause Ad Blocker on \(origin.host)")
+            : String(localized: "Resume Ad Blocker on \(origin.host)")
+    }
+
+    /// SF Symbol for the per-site Ad Blocker menu item.
+    var menuSystemImage: String {
+        blocks ? "shield.slash" : "shield.checkmark"
+    }
+
     /// What the action sends the core.
     var intent: SetSiteContentBlocking {
         SetSiteContentBlocking(spaceID: spaceID, origin: origin, blocks: !blocks)

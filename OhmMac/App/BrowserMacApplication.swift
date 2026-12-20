@@ -47,13 +47,7 @@ final class BrowserMacApplication {
                 return self.spaceAccess.isLocked(space)
             }
             made.ask.spaceIDForTab = { [weak self] tabID in
-                guard let self else { return nil }
-                for workspace in self.browser.core.state.workspaces.values {
-                    for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                        return space.id
-                    }
-                }
-                return nil
+                self?.browser.core.state.spaceID(forTab: tabID)
             }
             return made
         }

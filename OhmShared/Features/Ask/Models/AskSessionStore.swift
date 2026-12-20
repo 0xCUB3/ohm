@@ -385,23 +385,29 @@ final class AskSessionStore {
 
     /// Starts an empty thread on `hostDeviceID`, or this Mac, working in
     /// `workspacePath`. Pass `select: false` for drawer or background tasks so
-    /// the full Ask tab's selected thread is never overwritten.
+    /// the full Ask tab's selected thread is never overwritten. Pass
+    /// `adoptsUnsavedComposer: true` only when promoting the active composer's
+    /// staged draft, attached page, and files onto the new thread.
     @discardableResult
-    func startThread(on hostDeviceID: UUID? = nil, workspacePath: String? = nil, select: Bool = true)
-        -> BrowserAskThread
-    {
+    func startThread(
+        on hostDeviceID: UUID? = nil,
+        workspacePath: String? = nil,
+        select: Bool = true,
+        adoptsUnsavedComposer: Bool? = nil
+    ) -> BrowserAskThread {
         let thread = BrowserAskThread(
             id: UUID(), title: String(localized: "New Thread"),
             hostDeviceID: runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id,
             workspacePath: workspacePath, providerID: defaultProviderID, modelID: defaultModelID,
             effortID: defaultEffortID)
         threads.insert(thread, at: 0)
-        if select {
-            selectedThreadID = thread.id
-            // Words typed before any thread existed belong to the first one.
+        if adoptsUnsavedComposer ?? select {
             if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
             if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
             if let files = attachmentsByThreadID.removeValue(forKey: nil) { attachmentsByThreadID[thread.id] = files }
+        }
+        if select {
+            selectedThreadID = thread.id
         }
         save()
         return thread
@@ -416,7 +422,15 @@ final class AskSessionStore {
     }
 
     func attachedPage(for id: UUID?) -> BrowserAskPageContext? {
-        attachedPagesByThreadID[id]
+        guard let page = attachedPagesByThreadID[id], hasAuthorizedPage(page) else { return nil }
+        return page
+    }
+
+    /// Returns whether `id` holds an attached page whose Space is currently locked or unauthorized,
+    /// without exposing any metadata from the locked page.
+    func hasLockedAttachedPage(for id: UUID?) -> Bool {
+        guard let page = attachedPagesByThreadID[id] else { return false }
+        return !hasAuthorizedPage(page)
     }
 
     /// Carries `page` into thread `id`'s next prompt, or stops carrying one.
@@ -659,7 +673,7 @@ final class AskSessionStore {
         prompt: String, page: BrowserAskPageContext? = nil, tabID: UUID? = nil, spaceID: UUID? = nil,
         hostDeviceID: UUID? = nil, select: Bool = true
     ) -> BrowserAskThread {
-        let thread = startThread(on: hostDeviceID, select: select)
+        let thread = startThread(on: hostDeviceID, select: select, adoptsUnsavedComposer: false)
         bindThread(thread.id, toTab: tabID, spaceID: spaceID)
         send(prompt, in: thread.id, page: page)
         return self.thread(thread.id) ?? thread
@@ -799,16 +813,6 @@ final class AskSessionStore {
         return queuedFollowUps(in: threadID).filter { hasAuthorizedSpaces(for: thread, page: $0.page) }
     }
 
-    /// Resolves the Space ID that currently owns `tabID` in `state`.
-    static func spaceID(forTabID tabID: UUID, in state: CoreState) -> UUID? {
-        for workspace in state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                return space.id
-            }
-        }
-        return nil
-    }
-
     /// Unified prompt submission used by both macOS and iOS composers.
     /// Queues follow-ups when a turn is already running unless `steer` is true.
     /// Returns `false` without mutating bindings, sending, or queueing when
@@ -847,7 +851,8 @@ final class AskSessionStore {
         boundTabID: UUID? = nil,
         spaceID: UUID? = nil
     ) -> Bool {
-        hasAuthorizedSpaces(for: thread, page: page, boundTabID: boundTabID, spaceID: spaceID)
+        let effectivePage = page ?? attachedPagesByThreadID[thread.id]
+        return hasAuthorizedSpaces(for: thread, page: effectivePage, boundTabID: boundTabID, spaceID: spaceID)
     }
 
     /// Queues `prompt` while `threadID` is running, or sends it immediately when idle.
@@ -903,26 +908,39 @@ final class AskSessionStore {
                 return false
             }
         }
-        if let page {
-            if let pageSpaceID = page.spaceID { spaceIDs.insert(pageSpaceID) }
-            if let pageTabID = page.tabID {
-                if let resolved = tabLookup(pageTabID) {
+        if let page, !collectSpaceIDs(from: page, into: &spaceIDs) {
+            return false
+        }
+        guard let isSpaceLocked else { return spaceIDs.isEmpty }
+        return spaceIDs.allSatisfy { !isSpaceLocked($0) }
+    }
+
+    private func collectSpaceIDs(from page: BrowserAskPageContext, into spaceIDs: inout Set<UUID>) -> Bool {
+        let tabLookup = spaceIDForTab ?? { _ in nil }
+        if let pageSpaceID = page.spaceID { spaceIDs.insert(pageSpaceID) }
+        if let pageTabID = page.tabID {
+            if let resolved = tabLookup(pageTabID) {
+                spaceIDs.insert(resolved)
+            } else if page.spaceID == nil {
+                return false
+            }
+        }
+        if let sources = page.sources {
+            for source in sources {
+                if let sourceSpaceID = source.spaceID { spaceIDs.insert(sourceSpaceID) }
+                if let resolved = tabLookup(source.id) {
                     spaceIDs.insert(resolved)
-                } else if page.spaceID == nil {
+                } else if source.spaceID == nil {
                     return false
                 }
             }
-            if let sources = page.sources {
-                for source in sources {
-                    if let sourceSpaceID = source.spaceID { spaceIDs.insert(sourceSpaceID) }
-                    if let resolved = tabLookup(source.id) {
-                        spaceIDs.insert(resolved)
-                    } else if source.spaceID == nil {
-                        return false
-                    }
-                }
-            }
         }
+        return true
+    }
+
+    private func hasAuthorizedPage(_ page: BrowserAskPageContext) -> Bool {
+        var spaceIDs: Set<UUID> = []
+        guard collectSpaceIDs(from: page, into: &spaceIDs) else { return false }
         guard let isSpaceLocked else { return spaceIDs.isEmpty }
         return spaceIDs.allSatisfy { !isSpaceLocked($0) }
     }

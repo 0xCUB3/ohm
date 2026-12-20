@@ -166,7 +166,7 @@ private struct OrbitAskTabContent: View {
     }
     private var spaceIDForTab: (UUID) -> UUID? {
         guard let browser = model?.browser else { return { _ in nil } }
-        return { tabID in AskSessionStore.spaceID(forTabID: tabID, in: browser.core.state) }
+        return { tabID in browser.core.state.spaceID(forTab: tabID) }
     }
     private var activeThreadID: UUID? {
         let candidate: UUID? =
@@ -399,19 +399,14 @@ private struct OrbitAskTabContent: View {
                 if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
             }
         }
-        .onAppear {
-            if !isDrawer {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { requestComposerFocus() }
-            }
-        }
-        .onChange(of: isDrawerPresented, initial: true) { _, presented in
-            guard isDrawer else { return }
-            if presented {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    if isDrawerPresented { requestComposerFocus() }
-                }
-            } else {
+        .task(id: isDrawer ? isDrawerPresented : true) {
+            guard !isDrawer || isDrawerPresented else {
                 isComposerFocused = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+            if !Task.isCancelled && (!isDrawer || isDrawerPresented) {
+                requestComposerFocus()
             }
         }
         .confirmationDialog(
@@ -761,13 +756,8 @@ private struct OrbitAskTabContent: View {
 
     private func ensureActiveThread() -> BrowserAskThread {
         if let thread { return thread }
-        let created = ask.startThread(select: boundThreadID == nil)
+        let created = ask.startThread(select: boundThreadID == nil, adoptsUnsavedComposer: true)
         if let boundThreadID {
-            let pendingDraft = ask.draft(for: nil)
-            if !pendingDraft.isEmpty {
-                ask.setDraft(pendingDraft, for: created.id)
-                ask.setDraft("", for: nil)
-            }
             ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
             boundThreadID.wrappedValue = created.id
         }
