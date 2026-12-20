@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ios-unlock-during-startup-opens-selected-tab",
+      "category": "fixed",
+      "platforms": ["ios"],
+      "message": "Unlocking a protected Space during app startup now opens the selected tab instead of staying blank until another tap."
+    },
+    {
+      "id": "remove-unused-tab-picture-snapshots",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Removed unused background tab-picture snapshot capture to reduce idle memory and CPU work."
+    }
+  ]
+}

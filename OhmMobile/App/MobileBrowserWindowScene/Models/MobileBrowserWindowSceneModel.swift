@@ -87,21 +87,6 @@ final class MobileBrowserWindowSceneModel {
 
     // MARK: - Actions - Window
 
-    @discardableResult
-    func presentGettingStartedAfterSetup(matching assignment: BrowserTabRuntimeAssignment) -> Bool {
-        guard
-            let space = browser.selectedUnlockedSpace(
-                matching: BrowserSpaceRuntimeAssignment(spaceID: assignment.spaceID, profileID: assignment.profileID),
-                accessController: spaceAccess),
-            browser.spaceModels.first?.id == space.id,
-            browser.selectedTabID(in: space.id) == assignment.tabID,
-            space.shownTab(assignment.tabID)?.nativeTabContent == .gettingStarted
-        else { return false }
-        pages.select()
-        navigation.presentSelectedTabAfterSetup()
-        return true
-    }
-
     func activateWindow() {
         reopenIfClosed()
         pageStoreRegistry.register(pages)

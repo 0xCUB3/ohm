@@ -34,8 +34,6 @@ struct BrowserPinnedExtensionActionList: View {
             Void = { _, _ in }
     /// How the tiles move, or nil for a strip that keeps its order.
     var reordering: Reordering?
-    /// The Space whose strip this is, whether or not it can be reordered.
-    var spaceID: UUID?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var activeDrag: ActiveDrag?

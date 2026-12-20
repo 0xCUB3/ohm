@@ -48,8 +48,7 @@ struct BrowserPinnedExtensionStrip: View {
                         ? BrowserPinnedExtensionActionList.Reordering(
                             space: space.identity,
                             move: { store.movePin($0, before: $1, space: space.identity) })
-                        : nil,
-                    spaceID: space.id
+                        : nil
                 )
                 .padding(.top, 8)
                 // Pinned tabs below hold the same gap above themselves. A
