@@ -1156,10 +1156,6 @@ private struct OrbitPeekOverlayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onKeyPress(.escape) {
-            dismissPeek()
-            return .handled
-        }
         .onChange(of: expandRequest) { _, _ in
             expandToTab()
         }
