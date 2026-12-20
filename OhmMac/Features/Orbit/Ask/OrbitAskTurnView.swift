@@ -27,12 +27,6 @@ struct OrbitAskTurnView: View {
     @State private var copied = false
 
     private var isSteered: Bool { turn.isSteered || isSteeredTurn }
-    private var displayPrompt: String {
-        if let range = turn.prompt.range(of: "\n\n<!--orbit-context-->") {
-            return String(turn.prompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return turn.prompt
-    }
 
     // MARK: - Body
 
@@ -146,7 +140,7 @@ struct OrbitAskTurnView: View {
 
             HStack(spacing: 0) {
                 Spacer(minLength: isCompact ? 16 : 64)
-                Text(verbatim: displayPrompt)
+                Text(verbatim: turn.displayPrompt)
                     .font(.system(size: bodyFontSize, weight: .regular))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
@@ -376,7 +370,7 @@ struct OrbitAskApprovalView: View {
     var body: some View {
         OrbitApprovalCard(
             approval: approval,
-            queuePositionText: pendingApprovalCount > 1 ? "1 of \(pendingApprovalCount)" : nil,
+            queuePositionText: pendingApprovalCount > 1 ? String(localized: "1 of \(pendingApprovalCount)") : nil,
             subtitle: subtitle,
             primaryTitle: primaryTitle,
             showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),

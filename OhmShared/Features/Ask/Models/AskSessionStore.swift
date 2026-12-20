@@ -2,6 +2,8 @@ import Foundation
 import Observation
 import OhmCore
 
+// MARK: - Types
+
 /// A follow-up prompt waiting in memory to run once a thread's active turn completes.
 struct QueuedAskFollowUp: Identifiable, Equatable, Sendable {
     let id: UUID
@@ -39,6 +41,9 @@ final class AskSessionStore {
 
     /// Optional observer invoked for live local-thread turn events (used by `OhmMacDeviceLinkHost` for direct streaming).
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
+    /// Optional Space lock-state hooks consulted before auto-dispatching queued follow-ups.
+    @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
+    @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
 
     /// Every thread, most recently used first.
     private(set) var threads: [BrowserAskThread]
@@ -466,14 +471,6 @@ final class AskSessionStore {
         return true
     }
 
-    /// Auto-settles an idle, unpinned thread when the user closes the side drawer
-    /// (keeping running, needs-input, or pinned threads active).
-    @discardableResult
-    func settleIfIdleFromDrawer(_ id: UUID) -> Bool {
-        guard let thread = thread(id), !thread.isPinned else { return false }
-        return settleThread(id)
-    }
-
     /// Settles all idle, unpinned threads currently surfacing as unread/done or failed.
     func settleAllDone(in spaceID: UUID? = nil) {
         var changed = false
@@ -672,14 +669,17 @@ final class AskSessionStore {
     /// prompt only.
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
-        turnID: UUID? = nil
+        turnID: UUID? = nil, clearsPendingAttachments: Bool = true
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, let thread = thread(id) else { return }
-        attachedPagesByThreadID[id] = nil
-        attachmentsByThreadID[id] = nil
+        if clearsPendingAttachments {
+            attachedPagesByThreadID[id] = nil
+            attachmentsByThreadID[id] = nil
+        }
         let replaced = thread.runningTurn
         if let replaced {
+            queuedFollowUpsByThreadID.removeValue(forKey: id)
             running.removeValue(forKey: replaced.id)?.cancel()
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             setTurn(replaced.id, in: id) {
@@ -787,6 +787,27 @@ final class AskSessionStore {
         queuedFollowUpsByThreadID[threadID] = queue.isEmpty ? nil : queue
     }
 
+    /// Returns whether a queued follow-up may auto-dispatch when the active turn completes.
+    func canAutoDispatchQueued(_ queued: QueuedAskFollowUp, in thread: BrowserAskThread) -> Bool {
+        guard sendBlocker(in: thread) == nil else { return false }
+        guard let isSpaceLocked else { return true }
+        let tabLookup = spaceIDForTab ?? { _ in nil }
+        guard isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: tabLookup) else {
+            return false
+        }
+        if let page = queued.page {
+            if let spaceID = page.spaceID, isSpaceLocked(spaceID) { return false }
+            if let tabID = page.tabID, let spaceID = tabLookup(tabID), isSpaceLocked(spaceID) { return false }
+            if let sources = page.sources {
+                for source in sources {
+                    if let spaceID = source.spaceID, isSpaceLocked(spaceID) { return false }
+                    if let spaceID = tabLookup(source.id), isSpaceLocked(spaceID) { return false }
+                }
+            }
+        }
+        return true
+    }
+
     private func dequeueNextFollowUp(in threadID: UUID) -> QueuedAskFollowUp? {
         guard var queue = queuedFollowUpsByThreadID[threadID], !queue.isEmpty else { return nil }
         let next = queue.removeFirst()
@@ -798,7 +819,6 @@ final class AskSessionStore {
     /// still running. A stop that arrives after a redirect never reaches the
     /// turn that replaced it.
     func stop(_ id: UUID, turn turnID: UUID? = nil) {
-        if turnID == nil { queuedFollowUpsByThreadID[id] = nil }
         guard let thread = thread(id), let turn = thread.runningTurn, turnID == nil || turn.id == turnID else {
             return
         }
@@ -1337,6 +1357,9 @@ final class AskSessionStore {
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
                 Self.settleUnfinishedSteps(of: &$0, asError: true)
             }
+            if thread(id)?.turns.last?.id == turnID {
+                queuedFollowUpsByThreadID.removeValue(forKey: id)
+            }
             markUnreadIfUnseen(id)
         case .stopped:
             setTurn(turnID, in: id) {
@@ -1344,6 +1367,9 @@ final class AskSessionStore {
                 $0.finishedAt = Date()
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
                 Self.settleUnfinishedSteps(of: &$0, asError: true)
+            }
+            if thread(id)?.turns.last?.id == turnID {
+                queuedFollowUpsByThreadID.removeValue(forKey: id)
             }
         }
         onTurnEvent?(id, turnID, event)
@@ -1353,7 +1379,7 @@ final class AskSessionStore {
     private func finish(_ turnID: UUID, in id: UUID) {
         running[turnID] = nil
         var completedImplicitly = false
-        var completedNormally = false
+        var turnState: BrowserAskTurnState?
         setTurn(turnID, in: id) { turn in
             if turn.state.isRunning {
                 turn.state = .done
@@ -1362,13 +1388,23 @@ final class AskSessionStore {
                 Self.settleUnfinishedSteps(of: &turn, asError: false)
                 completedImplicitly = true
             }
-            completedNormally = turn.state == .done
+            turnState = turn.state
         }
-        if completedNormally, let next = dequeueNextFollowUp(in: id) {
-            if completedImplicitly { markUnreadIfUnseen(id) }
-            save()
-            send(next.prompt, in: id, page: next.page, attachments: next.attachments)
-            return
+        if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
+            if turnState != .done {
+                queuedFollowUpsByThreadID.removeValue(forKey: id)
+            } else if let next = queuedFollowUpsByThreadID[id]?.first {
+                if canAutoDispatchQueued(next, in: currentThread) {
+                    _ = dequeueNextFollowUp(in: id)
+                    if completedImplicitly { markUnreadIfUnseen(id) }
+                    save()
+                    send(
+                        next.prompt, in: id, page: next.page, attachments: next.attachments,
+                        clearsPendingAttachments: false)
+                    return
+                }
+                queuedFollowUpsByThreadID.removeValue(forKey: id)
+            }
         }
         if completedImplicitly, markUnreadIfUnseen(id) {
             return

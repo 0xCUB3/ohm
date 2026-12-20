@@ -64,10 +64,50 @@ import SwiftUI
 #endif
 
 struct OrbitGeneralSettingsPane: View {
+    // MARK: - Types
+
+    private struct LegacyRowLayoutPreference: Decodable {
+        let workingShelfEnabled: Bool?
+    }
+
+    // MARK: - Static Variables
+
+    private static let workingShelfKey = "ohm.ask.workingShelfEnabled"
+    private static let legacyRowLayoutKey = "ohm.ask.sidebarRowLayout.v1"
+
+    // MARK: - Variables
+
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
-    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
+    @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
+
+    // MARK: - Initializers
+
+    init(browser: BrowserStore, searchCatalog: BrowserSearchCatalog) {
+        self.browser = browser
+        self.searchCatalog = searchCatalog
+        _workingShelfEnabled = AppStorage(
+            wrappedValue: Self.migrateWorkingShelfPreference(),
+            Self.workingShelfKey
+        )
+    }
+
+    /// Migrates the legacy `workingShelfEnabled` preference from the removed row-layout JSON once.
+    @discardableResult
+    static func migrateWorkingShelfPreference(in defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: workingShelfKey) != nil {
+            return defaults.bool(forKey: workingShelfKey)
+        }
+        guard let data = defaults.data(forKey: legacyRowLayoutKey),
+            let legacy = try? JSONDecoder().decode(LegacyRowLayoutPreference.self, from: data),
+            let legacyValue = legacy.workingShelfEnabled
+        else {
+            return true
+        }
+        defaults.set(legacyValue, forKey: workingShelfKey)
+        return legacyValue
+    }
     #if os(macOS)
         @State private var engineFailure: String?
         @State private var newRuleDomain = ""

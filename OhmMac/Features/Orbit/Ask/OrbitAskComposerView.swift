@@ -87,7 +87,7 @@ struct OrbitAskComposerView: View {
     let host: BrowserAskHost?
     let isUniversalNewTab: Bool
     let isFullTab: Bool
-    let showsFolderInHeader: Bool
+    var isVisible: Bool = true
     let readingWidth: CGFloat
     let focusRequest: Int
     @Binding var isComposerFocused: Bool
@@ -192,7 +192,11 @@ struct OrbitAskComposerView: View {
                     fontSize: OrbitTokens.prose,
                     focusRequest: focusRequest,
                     isFocused: $isComposerFocused,
-                    onSubmit: { steer in submitOrStop(activeRow: activeRow, steer: steer) },
+                    isVisible: isVisible,
+                    onSubmit: { steer in
+                        if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty { return }
+                        submitOrStop(activeRow: activeRow, steer: steer)
+                    },
                     onEscape: handleEscape,
                     onMoveUp: { moveHybridSelection(by: -1) },
                     onMoveDown: { moveHybridSelection(by: 1) },
@@ -500,7 +504,7 @@ struct OrbitAskComposerView: View {
     @ViewBuilder
     private var activeContextStrip: some View {
         let attachedPage = ask.attachedPage(for: thread?.id)
-        let workspaceName = showsFolderInHeader ? nil : thread?.workspaceName
+        let workspaceName = thread?.workspaceName
         if attachedPage != nil || workspaceName != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -824,11 +828,10 @@ struct OrbitAskComposerView: View {
     }
 
     private func recallLastUserPrompt() -> String? {
-        guard let lastPrompt = thread?.turns.last?.prompt else { return nil }
-        if let range = lastPrompt.range(of: "\n\n<!--orbit-context-->") {
-            return String(lastPrompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return lastPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let lastPrompt = thread?.turns.last?.displayPrompt.trimmingCharacters(in: .whitespacesAndNewlines),
+            !lastPrompt.isEmpty
+        else { return nil }
+        return lastPrompt
     }
 
     private func resetHybridSelection(clearOverride: Bool) {
@@ -1025,8 +1028,10 @@ struct OrbitAskComposerView: View {
         .accessibilityLabel(isStop ? "Stop" : (activeRow?.submitAccessibilityLabel ?? "Send"))
         .help(
             isStop
-                ? "Stop (Esc)"
-                : (isRunning && !isUniversalNewTab ? "Return to queue · ⌘Return to steer" : "Send (Return)")
+                ? LocalizedStringKey("Stop (Esc)")
+                : (isRunning && !isUniversalNewTab
+                    ? LocalizedStringKey("Return to queue · ⌘Return to steer")
+                    : LocalizedStringKey("Send (Return)"))
         )
     }
 

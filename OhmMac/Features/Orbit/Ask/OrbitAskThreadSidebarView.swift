@@ -24,13 +24,14 @@ struct OrbitAskThreadSidebar: View {
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
     @State private var threadPendingDeletion: BrowserAskThread?
+    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
     private var showHost: Bool { ask.hosts.count > 1 }
     private var buckets: AskSessionStore.TriageBuckets {
         ask.triageBuckets(
-            workingShelfEnabled: true,
+            workingShelfEnabled: workingShelfEnabled,
             query: searchText,
             isSpaceLocked: isSpaceLocked,
             spaceIDForTab: spaceIDForTab
@@ -349,41 +350,44 @@ struct OrbitAskThreadSidebar: View {
                 onQuickToggleSettle: { toggleSettle(for: item) }
             )
             .contextMenu {
-                if item.canSettle || item.isSettled {
+                Group {
+                    if item.canSettle || item.isSettled {
+                        Button {
+                            toggleSettle(for: item)
+                        } label: {
+                            Label(
+                                item.isSettled ? "Unsettle" : "Settle",
+                                systemImage: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                            )
+                        }
+                    }
                     Button {
-                        toggleSettle(for: item)
+                        ask.togglePin(item.id)
                     } label: {
-                        Label(
-                            item.isSettled ? "Unsettle" : "Settle",
-                            systemImage: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                        )
+                        Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
+                    }
+                    if item.hasCompletedRun {
+                        Button {
+                            ask.markUnread(item.id)
+                        } label: {
+                            Label("Mark Unread", systemImage: "circle.badge")
+                        }
+                    }
+                    Divider()
+                    Button {
+                        renameDraft = item.title
+                        renamingThreadID = item.id
+                        DispatchQueue.main.async { renamingFieldFocused = true }
+                    } label: {
+                        Label("Rename", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        threadPendingDeletion = item
+                    } label: {
+                        Label("Delete Thread", systemImage: "trash")
                     }
                 }
-                Button {
-                    ask.togglePin(item.id)
-                } label: {
-                    Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
-                }
-                if item.hasCompletedRun {
-                    Button {
-                        ask.markUnread(item.id)
-                    } label: {
-                        Label("Mark Unread", systemImage: "circle.badge")
-                    }
-                }
-                Divider()
-                Button {
-                    renameDraft = item.title
-                    renamingThreadID = item.id
-                    DispatchQueue.main.async { renamingFieldFocused = true }
-                } label: {
-                    Label("Rename", systemImage: "pencil")
-                }
-                Button(role: .destructive) {
-                    threadPendingDeletion = item
-                } label: {
-                    Label("Delete Thread", systemImage: "trash")
-                }
+                .labelStyle(.titleAndIcon)
             }
         }
     }

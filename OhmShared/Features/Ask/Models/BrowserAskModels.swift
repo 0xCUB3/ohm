@@ -369,6 +369,14 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.attachments = attachments
     }
 
+    /// Prompt text shown to the person, stripping any appended context block.
+    var displayPrompt: String {
+        if let range = prompt.range(of: "\n\n<!--orbit-context-->") {
+            return String(prompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Quiet duration label ("Worked for 9s") once the turn has finished and
     /// recorded a finish timestamp, or nil when unavailable.
     var workedDurationLabel: String? {

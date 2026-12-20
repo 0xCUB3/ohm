@@ -66,17 +66,9 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
 
     let id: String
     let title: String
-    let workspaceLabel: String?
-    let workspaceIsFolder: Bool
     let hostName: String?
-    let hostSymbol: String
-    let hostIsRemote: Bool
-    let providerID: String?
-    let providerSymbol: String?
-    let providerLabel: String?
     let status: BrowserAskLifecycleState
     let relativeTime: String
-    let isPinned: Bool
     let isSettled: Bool
 
     // MARK: - Initializers
@@ -88,22 +80,13 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         now: Date = Date()
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
-        let provider = ask.provider(thread.providerID)
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Thread") : title,
-            workspaceLabel: thread.contextLabel,
-            workspaceIsFolder: thread.workspacePath != nil,
             hostName: host?.name,
-            hostSymbol: host?.symbol ?? "desktopcomputer",
-            hostIsRemote: thread.hostDeviceID != nil,
-            providerID: thread.providerID,
-            providerSymbol: provider?.symbol,
-            providerLabel: provider?.title,
             status: thread.lifecycleState,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
-            isPinned: thread.isPinned,
             isSettled: thread.isSettled
         )
     }

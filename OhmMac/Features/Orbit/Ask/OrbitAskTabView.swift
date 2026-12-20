@@ -63,7 +63,7 @@ extension BrowserAskPageContext {
 struct OrbitAskTabView: View {
     // MARK: - Variables
 
-    /// Optional independent thread binding (used by the Companion Ask Drawer so it never collides
+    /// Optional independent thread binding (used by Ask Side so it never collides
     /// with the full Ask tab's `ask.selectedThreadID`).
     var boundThreadID: Binding<UUID?>? = nil
     var isDrawerPresented: Bool = true
@@ -132,6 +132,7 @@ private struct OrbitAskTabContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
+    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @AppStorage("orbit.ask.showsThreadSidebar") private var showsThreadSidebar = true
     @AppStorage("orbit.ask.threadSidebarWidth") private var storedThreadSidebarWidth: Double = 248
     @State private var liveThreadSidebarWidth: Double?
@@ -185,7 +186,6 @@ private struct OrbitAskTabContent: View {
     private var hasOnlineLinkedMac: Bool { ask.hosts.contains { !$0.isLocal && $0.isReachable } }
     private var trimmedPrompt: String { ask.draft(for: thread?.id).trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isUniversalNewTab: Bool { !isDrawer && (thread?.turns.isEmpty ?? true) }
-    private var showsFolderInHeader: Bool { false }
     private var favoriteTabs: [TabStateModel] {
         guard isUniversalNewTab, trimmedPrompt.isEmpty, let model, !model.selectedSpaceIsLocked else { return [] }
         return Array((model.browser.shownSpace?.shownPins ?? []).prefix(6))
@@ -422,7 +422,7 @@ private struct OrbitAskTabContent: View {
             host: host,
             isUniversalNewTab: isUniversalNewTab,
             isFullTab: !isDrawer,
-            showsFolderInHeader: showsFolderInHeader,
+            isVisible: !isDrawer || isDrawerPresented,
             readingWidth: isDrawer ? .infinity : Self.readingWidth,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
@@ -617,8 +617,9 @@ private struct OrbitAskTabContent: View {
     }
 
     private func copyTranscript(_ thread: BrowserAskThread) {
+        let youLabel = String(localized: "**You**")
         let sections = thread.turns.flatMap { turn -> [String] in
-            var parts = ["**You**\n\(turn.prompt)"]
+            var parts = ["\(youLabel)\n\(turn.displayPrompt)"]
             let reply = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
             if !reply.isEmpty { parts.append(reply) }
             return parts
@@ -639,7 +640,7 @@ private struct OrbitAskTabContent: View {
                 }
 
                 let buckets = ask.triageBuckets(
-                    workingShelfEnabled: true,
+                    workingShelfEnabled: workingShelfEnabled,
                     isSpaceLocked: isSpaceLocked,
                     spaceIDForTab: spaceIDForTab
                 )
@@ -744,7 +745,7 @@ private struct OrbitAskTabContent: View {
         guard ask.settleThread(id) else { return }
         if wasSelected {
             let buckets = ask.triageBuckets(
-                workingShelfEnabled: true,
+                workingShelfEnabled: workingShelfEnabled,
                 isSpaceLocked: isSpaceLocked,
                 spaceIDForTab: spaceIDForTab
             )
@@ -792,7 +793,6 @@ private struct OrbitAskTabContent: View {
         if let thread, !thread.turns.isEmpty {
             let opensAtTop = !thread.isRunning && thread.turns.count == 1
             let bodySize: CGFloat = isDrawer ? 13 : 14
-            let pendingApprovalCount = thread.turns.count(where: { $0.approval != nil })
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: isDrawer ? 20 : 28) {
@@ -821,7 +821,7 @@ private struct OrbitAskTabContent: View {
                                     bodyFontSize: bodySize,
                                     resolvingApprovalIDs: ask.resolvingApprovalIDs,
                                     approvalErrorsByID: ask.approvalErrorsByID,
-                                    pendingApprovalCount: pendingApprovalCount,
+                                    pendingApprovalCount: turn.pendingApprovals.count,
                                     answer: { approvalID, allowed, path in
                                         ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
                                     },

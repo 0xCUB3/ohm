@@ -47,8 +47,9 @@ struct OrbitMacShellView: View {
     @State private var isEdgeTriggerHovered = false
     @State private var edgePeekDwellTask: Task<Void, Never>?
     @State private var edgePeekDismissTask: Task<Void, Never>?
-    /// Independent thread selection for the Companion Ask Drawer (never collides with the full Ask tab).
+    /// Independent thread selection for Ask Side (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
+    @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
     /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
     @State private var paletteController = OrbitCommandPaletteController()
@@ -74,15 +75,6 @@ struct OrbitMacShellView: View {
     /// Single derived source of truth for which thread is currently open in the Ask Drawer.
     private var activeDrawerThreadID: UUID? {
         isAskDrawerVisible ? drawerSelectedThreadID : nil
-    }
-
-    /// Yields Escape to the Ask composer while a turn is running or a draft is non-empty
-    /// so Esc stops the turn or clears the draft before dismissing the Side drawer.
-    private var drawerClaimsEscape: Bool {
-        guard isAskDrawerVisible, let ask = ohm?.intelligence?.ask else { return false }
-        let thread = drawerSelectedThreadID.flatMap { ask.thread($0) }
-        let hasDraft = !ask.draft(for: drawerSelectedThreadID).isEmpty
-        return (thread?.isRunning == true || hasDraft) && (NSApp.keyWindow?.firstResponder is NSTextView)
     }
 
     private func chromeMorphAnimation(opening: Bool) -> Animation? {
@@ -121,7 +113,7 @@ struct OrbitMacShellView: View {
         )
     }
 
-    /// Cooperating widths derived from `shellWidth` so the Browser Sidebar, Companion Ask Drawer,
+    /// Cooperating widths derived from `shellWidth` so the Browser Sidebar, Ask Side,
     /// and Ask Thread Sidebar never starve main page content while keeping rubber-band feedback live.
     private func constrainedWidths(
         prefSidebar: CGFloat,
@@ -735,7 +727,7 @@ struct OrbitMacShellView: View {
         .animation(readerFocusAnimation, value: isReaderFocusMode)
     }
 
-    // MARK: - Web Content & Companion Ask Drawer
+    // MARK: - Web Content & Ask Side
 
     private var webAndAskDrawerColumn: some View {
         let split = model.browser.shownCards.count > 1
@@ -775,10 +767,22 @@ struct OrbitMacShellView: View {
                     boundThreadID: $drawerSelectedThreadID,
                     isPresented: isAskDrawerVisible,
                     isPalettePresented: paletteController.isPresented,
-                    isEscapeClaimed: selectionDot.isExpanded || activePeekRequest != nil || drawerClaimsEscape,
+                    isEscapeClaimed: true,
                     onOpenSettings: { destination in openSettingsDestination(destination) },
                     onExpandToFullTab: { promoteDrawerToFullTab() },
                     onCloseDrawer: { closeAskDrawer() }
+                )
+                .background {
+                    OrbitShellDrawerAnchorView { view in
+                        askDrawerAnchor.view = view
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+                .orbitEscapeMonitor(
+                    isActive: isAskDrawerVisible,
+                    shouldHandle: canDismissAskDrawerOnEscape,
+                    perform: { closeAskDrawer() }
                 )
                 .overlay(alignment: .leading) {
                     if showsAskDrawerCard && !paletteController.isPresented {
@@ -1202,7 +1206,50 @@ struct OrbitMacShellView: View {
         }
     }
 
+    private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
+        guard let responder else { return false }
+        if responder is OrbitAskComposerNSTextView { return true }
+        guard let view = responder as? NSView,
+            let anchor = askDrawerAnchor.view,
+            !anchor.bounds.isEmpty,
+            let anchorWindow = anchor.window,
+            anchorWindow === window
+        else { return false }
+        return anchor.convert(anchor.bounds, to: nil)
+            .intersects(view.convert(view.bounds, to: nil))
+    }
+
+    /// Evaluates Escape ownership live at key-down time so composer focus, running turns,
+    /// and non-empty drafts keep Escape before dismissing Ask Side.
+    private func canDismissAskDrawerOnEscape() -> Bool {
+        guard isAskDrawerVisible,
+            !paletteController.isPresented,
+            !selectionDot.isExpanded,
+            activePeekRequest == nil,
+            let anchor = askDrawerAnchor.view,
+            let window = anchor.window,
+            window.isKeyWindow
+        else { return false }
+        let responder = NSApp.keyWindow?.firstResponder
+        if responder is OrbitAskComposerNSTextView, let ask = ohm?.intelligence?.ask {
+            let thread = drawerSelectedThreadID.flatMap { ask.thread($0) }
+            let hasDraft = !ask.draft(for: drawerSelectedThreadID).isEmpty
+            if thread?.isRunning == true || hasDraft { return false }
+        }
+        return isResponderInsideAskDrawer(responder, in: window)
+    }
+
     private func closeAskDrawer(restorePageFocus: Bool = true) {
+        let shouldRestorePageFocus: Bool
+        if restorePageFocus, let page = model.pages.activePage, let window = page.nativeView.window,
+            window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil
+        {
+            let responder = window.firstResponder
+            let hasNoViewFocus = !(responder is NSView)
+            shouldRestorePageFocus = hasNoViewFocus || isResponderInsideAskDrawer(responder, in: window)
+        } else {
+            shouldRestorePageFocus = false
+        }
         if let id = drawerSelectedThreadID,
             let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask
         {
@@ -1211,14 +1258,8 @@ struct OrbitMacShellView: View {
         withAnimation(chromeMorphAnimation(opening: false)) {
             showsAskDrawer = false
         }
-        if restorePageFocus, let page = model.pages.activePage, let window = page.nativeView.window,
-            window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil
-        {
-            let responder = window.firstResponder as? NSView
-            if responder?.isDescendant(of: page.nativeView) != true {
-                page.focusRestoration.requestPageFocus()
-                window.makeFirstResponder(page.nativeView)
-            }
+        if shouldRestorePageFocus, let page = model.pages.activePage {
+            page.focusRestoration.requestPageFocus()
         }
     }
 
@@ -1269,6 +1310,32 @@ struct OrbitMacShellView: View {
         guard let space = model.browser.shownSpace else { return }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
         windows?.openSettings(destination ?? .general, for: assignment, in: model.windowID)
+    }
+}
+
+// MARK: - Ask Side Anchor
+
+@MainActor
+private final class OrbitShellDrawerAnchor {
+    weak var view: NSView?
+}
+
+private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
+    let onAttach: @MainActor (NSView) -> Void
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        onAttach(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        onAttach(nsView)
+    }
+
+    @MainActor
+    final class AnchorView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 

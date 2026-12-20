@@ -124,7 +124,7 @@ final class OrbitAgentBeadsController {
 /// Borderless-safe single adaptive status pill living in Orbit's Topbar or Sidebar footer.
 /// - Zero pixels when idle OR when already viewing the Ask full tab.
 /// - Surfaces only live threads from `AskSessionStore.shellStatusThreads` in priority order:
-///   `Needs input` (amber) -> `Working` (spinner) -> `Failed` (red) -> `Done` (green).
+///   `Needs input` (warning) -> `Working` (spinner) -> `Failed` (danger) -> `Done` (positive).
 /// - Clicking with 1 live thread opens it straight in Ask Side; 2+ opens the compact popover.
 struct OrbitAgentBeadsButton: View {
     let ohm: OhmIntelligenceHost?
