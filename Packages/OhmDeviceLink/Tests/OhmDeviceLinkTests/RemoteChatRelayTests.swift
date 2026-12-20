@@ -548,6 +548,135 @@ struct RemoteChatRelayTests {
         #expect(decoded.actionVerb == "Send")
         #expect(decoded.isUndoable == true)
     }
+
+    @Test("DeviceLinkHostServer.updateAllTrustDials downgrades scope and revokes removed peers live")
+    func hostServerLiveDowngradeAndRevocation() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: { .ask },
+            onPeerPaired: { _ in }
+        )
+        let receivedTurnIDs = LockedBox<[String?]>([])
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: { [] },
+                onSendChatMessage: { req, _ in
+                    receivedTurnIDs.mutate { $0.append(req.turnID) }
+                    return RemoteChatSessionDetail(
+                        session: RemoteChatSessionSummary(
+                            id: req.sessionID ?? UUID(), title: "t", spaceName: "Headless", preview: ""),
+                        messages: []
+                    )
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+            )
+        )
+        await server.startHosting()
+
+        let (clientPipe, serverPipe) = await InMemoryLinkPipe.makePair()
+        listener.yield(serverPipe)
+        let channel = try await SecureChannel.establish(
+            over: clientPipe,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let clientSession = LinkSession(channel: channel, grantedScope: .approve)
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 1)
+
+        // With .approve, sendChatMessage succeeds and preserves turnID across the encrypted wire.
+        let sessionID = UUID()
+        _ = try await client.sendChatMessage(
+            RemoteChatSendRequest(sessionID: sessionID, prompt: "first", turnID: "turn-1"))
+        #expect(receivedTurnIDs.value == ["turn-1"])
+
+        // Live downgrade to .tabsOnly takes effect on the active session immediately.
+        paired.mutate { map in
+            guard let existing = map[peerIdentity.fingerprint] else { return }
+            map[peerIdentity.fingerprint] = LinkedDevice(
+                id: existing.id,
+                name: existing.name,
+                kind: existing.kind,
+                publicKeyFingerprint: existing.publicKeyFingerprint,
+                publicKeyData: existing.publicKeyData,
+                grantedScope: .tabsOnly,
+                routes: existing.routes
+            )
+        }
+        await server.updateAllTrustDials(.ask)
+        #expect(try await client.listChatSessions().isEmpty)
+        await #expect(throws: (any Error).self) {
+            try await client.sendChatMessage(
+                RemoteChatSendRequest(sessionID: sessionID, prompt: "blocked", turnID: "turn-2"))
+        }
+        #expect(receivedTurnIDs.value == ["turn-1"])
+
+        // Live removal from the paired archive revokes and closes the active session immediately.
+        paired.mutate { $0.removeAll() }
+        await server.updateAllTrustDials(.ask)
+        #expect(await server.connectedPeerCount == 0)
+        await #expect(throws: (any Error).self) {
+            try await client.listChatSessions()
+        }
+
+        await clientSession.close()
+        await server.stopHosting()
+    }
+}
+
+private final class InMemoryListenerTransport: LinkListenerTransport, @unchecked Sendable {
+    let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    private let lock = NSLock()
+    private var continuation: AsyncThrowingStream<any LinkPipe, Error>.Continuation?
+
+    func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
+        any LinkPipe, Error
+    > {
+        AsyncThrowingStream { cont in
+            lock.withLock { continuation = cont }
+        }
+    }
+
+    func yield(_ pipe: any LinkPipe) {
+        let cont = lock.withLock { continuation }
+        cont?.yield(pipe)
+    }
+
+    func dial(_ route: LinkRoute) async throws -> any LinkPipe {
+        throw DeviceLinkError.transportClosed
+    }
+
+    func stopListening() async {
+        let cont = lock.withLock { () -> AsyncThrowingStream<any LinkPipe, Error>.Continuation? in
+            let current = continuation
+            continuation = nil
+            return current
+        }
+        cont?.finish()
+    }
 }
 
 /// Minimal lock-guarded box so `@Sendable` handlers can record calls for assertions.

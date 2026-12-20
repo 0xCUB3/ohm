@@ -49,6 +49,8 @@ final class OhmDeviceLinkBridge {
     private var unreachable: Set<UUID> = []
     private var links: [UUID: Link] = [:]
     private var dials: [UUID: Task<Link, Error>] = [:]
+    private var dialGenerations: [UUID: UInt64] = [:]
+    private var closeEpoch: UInt64 = 0
     private var lanTransport: LANLinkTransport?
     private lazy var directTransport = DirectURLLinkTransport()
     private var candidates: [String: LinkCandidate] = [:]
@@ -79,9 +81,13 @@ final class OhmDeviceLinkBridge {
     }
 
     func forget(_ id: UUID) async {
+        dialGenerations[id, default: 0] &+= 1
         devices.removeAll { $0.id == id }
         reachable.remove(id)
+        unreachable.remove(id)
         save()
+        let pending = dials.removeValue(forKey: id)
+        pending?.cancel()
         if let link = links.removeValue(forKey: id) { await link.session.close() }
     }
 
@@ -142,8 +148,17 @@ final class OhmDeviceLinkBridge {
     }
 
     private func pair(_ device: LinkedDevice, preSharedSecret: Data?) async throws -> BrowserLinkedDevice {
+        let epoch = closeEpoch
         let link = try await dial(device, preSharedSecret: preSharedSecret)
+        guard closeEpoch == epoch else {
+            await link.session.close()
+            throw CancellationError()
+        }
         let peer = await link.session.channel.peer
+        guard closeEpoch == epoch else {
+            await link.session.close()
+            throw CancellationError()
+        }
         let paired = LinkedDevice(
             id: peer.deviceID, name: peer.name, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
             publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
@@ -157,7 +172,7 @@ final class OhmDeviceLinkBridge {
     // MARK: - Actions - Calls
 
     func tabs(on id: UUID) async throws -> [BrowserRemoteTab] {
-        try await call(id) { try await $0.listShareableTabs() }.map { tab in
+        try await call(id, retryOnTransportError: true) { try await $0.listShareableTabs() }.map { tab in
             BrowserRemoteTab(
                 id: tab.id, title: tab.title, address: tab.urlString, spaceName: tab.spaceName, isActive: tab.isActive)
         }
@@ -168,7 +183,9 @@ final class OhmDeviceLinkBridge {
     }
 
     func providerSettings(on id: UUID, forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {
-        try await call(id) { try await $0.fetchProviderSettings(forceRefresh: forceRefresh) }
+        try await call(id, retryOnTransportError: true) {
+            try await $0.fetchProviderSettings(forceRefresh: forceRefresh)
+        }
     }
 
     func updateProviderSettings(on id: UUID, patch: RemoteProviderSettingsPatch) async throws
@@ -177,11 +194,13 @@ final class OhmDeviceLinkBridge {
         try await call(id) { try await $0.updateProviderSettings(patch) }
     }
 
-    /// Runs `body` against device `id`'s link, dialing it first when needed
-    /// and once more when a kept link turns out to be dead.
-    func call<T: Sendable>(_ id: UUID, _ body: @escaping @Sendable (DeviceLinkClient) async throws -> T)
-        async throws -> T
-    {
+    /// Runs `body` against device `id`'s link, dialing it first when needed.
+    /// Set `retryOnTransportError` only for idempotent reads so a dropped
+    /// reply never replays a mutation.
+    func call<T: Sendable>(
+        _ id: UUID, retryOnTransportError: Bool = false,
+        _ body: @escaping @Sendable (DeviceLinkClient) async throws -> T
+    ) async throws -> T {
         guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
         let wasKept = links[id] != nil
         let link = try await connect(device)
@@ -192,8 +211,10 @@ final class OhmDeviceLinkBridge {
         } catch {
             guard Self.isTransportFailure(error) else { throw error }
             await drop(id, link)
-            guard wasKept else { throw error }
-            let fresh = try await connect(device)
+            guard retryOnTransportError, wasKept else { throw error }
+            try Task.checkCancellation()
+            guard let current = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
+            let fresh = try await connect(current)
             let value = try await body(DeviceLinkClient(session: fresh.session))
             seen(id)
             return value
@@ -225,27 +246,55 @@ final class OhmDeviceLinkBridge {
 
     /// Closes every link, as the app quits.
     func closeAll() async {
+        closeEpoch &+= 1
+        let pending = dials
+        dials.removeAll()
         let open = links
         links.removeAll()
         reachable.removeAll()
+        for dial in pending.values { dial.cancel() }
         for link in open.values { await link.session.close() }
+    }
+
+    private func isCurrentDial(_ id: UUID, epoch: UInt64, generation: UInt64) -> Bool {
+        closeEpoch == epoch
+            && dialGenerations[id, default: 0] == generation
+            && devices.contains(where: { $0.id == id })
     }
 
     private func connect(_ device: LinkedDevice) async throws -> Link {
         if let link = links[device.id] { return link }
-        if let pending = dials[device.id] { return try await pending.value }
+        let epoch = closeEpoch
+        let generation = dialGenerations[device.id, default: 0]
+        if let pending = dials[device.id] {
+            let link = try await pending.value
+            guard isCurrentDial(device.id, epoch: epoch, generation: generation) else {
+                throw CancellationError()
+            }
+            return link
+        }
         let dial = Task { try await self.dial(device, preSharedSecret: nil) }
         dials[device.id] = dial
-        defer { dials[device.id] = nil }
+        defer {
+            if closeEpoch == epoch, dialGenerations[device.id, default: 0] == generation {
+                dials[device.id] = nil
+            }
+        }
         do {
             let link = try await dial.value
+            guard isCurrentDial(device.id, epoch: epoch, generation: generation) else {
+                await link.session.close()
+                throw CancellationError()
+            }
             links[device.id] = link
             unreachable.remove(device.id)
             return link
         } catch {
-            reachable.remove(device.id)
-            unreachable.insert(device.id)
-            onChange?()
+            if isCurrentDial(device.id, epoch: epoch, generation: generation) {
+                reachable.remove(device.id)
+                unreachable.insert(device.id)
+                onChange?()
+            }
             throw error
         }
     }
@@ -257,6 +306,7 @@ final class OhmDeviceLinkBridge {
         let identity = await identity()
         var lastError: Error = DeviceLinkError.transportClosed
         for route in device.routes.sorted(by: { Self.rank($0.kind) < Self.rank($1.kind) }) {
+            try Task.checkCancellation()
             guard let transport = transport(for: route.kind, deviceID: identity.deviceID) else { continue }
             do {
                 let pipe = try await transport.dial(route)
@@ -270,6 +320,7 @@ final class OhmDeviceLinkBridge {
                     let channel = try await SecureChannel.establish(
                         over: pipe, localIdentity: identity, isInitiator: true, expectedPeerFingerprint: pinned,
                         preSharedSecret: preSharedSecret)
+                    try Task.checkCancellation()
                     // A client serves nothing, so the Mac can't call into it.
                     let session = LinkSession(channel: channel, grantedScope: .tabsOnly, hostTrustDial: .look)
                     await session.start()
@@ -278,6 +329,8 @@ final class OhmDeviceLinkBridge {
                     await pipe.close()
                     throw error
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -335,7 +388,7 @@ final class OhmDeviceLinkBridge {
     /// Dead or unreachable links are worth one redial; errors the peer
     /// reported are not.
     private static func isTransportFailure(_ error: Error) -> Bool {
-        if error is DecodingError { return false }
+        if error is DecodingError || error is CancellationError { return false }
         guard let linkError = error as? DeviceLinkError else { return true }
         switch linkError {
         case .transportClosed, .peerRevoked, .timeout, .invalidFrame: return true

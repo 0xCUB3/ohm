@@ -14,7 +14,25 @@ public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
     case unknown
 }
 
+private func isMissingFileError(_ error: Error) -> Bool {
+    let nsError = error as NSError
+    if nsError.domain == NSCocoaErrorDomain {
+        if nsError.code == NSFileReadNoSuchFileError || nsError.code == NSFileNoSuchFileError {
+            return true
+        }
+    } else if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(ENOENT) {
+        return true
+    }
+    if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+        return isMissingFileError(underlying)
+    }
+    return false
+}
+
 public enum AntigravityProfileSupport {
+    private static let logger = Logger(subsystem: "app.ohm.browser", category: "AntigravityProfile")
+    private static let profileLock = NSLock()
+
     public static let strippedEnvironmentKeys: Set<String> = [
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
@@ -144,57 +162,108 @@ public enum AntigravityProfileSupport {
         gcpLocation: String? = nil,
         userHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL {
-        let fm = FileManager.default
-        let acpDir = acpDirectory(for: profileDir)
-        let dirAttrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
-        for dir in [profileDir, acpDir] {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
-            try? fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
-        }
+        profileLock.withLock {
+            let fm = FileManager.default
+            let acpDir = acpDirectory(for: profileDir)
+            let dirAttrs: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            for dir in [profileDir, acpDir] {
+                do {
+                    try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: dirAttrs)
+                    try fm.setAttributes(dirAttrs, ofItemAtPath: dir.path)
+                } catch {
+                    logger.error(
+                        "Failed to prepare Antigravity directory \(dir.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
 
-        let effectiveMethod = normalizedAuthMethod(authMethod)
-        let settingsURL = settingsFileURL(for: profileDir)
-        if let data = settingsJSONData(
-            authMethod: effectiveMethod,
-            gcpProject: gcpProject,
-            gcpLocation: gcpLocation
-        ) {
-            try? data.write(to: settingsURL, options: .atomic)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
-        }
+            let effectiveMethod = normalizedAuthMethod(authMethod)
+            let settingsURL = settingsFileURL(for: profileDir)
+            if let data = settingsJSONData(
+                authMethod: effectiveMethod,
+                gcpProject: gcpProject,
+                gcpLocation: gcpLocation
+            ) {
+                do {
+                    try data.write(to: settingsURL, options: .atomic)
+                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+                } catch {
+                    logger.error(
+                        "Failed to write Antigravity settings: \(error.localizedDescription, privacy: .public)")
+                }
+            }
 
-        let tokenURL = tokenFileURL(for: profileDir)
-        let markerURL = signedOutMarkerURL(for: profileDir)
-        let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
-        if !fm.fileExists(atPath: tokenURL.path),
-            !fm.fileExists(atPath: markerURL.path),
-            fm.fileExists(atPath: globalTokenURL.path),
-            let data = try? Data(contentsOf: globalTokenURL)
-        {
-            try? data.write(to: tokenURL, options: .atomic)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
-        }
+            let tokenURL = tokenFileURL(for: profileDir)
+            let markerURL = signedOutMarkerURL(for: profileDir)
+            let globalTokenURL = globalTokenFileURL(userHomeDirectory: userHomeDirectory)
+            if !fm.fileExists(atPath: tokenURL.path),
+                !fm.fileExists(atPath: markerURL.path),
+                fm.fileExists(atPath: globalTokenURL.path)
+            {
+                do {
+                    let data = try Data(contentsOf: globalTokenURL)
+                    try data.write(to: tokenURL, options: .atomic)
+                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenURL.path)
+                } catch {
+                    logger.error(
+                        "Failed to copy global Antigravity token: \(error.localizedDescription, privacy: .public)")
+                }
+            }
 
-        return profileDir
+            return profileDir
+        }
     }
 
     public static func markSignedOut(profileDir: URL) {
-        let fm = FileManager.default
-        let tokenURL = tokenFileURL(for: profileDir)
-        try? fm.removeItem(at: tokenURL)
-        let acpDir = acpDirectory(for: profileDir)
-        try? fm.createDirectory(
-            at: acpDir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let markerURL = signedOutMarkerURL(for: profileDir)
-        try? Data().write(to: markerURL, options: .atomic)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
+        do {
+            try markSignedOutOrThrow(profileDir: profileDir)
+        } catch {
+            logger.error(
+                "Failed to mark Antigravity profile signed out: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    public static func markSignedOutOrThrow(profileDir: URL) throws {
+        try profileLock.withLock {
+            let fm = FileManager.default
+            let acpDir = acpDirectory(for: profileDir)
+            try fm.createDirectory(
+                at: acpDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            // Write the signed-out marker before removing the token so readers always treat
+            // the profile as signed out even if token removal fails.
+            let markerURL = signedOutMarkerURL(for: profileDir)
+            try Data().write(to: markerURL, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: markerURL.path)
+
+            let tokenURL = tokenFileURL(for: profileDir)
+            do {
+                try fm.removeItem(at: tokenURL)
+            } catch  where isMissingFileError(error) {
+                // Token already absent.
+            }
+        }
     }
 
     public static func clearSignedOutMarker(profileDir: URL) {
-        try? FileManager.default.removeItem(at: signedOutMarkerURL(for: profileDir))
+        do {
+            try clearSignedOutMarkerOrThrow(profileDir: profileDir)
+        } catch {
+            logger.error(
+                "Failed to clear Antigravity signed-out marker: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    public static func clearSignedOutMarkerOrThrow(profileDir: URL) throws {
+        try profileLock.withLock {
+            do {
+                try FileManager.default.removeItem(at: signedOutMarkerURL(for: profileDir))
+            } catch  where isMissingFileError(error) {
+                // Marker already absent.
+            }
+        }
     }
 
     public static func normalizedAuthMethod(_ raw: String?) -> String {
@@ -261,11 +330,14 @@ public enum AntigravityProfileSupport {
         let effectiveMethod = AntigravityAuthMethod(rawValue: normalizedAuthMethod(authMethod)) ?? .oauthPersonal
         let hasProject = !(gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         let hasLocation = !(gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let hasProfileToken = fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
-        let isSignedOut = fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path)
-        let hasGlobalToken =
-            !isSignedOut && fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
-        let hasToken = hasProfileToken || hasGlobalToken
+        let hasToken = profileLock.withLock {
+            // Signed-out marker is authoritative even if a stale profile token file remains.
+            if fm.fileExists(atPath: signedOutMarkerURL(for: profileDir).path) {
+                return false
+            }
+            return fm.fileExists(atPath: tokenFileURL(for: profileDir).path)
+                || fm.fileExists(atPath: globalTokenFileURL(userHomeDirectory: userHomeDirectory).path)
+        }
 
         switch effectiveMethod {
         case .geminiAPIKey:
@@ -1046,20 +1118,52 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     }
 
     public func loadConfig() -> MacProviderSettingsData {
-        lock.withLock { _ in readConfigUnlocked() }
+        lock.withLock { _ in
+            do {
+                return try Self.withConfigFileLock(for: storageURL, createDirectory: false) {
+                    try readConfigUnlocked(failOnCorrupt: false)
+                }
+            } catch {
+                _lastPersistenceError = error.localizedDescription
+                Self.logger.error(
+                    "Failed to lock provider settings for read: \(error.localizedDescription, privacy: .public)")
+                return (try? readConfigUnlocked(failOnCorrupt: false)) ?? MacProviderSettingsData()
+            }
+        }
     }
 
     public func saveConfig(_ config: MacProviderSettingsData) throws {
         try lock.withLock { _ in
+            var appliedWrites: [(id: String, previous: String?, wasUnmigrated: Bool)] = []
             do {
-                for (id, entry) in config.providers {
-                    let clean = entry.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    try secretStore.write(clean, for: id)
-                    unmigratedPlaintextProviderIDs.remove(id)
+                try Self.withConfigFileLock(for: storageURL) {
+                    var secretDeletes: [String] = []
+                    for (id, entry) in config.providers {
+                        let clean = entry.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if clean.isEmpty {
+                            secretDeletes.append(id)
+                        } else {
+                            let previous = secretStore.read(for: id)
+                            try secretStore.write(clean, for: id)
+                            let wasUnmigrated = unmigratedPlaintextProviderIDs.remove(id) != nil
+                            appliedWrites.append((id: id, previous: previous, wasUnmigrated: wasUnmigrated))
+                        }
+                    }
+                    try writeConfigUnlocked(config)
+                    // Only delete cleared secrets after providers.json commits cleanly.
+                    for id in secretDeletes {
+                        try secretStore.delete(for: id)
+                        unmigratedPlaintextProviderIDs.remove(id)
+                    }
                 }
-                try writeConfigUnlocked(config)
                 _lastPersistenceError = nil
             } catch {
+                for entry in appliedWrites.reversed() {
+                    restoreSecret(entry.previous, for: entry.id)
+                    if entry.wasUnmigrated {
+                        unmigratedPlaintextProviderIDs.insert(entry.id)
+                    }
+                }
                 _lastPersistenceError = error.localizedDescription
                 Self.logger.error("Failed to save provider settings: \(error.localizedDescription, privacy: .public)")
                 throw error
@@ -1093,154 +1197,177 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         -> RemoteProviderSettingsSnapshot
     {
         let (updated, antigravityToPrepare) = try lock.withLock { _ -> (MacProviderSettingsData, String?) in
-            var config = readConfigUnlocked()
-            var prepareID: String?
-            var secretWrite: (providerID: String, value: String?)?
-            var secretDeleteID: String?
-
-            if let defaultProviderID = patch.defaultProviderID {
-                config.defaultProviderID = defaultProviderID.isEmpty ? nil : defaultProviderID
-            }
-
-            if let addKind = patch.addProviderKindID?.trimmingCharacters(in: .whitespacesAndNewlines),
-                !addKind.isEmpty
-            {
-                let newID = Self.allocateInstanceID(for: addKind, existing: config)
-                let cleanName = patch.displayNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanPath = patch.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanAuthMethod = patch.authMethod?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanHome = patch.homePath?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanProject = patch.gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanLocation = patch.gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanKey = patch.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let normalizedKey = (cleanKey?.isEmpty == false) ? cleanKey : nil
-                var entry = ProviderUserConfig(
-                    isEnabled: patch.isEnabled ?? true,
-                    baseKindID: addKind,
-                    displayNameOverride: (cleanName?.isEmpty == false) ? cleanName : nil,
-                    defaultModelID: patch.defaultModelID,
-                    defaultEffortID: patch.defaultEffortID,
-                    customBinaryPath: (cleanPath?.isEmpty == false) ? cleanPath : nil,
-                    customArguments: patch.customArguments,
-                    authMethod: (cleanAuthMethod?.isEmpty == false) ? cleanAuthMethod : nil,
-                    homePath: (cleanHome?.isEmpty == false) ? cleanHome : nil,
-                    gcpProject: (cleanProject?.isEmpty == false) ? cleanProject : nil,
-                    gcpLocation: (cleanLocation?.isEmpty == false) ? cleanLocation : nil,
-                    apiKey: normalizedKey,
-                    isAdded: true
-                )
-                if addKind != "custom", newID != addKind, entry.displayNameOverride == nil {
-                    let base = Self.displayTitle(
-                        for: addKind,
-                        fallback: HarnessProviderDescriptor.descriptor(forIDOrBinary: addKind)?.displayName ?? addKind)
-                    let suffix = newID.split(separator: "-").last.map(String.init) ?? "2"
-                    entry.displayNameOverride = "\(base) \(suffix)"
-                }
-                config.providers[newID] = entry
-                if !config.addedOrder.contains(newID) {
-                    config.addedOrder.append(newID)
-                }
-                if let normalizedKey {
-                    secretWrite = (newID, normalizedKey)
-                }
-                if addKind == "antigravity" {
-                    prepareID = newID
-                }
-            } else if let providerID = patch.providerID {
-                if patch.removeProvider == true {
-                    config.providers.removeValue(forKey: providerID)
-                    config.addedOrder.removeAll { $0 == providerID }
-                    if config.defaultProviderID == providerID {
-                        config.defaultProviderID = nil
-                    }
-                    secretDeleteID = providerID
-                } else {
-                    var entry = config.providers[providerID] ?? ProviderUserConfig()
-                    if patch.resetProvider == true {
-                        entry.displayNameOverride = nil
-                        entry.defaultModelID = nil
-                        entry.defaultEffortID = nil
-                        entry.customBinaryPath = nil
-                        entry.customArguments = nil
-                        entry.authMethod = nil
-                        entry.homePath = nil
-                        entry.gcpProject = nil
-                        entry.gcpLocation = nil
-                        entry.apiKey = nil
-                        secretDeleteID = providerID
-                    }
-                    if let isEnabled = patch.isEnabled {
-                        entry.isEnabled = isEnabled
-                    }
-                    if let name = patch.displayNameOverride {
-                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.displayNameOverride = trimmed.isEmpty ? nil : trimmed
-                    }
-                    if let modelID = patch.defaultModelID {
-                        entry.defaultModelID = modelID.isEmpty ? nil : modelID
-                    }
-                    if let effortID = patch.defaultEffortID {
-                        entry.defaultEffortID = effortID.isEmpty ? nil : effortID
-                    }
-                    if let customBinaryPath = patch.customBinaryPath {
-                        let trimmed = customBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.customBinaryPath = trimmed.isEmpty ? nil : trimmed
-                    }
-                    if let customArguments = patch.customArguments {
-                        entry.customArguments = customArguments.isEmpty ? nil : customArguments
-                    }
-                    if let authMethod = patch.authMethod {
-                        let trimmed = authMethod.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.authMethod = trimmed.isEmpty ? nil : trimmed
-                    }
-                    if let homePath = patch.homePath {
-                        let trimmed = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.homePath = trimmed.isEmpty ? nil : trimmed
-                    }
-                    if let gcpProject = patch.gcpProject {
-                        let trimmed = gcpProject.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.gcpProject = trimmed.isEmpty ? nil : trimmed
-                    }
-                    if let gcpLocation = patch.gcpLocation {
-                        let trimmed = gcpLocation.trimmingCharacters(in: .whitespacesAndNewlines)
-                        entry.gcpLocation = trimmed.isEmpty ? nil : trimmed
-                    }
-                    if let apiKey = patch.apiKey {
-                        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let normalized = trimmed.isEmpty ? nil : trimmed
-                        entry.apiKey = normalized
-                        secretDeleteID = nil
-                        secretWrite = (providerID, normalized)
-                    }
-                    config.providers[providerID] = entry
-                    let effectiveKind = entry.baseKindID ?? providerID
-                    if effectiveKind == "antigravity",
-                        patch.authMethod != nil || patch.gcpProject != nil || patch.gcpLocation != nil
-                            || patch.resetProvider == true
-                    {
-                        prepareID = providerID
-                    }
-                }
-            }
-
             do {
-                if let secretDeleteID {
-                    try secretStore.delete(for: secretDeleteID)
-                    unmigratedPlaintextProviderIDs.remove(secretDeleteID)
+                return try Self.withConfigFileLock(for: storageURL) {
+                    var config = try readConfigUnlocked(failOnCorrupt: true)
+                    var prepareID: String?
+                    var secretWrite: (providerID: String, value: String)?
+                    var secretDeleteID: String?
+
+                    if let defaultProviderID = patch.defaultProviderID {
+                        config.defaultProviderID = defaultProviderID.isEmpty ? nil : defaultProviderID
+                    }
+
+                    if let addKind = patch.addProviderKindID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                        !addKind.isEmpty
+                    {
+                        let newID = Self.allocateInstanceID(for: addKind, existing: config)
+                        let cleanName = patch.displayNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanPath = patch.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanAuthMethod = patch.authMethod?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanHome = patch.homePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanProject = patch.gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanLocation = patch.gcpLocation?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanKey = patch.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let normalizedKey = (cleanKey?.isEmpty == false) ? cleanKey : nil
+                        var entry = ProviderUserConfig(
+                            isEnabled: patch.isEnabled ?? true,
+                            baseKindID: addKind,
+                            displayNameOverride: (cleanName?.isEmpty == false) ? cleanName : nil,
+                            defaultModelID: patch.defaultModelID,
+                            defaultEffortID: patch.defaultEffortID,
+                            customBinaryPath: (cleanPath?.isEmpty == false) ? cleanPath : nil,
+                            customArguments: patch.customArguments,
+                            authMethod: (cleanAuthMethod?.isEmpty == false) ? cleanAuthMethod : nil,
+                            homePath: (cleanHome?.isEmpty == false) ? cleanHome : nil,
+                            gcpProject: (cleanProject?.isEmpty == false) ? cleanProject : nil,
+                            gcpLocation: (cleanLocation?.isEmpty == false) ? cleanLocation : nil,
+                            apiKey: normalizedKey,
+                            isAdded: true
+                        )
+                        if addKind != "custom", newID != addKind, entry.displayNameOverride == nil {
+                            let base = Self.displayTitle(
+                                for: addKind,
+                                fallback: HarnessProviderDescriptor.descriptor(forIDOrBinary: addKind)?.displayName
+                                    ?? addKind)
+                            let suffix = newID.split(separator: "-").last.map(String.init) ?? "2"
+                            entry.displayNameOverride = "\(base) \(suffix)"
+                        }
+                        config.providers[newID] = entry
+                        if !config.addedOrder.contains(newID) {
+                            config.addedOrder.append(newID)
+                        }
+                        if let normalizedKey {
+                            secretWrite = (newID, normalizedKey)
+                        }
+                        if addKind == "antigravity" {
+                            prepareID = newID
+                        }
+                    } else if let providerID = patch.providerID {
+                        if patch.removeProvider == true {
+                            config.providers.removeValue(forKey: providerID)
+                            config.addedOrder.removeAll { $0 == providerID }
+                            if config.defaultProviderID == providerID {
+                                config.defaultProviderID = nil
+                            }
+                            secretDeleteID = providerID
+                        } else {
+                            var entry = config.providers[providerID] ?? ProviderUserConfig()
+                            if patch.resetProvider == true {
+                                entry.displayNameOverride = nil
+                                entry.defaultModelID = nil
+                                entry.defaultEffortID = nil
+                                entry.customBinaryPath = nil
+                                entry.customArguments = nil
+                                entry.authMethod = nil
+                                entry.homePath = nil
+                                entry.gcpProject = nil
+                                entry.gcpLocation = nil
+                                entry.apiKey = nil
+                                secretDeleteID = providerID
+                            }
+                            if let isEnabled = patch.isEnabled {
+                                entry.isEnabled = isEnabled
+                            }
+                            if let name = patch.displayNameOverride {
+                                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                                entry.displayNameOverride = trimmed.isEmpty ? nil : trimmed
+                            }
+                            if let modelID = patch.defaultModelID {
+                                entry.defaultModelID = modelID.isEmpty ? nil : modelID
+                            }
+                            if let effortID = patch.defaultEffortID {
+                                entry.defaultEffortID = effortID.isEmpty ? nil : effortID
+                            }
+                            if let customBinaryPath = patch.customBinaryPath {
+                                let trimmed = customBinaryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                                entry.customBinaryPath = trimmed.isEmpty ? nil : trimmed
+                            }
+                            if let customArguments = patch.customArguments {
+                                entry.customArguments = customArguments.isEmpty ? nil : customArguments
+                            }
+                            if let authMethod = patch.authMethod {
+                                let trimmed = authMethod.trimmingCharacters(in: .whitespacesAndNewlines)
+                                entry.authMethod = trimmed.isEmpty ? nil : trimmed
+                            }
+                            if let homePath = patch.homePath {
+                                let trimmed = homePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                                entry.homePath = trimmed.isEmpty ? nil : trimmed
+                            }
+                            if let gcpProject = patch.gcpProject {
+                                let trimmed = gcpProject.trimmingCharacters(in: .whitespacesAndNewlines)
+                                entry.gcpProject = trimmed.isEmpty ? nil : trimmed
+                            }
+                            if let gcpLocation = patch.gcpLocation {
+                                let trimmed = gcpLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+                                entry.gcpLocation = trimmed.isEmpty ? nil : trimmed
+                            }
+                            if let apiKey = patch.apiKey {
+                                let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let normalized = trimmed.isEmpty ? nil : trimmed
+                                entry.apiKey = normalized
+                                if let normalized {
+                                    secretDeleteID = nil
+                                    secretWrite = (providerID, normalized)
+                                } else {
+                                    secretWrite = nil
+                                    secretDeleteID = providerID
+                                }
+                            }
+                            config.providers[providerID] = entry
+                            let effectiveKind = entry.baseKindID ?? providerID
+                            if effectiveKind == "antigravity",
+                                patch.authMethod != nil || patch.gcpProject != nil || patch.gcpLocation != nil
+                                    || patch.resetProvider == true
+                            {
+                                prepareID = providerID
+                            }
+                        }
+                    }
+
+                    // Snapshot and write new secrets before committing JSON so failures roll back;
+                    // delete cleared/removed secrets only after providers.json succeeds.
+                    var writtenSecret: (providerID: String, previous: String?, wasUnmigrated: Bool)?
+                    if let secretWrite {
+                        let previous = secretStore.read(for: secretWrite.providerID)
+                        try secretStore.write(secretWrite.value, for: secretWrite.providerID)
+                        let wasUnmigrated = unmigratedPlaintextProviderIDs.remove(secretWrite.providerID) != nil
+                        writtenSecret = (secretWrite.providerID, previous, wasUnmigrated)
+                    }
+                    do {
+                        try writeConfigUnlocked(config)
+                    } catch {
+                        if let writtenSecret {
+                            restoreSecret(writtenSecret.previous, for: writtenSecret.providerID)
+                            if writtenSecret.wasUnmigrated {
+                                unmigratedPlaintextProviderIDs.insert(writtenSecret.providerID)
+                            }
+                        }
+                        throw error
+                    }
+                    if let secretDeleteID {
+                        try secretStore.delete(for: secretDeleteID)
+                        unmigratedPlaintextProviderIDs.remove(secretDeleteID)
+                    }
+                    _lastPersistenceError = nil
+                    return (config, prepareID)
                 }
-                if let secretWrite {
-                    try secretStore.write(secretWrite.value, for: secretWrite.providerID)
-                    unmigratedPlaintextProviderIDs.remove(secretWrite.providerID)
-                }
-                try writeConfigUnlocked(config)
-                _lastPersistenceError = nil
             } catch {
                 _lastPersistenceError = error.localizedDescription
                 Self.logger.error(
                     "Failed to persist provider settings: \(error.localizedDescription, privacy: .public)")
                 throw error
             }
-            return (config, prepareID)
         }
 
         if let prepareID = antigravityToPrepare, let entry = updated.providers[prepareID] {
@@ -1627,17 +1754,92 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         return descriptor.defaultArguments
     }
 
-    private func readConfigUnlocked() -> MacProviderSettingsData {
-        guard FileManager.default.fileExists(atPath: storageURL.path) else {
-            return MacProviderSettingsData()
+    private static func withConfigFileLock<T>(
+        for storageURL: URL,
+        createDirectory: Bool = true,
+        _ body: () throws -> T
+    ) throws -> T {
+        guard storageURL.isFileURL else {
+            return try body()
         }
-        var decoded: MacProviderSettingsData
+        let dir = storageURL.deletingLastPathComponent()
+        if createDirectory {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } else if !FileManager.default.fileExists(atPath: dir.path) {
+            return try body()
+        }
+        let lockURL = dir.appendingPathComponent(".providers.lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            let code = errno
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(code),
+                userInfo: [
+                    NSFilePathErrorKey: lockURL.path,
+                    NSLocalizedDescriptionKey:
+                        "Failed to open provider config lock file: \(String(cString: strerror(code)))",
+                ]
+            )
+        }
+        defer {
+            flock(fd, LOCK_UN)
+            close(fd)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            let code = errno
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(code),
+                userInfo: [
+                    NSFilePathErrorKey: lockURL.path,
+                    NSLocalizedDescriptionKey:
+                        "Failed to acquire provider config lock: \(String(cString: strerror(code)))",
+                ]
+            )
+        }
+        return try body()
+    }
+
+    private func restoreSecret(_ previous: String?, for providerID: String) {
         do {
-            let data = try Data(contentsOf: storageURL)
-            decoded = try JSONDecoder().decode(MacProviderSettingsData.self, from: data)
+            if let previous, !previous.isEmpty {
+                try secretStore.write(previous, for: providerID)
+            } else {
+                try secretStore.delete(for: providerID)
+            }
+        } catch {
+            Self.logger.error(
+                "Failed to roll back Keychain secret for \(providerID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
+    private func readConfigUnlocked(failOnCorrupt: Bool) throws -> MacProviderSettingsData {
+        let data: Data
+        do {
+            data = try Data(contentsOf: storageURL)
+        } catch  where isMissingFileError(error) {
+            return MacProviderSettingsData()
         } catch {
             _lastPersistenceError = error.localizedDescription
             Self.logger.error("Failed to read provider settings: \(error.localizedDescription, privacy: .public)")
+            if failOnCorrupt {
+                throw error
+            }
+            return MacProviderSettingsData()
+        }
+
+        var decoded: MacProviderSettingsData
+        do {
+            decoded = try JSONDecoder().decode(MacProviderSettingsData.self, from: data)
+        } catch {
+            _lastPersistenceError = error.localizedDescription
+            Self.logger.error("Failed to decode provider settings: \(error.localizedDescription, privacy: .public)")
+            if failOnCorrupt {
+                throw error
+            }
             return MacProviderSettingsData()
         }
 
