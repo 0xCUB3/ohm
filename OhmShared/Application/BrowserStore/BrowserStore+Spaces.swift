@@ -91,12 +91,13 @@ extension BrowserStore {
             ImportSpaces(workspaceID: family.workspaceID, windowID: windowID, spaces: spaces.map(\.seed)), from: self)
     }
 
+    @discardableResult
     func updateSpaceIdentity(
         _ spaceID: UUID,
         name: String,
         symbol: String,
         accent: SpaceAccent
-    ) {
+    ) -> Bool {
         sendSpaceSettings(
             SetSpaceIdentity(
                 workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID, name: name,

@@ -333,8 +333,20 @@ struct OrbitGeneralSettingsPane: View {
 // MARK: - Ad Blocker
 
 struct OrbitAdBlockerSettingsPane: View {
+    // MARK: - Types
+
+    private struct PausedSiteRow: Identifiable {
+        let site: SiteContentBlocking
+        let spaceName: String
+
+        var id: String { "\(site.spaceID.uuidString)|\(site.origin.displayName)" }
+    }
+
+    // MARK: - Variables
+
     let browser: BrowserStore
     let core: OhmKernel
+    let spaceAccess: BrowserSpaceAccessController
     let filterListUpdater: BrowserFilterListUpdater?
 
     @State private var isUpdatingLists = false
@@ -343,9 +355,24 @@ struct OrbitAdBlockerSettingsPane: View {
     @State private var newExceptionDomain = ""
     @State private var exceptionError: String?
 
-    private var blockingSites: [SiteContentBlocking] {
-        var seen = Set<SiteOrigin>()
-        return core.state.blockingSites.filter { seen.insert($0.origin).inserted }
+    private var pausedSiteRows: [PausedSiteRow] {
+        var seen = Set<String>()
+        return core.state.blockingSites
+            .compactMap { site -> PausedSiteRow? in
+                guard let space = browser.spaceModel(site.spaceID), !spaceAccess.isLocked(space) else {
+                    return nil
+                }
+                let row = PausedSiteRow(site: site, spaceName: space.settings.name)
+                guard seen.insert(row.id).inserted else { return nil }
+                return row
+            }
+            .sorted { lhs, rhs in
+                if lhs.site.origin.displayName != rhs.site.origin.displayName {
+                    return lhs.site.origin.displayName.localizedStandardCompare(rhs.site.origin.displayName)
+                        == .orderedAscending
+                }
+                return lhs.spaceName.localizedStandardCompare(rhs.spaceName) == .orderedAscending
+            }
     }
 
     private func filterListSummary(for lists: FilterLists) -> String {
@@ -437,17 +464,25 @@ struct OrbitAdBlockerSettingsPane: View {
                         .foregroundStyle(.red)
                 }
 
-                if blockingSites.isEmpty {
+                if pausedSiteRows.isEmpty {
                     Text("No site exceptions")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(blockingSites, id: \.origin) { site in
+                    ForEach(pausedSiteRows) { row in
                         HStack {
-                            Text(site.origin.displayName)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.site.origin.displayName)
+                                if browser.spaceModels.count > 1 {
+                                    Text(row.spaceName)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             Button("Enable Blocking", systemImage: "shield") {
                                 _ = try? core.send(
-                                    SetSiteContentBlocking(spaceID: site.spaceID, origin: site.origin, blocks: true)
+                                    SetSiteContentBlocking(
+                                        spaceID: row.site.spaceID, origin: row.site.origin, blocks: true)
                                 )
                             }
                             .buttonStyle(.borderless)
@@ -460,8 +495,14 @@ struct OrbitAdBlockerSettingsPane: View {
     }
 
     private func addException() {
-        guard let spaceID = browser.selectedSpaceID ?? browser.spaceModels.first?.id else {
+        guard
+            let space = browser.spaceModel(browser.selectedSpaceID) ?? browser.spaceModels.first
+        else {
             exceptionError = String(localized: "No active Space available.")
+            return
+        }
+        guard !spaceAccess.isLocked(space) else {
+            exceptionError = String(localized: "Unlock \(space.settings.name) before adding site exceptions.")
             return
         }
         guard let origin = SiteOrigin(domainInput: newExceptionDomain) else {
@@ -471,7 +512,7 @@ struct OrbitAdBlockerSettingsPane: View {
             return
         }
         do {
-            try core.send(SetSiteContentBlocking(spaceID: spaceID, origin: origin, blocks: false))
+            try core.send(SetSiteContentBlocking(spaceID: space.id, origin: origin, blocks: false))
             newExceptionDomain = ""
             exceptionError = nil
         } catch {
@@ -517,10 +558,12 @@ struct OrbitAdBlockerSettingsPane: View {
 
 struct OrbitSpacesSettingsPane: View {
     let browser: BrowserStore
+    let spaceAccess: BrowserSpaceAccessController
     let dataDeleter: any BrowserSpaceDataDeleting
 
     @State private var renamingSpace: SpaceModel?
     @State private var draftName = ""
+    @State private var renameError: String?
     @State private var deletingSpace: SpaceModel?
     @State private var errorMessage: String?
 
@@ -528,12 +571,18 @@ struct OrbitSpacesSettingsPane: View {
         Form {
             Section {
                 ForEach(browser.spaceModels) { space in
+                    let isLocked = spaceAccess.isLocked(space)
                     HStack(spacing: 10) {
                         Image(systemName: space.settings.symbol)
                             .frame(width: 20)
                             .foregroundStyle(.secondary)
                         Text(space.settings.name)
                             .fontWeight(.medium)
+                        if isLocked {
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if browser.selectedSpaceID == space.id {
                             Text("Active")
                                 .font(.caption2)
@@ -543,17 +592,19 @@ struct OrbitSpacesSettingsPane: View {
                         }
                         Spacer()
                         #if os(macOS)
-                            Menu {
-                                spaceActionMenuItems(for: space)
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .foregroundStyle(.secondary)
+                            if !isLocked || browser.spaceModels.count > 1 {
+                                Menu {
+                                    spaceActionMenuItems(for: space)
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .help("Space Actions")
+                                .accessibilityLabel("Space Actions")
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .fixedSize()
-                            .help("Space Actions")
-                            .accessibilityLabel("Space Actions")
                         #endif
                     }
                     .contentShape(Rectangle())
@@ -568,11 +619,12 @@ struct OrbitSpacesSettingsPane: View {
                                 }
                                 .tint(.red)
                             }
-                            Button("Rename", systemImage: "pencil") {
-                                renamingSpace = space
-                                draftName = space.settings.name
+                            if !isLocked {
+                                Button("Rename", systemImage: "pencil") {
+                                    beginRenaming(space)
+                                }
+                                .tint(.accentColor)
                             }
-                            .tint(.accentColor)
                         }
                     #endif
                 }
@@ -603,12 +655,20 @@ struct OrbitSpacesSettingsPane: View {
                 Form {
                     TextField("Space Name", text: $draftName)
                         .onSubmit { saveRenamedSpace(space) }
+                    if let renameError {
+                        Text(renameError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
                 .formStyle(.grouped)
                 .navigationTitle("Rename Space")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { renamingSpace = nil }
+                        Button("Cancel") {
+                            renameError = nil
+                            renamingSpace = nil
+                        }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { saveRenamedSpace(space) }
@@ -646,13 +706,17 @@ struct OrbitSpacesSettingsPane: View {
 
     @ViewBuilder
     private func spaceActionMenuItems(for space: SpaceModel) -> some View {
+        let isLocked = spaceAccess.isLocked(space)
         Group {
-            Button("Rename", systemImage: "pencil") {
-                renamingSpace = space
-                draftName = space.settings.name
+            if !isLocked {
+                Button("Rename", systemImage: "pencil") {
+                    beginRenaming(space)
+                }
             }
             if browser.spaceModels.count > 1 {
-                Divider()
+                if !isLocked {
+                    Divider()
+                }
                 Button("Delete Space", systemImage: "trash", role: .destructive) {
                     deletingSpace = space
                 }
@@ -661,16 +725,37 @@ struct OrbitSpacesSettingsPane: View {
         .labelStyle(.titleAndIcon)
     }
 
+    private func beginRenaming(_ space: SpaceModel) {
+        guard !spaceAccess.isLocked(space) else { return }
+        renameError = nil
+        draftName = space.settings.name
+        renamingSpace = space
+    }
+
     private func saveRenamedSpace(_ space: SpaceModel) {
         let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        browser.updateSpaceIdentity(
+        if trimmed == space.settings.name {
+            renameError = nil
+            renamingSpace = nil
+            return
+        }
+        guard !spaceAccess.isLocked(space) else {
+            renameError = String(localized: "Unlock this Space before renaming it.")
+            return
+        }
+        let updated = browser.updateSpaceIdentity(
             space.id,
             name: trimmed,
             symbol: space.settings.symbol,
             accent: space.settings.accent
         )
-        renamingSpace = nil
+        if updated {
+            renameError = nil
+            renamingSpace = nil
+        } else {
+            renameError = String(localized: "Couldn’t rename this Space.")
+        }
     }
 }
 

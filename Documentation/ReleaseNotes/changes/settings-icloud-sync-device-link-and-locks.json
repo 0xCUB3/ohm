@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "icloud-sync-settings-and-conflict-resolution",
+      "category": "new",
+      "message": "Added iCloud Sync status, controls, and conflict resolution in Settings → Devices.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "device-link-access-and-remote-ask-streaming",
+      "category": "improved",
+      "message": "Added per-device Ask & Tabs access controls and live pairing timers in Settings → Devices, fixed first-turn streaming for remote Ask, and clarified offline connection errors.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "settings-locked-space-and-ad-blocker-fixes",
+      "category": "fixed",
+      "message": "Fixed Settings to respect Space locks in Privacy, Spaces, and Ad Blocker, and to show per-Space paused sites separately.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

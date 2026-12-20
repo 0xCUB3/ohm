@@ -393,6 +393,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func run(_ request: RemoteAskRequest) -> RemoteAskResponse? {
+        installEventForwarderIfNeeded()
         guard
             let thread = ask()?.hostTurn(
                 sessionID: nil, prompt: request.prompt, steer: false, workspacePath: request.workspacePath,
