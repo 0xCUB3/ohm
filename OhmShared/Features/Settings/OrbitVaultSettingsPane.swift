@@ -24,7 +24,6 @@ struct OrbitVaultSettingsPane: View {
     @State private var summaries: [VaultCredentialSummary] = []
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var isLoading = false
-    @State private var isUnlockingSpace = false
     @State private var statusMessage: String?
 
     private var selectedSpace: SpaceModel? {
@@ -42,25 +41,12 @@ struct OrbitVaultSettingsPane: View {
 
             if let space = selectedSpace, let vault {
                 if spaceAccess.isLocked(space) {
-                    Section("Locked Space") {
-                        let isUnlocking = isUnlockingSpace || spaceAccess.isAuthenticating(space)
-                        ContentUnavailableView {
-                            Label("Space Locked", systemImage: "lock.fill")
-                        } description: {
-                            Text("Unlock \(space.settings.name) to view or manage Ohm Vault credentials.")
-                        } actions: {
-                            Button(isUnlocking ? "Unlocking…" : "Unlock") {
-                                guard !isUnlockingSpace, !spaceAccess.isAuthenticating(space) else { return }
-                                isUnlockingSpace = true
-                                Task {
-                                    defer { isUnlockingSpace = false }
-                                    _ = await spaceAccess.unlock(space)
-                                }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(isUnlocking)
-                        }
-                    }
+                    OrbitSettingsLockedSpaceSection(
+                        space: space,
+                        spaceAccess: spaceAccess,
+                        description: "Unlock \(space.settings.name) to view or manage Ohm Vault credentials."
+                    )
+                    .id(space.id)
                 } else {
                     importSection(space: space, vault: vault)
                     policySection(space: space, vault: vault)
@@ -173,6 +159,7 @@ struct OrbitVaultSettingsPane: View {
         let defaultBinding = Binding<VaultAgentPolicy>(
             get: { vault.spaceDefaultPolicy(for: space.id) },
             set: { newValue in
+                guard !spaceAccess.isLocked(space) else { return }
                 vault.setSpaceDefaultPolicy(newValue, for: space.id)
                 Task { await reload(for: space) }
             }
@@ -238,6 +225,7 @@ struct OrbitVaultSettingsPane: View {
                             selection: Binding<VaultAgentPolicy?>(
                                 get: { vault.credentialPolicyOverride(for: item.id, in: space.id) },
                                 set: { newPolicy in
+                                    guard !spaceAccess.isLocked(space) else { return }
                                     vault.setCredentialPolicy(newPolicy, for: item.id, in: space.id)
                                     Task { await reload(for: space) }
                                 }

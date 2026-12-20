@@ -4,11 +4,76 @@ import SwiftUI
 // MARK: - Devices (Device Link)
 
 struct OrbitDevicesSettingsPane: View {
+    // MARK: - Types
+
+    private struct CloudSyncConfirmation: Equatable {
+        enum Operation: Equatable {
+            case replaceCloud(token: UUID)
+            case replaceDevice(token: UUID)
+            case pullFromICloud
+
+            @MainActor
+            func perform(on cloudSync: BrowserCloudSyncController) async {
+                switch self {
+                case .replaceCloud(let token): await cloudSync.resolveUsingThisDevice(matching: token)
+                case .replaceDevice(let token): await cloudSync.resolveUsingICloud(matching: token)
+                case .pullFromICloud: await cloudSync.pullFromICloud()
+                }
+            }
+        }
+
+        let title: LocalizedStringKey
+        let message: LocalizedStringKey
+        let confirmTitle: LocalizedStringKey
+        let isDestructive: Bool
+        let operation: Operation
+
+        static func replaceCloud(token: UUID) -> Self {
+            Self(
+                title: "Replace the iCloud Copy?",
+                message: "Replace Ohm’s iCloud data with the copy on this device.",
+                confirmTitle: "Keep This Device",
+                isDestructive: true,
+                operation: .replaceCloud(token: token)
+            )
+        }
+
+        static func replaceDevice(token: UUID) -> Self {
+            Self(
+                title: "Replace This Device’s Copy?",
+                message: "Replace Ohm’s data on this device with the copy in iCloud.",
+                confirmTitle: "Replace This Device",
+                isDestructive: true,
+                operation: .replaceDevice(token: token)
+            )
+        }
+
+        static var pullFromICloud: Self {
+            Self(
+                title: "Pull from iCloud?",
+                message: "Pull from iCloud to recover an incomplete download.",
+                confirmTitle: "Pull from iCloud",
+                isDestructive: false,
+                operation: .pullFromICloud
+            )
+        }
+
+        @MainActor
+        func perform(on cloudSync: BrowserCloudSyncController) async {
+            await operation.perform(on: cloudSync)
+        }
+    }
+
+    // MARK: - Variables
+
     let ohm: OhmIntelligenceHost?
 
+    @Environment(BrowserCloudSyncController.self) private var cloudSync: BrowserCloudSyncController?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var pairingNearbyMac: BrowserNearbyDevice?
     @State private var pairingCode = ""
     @State private var pendingRemoveDevice: BrowserLinkedDevice?
+    @State private var pendingCloudSyncAction: CloudSyncConfirmation?
 
     private var sanitizedPairingCode: String {
         pairingCode.filter(\.isNumber)
@@ -16,6 +81,10 @@ struct OrbitDevicesSettingsPane: View {
 
     var body: some View {
         Form {
+            if let cloudSync {
+                cloudSyncSection(cloudSync)
+            }
+
             if let deviceLink = ohm?.intelligence?.deviceLink {
                 if deviceLink.canHost {
                     Section("Host on This Mac") {
@@ -29,6 +98,11 @@ struct OrbitDevicesSettingsPane: View {
                         if deviceLink.isHosting {
                             if let invite = deviceLink.invite {
                                 LabeledContent("Pairing Code", value: invite.code)
+                                LabeledContent("Expires") {
+                                    Text(invite.expiresAt, style: .timer)
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                                 HStack {
                                     Text(invite.url.absoluteString)
                                         .font(.caption.monospaced())
@@ -106,18 +180,47 @@ struct OrbitDevicesSettingsPane: View {
                     #endif
                 }
 
-                Section("Linked Devices") {
+                Section {
                     if deviceLink.paired.isEmpty {
                         Text("No linked devices")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(deviceLink.paired) { device in
                             HStack {
-                                Label(device.name, systemImage: device.symbol)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Label(device.name, systemImage: device.symbol)
+                                    if device.isReachable {
+                                        Text("Online")
+                                            .font(.caption)
+                                            .foregroundStyle(OhmStatusTone.success.color)
+                                    } else {
+                                        Text(
+                                            "Offline · Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))"
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    }
+                                }
                                 Spacer()
-                                Text(device.isReachable ? "Online" : "Offline")
-                                    .font(.caption)
-                                    .foregroundStyle(device.isReachable ? OhmStatusTone.success.color : .secondary)
+                                if deviceLink.canHost {
+                                    Picker(
+                                        "Access",
+                                        selection: Binding(
+                                            get: { device.access },
+                                            set: { access in
+                                                guard access != device.access else { return }
+                                                Task { await deviceLink.setAccess(access, for: device.id) }
+                                            }
+                                        )
+                                    ) {
+                                        ForEach(BrowserDeviceLinkAccess.allCases) { access in
+                                            Label(access.title, systemImage: access.symbol).tag(access)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.menu)
+                                    .fixedSize()
+                                }
                                 Button("Remove", role: .destructive) {
                                     pendingRemoveDevice = device
                                 }
@@ -133,6 +236,14 @@ struct OrbitDevicesSettingsPane: View {
                             #endif
                         }
                     }
+                } header: {
+                    Text("Linked Devices")
+                } footer: {
+                    if deviceLink.canHost {
+                        Text(
+                            "Tabs & Read Ask shares tabs and lets linked devices view Ask threads without running prompts. Run Ask & Tabs also lets them run Ask and approve actions on this Mac."
+                        )
+                    }
                 }
             } else {
                 Section("Devices") {
@@ -143,6 +254,30 @@ struct OrbitDevicesSettingsPane: View {
         .formStyle(.grouped)
         .sheet(item: $pairingNearbyMac) { mac in
             nearbyPairingSheet(for: mac)
+        }
+        .confirmationDialog(
+            pendingCloudSyncAction?.title ?? "Confirm iCloud Sync",
+            isPresented: .isPresent($pendingCloudSyncAction),
+            titleVisibility: .visible
+        ) {
+            if let action = pendingCloudSyncAction {
+                Button(action.confirmTitle, role: action.isDestructive ? .destructive : nil) {
+                    pendingCloudSyncAction = nil
+                    guard let cloudSync else { return }
+                    Task { await action.perform(on: cloudSync) }
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingCloudSyncAction = nil }
+        } message: {
+            if let action = pendingCloudSyncAction {
+                Text(action.message)
+            }
+        }
+        .onChange(of: cloudSync?.reconciliationToken) { _, _ in
+            pendingCloudSyncAction = nil
+        }
+        .onChange(of: cloudSync?.isEnabled) { _, _ in
+            pendingCloudSyncAction = nil
         }
         .confirmationDialog(
             "Remove Linked Device?",
@@ -162,6 +297,18 @@ struct OrbitDevicesSettingsPane: View {
                 Text("Remove “\(device.name)” from your linked devices? You can pair it again later.")
             }
         }
+        .task(id: ohm?.intelligence?.deviceLink.invite) {
+            guard let invite = ohm?.intelligence?.deviceLink.invite else { return }
+            let remaining = invite.expiresAt.timeIntervalSinceNow
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            guard !Task.isCancelled,
+                let deviceLink = ohm?.intelligence?.deviceLink,
+                deviceLink.invite == invite
+            else { return }
+            await deviceLink.cancelPairing()
+        }
         .task {
             let deviceLink = ohm?.activate().deviceLink
             deviceLink?.startBrowsingNearby()
@@ -169,6 +316,93 @@ struct OrbitDevicesSettingsPane: View {
         .onDisappear {
             ohm?.intelligence?.deviceLink.stopBrowsingNearby()
         }
+    }
+
+    // MARK: - Actions - Sections
+
+    @ViewBuilder
+    private func cloudSyncSection(_ cloudSync: BrowserCloudSyncController) -> some View {
+        Section("iCloud Sync") {
+            Toggle(
+                "Sync with iCloud",
+                isOn: Binding(
+                    get: { cloudSync.isEnabled },
+                    set: { cloudSync.isEnabled = $0 }
+                )
+            )
+
+            LabeledContent("Status") {
+                Label(String(localized: cloudSync.phase.title), systemImage: cloudSync.phase.symbol)
+                    .foregroundStyle(statusColor(for: cloudSync.phase.tone))
+            }
+
+            if let lastSuccessAt = cloudSync.lastSuccessAt {
+                LabeledContent(
+                    "Last Synced",
+                    value: lastSuccessAt.formatted(date: .abbreviated, time: .shortened)
+                )
+            }
+
+            if let errorDescription = cloudSync.errorDescription {
+                Text(errorDescription)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if cloudSync.requiresAppUpdate {
+                Label("Update Ohm to sync newer iCloud changes.", systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            if cloudSync.cloudDataWasRemoved {
+                Label("Ohm’s iCloud data was removed from another device.", systemImage: "icloud.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let conflict = cloudSync.conflict {
+                Text(
+                    "This device has ^[\(conflict.localSpaceCount) Space](inflect: true) (^[\(conflict.localRecordCount) item](inflect: true)) and iCloud has ^[\(conflict.cloudSpaceCount) Space](inflect: true) (^[\(conflict.cloudRecordCount) item](inflect: true))."
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+                Button("Keep This Device") {
+                    pendingCloudSyncAction = .replaceCloud(token: cloudSync.reconciliationToken)
+                }
+
+                Button("Replace This Device with iCloud", role: .destructive) {
+                    pendingCloudSyncAction = .replaceDevice(token: cloudSync.reconciliationToken)
+                }
+            } else if cloudSync.isEnabled {
+                let isBusy = cloudSync.phase == .syncing || cloudSync.phase == .checking
+                HStack {
+                    Button("Sync Now") {
+                        Task { await cloudSync.syncNow() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isBusy)
+
+                    Button("Pull from iCloud…") {
+                        pendingCloudSyncAction = .pullFromICloud
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(isBusy || cloudSync.phase.keepsCloudOutOfReach)
+                }
+            }
+        }
+    }
+
+    private func statusColor(for tone: StatusTone?) -> Color {
+        guard let tone else { return .secondary }
+        let rgb = colorScheme == .dark ? tone.dark : tone.light
+        return Color(
+            .sRGB,
+            red: Double(rgb.red) / 255,
+            green: Double(rgb.green) / 255,
+            blue: Double(rgb.blue) / 255
+        )
     }
 
     @ViewBuilder
@@ -236,6 +470,40 @@ struct OrbitDevicesSettingsPane: View {
     }
 }
 
+// MARK: - Locked Space Section
+
+struct OrbitSettingsLockedSpaceSection: View {
+    // MARK: - Variables
+
+    let space: SpaceModel
+    let spaceAccess: BrowserSpaceAccessController
+    let description: LocalizedStringKey
+
+    @State private var isUnlockingSpace = false
+
+    var body: some View {
+        Section("Locked Space") {
+            let isUnlocking = isUnlockingSpace || spaceAccess.isAuthenticating(space)
+            ContentUnavailableView {
+                Label("Space Locked", systemImage: "lock.fill")
+            } description: {
+                Text(description)
+            } actions: {
+                Button(isUnlocking ? "Unlocking…" : "Unlock") {
+                    guard !isUnlockingSpace, !spaceAccess.isAuthenticating(space) else { return }
+                    isUnlockingSpace = true
+                    Task {
+                        defer { isUnlockingSpace = false }
+                        _ = await spaceAccess.unlock(space)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isUnlocking)
+            }
+        }
+    }
+}
+
 // MARK: - Privacy & Website Data
 
 struct OrbitPrivacySettingsPane: View {
@@ -265,8 +533,17 @@ struct OrbitPrivacySettingsPane: View {
             OrbitSettingsSpacePickerSection(spaces: browser.spaceModels, selection: $selectedSpaceID)
 
             if let space = selectedSpace {
-                clearDataSection(for: space)
-                websiteDataSection
+                if spaceAccess.isLocked(space) {
+                    OrbitSettingsLockedSpaceSection(
+                        space: space,
+                        spaceAccess: spaceAccess,
+                        description: "Unlock \(space.settings.name) to view or clear browsing data."
+                    )
+                    .id(space.id)
+                } else {
+                    clearDataSection(for: space)
+                    websiteDataSection
+                }
             }
         }
         .formStyle(.grouped)
@@ -324,6 +601,8 @@ struct OrbitPrivacySettingsPane: View {
         ) {
             guard let space = selectedSpace, !spaceAccess.isLocked(space) else {
                 websiteData = nil
+                pendingClearData = nil
+                pendingWebsiteDataRemoval = nil
                 return
             }
             let list = BrowserWebsiteDataList(

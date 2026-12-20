@@ -110,8 +110,8 @@ struct OrbitSettingsView: View {
                 ]
             case .devices:
                 [
-                    "device", "devices", "sync", "link", "device link", "pair", "pairing", "mac",
-                    "iphone", "ipad", "handoff", "network", "nearby", "invite",
+                    "device", "devices", "sync", "icloud", "cloud", "conflict", "link", "device link", "pair",
+                    "pairing", "mac", "iphone", "ipad", "handoff", "network", "nearby", "invite",
                 ]
             case .passwords:
                 [
@@ -354,9 +354,10 @@ struct OrbitSettingsView: View {
         case .general:
             OrbitGeneralSettingsPane(browser: browser, searchCatalog: searchCatalog)
         case .adBlocker:
-            OrbitAdBlockerSettingsPane(browser: browser, core: browser.core, filterListUpdater: filterListUpdater)
+            OrbitAdBlockerSettingsPane(
+                browser: browser, core: browser.core, spaceAccess: spaceAccess, filterListUpdater: filterListUpdater)
         case .spaces:
-            OrbitSpacesSettingsPane(browser: browser, dataDeleter: dataDeleter)
+            OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
         #if os(macOS)
             case .shortcuts:
                 OrbitShortcutsSettingsPane(shortcuts: shortcuts)

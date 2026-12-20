@@ -91,16 +91,24 @@ extension BrowserStore {
             ImportSpaces(workspaceID: family.workspaceID, windowID: windowID, spaces: spaces.map(\.seed)), from: self)
     }
 
+    @discardableResult
     func updateSpaceIdentity(
         _ spaceID: UUID,
         name: String,
         symbol: String,
         accent: SpaceAccent
-    ) {
-        sendSpaceSettings(
-            SetSpaceIdentity(
-                workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID, name: name,
-                symbol: symbol, accent: accent))
+    ) -> Rejection? {
+        let owner = profileSettingsBrowser
+        do throws(Rejection) {
+            try owner.family.commit(
+                SetSpaceIdentity(
+                    workspaceID: owner.family.workspaceID, spaceID: spaceID, name: name,
+                    symbol: symbol, accent: accent),
+                from: owner)
+            return nil
+        } catch {
+            return error
+        }
     }
 
     func setDefaultSpace(_ spaceID: UUID) {

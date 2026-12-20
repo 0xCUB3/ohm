@@ -4,7 +4,6 @@ import UIKit
 struct MobileBrowserWindowScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(BrowserCloudSyncController.self) private var cloudSync
     @Environment(OhmIntelligenceHost.self) private var ohm
 
     private let memoryPressure: BrowserMemoryPressureMonitor

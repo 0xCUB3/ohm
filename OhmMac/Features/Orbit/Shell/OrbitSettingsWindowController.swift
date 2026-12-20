@@ -79,6 +79,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         )
         .environment(application.ohm)
         .environment(application.vault)
+        .environment(application.cloudSync)
         .environment(resolvedBrowser.core)
         .environment(resolvedBrowser.core.engines)
         .environment(\.filterListUpdater, application.filterLists)

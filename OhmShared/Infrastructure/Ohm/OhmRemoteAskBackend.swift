@@ -190,6 +190,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 try Task.checkCancellation()
                 return try await $0.sendChatMessage(send)
             }
+        } catch is CancellationError {
+            return
         } catch {
             continuation.yield(.failed(error.localizedDescription))
             return
@@ -303,6 +305,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 }
                 detailEpoch = pollStartEpoch
                 lastAnswer = .now
+            } catch is CancellationError {
+                return
             } catch {
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
                 continuation.yield(.failed(error.localizedDescription))
