@@ -525,29 +525,42 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
     }
 
-    func testSidebarRowLayoutNormalizationAndPresets() throws {
-        var layout = AskSidebarRowLayout.default
-        XCTAssertEqual(layout.matchingPreset, .standard)
-        XCTAssertTrue(layout.isDefault)
+    @MainActor
+    func testEnqueueQueuesWhileRunningDrainsFIFOOnCompletedAndClearsOnStop() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
 
-        // Title can never be hidden.
-        layout = layout.moving(tokenID: AskSidebarRowItem.title.rawValue, to: .hidden)
-        XCTAssertFalse(layout.hidden.contains { $0.item == .title })
+        let thread = store.startThread()
+        XCTAssertTrue(store.enqueue("First", in: thread.id))
+        await backend.waitForRun()
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
 
-        // Compact preset puts title on top and workspace+status on bottom.
-        let compact = layout.applying(preset: .compact)
-        XCTAssertEqual(compact.matchingPreset, .compact)
-        XCTAssertEqual(compact.top.map(\.item), [.title])
-        XCTAssertTrue(compact.middle.isEmpty)
+        XCTAssertTrue(store.enqueue("Second", in: thread.id))
+        XCTAssertTrue(store.enqueue("Third", in: thread.id))
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Second", "Third"])
 
-        // Codable round-trip preserves toggles and custom layout.
-        var custom = compact.togglingCompact(tokenID: AskSidebarRowItem.workspace.rawValue)
-        custom.titleWraps = true
-        custom.uniformHeight = true
-        let decoded = try JSONDecoder().decode(AskSidebarRowLayout.self, from: JSONEncoder().encode(custom))
-        XCTAssertEqual(decoded.normalized(), custom.normalized())
-        XCTAssertTrue(decoded.titleWraps)
-        XCTAssertTrue(decoded.uniformHeight)
+        let queuedItem = try XCTUnwrap(store.queuedFollowUps(in: thread.id).last)
+        store.removeQueuedFollowUp(queuedItem.id, in: thread.id)
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Second"])
+
+        XCTAssertTrue(store.enqueue("Fourth", in: thread.id))
+        backend.emit(.completed("First done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.count == 2 }
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.prompt, "Second")
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Fourth"])
+
+        await backend.waitForRun()
+        store.stop(thread.id)
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        backend.finishStream()
     }
 
     func testTurnAttachmentsPersistAcrossReload() throws {

@@ -67,12 +67,11 @@ struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
-    @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
+    @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     #if os(macOS)
         @State private var engineFailure: String?
         @State private var newRuleDomain = ""
         @State private var newRuleEngine: EngineKind?
-        @State private var showsSidebarRowCustomizer = false
         @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
 
         private var defaultEngine: EngineKind {
@@ -102,33 +101,8 @@ struct OrbitGeneralSettingsPane: View {
                     OrbitAppIconPicker()
                     Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
                     Toggle("Show favorites on blank page", isOn: $showsFavoritesOnBlankPage)
-                    LabeledContent {
-                        HStack(spacing: 8) {
-                            Text(sidebarLayoutStore.layout.matchingPreset?.title ?? String(localized: "Custom"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if !sidebarLayoutStore.layout.isDefault {
-                                Button("Reset") {
-                                    sidebarLayoutStore.reset()
-                                }
-                                .controlSize(.small)
-                            }
-                            Button("Customize…") {
-                                showsSidebarRowCustomizer = true
-                            }
-                            .controlSize(.small)
-                        }
-                    } label: {
-                        Text("Sidebar Thread Rows")
-                        Text("Choose what Ask thread cards show, and where.")
-                    }
                 #endif
-                Toggle(
-                    isOn: Binding(
-                        get: { sidebarLayoutStore.layout.workingShelfEnabled },
-                        set: { sidebarLayoutStore.layout.workingShelfEnabled = $0 }
-                    )
-                ) {
+                Toggle(isOn: $workingShelfEnabled) {
                     Text("Working section")
                     #if os(macOS)
                         Text("Group background running threads into a collapsible Working shelf at the bottom.")
@@ -137,11 +111,6 @@ struct OrbitGeneralSettingsPane: View {
                     #endif
                 }
             }
-            #if os(macOS)
-                .sheet(isPresented: $showsSidebarRowCustomizer) {
-                    OrbitSidebarRowLayoutSheet(store: sidebarLayoutStore)
-                }
-            #endif
 
             Section("Search") {
                 #if os(macOS)

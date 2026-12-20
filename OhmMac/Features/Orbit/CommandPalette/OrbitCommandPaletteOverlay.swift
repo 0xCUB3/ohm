@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Destination when dispatching a prompt from Command Bar `Ask` mode.
 enum OrbitAskDispatchDestination: Equatable, Sendable {
-    /// Default `Return`: opens the full-screen Ask workspace tab.
+    /// Default `Return`: opens the full-screen Ask Tab.
     case fullTab
-    /// `Option+Return`: opens side-by-side in the right-hand Ask sidebar.
+    /// `Option+Return`: opens side-by-side in Ask Side.
     case sidebar
     /// `Cmd+Return`: launches in the background into the `Working` shelf.
     case background
@@ -20,14 +20,14 @@ enum OrbitAskDispatchDestination: Equatable, Sendable {
 /// Minimal, native two-mode center Command Bar (`Search` | `Ask`).
 /// - `Tab` (or clicking the right-side segmented pill) switches cleanly between `Search` and `Ask`
 ///   without mutating the user's typed query.
-/// - `Ask` mode dispatches straight to the full-screen Ask tab (`Return`), right-hand Ask sidebar
-///   (`⌥Return`), or background `Working` shelf (`⌘Return`).
+/// - `Ask` mode dispatches straight to the Ask Tab (`Return`), Ask Side (`⌥Return`),
+///   or background `Working` shelf (`⌘Return`).
 /// - `Search` mode shows up to 6 crisp rows (inline URL completion, open tabs, history, web search, and `>` commands).
 struct OrbitCommandPaletteOverlay: View {
     let model: BrowserRootModel
     let controller: OrbitCommandPaletteController
     let onOpenInTab: (UUID) -> Void
-    let onOpenInSplit: (UUID) -> Void
+    let onOpenInDrawer: (UUID) -> Void
     let onToggleSidebar: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
 
@@ -465,7 +465,7 @@ struct OrbitCommandPaletteOverlay: View {
         case .fullTab:
             onOpenInTab(thread.id)
         case .sidebar:
-            onOpenInSplit(thread.id)
+            onOpenInDrawer(thread.id)
         case .background:
             break
         }

@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-minimal-sidebar-rows-and-follow-up-queue",
+      "category": "improved",
+      "message": "Ask uses calmer two-line sidebar rows, semantic accent status indicators, compact approval queue counters, and follow-up queuing while a reply is running.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-composer-keyboard-refinements",
+      "category": "improved",
+      "message": "Ask on the Mac removes the custom sidebar row layout editor in favor of a consistent native row layout and refines composer keyboard handling.",
+      "platforms": ["mac"]
+    }
+  ]
+}

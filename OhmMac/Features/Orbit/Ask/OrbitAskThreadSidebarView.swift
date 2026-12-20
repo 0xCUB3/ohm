@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Thread triage sidebar with Pinned, Active, collapsible Working and Settled shelves,
-/// customizable thread row cards, hover quick-settle, and subtle undo toast.
+/// native thread row cards, hover quick-settle, and subtle undo toast.
 struct OrbitAskThreadSidebar: View {
     // MARK: - Variables
 
@@ -19,27 +19,24 @@ struct OrbitAskThreadSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFieldFocused: Bool
     @FocusState private var renamingFieldFocused: Bool
-    @State private var layoutStore = AskSidebarRowLayoutStore.shared
     @State private var searchText = ""
     @State private var showsSearch = false
-    @State private var showsLayoutSheet = false
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
     @State private var threadPendingDeletion: BrowserAskThread?
     @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
-    private var layout: AskSidebarRowLayout { layoutStore.layout }
     private var showHost: Bool { ask.hosts.count > 1 }
     private var buckets: AskSessionStore.TriageBuckets {
         ask.triageBuckets(
-            workingShelfEnabled: layout.workingShelfEnabled,
+            workingShelfEnabled: true,
             query: searchText,
             isSpaceLocked: isSpaceLocked,
             spaceIDForTab: spaceIDForTab
         )
     }
-    private var showsWorkingShelf: Bool { layout.workingShelfEnabled && !buckets.working.isEmpty }
+    private var showsWorkingShelf: Bool { !buckets.working.isEmpty }
     private var showsBottomShelves: Bool { showsWorkingShelf || !buckets.settled.isEmpty }
 
     // MARK: - Body
@@ -75,7 +72,6 @@ struct OrbitAskThreadSidebar: View {
             }
         }
         .background { Color.primary.opacity(colorScheme == .dark ? 0.03 : 0.022) }
-        .sheet(isPresented: $showsLayoutSheet) { OrbitSidebarRowLayoutSheet(store: layoutStore) }
         .confirmationDialog(
             "Delete Thread?",
             isPresented: Binding(
@@ -133,18 +129,6 @@ struct OrbitAskThreadSidebar: View {
             .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
             .accessibilityLabel("Filter threads")
             .help("Filter threads")
-
-            Button {
-                showsLayoutSheet = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
-            .accessibilityLabel("Customize sidebar rows")
-            .help("Customize sidebar rows")
 
             if showHost {
                 Menu {
@@ -358,7 +342,6 @@ struct OrbitAskThreadSidebar: View {
         } else {
             OrbitAskSidebarThreadCard(
                 snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
-                layout: layout,
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
                 canQuickSettle: item.canSettle || item.isSettled,
@@ -460,7 +443,6 @@ private struct OrbitAskSidebarThreadCard: View {
     // MARK: - Variables
 
     let snapshot: OrbitAskSidebarRowSnapshot
-    let layout: AskSidebarRowLayout
     let showHost: Bool
     let isSelected: Bool
     let canQuickSettle: Bool
@@ -483,7 +465,6 @@ private struct OrbitAskSidebarThreadCard: View {
             Button(action: onSelect) {
                 OrbitAskSidebarRowContent(
                     snapshot: snapshot,
-                    layout: layout,
                     showHost: showHost,
                     isSelected: isSelected,
                     isHovered: isHovered

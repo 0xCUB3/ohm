@@ -49,8 +49,7 @@ struct OrbitMacShellView: View {
     @State private var edgePeekDismissTask: Task<Void, Never>?
     /// Independent thread selection for the Companion Ask Drawer (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
-    /// Remembers the last drawer thread per web tab so closing a drawer auto-settles
-    /// idle chats while reopening on the same tab brings that conversation right back.
+    /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
     @State private var paletteController = OrbitCommandPaletteController()
     @State private var selectionDot = OrbitSelectionDotController()
@@ -75,6 +74,15 @@ struct OrbitMacShellView: View {
     /// Single derived source of truth for which thread is currently open in the Ask Drawer.
     private var activeDrawerThreadID: UUID? {
         isAskDrawerVisible ? drawerSelectedThreadID : nil
+    }
+
+    /// Yields Escape to the Ask composer while a turn is running or a draft is non-empty
+    /// so Esc stops the turn or clears the draft before dismissing the Side drawer.
+    private var drawerClaimsEscape: Bool {
+        guard isAskDrawerVisible, let ask = ohm?.intelligence?.ask else { return false }
+        let thread = drawerSelectedThreadID.flatMap { ask.thread($0) }
+        let hasDraft = !ask.draft(for: drawerSelectedThreadID).isEmpty
+        return (thread?.isRunning == true || hasDraft) && (NSApp.keyWindow?.firstResponder is NSTextView)
     }
 
     private func chromeMorphAnimation(opening: Bool) -> Animation? {
@@ -313,7 +321,7 @@ struct OrbitMacShellView: View {
             }
             .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
             .onChange(of: model.browser.shownSpace?.id) { _, _ in
-                if showsAskDrawer { closeAskDrawer(settles: false) }
+                if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 quickSwitcher.cancel()
             }
             .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
@@ -344,7 +352,7 @@ struct OrbitMacShellView: View {
                     ) == nil
                 {
                     drawerSelectedThreadID = nil
-                    if showsAskDrawer { closeAskDrawer(settles: false) }
+                    if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 }
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
@@ -401,7 +409,7 @@ struct OrbitMacShellView: View {
             .onDisappear {
                 resetEdgePeekState()
                 agentBeads.onSelectThread = nil
-                agentBeads.onOpenInSplit = nil
+                agentBeads.onOpenInDrawer = nil
                 agentBeads.onOpenInTab = nil
             }
     }
@@ -476,7 +484,7 @@ struct OrbitMacShellView: View {
                 agentBeads.onSelectThread = { threadID in
                     handleStatusThreadClick(threadID: threadID)
                 }
-                agentBeads.onOpenInSplit = { threadID in
+                agentBeads.onOpenInDrawer = { threadID in
                     openAskInDrawer(threadID: threadID)
                 }
                 agentBeads.onOpenInTab = { threadID in
@@ -489,10 +497,10 @@ struct OrbitMacShellView: View {
                     lastDrawerThreadByTabID[tabID] = newID
                 }
             }
-            // Switching to the unified New Tab / Ask surface closes the side drawer cleanly without settling.
+            // Switching to the unified New Tab / Ask surface closes the Side drawer cleanly without settling.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
                 if showingAsk && showsAskDrawer {
-                    closeAskDrawer(settles: false)
+                    closeAskDrawer(restorePageFocus: false)
                 }
             }
             // Sync ⌘S / menu-bar toggleSidebar (`chrome.columnVisibility`) with Orbit's spring morph.
@@ -578,7 +586,7 @@ struct OrbitMacShellView: View {
                 model: model,
                 controller: paletteController,
                 onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
-                onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) },
+                onOpenInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
                 onToggleSidebar: { toggleSidebarLayout() },
                 onOpenSettings: { destination in openSettingsDestination(destination) }
             )
@@ -753,7 +761,7 @@ struct OrbitMacShellView: View {
                         controller: selectionDot,
                         ohm: ohm,
                         spaceID: model.browser.shownSpace?.id,
-                        onOpenInSplit: { threadID in openAskInDrawer(threadID: threadID) }
+                        onOpenInDrawer: { threadID in openAskInDrawer(threadID: threadID) }
                     )
                     .zIndex(20)
                 }
@@ -767,7 +775,7 @@ struct OrbitMacShellView: View {
                     boundThreadID: $drawerSelectedThreadID,
                     isPresented: isAskDrawerVisible,
                     isPalettePresented: paletteController.isPresented,
-                    isEscapeClaimed: selectionDot.isExpanded || activePeekRequest != nil,
+                    isEscapeClaimed: selectionDot.isExpanded || activePeekRequest != nil || drawerClaimsEscape,
                     onOpenSettings: { destination in openSettingsDestination(destination) },
                     onExpandToFullTab: { promoteDrawerToFullTab() },
                     onCloseDrawer: { closeAskDrawer() }
@@ -781,7 +789,7 @@ struct OrbitMacShellView: View {
                             defaultWidth: Double(OrbitTokens.askDrawerWidth),
                             invertDelta: true,
                             liveWidth: $liveAskDrawerWidth,
-                            accessibilityLabel: "Resize Ask Drawer"
+                            accessibilityLabel: "Resize Ask Side"
                         )
                         .offset(x: split ? 0 : -OrbitTokens.bezel / 2)
                     }
@@ -1112,7 +1120,7 @@ struct OrbitMacShellView: View {
             let ask = ohm?.activate().ask
             let lockedIDs = model.lockedSpaceIDs
             let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
-            // Reopen the conversation previously associated with this web tab (even if auto-settled on close),
+            // Reopen the conversation previously associated with this web tab,
             // or open a clean draft (`nil`) without inserting a phantom "New Thread" into the sidebar.
             if let tabID = model.browser.shownTab?.id {
                 if let remembered = lastDrawerThreadByTabID[tabID],
@@ -1194,25 +1202,29 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func closeAskDrawer(settles: Bool = true) {
-        if let id = drawerSelectedThreadID {
-            if let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
-                lastDrawerThreadByTabID[tabID] = id
-            }
-            if settles {
-                // Idle, unpinned drawer conversations auto-settle on close so Active and top-bar status stay clean,
-                // while reopening on the same tab brings that conversation right back.
-                ohm?.intelligence?.ask.settleIfIdleFromDrawer(id)
-            }
+    private func closeAskDrawer(restorePageFocus: Bool = true) {
+        if let id = drawerSelectedThreadID,
+            let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask
+        {
+            lastDrawerThreadByTabID[tabID] = id
         }
         withAnimation(chromeMorphAnimation(opening: false)) {
             showsAskDrawer = false
+        }
+        if restorePageFocus, let page = model.pages.activePage, let window = page.nativeView.window,
+            window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil
+        {
+            let responder = window.firstResponder as? NSView
+            if responder?.isDescendant(of: page.nativeView) != true {
+                page.focusRestoration.requestPageFocus()
+                window.makeFirstResponder(page.nativeView)
+            }
         }
     }
 
     private func promoteDrawerToFullTab() {
         let targetID = drawerSelectedThreadID
-        closeAskDrawer(settles: false)
+        closeAskDrawer(restorePageFocus: false)
         if let targetID {
             openAskInTab(threadID: targetID)
         } else {
@@ -1235,7 +1247,7 @@ struct OrbitMacShellView: View {
                 id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
             ) != nil
         else { return }
-        if showsAskDrawer { closeAskDrawer(settles: false) }
+        if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         ohm?.activate().ask.selectThread(
             threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)

@@ -86,24 +86,20 @@ struct OrbitAskComposerView: View {
     let thread: BrowserAskThread?
     let host: BrowserAskHost?
     let isUniversalNewTab: Bool
-    let isDrawerPresented: Bool
     let isFullTab: Bool
     let showsFolderInHeader: Bool
     let readingWidth: CGFloat
-    var isComposerFocused: FocusState<Bool>.Binding
-    @Binding var chosen: [BrowserAskPageContext.Source]
-    @Binding var sourceError: Bool
-    @Binding var showsSourcePicker: Bool
+    let focusRequest: Int
+    @Binding var isComposerFocused: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
+    let onCloseDrawer: (() -> Void)?
     let currentThreadID: () -> UUID?
     let ensureActiveThread: () -> BrowserAskThread
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var reading = false
     @State private var pendingImportCount = 0
     @State private var showsStop = false
     @State private var isDropTargeted = false
-    @State private var changedSources: [String] = []
     @State private var searchEngine = OrbitPaletteSearchEngine()
     @State private var selectedHybridRowID: String?
     @State private var hoveredHybridRowID: String?
@@ -112,6 +108,9 @@ struct OrbitAskComposerView: View {
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: thread?.id) }
     private var draftText: String { ask.draft(for: thread?.id) }
     private var trimmedPrompt: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var queuedFollowUps: [QueuedAskFollowUp] {
+        thread.map { ask.queuedFollowUps(in: $0.id) } ?? []
+    }
     private var draftBinding: Binding<String> {
         Binding(
             get: { ask.draft(for: thread?.id) },
@@ -119,8 +118,7 @@ struct OrbitAskComposerView: View {
         )
     }
     private var hasAskContext: Bool {
-        !attachments.isEmpty || !chosen.isEmpty || ask.attachedPage(for: thread?.id) != nil
-            || thread?.workspacePath != nil
+        !attachments.isEmpty || ask.attachedPage(for: thread?.id) != nil || thread?.workspacePath != nil
     }
     private var isCommandQuery: Bool {
         isUniversalNewTab && OrbitNewTabOmniboxRouter.isCommandQuery(trimmedPrompt)
@@ -180,57 +178,39 @@ struct OrbitAskComposerView: View {
                 .frame(maxWidth: readingWidth)
             }
 
+            queuedFollowUpsStrip
             activeContextStrip
-
-            if let turn = thread?.turns.last, let sources = turn.attachedPage?.sources,
-                thread?.hostDeviceID == nil, !turn.state.isRunning, chosen.isEmpty
-            {
-                comparisonStatus(sources, turn: turn).frame(maxWidth: readingWidth)
-            }
-            if sourceError { Text("A tab changed or is unavailable. Choose tabs again.").font(.caption) }
             if !attachments.isEmpty { attachmentStrip }
 
             VStack(alignment: .leading, spacing: 10) {
-                TextField(
-                    isUniversalNewTab
-                        ? "Search, enter URL, or ask…"
-                        : ((thread?.turns.isEmpty ?? true) ? "Ask anything…" : "Follow up…"),
+                OrbitAskComposerTextView(
                     text: draftBinding,
-                    axis: .vertical
+                    placeholder: isUniversalNewTab
+                        ? String(localized: "Search, enter URL, or ask…")
+                        : ((thread?.turns.isEmpty ?? true)
+                            ? String(localized: "Ask anything…") : String(localized: "Follow up…")),
+                    fontSize: OrbitTokens.prose,
+                    focusRequest: focusRequest,
+                    isFocused: $isComposerFocused,
+                    onSubmit: { steer in submitOrStop(activeRow: activeRow, steer: steer) },
+                    onEscape: handleEscape,
+                    onMoveUp: { moveHybridSelection(by: -1) },
+                    onMoveDown: { moveHybridSelection(by: 1) },
+                    onTab: handleTabKey,
+                    onRecallLastPrompt: recallLastUserPrompt,
+                    onPaste: {
+                        guard thread?.hostDeviceID == nil else { return false }
+                        return pasteAttachmentIfAvailable()
+                    }
                 )
-                .textFieldStyle(.plain)
-                .font(.system(size: OrbitTokens.prose))
                 .frame(minWidth: 0, maxWidth: .infinity)
-                .lineLimit(1...5)
-                .focused(isComposerFocused)
-                .onSubmit { submitOrStop(activeRow: activeRow) }
-                .onKeyPress(.upArrow) { moveHybridSelection(by: -1) }
-                .onKeyPress(.downArrow) { moveHybridSelection(by: 1) }
-                .onKeyPress(.escape) {
-                    guard (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true,
-                        selectedHybridRowID != nil || hybridModeOverride != nil
-                    else { return .ignored }
-                    resetHybridSelection(clearOverride: true)
-                    return .handled
-                }
-                .onKeyPress(.tab) {
-                    guard showsHybridResults, !hasAskContext, !isCommandQuery,
-                        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-                    else { return .ignored }
-                    let currentIsAsk = highlightedHybridRow(in: hybridOmniboxRows)?.isAsk == true
-                    hybridModeOverride = !currentIsAsk
-                    selectedHybridRowID = nil
-                    return .handled
-                }
 
                 if !rows.isEmpty, let meta = activeMeta {
                     hybridDropdown(rows: rows, activeRowID: activeRow?.id, meta: meta)
                 }
 
                 HStack(spacing: 8) {
-                    if reading {
-                        ProgressView().controlSize(.small)
-                    } else if thread?.hostDeviceID == nil || thread?.workspacePath != nil {
+                    if thread?.hostDeviceID == nil || thread?.workspacePath != nil {
                         addContextMenu
                     }
                     Spacer(minLength: 4)
@@ -251,7 +231,7 @@ struct OrbitAskComposerView: View {
                     .strokeBorder(
                         isDropTargeted
                             ? Color.accentColor.opacity(0.75)
-                            : isComposerFocused.wrappedValue
+                            : isComposerFocused
                                 ? OrbitTokens.windowSpecularRim(for: colorScheme)
                                 : OrbitTokens.hairlineDivider(for: colorScheme),
                         lineWidth: isDropTargeted ? 1.5 : 0.5
@@ -265,20 +245,6 @@ struct OrbitAskComposerView: View {
                 x: 0,
                 y: isUniversalNewTab ? 4 : 2
             )
-            .background {
-                if isComposerFocused.wrappedValue && thread?.hostDeviceID == nil {
-                    Button("Paste", action: paste)
-                        .keyboardShortcut("v", modifiers: .command)
-                        .hidden()
-                }
-                if isComposerFocused.wrappedValue && thread?.isRunning == true {
-                    Button("Stop") {
-                        if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
-                    }
-                    .keyboardShortcut(".", modifiers: .command)
-                    .hidden()
-                }
-            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -394,29 +360,7 @@ struct OrbitAskComposerView: View {
         return file
     }
 
-    private func comparisonStatus(_ sources: [BrowserAskPageContext.Source], turn: BrowserAskTurn) -> some View {
-        Group {
-            if !changedSources.isEmpty {
-                Label("Sources changed or unavailable", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .help(changedSources.joined(separator: "\n"))
-            } else {
-                Color.clear.frame(height: 0)
-            }
-        }
-        .task(id: [turn.id, model?.browser.shownTab?.id, isDrawerPresented ? thread?.id : nil]) {
-            changedSources = []
-            guard isDrawerPresented || isFullTab else { return }
-            for source in sources {
-                let current = await model?.readSources([source])?.first
-                if Task.isCancelled { return }
-                if current?.excerpt != source.excerpt { changedSources.append(source.title) }
-            }
-        }
-    }
-
-    /// Single `+` menu consolidating files, workspace folder, `@tab` context, and multi-tab comparison.
+    /// Single `+` menu consolidating files, workspace folder, and `@tab` context.
     private var addContextMenu: some View {
         let isLocal = thread?.hostDeviceID == nil
         let attached = ask.attachedPage(for: thread?.id)
@@ -489,13 +433,6 @@ struct OrbitAskComposerView: View {
                             Label("Attach Tab (@tab)", systemImage: "globe")
                         }
                     }
-                    if model != nil {
-                        Button {
-                            showsSourcePicker.toggle()
-                        } label: {
-                            Label("Compare Open Tabs…", systemImage: "rectangle.on.rectangle")
-                        }
-                    }
                 } else if thread?.workspacePath != nil {
                     Button(role: .destructive) {
                         if let id = thread?.id { ask.setWorkspace(nil, for: id) }
@@ -514,122 +451,57 @@ struct OrbitAskComposerView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .disabled(reading || thread?.isRunning == true)
         .accessibilityLabel("Add Context")
         .help("Attach files, folder, or browser tab")
-        .popover(isPresented: $showsSourcePicker, arrowEdge: .top) {
-            sourcePickerPopover
-                .orbitPopoverSurface(colorScheme: colorScheme)
-        }
     }
 
-    private var sourcePickerPopover: some View {
-        let openSources = model?.browser.shownSpace?.tabs.models.compactMap { model?.askSource($0.id) } ?? []
-        return VStack(alignment: .leading, spacing: 2) {
-            if chosen.isEmpty, let turn = thread?.turns.last, !turn.state.isRunning,
-                let sources = turn.attachedPage?.sources, !sources.isEmpty
-            {
-                Button {
-                    chosen = sources
-                    sourceError = false
-                    showsSourcePicker = false
-                    isComposerFocused.wrappedValue = true
-                    if trimmedPrompt.isEmpty { ask.setDraft(turn.prompt, for: thread?.id) }
-                } label: {
-                    Label("Edit Compared Tabs", systemImage: "pencil").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-
-                Button {
-                    chosen = sources
-                    showsSourcePicker = false
-                    ask.setDraft(turn.prompt, for: thread?.id)
-                    submitAsk()
-                } label: {
-                    Label("Refresh Comparison", systemImage: "arrow.clockwise")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .disabled(!trimmedPrompt.isEmpty || ask.sendBlocker(in: thread) != nil)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-
-                Divider().padding(.vertical, 4)
-            }
-
-            if openSources.isEmpty {
-                Text("No open web pages to compare")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-            } else {
-                let sourceRows = VStack(alignment: .leading, spacing: 2) {
-                    ForEach(openSources) { source in
-                        let picked = chosen.contains { $0.id == source.id }
+    /// Quiet strip of queued follow-up prompts waiting behind the active turn.
+    @ViewBuilder
+    private var queuedFollowUpsStrip: some View {
+        if let thread, !queuedFollowUps.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(queuedFollowUps) { item in
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                        Text(verbatim: item.prompt)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
                         Button {
-                            sourceError = false
-                            if picked {
-                                chosen.removeAll { $0.id == source.id }
-                            } else if chosen.count < 6 {
-                                chosen.append(source)
-                            }
+                            ask.removeQueuedFollowUp(item.id, in: thread.id)
                         } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: picked ? "checkmark" : "rectangle.on.rectangle")
-                                    .font(.system(size: 11, weight: picked ? .semibold : .regular))
-                                    .foregroundStyle(picked ? Color.accentColor : Color.secondary)
-                                    .frame(width: 14)
-                                Text(verbatim: source.title)
-                                    .font(.system(size: 12.5))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .contentShape(Rectangle())
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(!picked && chosen.count >= 6)
+                        .accessibilityLabel("Remove queued message")
+                        .help("Remove queued message")
                     }
-                }
-                ViewThatFits(in: .vertical) {
-                    sourceRows
-                    ScrollView { sourceRows }.frame(maxHeight: 220)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.03),
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
                 }
             }
-
-            if !chosen.isEmpty {
-                Divider().padding(.vertical, 4)
-                Button {
-                    chosen = []
-                    sourceError = false
-                    showsSourcePicker = false
-                } label: {
-                    Label("Clear Tabs", systemImage: "xmark")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-            }
+            .frame(maxWidth: readingWidth)
         }
-        .font(.system(size: 12.5))
-        .padding(8)
-        .frame(width: 260)
     }
 
-    /// Slim removable chips shown above the composer when a tab, comparison source, or workspace folder is attached.
+    /// Slim removable chips shown above the composer when a tab or workspace folder is attached.
     @ViewBuilder
     private var activeContextStrip: some View {
         let attachedPage = ask.attachedPage(for: thread?.id)
         let workspaceName = showsFolderInHeader ? nil : thread?.workspaceName
-        if attachedPage != nil || workspaceName != nil || !chosen.isEmpty {
+        if attachedPage != nil || workspaceName != nil {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if let workspaceName {
@@ -656,29 +528,6 @@ struct OrbitAskComposerView: View {
                             },
                             onRemove: { ask.setAttachedPage(nil, for: thread?.id) }
                         )
-                    }
-                    ForEach(chosen) { source in
-                        Button {
-                            chosen.removeAll { $0.id == source.id }
-                            sourceError = false
-                        } label: {
-                            composerChipLabel(
-                                title: source.title,
-                                weight: .regular,
-                                maxWidth: 140,
-                                fill: Color.primary.opacity(0.06),
-                                leading: { Image(systemName: "globe").font(.system(size: 10)) },
-                                trailing: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(reading)
-                        .accessibilityLabel("Remove \(source.title) from comparison")
-                        .help("Remove from comparison without closing this tab")
                     }
                 }
             }
@@ -771,7 +620,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard !reading, thread?.hostDeviceID == nil else { return false }
+        guard thread?.hostDeviceID == nil else { return false }
         let origin = (id: thread?.id, host: thread?.hostDeviceID, lastTurn: thread?.turns.last?.id)
         let finish: @MainActor (URL?) -> Void = { url in
             defer { pendingImportCount = max(0, pendingImportCount - 1) }
@@ -806,15 +655,17 @@ struct OrbitAskComposerView: View {
         return handled
     }
 
-    /// Pastes into the composer: copied Finder files and clipboard images become attachments;
-    /// plain text falls through to AppKit's native `NSText.paste(_:)`.
-    private func paste() {
+    /// Intercepts copied Finder files and clipboard images as attachments; returns `false` so
+    /// plain text falls through to AppKit's native `NSTextView.paste(_:)`.
+    private func pasteAttachmentIfAvailable() -> Bool {
         let board = NSPasteboard.general
         if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
             as? [URL], !files.isEmpty
         {
             attach(files, to: thread?.id)
-        } else if board.string(forType: .string) == nil,
+            return true
+        }
+        if board.string(forType: .string) == nil,
             let image = board.data(forType: .png)
                 ?? board.data(forType: .tiff).flatMap({
                     NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
@@ -822,9 +673,9 @@ struct OrbitAskComposerView: View {
             let file = Self.writeTempAttachmentPNG(image, named: "Pasted Image.png")
         {
             attach([file], to: thread?.id)
-        } else {
-            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+            return true
         }
+        return false
     }
 
     // MARK: - Actions - Hybrid Omnibox
@@ -935,15 +786,49 @@ struct OrbitAskComposerView: View {
         return selectedHybridRowID.flatMap { id in rows.first { $0.id == id } } ?? rows[0]
     }
 
-    private func moveHybridSelection(by delta: Int) -> KeyPress.Result {
-        guard showsHybridResults, !draftText.contains("\n"),
-            (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
-        else { return .ignored }
+    private func moveHybridSelection(by delta: Int) -> Bool {
+        guard showsHybridResults, !draftText.contains("\n") else { return false }
         let rows = hybridOmniboxRows
-        guard !rows.isEmpty else { return .ignored }
+        guard !rows.isEmpty else { return false }
         let current = selectedHybridRowID.flatMap { id in rows.firstIndex { $0.id == id } } ?? 0
         selectedHybridRowID = rows[(current + delta + rows.count) % rows.count].id
-        return .handled
+        return true
+    }
+
+    private func handleTabKey() -> Bool {
+        guard showsHybridResults, !hasAskContext, !isCommandQuery else { return false }
+        let currentIsAsk = highlightedHybridRow(in: hybridOmniboxRows)?.isAsk == true
+        hybridModeOverride = !currentIsAsk
+        selectedHybridRowID = nil
+        return true
+    }
+
+    private func handleEscape() -> Bool {
+        if selectedHybridRowID != nil || hybridModeOverride != nil {
+            resetHybridSelection(clearOverride: true)
+            return true
+        }
+        if let thread, let turn = thread.runningTurn {
+            ask.stop(thread.id, turn: turn.id)
+            return true
+        }
+        if !draftText.isEmpty {
+            ask.setDraft("", for: thread?.id)
+            return true
+        }
+        if let onCloseDrawer {
+            onCloseDrawer()
+            return true
+        }
+        return false
+    }
+
+    private func recallLastUserPrompt() -> String? {
+        guard let lastPrompt = thread?.turns.last?.prompt else { return nil }
+        if let range = lastPrompt.range(of: "\n\n<!--orbit-context-->") {
+            return String(lastPrompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return lastPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func resetHybridSelection(clearOverride: Bool) {
@@ -1121,9 +1006,10 @@ struct OrbitAskComposerView: View {
     }
 
     private func submitButton(activeRow: HybridOmniboxRow?, sendEnabled: Bool) -> some View {
-        let isStop = thread?.isRunning == true && trimmedPrompt.isEmpty && chosen.isEmpty && showsStop
+        let isRunning = thread?.isRunning == true
+        let isStop = isRunning && trimmedPrompt.isEmpty && attachments.isEmpty && showsStop
         return Button {
-            submitOrStop(activeRow: activeRow)
+            submitOrStop(activeRow: activeRow, steer: false)
         } label: {
             Image(systemName: isStop ? "stop.fill" : (activeRow?.submitSymbol ?? "arrow.up"))
                 .font(.system(size: isStop ? 9 : 11.5, weight: .semibold))
@@ -1137,17 +1023,21 @@ struct OrbitAskComposerView: View {
         .buttonStyle(.plain)
         .disabled(!(sendEnabled || isStop))
         .accessibilityLabel(isStop ? "Stop" : (activeRow?.submitAccessibilityLabel ?? "Send"))
+        .help(
+            isStop
+                ? "Stop (Esc)"
+                : (isRunning && !isUniversalNewTab ? "Return to queue · ⌘Return to steer" : "Send (Return)")
+        )
     }
 
     private func canSend(activeRow: HybridOmniboxRow?) -> Bool {
         if isCommandQuery { return activeRow != nil }
         if let row = activeRow, !row.isAsk { return true }
-        return (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
-            && ask.sendBlocker(in: thread) == nil
+        return (!trimmedPrompt.isEmpty || !attachments.isEmpty) && ask.sendBlocker(in: thread) == nil
     }
 
-    private func submitOrStop(activeRow: HybridOmniboxRow?) {
-        if thread?.isRunning == true, trimmedPrompt.isEmpty, chosen.isEmpty {
+    private func submitOrStop(activeRow: HybridOmniboxRow?, steer: Bool) {
+        if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty {
             if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
             return
         }
@@ -1156,59 +1046,26 @@ struct OrbitAskComposerView: View {
             return
         }
         if isCommandQuery { return }
-        submitAsk()
+        submitAsk(steer: steer)
     }
 
-    private func submitAsk() {
+    private func submitAsk(steer: Bool = false) {
         guard
-            (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
-                && pendingImportCount == 0 && ask.sendBlocker(in: thread) == nil
+            (!trimmedPrompt.isEmpty || !attachments.isEmpty) && pendingImportCount == 0
+                && ask.sendBlocker(in: thread) == nil
         else { return }
         let pendingID = thread?.id
         let typedPrompt = trimmedPrompt
         let files = attachments
         let active = ensureActiveThread()
-        let suggested =
-            chosen.isEmpty
-            ? String(localized: "What’s in the attached files?")
-            : chosen.count == 1
-                ? String(localized: "What matters on this page?")
-                : String(localized: "Compare these tabs. What matters most?")
-        let prompt = typedPrompt.isEmpty ? suggested : typedPrompt
-        let picks = chosen
-        let last = active.turns.last?.id
-        let draft = typedPrompt
+        let prompt = typedPrompt.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
         let page = ask.attachedPage(for: active.id)
-        guard !picks.isEmpty else {
+        if active.isRunning && !steer {
+            ask.enqueue(prompt, in: active.id, page: page, attachments: files)
+        } else {
             ask.send(prompt, in: active.id, page: page, attachments: files)
-            ask.setDraft("", for: active.id)
-            ask.setAttachments([], for: pendingID)
-            return
         }
-        reading = true
-        Task { @MainActor in
-            defer { reading = false }
-            guard active.hostDeviceID == nil, let sources = await model?.readSources(picks) else {
-                sourceError = true
-                return
-            }
-            let liveThread = currentThreadID().flatMap { ask.thread($0) }
-            let liveDraft = ask.draft(for: active.id).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard liveThread?.id == active.id, liveThread?.hostDeviceID == nil,
-                liveThread?.turns.last?.id == last, draft == liveDraft, chosen == picks
-            else {
-                sourceError = true
-                return
-            }
-            let quote = page ?? active.turns.last?.attachedPage
-            var context =
-                quote.flatMap { $0.selection != nil ? $0 : nil } ?? BrowserAskPageContext(link: nil, title: "")
-            context.sources = sources
-            ask.send(prompt, in: active.id, page: context, attachments: files)
-            ask.setDraft("", for: active.id)
-            ask.setAttachments([], for: pendingID)
-            chosen = []
-            sourceError = false
-        }
+        ask.setDraft("", for: active.id)
+        ask.setAttachments([], for: pendingID)
     }
 }
