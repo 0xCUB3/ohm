@@ -310,9 +310,6 @@ struct OrbitSelectionDotOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            OrbitSelectionDotPaneAnchor()
-        }
     }
 
     /// Where the bead sits: in the right page margin just past the paragraph column when there is
@@ -696,10 +693,14 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
 
 /// Registers a visible web pane's bounds for passive selection-dot mouse-up hit testing.
 struct OrbitSelectionDotPaneAnchor: View {
-    init() {}
+    let nativeView: NSView?
+
+    init(nativeView: NSView? = nil) {
+        self.nativeView = nativeView
+    }
 
     var body: some View {
-        OrbitSelectionDotPaneAnchorView()
+        OrbitSelectionDotPaneAnchorView(nativeView: nativeView)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -709,17 +710,23 @@ struct OrbitSelectionDotPaneAnchor: View {
 private enum OrbitSelectionDotPaneRegistry {
     private final class WeakViewBox {
         weak var view: NSView?
-        init(_ view: NSView) { self.view = view }
+        weak var nativeView: NSView?
+        init(_ view: NSView, nativeView: NSView?) {
+            self.view = view
+            self.nativeView = nativeView
+        }
     }
 
     private static var views: [ObjectIdentifier: [WeakViewBox]] = [:]
 
-    static func register(_ view: NSView, in window: NSWindow?) {
+    static func register(_ view: NSView, nativeView: NSView?, in window: NSWindow?) {
         guard let window else { return }
         let key = ObjectIdentifier(window)
         var list = (views[key] ?? []).filter { $0.view != nil }
-        if !list.contains(where: { $0.view === view }) {
-            list.append(WeakViewBox(view))
+        if let existing = list.first(where: { $0.view === view }) {
+            existing.nativeView = nativeView
+        } else {
+            list.append(WeakViewBox(view, nativeView: nativeView))
         }
         views[key] = list
     }
@@ -751,7 +758,6 @@ private enum OrbitSelectionDotPaneRegistry {
         guard let contentView = window.contentView else { return false }
         let hitPoint = contentView.superview?.convert(point, from: nil) ?? point
         guard let hitView = contentView.hitTest(hitPoint) else { return false }
-        let hitWebHostFrame = enclosingWebHostView(of: hitView).map { $0.convert($0.bounds, to: nil) }
 
         for box in alive {
             guard let paneView = box.view,
@@ -764,29 +770,25 @@ private enum OrbitSelectionDotPaneRegistry {
             if hitView.isDescendant(of: paneView) {
                 return true
             }
-            if let hitWebHostFrame, hitWebHostFrame.intersects(paneFrame) {
+            if let nativeView = box.nativeView, hitView.isDescendant(of: nativeView) {
                 return true
             }
         }
         return false
     }
-
-    private static func enclosingWebHostView(of view: NSView?) -> BrowserWebHostView? {
-        var current = view
-        while let node = current {
-            if let host = node as? BrowserWebHostView { return host }
-            current = node.superview
-        }
-        return nil
-    }
 }
 
 private struct OrbitSelectionDotPaneAnchorView: NSViewRepresentable {
+    let nativeView: NSView?
+
     func makeNSView(context: Context) -> AnchorView {
-        AnchorView()
+        let view = AnchorView()
+        view.nativeView = nativeView
+        return view
     }
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.nativeView = nativeView
         nsView.syncRegistration()
     }
 
@@ -796,6 +798,7 @@ private struct OrbitSelectionDotPaneAnchorView: NSViewRepresentable {
 
     @MainActor
     final class AnchorView: NSView {
+        weak var nativeView: NSView?
         private weak var registeredWindow: NSWindow?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -819,7 +822,7 @@ private struct OrbitSelectionDotPaneAnchorView: NSViewRepresentable {
                 self.registeredWindow = nil
             }
             if let window {
-                OrbitSelectionDotPaneRegistry.register(self, in: window)
+                OrbitSelectionDotPaneRegistry.register(self, nativeView: nativeView, in: window)
                 registeredWindow = window
             }
         }

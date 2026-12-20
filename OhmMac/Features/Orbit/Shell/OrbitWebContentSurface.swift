@@ -114,7 +114,6 @@ struct OrbitWebContentSurface: View {
                     allowsExpandShortcut: !isCommandPalettePresented
                         && !model.chrome.isCommandPalettePresented
                         && !selectionDot.isExpanded
-                        && !(NSApp.keyWindow?.firstResponder is NSTextView)
                 )
                 .id(peekRequest.id)
                 .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
@@ -534,7 +533,7 @@ struct OrbitWebContentSurface: View {
                         )
                     )
                     .background {
-                        OrbitSelectionDotPaneAnchor()
+                        OrbitSelectionDotPaneAnchor(nativeView: page.nativeView)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }

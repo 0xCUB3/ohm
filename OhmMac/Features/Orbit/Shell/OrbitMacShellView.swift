@@ -1026,6 +1026,7 @@ struct OrbitMacShellView: View {
     private func probeSelectionForDot() {
         guard canShowAskDrawer, !selectionDot.isExpanded,
             !paletteController.isPresented,
+            activePeekRequest == nil,
             let tab = model.browser.shownTab,
             let page = model.pages.activePage
         else { return }
@@ -1036,7 +1037,7 @@ struct OrbitMacShellView: View {
         Task { @MainActor in
             let hit = await OrbitSelectionProbe.probe(in: page)
             guard canShowAskDrawer, model.browser.shownTab?.id == tabID, page === model.pages.activePage,
-                copiedLink == page.linkToCopy, !paletteController.isPresented
+                copiedLink == page.linkToCopy, !paletteController.isPresented, activePeekRequest == nil
             else { return }
             if let hit {
                 selectionDot.showDot(
