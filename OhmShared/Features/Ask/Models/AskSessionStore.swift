@@ -13,6 +13,7 @@ final class AskSessionStore {
     // MARK: - Static Variables
 
     private static let fullAccessKey = "ohm.ask.fullAccess"
+    private static let deltaBatchInterval: Duration = .milliseconds(50)
 
     // MARK: - Variables
 
@@ -75,6 +76,9 @@ final class AskSessionStore {
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    /// Active delta batchers keyed by thread ID so stop/redirect flushes
+    /// buffered text and reasoning synchronously before changing turn state.
+    @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
     /// Threads whose folder the person cleared since their last turn, which
     /// the next turn tells a paired Mac.
     @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
@@ -548,6 +552,7 @@ final class AskSessionStore {
         if let existing {
             if let turn = existing.runningTurn {
                 running.removeValue(forKey: turn.id)?.cancel()
+                activeDeltaBatchers.removeValue(forKey: id)?.cancel()
                 runningRemoteStop = existing.hostDeviceID.map { (turn.id, existing.remoteSessionID, $0) }
             } else {
                 runningRemoteStop = nil
@@ -653,6 +658,7 @@ final class AskSessionStore {
         let replaced = thread.runningTurn
         if let replaced {
             running.removeValue(forKey: replaced.id)?.cancel()
+            activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             setTurn(replaced.id, in: id) {
                 $0.state = .redirected
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
@@ -686,11 +692,30 @@ final class AskSessionStore {
             spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns)
         let backend = backend(for: thread.hostDeviceID)
         let events = backend.run(request)
+        let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
+            self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turn.id, in: id)
+        }
+        activeDeltaBatchers[id] = batcher
         running[turn.id] = Task { [weak self] in
+            defer {
+                batcher.cancel()
+                if self?.activeDeltaBatchers[id] === batcher {
+                    self?.activeDeltaBatchers.removeValue(forKey: id)
+                }
+            }
             for await event in events {
                 guard !Task.isCancelled else { return }
-                self?.apply(event, to: turn.id, in: id)
+                switch event {
+                case .textDelta(let text):
+                    batcher.appendText(text)
+                case .reasoningDelta(let text):
+                    batcher.appendReasoning(text)
+                default:
+                    batcher.flushNow()
+                    self?.apply(event, to: turn.id, in: id)
+                }
             }
+            batcher.flushNow()
             self?.finish(turn.id, in: id)
         }
     }
@@ -713,6 +738,7 @@ final class AskSessionStore {
             return
         }
         running.removeValue(forKey: turn.id)?.cancel()
+        activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
         setTurn(turn.id, in: id) {
             $0.state = .stopped
             Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
@@ -1131,6 +1157,16 @@ final class AskSessionStore {
 
     // MARK: - Actions - Events
 
+    private func applyBufferedDeltas(text: String, reasoning: String, to turnID: UUID, in id: UUID) {
+        guard thread(id)?.turns.first(where: { $0.id == turnID })?.state.isRunning == true else { return }
+        setTurn(turnID, in: id) { turn in
+            if !reasoning.isEmpty { turn.reasoning += reasoning }
+            if !text.isEmpty { turn.reply += text }
+        }
+        if !reasoning.isEmpty { onTurnEvent?(id, turnID, .reasoningDelta(reasoning)) }
+        if !text.isEmpty { onTurnEvent?(id, turnID, .textDelta(text)) }
+    }
+
     private func apply(_ event: BrowserAskEvent, to turnID: UUID, in id: UUID) {
         guard thread(id)?.turns.first(where: { $0.id == turnID })?.state.isRunning == true else { return }
         switch event {
@@ -1147,6 +1183,12 @@ final class AskSessionStore {
             setTurn(turnID, in: id) { $0.modelTitle = title }
         case .stepStarted(let callID, let toolName):
             setTurn(turnID, in: id) { turn in
+                let narration = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !narration.isEmpty {
+                    let existing = turn.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+                    turn.reasoning = existing.isEmpty ? narration : existing + "\n\n" + narration
+                    turn.reply = ""
+                }
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
                     turn.steps[index].toolName = toolName
                 } else {

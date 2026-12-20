@@ -24,7 +24,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Static Variables
 
     private static let scriptTimeout: Duration = .seconds(15)
-    private static let fetchTimeout: Duration = .seconds(90)
     private static let loadTimeout: Duration = .seconds(8)
     private static let inputTimeout: Duration = .seconds(10)
     private static let untrustedNote =
@@ -99,8 +98,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func activeTabID() async -> UUID? {
-        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space) else { return nil }
-        return browser.selectedTabID(in: space.id)
+        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
+            let selected = browser.selectedTabID(in: space.id),
+            let tab = space.tabs.model(selected), tab.nativeView == nil
+        else { return nil }
+        return selected
     }
 
     func listSpaces() async -> [AgentSpaceSummary] {
@@ -153,9 +155,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let target: EngineKind? =
             compatibility ? core.state.engines?.engines.map(\.kind).first(where: { $0 != standard }) : standard
         guard let target else { return false }
-        if current == target { return true }
+        if current == target {
+            do {
+                _ = try await probe(page).evaluate("location.reload()")
+            } catch {
+                return false
+            }
+            forget(tabID)
+            await settle(page)
+            return true
+        }
         guard page.corePage.otherEngines.contains(target), page.corePage.move(to: target) else { return false }
         forget(tabID)
+        if let reloaded = try? self.page(tabID) {
+            await settle(reloaded)
+        }
         return true
     }
 
@@ -174,27 +188,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await settle(page)
         guard let (space, tab) = locate(tabID) else { throw BrowserBridgeError.tabNotFound(tabID) }
         return summary(of: tab, in: space, activeID: await activeTabID())
-    }
-
-    func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
-        let domain = domain?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = spaces().flatMap { space in
-            space.history.entries.compactMap { entry -> (Date, AgentHistoryEntry)? in
-                let text = (entry.url + " " + entry.title).lowercased()
-                guard terms.allSatisfy({ text.contains($0) }), let url = URL(string: entry.url),
-                    url.webScheme != nil, let host = url.host()?.lowercased()
-                else { return nil }
-                if let domain, !domain.isEmpty, host != domain, !host.hasSuffix("." + domain) { return nil }
-                return (
-                    entry.lastVisitedAt,
-                    AgentHistoryEntry(
-                        url: entry.url, title: entry.title, spaceName: space.settings.name,
-                        lastVisitedAt: entry.lastVisitedAt.ISO8601Format())
-                )
-            }
-        }
-        return found.sorted { $0.0 > $1.0 }.prefix(limit).map(\.1)
     }
 
     // MARK: - Actions - Computer
@@ -733,330 +726,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return clean.count > limit ? String(clean.prefix(limit - 1)) + "…" : clean
     }
 
-    // MARK: - Actions - Window
-
-    /// Splits, joins or resizes what the front window shows in its Space,
-    /// as the person does from a tab's menu or by dragging the divider.
-    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
-        let (store, space) = try shownUnlockedSpace()
-        let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        let cards = store.cards(in: space).map(\.id)
-        let noSplit = BrowserBridgeError.unsupportedAction("browser_split: the window shows one tab, not a split")
-        var opened: UUID?
-        var ratio: Double?
-        switch request.action {
-        case .open:
-            guard let anchor = store.selectedTabID(in: space.id) else { throw BrowserBridgeError.noActiveTab }
-            let member: UUID
-            if let url = request.url {
-                guard let id = store.openLinkInSplit(url: url, joining: anchor, matching: assignment) else {
-                    throw BrowserBridgeError.unsupportedAction("browser_split: the shown split takes no more panes")
-                }
-                member = id
-                opened = id
-            } else if let tabID = request.tabID {
-                guard locate(tabID)?.0.id == space.id else {
-                    throw BrowserBridgeError.unsupportedAction(
-                        "browser_split: the tab is in another Space; move it here with browser_space move_tab first")
-                }
-                guard tabID != anchor else {
-                    throw BrowserBridgeError.unsupportedAction(
-                        "browser_split: that tab is the one shown; open another tab or a url beside it")
-                }
-                let item = BrowserTabDragItem(tabID: tabID, spaceID: space.id, profileID: space.profileID)
-                guard store.addTabToSplit(item, joining: anchor, at: nil) else {
-                    throw BrowserBridgeError.unsupportedAction("browser_split: the tab can't join the shown split")
-                }
-                member = tabID
-            } else {
-                throw BrowserBridgeError.unsupportedAction("browser_split: open needs a tabID or url")
-            }
-            if let side = request.side {
-                let last = max(store.cards(in: space).count - 1, 0)
-                store.moveSplitMember(member, toMemberIndex: side == .leading ? 0 : last, matching: assignment)
-            }
-        case .close:
-            guard cards.count > 1, let anchor = store.selectedTabID(in: space.id),
-                store.dissolveSplit(containing: anchor, matching: assignment)
-            else { throw noSplit }
-        case .swap:
-            guard cards.count > 1, let first = cards.first, let last = cards.last else { throw noSplit }
-            store.moveSplitMember(first, toMemberIndex: cards.count - 1, matching: assignment)
-            if cards.count > 2 { store.moveSplitMember(last, toMemberIndex: 0, matching: assignment) }
-        case .equalize, .setRatio:
-            guard cards.count > 1, let group = store.shownSplitGroupID(in: space) else { throw noSplit }
-            let leading = request.action == .equalize ? 1 / Double(cards.count) : request.ratio ?? 0.5
-            let rest = (1 - leading) / Double(cards.count - 1)
-            store.resizeSplitColumns(
-                [leading] + Array(repeating: rest, count: cards.count - 1), for: group, expectedMembers: cards)
-            ratio = leading
-        }
-        frontWindow?.pages.select()
-        let shown = store.cards(in: space).map(\.id)
-        guard shown.count > 1 else {
-            return AgentSplitState(
-                isSplit: false, leadingTabID: shown.first, openedTabID: opened, detail: "One tab is shown.")
-        }
-        return AgentSplitState(
-            isSplit: true, leadingTabID: shown.first, trailingTabID: shown.last, ratio: ratio, openedTabID: opened,
-            detail: "\(shown.count) tabs side by side.")
-    }
-
-    /// Switches, adds or moves a tab between the person's unlocked Spaces in
-    /// the front window; the dispatcher already checked every Space id.
-    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
-        let store = windowBrowser
-        let unavailable = BrowserBridgeError.unsupportedAction("browser_space: that Space is locked or gone")
-        switch request.action {
-        case .list:
-            return AgentSpaceActionResult(ok: true)
-        case .switch:
-            guard let id = request.spaceID, spaces().contains(where: { $0.id == id }) else { throw unavailable }
-            show(id, in: store)
-            return spaceResult(ok: store.selectedSpaceID == id, spaceID: id)
-        case .create:
-            let shown = store.selectedSpaceID
-            let before = Set(spaces().map(\.id))
-            do {
-                try store.addSpace()
-            } catch {
-                throw BrowserBridgeError.unsupportedAction("browser_space: Ohm refused a new Space: \(error)")
-            }
-            guard let created = spaces().first(where: { !before.contains($0.id) }) else { throw unavailable }
-            if let name = request.name {
-                store.updateSpaceIdentity(
-                    created.id, name: name, symbol: created.settings.symbol, accent: created.settings.accent)
-            }
-            // Adding a Space shows it; the agent keeps the person where they were unless asked.
-            show(request.select ? created.id : shown, in: store)
-            return spaceResult(ok: true, spaceID: created.id)
-        case .moveTab:
-            guard let tabID = request.tabID, let (source, _) = locate(tabID) else {
-                throw BrowserBridgeError.tabNotFound(request.tabID ?? UUID())
-            }
-            guard let id = request.spaceID, spaces().contains(where: { $0.id == id }) else { throw unavailable }
-            if source.id != id, !store.moveTab(tabID, from: source.id, into: id) {
-                throw BrowserBridgeError.unsupportedAction("browser_space: Ohm kept the tab in its Space")
-            }
-            if request.select {
-                show(id, in: store)
-                store.selectTab(tabID)
-            }
-            return spaceResult(ok: true, spaceID: id, tabID: tabID)
-        }
-    }
-
-    /// Sizes tab `tabID`'s viewport to `width` × `height` CSS pixels: a tab
-    /// no window shows renders off screen at that size, and the window that
-    /// shows it grows or shrinks by the difference, keeping its top left
-    /// corner. Throws the constraint that keeps it from fitting.
-    func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool {
-        let page = try page(tabID)
-        let target = CGSize(width: width, height: height)
-        guard let window = frontWindow, let nsWindow = window.window, let (space, _) = locate(tabID),
-            window.browser.selectedSpaceID == space.id,
-            window.browser.cards(in: space).contains(where: { $0.id == tabID })
-        else {
-            let enginePage = page.enginePage
-            guard enginePage.holdRendering(true, size: target) else { return false }
-            held[tabID] = enginePage.id
-            try? await Task.sleep(for: .milliseconds(100))
-            return await viewportSize(of: page) == target
-        }
-        guard !nsWindow.styleMask.contains(.fullScreen) else {
-            let size = await viewportSize(of: page).map { "\(Int($0.width))×\(Int($0.height))" } ?? "the screen's size"
-            throw BrowserBridgeError.unsupportedAction(
-                "browser_viewport: the window is full screen, so the viewport stays \(size); leave full screen first")
-        }
-        // A split column or page zoom moves the viewport by a share of the
-        // window's change, which each pass measures and divides out.
-        var share = CGSize(width: 1, height: 1)
-        for _ in 0..<3 {
-            guard let current = await viewportSize(of: page), current != target else { break }
-            var frame = nsWindow.frame
-            let grow = CGSize(
-                width: (target.width - current.width) / share.width,
-                height: (target.height - current.height) / share.height)
-            frame.size.width += grow.width
-            frame.size.height += grow.height
-            frame.origin.y -= grow.height
-            let screen = nsWindow.screen?.visibleFrame ?? frame
-            let minimum = nsWindow.minSize
-            guard frame.width >= minimum.width, frame.height >= minimum.height, frame.width <= screen.width,
-                frame.height <= screen.height
-            else {
-                throw BrowserBridgeError.unsupportedAction(
-                    "browser_viewport: \(width)×\(height) needs a \(Int(frame.width))×\(Int(frame.height)) pt window, "
-                        + "but it must stay between \(Int(minimum.width))×\(Int(minimum.height)) and the screen's "
-                        + "\(Int(screen.width))×\(Int(screen.height))")
-            }
-            frame.origin.x = min(max(frame.minX, screen.minX), screen.maxX - frame.width)
-            frame.origin.y = min(max(frame.minY, screen.minY), screen.maxY - frame.height)
-            nsWindow.setFrame(frame, display: true, animate: false)
-            try? await Task.sleep(for: .milliseconds(150))
-            guard let resized = await viewportSize(of: page) else { break }
-            if grow.width != 0, resized.width != current.width {
-                share.width = (resized.width - current.width) / grow.width
-            }
-            if grow.height != 0, resized.height != current.height {
-                share.height = (resized.height - current.height) / grow.height
-            }
-        }
-        return await viewportSize(of: page) == target
-    }
-
-    /// Reader Focus and reopening the last closed tab, in the front window's
-    /// Space; split, Space and routine actions reach their own tools first.
-    func performBrowserControl(action: String, params: [String: String]) async throws -> String {
-        let (store, _) = try shownUnlockedSpace()
-        switch action {
-        case "reader":
-            NotificationCenter.default.post(name: .orbitToggleReaderFocus, object: frontWindow?.id)
-            return OhmJSON.string(["ok": true, "action": action, "detail": "Toggled Reader Focus."])
-        case "undo":
-            let reopened = store.reopenClosedTab()
-            if reopened { frontWindow?.pages.select() }
-            return OhmJSON.string([
-                "ok": reopened, "action": action,
-                "detail": reopened ? "Reopened the last closed tab." : "This Space has no closed tab to reopen.",
-            ])
-        default:
-            return OhmJSON.string([
-                "ok": false, "error": "Browser control action '\(action)' isn't available in Ohm yet.",
-            ])
-        }
-    }
-
-    private func show(_ spaceID: UUID, in store: BrowserStore) {
-        store.selectSpace(spaceID)
-        frontWindow?.pages.select()
-    }
-
-    private func spaceResult(ok: Bool, spaceID: UUID, tabID: UUID? = nil) -> AgentSpaceActionResult {
-        let space = spaces().first { $0.id == spaceID }
-        return AgentSpaceActionResult(
-            ok: ok,
-            space: space.map {
-                AgentSpaceSummary(
-                    id: $0.id, name: $0.settings.name, isActive: windowBrowser.selectedSpaceID == $0.id,
-                    tabCount: $0.tabs.models.count)
-            },
-            tabID: tabID)
-    }
-
-    // MARK: - Actions - Linked Threads
-
-    func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary] {
-        guard let (ask, spaceID) = askScope(access) else { return [] }
-        let current = currentThreadID(access, in: ask)
-        return ask.threads.filter { (includeArchived || !$0.isArchived) && belongs($0, to: spaceID) }
-            .prefix(limit).map { Self.summary(of: $0, current: current) }
-    }
-
-    /// The last turns of thread `id`: each prompt and final reply, scrubbed,
-    /// never reasoning, tool steps or their results.
-    func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
-        -> AgentThreadReadResult
-    {
-        let linked = try linkedThread(id, access)
-        let turns = linked.thread.turns.suffix(lastTurns).map { turn in
-            AgentThreadTurn(
-                id: turn.id, prompt: Self.scrubbed(turn.prompt, limit: maxChars),
-                reply: Self.scrubbed(turn.reply, limit: maxChars), status: Self.status(of: turn.state),
-                startedAt: turn.startedAt.ISO8601Format(),
-                failure: turn.state.failureMessage.map { Self.scrubbed($0, limit: 500) })
-        }
-        return AgentThreadReadResult(thread: Self.summary(of: linked.thread, current: linked.current), turns: turns)
-    }
-
-    /// Starts a turn in thread `id` with `text`, marked as the asking
-    /// thread's; an unbound thread takes this Space first, so the turn reads
-    /// this Space's memory and no other.
-    func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
-        -> AgentThreadMessageResult
-    {
-        let linked = try linkedThread(id, access)
-        let (ask, thread) = (linked.ask, linked.thread)
-        func refused(_ detail: String) -> AgentThreadMessageResult {
-            AgentThreadMessageResult(ok: false, threadID: id, status: Self.status(of: thread), detail: detail)
-        }
-        guard id != linked.current else { return refused("A thread can't message itself.") }
-        guard !thread.isRunning || steer else {
-            return refused("The thread is working. Wait and check thread_read, or pass steer: true to redirect it.")
-        }
-        if let blocker = ask.sendBlocker(in: thread) { return refused(blocker) }
-        if thread.spaceID == nil { ask.bindThread(id, toTab: thread.boundTabID, spaceID: linked.spaceID) }
-        let sender = linked.current.flatMap { ask.thread($0) }.map { "“\($0.title)”" } ?? "another thread"
-        ask.send("[Message from the linked Ask thread \(sender)]\n\(text)", in: id)
-        guard let sent = ask.thread(id), let turn = sent.runningTurn else {
-            return refused("Ask didn't start the turn.")
-        }
-        return AgentThreadMessageResult(ok: true, threadID: id, turnID: turn.id, status: Self.status(of: sent))
-    }
-
-    /// Ask's threads and the Space `access` belongs to, when it is one of the
-    /// person's unlocked Spaces; never a Private, locked or missing one.
-    private func askScope(_ access: MemoryAccessContext) -> (AskSessionStore, UUID)? {
-        guard !access.isPrivateSpace, let spaceID = access.spaceID.flatMap(UUID.init(uuidString:)),
-            spaces().contains(where: { $0.id == spaceID }), let ask = application.intelligence?.ask
-        else { return nil }
-        return (ask, spaceID)
-    }
-
-    private func currentThreadID(_ access: MemoryAccessContext, in ask: AskSessionStore) -> UUID? {
-        guard let turnID = access.turnID else { return nil }
-        return ask.threads.first { $0.turns.contains { $0.id == turnID } }?.id
-    }
-
-    private func linkedThread(_ id: UUID, _ access: MemoryAccessContext) throws
-        -> (ask: AskSessionStore, thread: BrowserAskThread, spaceID: UUID, current: UUID?)
-    {
-        guard let (ask, spaceID) = askScope(access), let thread = ask.thread(id), belongs(thread, to: spaceID)
-        else {
-            throw BrowserBridgeError.threadNotFound(id)
-        }
-        return (ask, thread, spaceID, currentThreadID(access, in: ask))
-    }
-
-    /// Whether all of `thread` is Space `spaceID`'s: every turn asked there
-    /// (or, in a thread bound to it, kept no Space, as a paired Mac's turn or
-    /// one asked while the Space was locked does), and every Space referenced
-    /// by the thread, its turns, its bound tab, or any attached page matches
-    /// `spaceID`. A thread with any reference to another, a Private, or a
-    /// locked Space stays out whole, title and status included.
-    private func belongs(_ thread: BrowserAskThread, to spaceID: UUID) -> Bool {
-        let bound = thread.spaceID == spaceID
-        guard bound || (thread.spaceID == nil && !thread.turns.isEmpty) else { return false }
-        guard thread.turns.allSatisfy({ $0.spaceID == spaceID || (bound && $0.spaceID == nil) }) else {
-            return false
-        }
-        let ownership = thread.spaceOwnership(spaceIDForTab: self.spaceID(forTabID:))
-        guard !ownership.hasUnresolvedReference else { return false }
-        return ownership.spaceIDs == [spaceID]
-    }
-
-    private static func summary(of thread: BrowserAskThread, current: UUID?) -> AgentThreadSummary {
-        AgentThreadSummary(
-            id: thread.id, title: scrubbed(thread.title, limit: 200), status: status(of: thread),
-            turnCount: thread.turns.count, updatedAt: thread.updatedAt.ISO8601Format(), isCurrent: thread.id == current,
-            workspaceName: thread.workspaceName)
-    }
-
-    private static func status(of thread: BrowserAskThread) -> AgentThreadStatus {
-        guard let turn = thread.turns.last else { return .ready }
-        return thread.pendingApproval == nil ? status(of: turn.state) : .awaitingApproval
-    }
-
-    private static func status(of state: BrowserAskTurnState) -> AgentThreadStatus {
-        switch state {
-        case .running: .working
-        case .done: .done
-        case .failed: .failed
-        case .stopped: .stopped
-        case .redirected: .redirected
-        }
-    }
-
     // MARK: - Actions - Pages
 
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
@@ -1146,39 +815,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail)
     }
 
-    func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
-        let page = try page(tabID)
-        let point = PagePoint(x: x, y: y)
-        page.pointAgent(at: point, presses: true)
-        let delivered = await deliver([.click(at: point)], to: page)
-        return AgentActResult(
-            ok: delivered != nil, ref: "", action: "click_point",
-            detail: delivered == nil ? "The page did not take the click." : delivered == true ? "" : Self.untrustedNote)
-    }
-
-    func dragPoint(tabID: UUID, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int) async throws
-        -> AgentActResult
-    {
-        let page = try page(tabID)
-        page.pointAgent(at: PagePoint(x: toX, y: toY), presses: true)
-        let result = ProbeScript.decodeActionResult(
-            from: try await probe(page).evaluateJSON(
-                ProbeScript.coordinateDragScript(fromX: fromX, fromY: fromY, toX: toX, toY: toY, steps: steps)))
-        return AgentActResult(
-            ok: result.succeeded, ref: "", action: "drag_point", detail: result.error ?? Self.untrustedNote)
-    }
-
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {
         guard let page = try? page(tabID) else { return }
         await settle(page, timeout: .milliseconds(max(0, timeoutMs)))
-    }
-
-    func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
-        try await probe(page(tabID)).waitForSelector(selector, timeoutMs: timeoutMs)
-    }
-
-    func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
-        try await probe(page(tabID)).detectChallenge()
     }
 
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
@@ -1355,30 +994,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
-        let page = try page(tabID)
-        await settle(page)
-        let answer =
-            try await probe(page, timeout: Self.fetchTimeout).evaluateJSON(Self.fetchScript(url, maxBytes: maxBytes))
-            as? [String: Any]
-        if let error = answer?["error"] as? String { throw BrowserBridgeError.scriptError(error) }
-        guard let encoded = answer?["base64"] as? String, let data = Data(base64Encoded: encoded) else {
-            throw BrowserBridgeError.scriptError("The page answered no file.")
-        }
-        return AgentFetchedResource(
-            data: data, status: answer?["status"] as? Int ?? 0, mimeType: answer?["type"] as? String,
-            finalURL: answer?["url"] as? String ?? url.absoluteString,
-            suggestedFileName: (answer?["disposition"] as? String).flatMap(Self.fileName(inDisposition:)))
-    }
-
-    func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor] {
-        try await probe(page(tabID)).webMCPTools()
-    }
-
-    func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        try await probe(page(tabID)).callWebMCPTool(name: name, argumentsJSON: argumentsJSON)
-    }
-
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
         try await screenshot(tabID: tabID, annotated: annotated, fullPage: false)
     }
@@ -1402,44 +1017,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let outline = try await snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
         let size = await viewportSize(of: page) ?? .zero
         return Self.annotate(image, with: outline.annotatedOverlays, viewport: size) ?? image
-    }
-
-    /// Reads the text of tab `tabID`'s viewport with Vision, or only of
-    /// `cssRect` in it: the capture holds the viewport at the screen's
-    /// backing scale, so the rect's share of the viewport is its share of
-    /// the image's pixels.
-    func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult {
-        let png = try await screenshot(tabID: tabID, annotated: false, fullPage: false)
-        let crop: CGRect?
-        if let cssRect {
-            let page = try page(tabID)
-            guard let viewport = await viewportSize(of: page) else {
-                throw BrowserBridgeError.scriptError(
-                    "The page didn't report its viewport, so the area can't be cropped.")
-            }
-            let visible = cssRect.intersection(CGRect(origin: .zero, size: viewport))
-            guard !visible.isNull, visible.width >= 1, visible.height >= 1,
-                let unit = TextRecognizer.normalizedCrop(cssRect: visible, cssViewportSize: viewport)
-            else {
-                throw BrowserBridgeError.scriptError(
-                    "The area is outside the \(Int(viewport.width))×\(Int(viewport.height)) viewport; scroll to it.")
-            }
-            crop = unit
-        } else {
-            crop = nil
-        }
-        let text = await Task.detached { TextRecognizer.recognizeText(in: png, normalizedCrop: crop) }.value
-        return AgentOCRResult(text: text)
-    }
-
-    func exportPDF(tabID: UUID) async throws -> Data {
-        let page = try page(tabID)
-        await settle(page)
-        do {
-            return try await page.enginePage.export(.pdf)
-        } catch {
-            throw BrowserBridgeError.scriptError("The page couldn't be saved as a PDF.")
-        }
     }
 
     func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
@@ -1476,19 +1053,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 errorText: request.failure.map { SecretRedactor.redact($0, knownSecrets: knownSecrets) },
                 timestampMs: request.started.timeIntervalSince1970 * 1000)
         }
-    }
-
-    /// The JSON and GraphQL responses the page-world tap kept of tab
-    /// `tabID`, redacted, newer than `sinceMs` and whose URL holds
-    /// `urlContains`. A tab of a private window or a locked Space answers
-    /// none, as does a page with no tap, such as one Chromium hosts.
-    func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry] {
-        guard locate(tabID) != nil else { return [] }
-        let page = try page(tabID)
-        guard page.webKitEnginePage != nil else { return [] }
-        let json = try await probe(page, world: .page).evaluate(
-            NetworkTapScript.readScript(sinceMs: sinceMs, urlContains: urlContains))
-        return NetworkTapScript.decodeEntries(fromJSON: json)
     }
 
     // MARK: - Actions - Input
@@ -1581,29 +1145,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var browser: BrowserStore { application.browser }
     private var core: OhmKernel { browser.core }
 
-    /// The front browser window, which shows what the person sees; nil when
-    /// none is open. Never a private or temporary window.
-    private var frontWindow: BrowserMacWindowModel? {
-        application.stackedWindowIDs.compactMap { application.windowCoordinator.existingModel(for: $0) }
-            .first { !$0.isTemporary }
-    }
-
-    /// The store of the window the person sees, or Ohm's own with none open.
-    private var windowBrowser: BrowserStore { frontWindow?.browser ?? browser }
-
     /// The engine pages open on unless a person moves them.
     private var defaultEngine: EngineKind {
         core.state.engines?.engines.first(where: \.isDefault)?.kind ?? .webKit
-    }
-
-    /// The front window's store and the Space it shows, when it is one of
-    /// the person's unlocked Spaces.
-    private func shownUnlockedSpace() throws -> (BrowserStore, SpaceModel) {
-        let store = windowBrowser
-        guard let shown = store.shownSpace, let space = spaces().first(where: { $0.id == shown.id }) else {
-            throw BrowserBridgeError.unsupportedAction("No unlocked Space is on screen.")
-        }
-        return (store, space)
     }
 
     /// `page`'s viewport in CSS pixels, or nil when it doesn't answer.
@@ -1624,15 +1168,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {
         for space in spaces() {
             if let tab = space.tabs.model(tabID), tab.nativeView == nil { return (space, tab) }
-        }
-        return nil
-    }
-
-    private func spaceID(forTabID tabID: UUID) -> UUID? {
-        for workspace in core.state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
-                return space.id
-            }
         }
         return nil
     }
@@ -1967,51 +1502,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
           return el.tagName === 'TEXTAREA' ? 'textarea' : 'none';
         })()
         """
-
-    /// Fetches `url` from the page with its cookies and answers the file as
-    /// base64, with its status, type, final address and disposition.
-    private static func fetchScript(_ url: URL, maxBytes: Int) -> String {
-        let address =
-            (try? JSONSerialization.data(withJSONObject: [url.absoluteString]))
-            .map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
-        return """
-            (async () => {
-              const [url] = \(address);
-              let response;
-              try {
-                response = await fetch(url, { credentials: 'include' });
-              } catch (_) {
-                response = await fetch(url, { credentials: 'same-origin' });
-              }
-              const blob = await response.blob();
-              if (blob.size > \(maxBytes)) return { error: 'The file is over \(maxBytes / 1_000_000) MB.' };
-              const bytes = new Uint8Array(await blob.arrayBuffer());
-              let binary = '';
-              for (let i = 0; i < bytes.length; i += 0x8000) {
-                binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-              }
-              return {
-                status: response.status, url: response.url || url, base64: btoa(binary),
-                type: response.headers.get('content-type'),
-                disposition: response.headers.get('content-disposition')
-              };
-            })()
-            """
-    }
-
-    /// The file name a `Content-Disposition` header suggests.
-    private static func fileName(inDisposition disposition: String) -> String? {
-        for part in disposition.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) {
-            if part.lowercased().hasPrefix("filename*="), let quote = part.range(of: "''") {
-                return String(part[quote.upperBound...]).removingPercentEncoding
-            }
-        }
-        for part in disposition.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) })
-        where part.lowercased().hasPrefix("filename=") {
-            return part.dropFirst("filename=".count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-        }
-        return nil
-    }
 
     // MARK: - Actions - Annotation
 

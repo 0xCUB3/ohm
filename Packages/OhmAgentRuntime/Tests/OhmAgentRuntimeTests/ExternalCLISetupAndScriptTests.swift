@@ -378,19 +378,19 @@ struct ComputerToolGateTests {
     func offAndPrivate() async throws {
         #expect(!AgentPolicyContext().computerUseEnabled)
         for (context, reason) in [
-            (AgentPolicyContext(trustDialMode: .handsFree), "computerUseBlocked"),
+            (AgentPolicyContext(trustDialMode: .handsFree), "Computer use is off"),
             (
                 AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree, computerUseEnabled: true),
-                "privateSpaceReadBlocked"
+                AgentDispatchError.privateSpaceReadBlocked.description
             ),
-            (AgentPolicyContext(trustDialMode: .look, computerUseEnabled: true), "deniedByTrustDial"),
+            (AgentPolicyContext(trustDialMode: .look, computerUseEnabled: true), "is not allowed in look mode"),
         ] {
             let bridge = ScriptBridge()
             let dispatcher = AgentToolDispatcher(bridge: bridge)
             let direct = await dispatcher.dispatch(call(["action": "apps"]), context: context)
             #expect(direct.isError && direct.contentJSON.contains(reason), "\(direct.contentJSON)")
             #expect(
-                reason != "computerUseBlocked"
+                reason != "Computer use is off"
                     || OhmSocketClient.toolErrorMessage(direct.contentJSON).hasPrefix("Computer use is off."))
             let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
             await #expect(throws: OhmJSREPLError.self) {
@@ -442,12 +442,13 @@ struct ComputerToolGateTests {
             ["app": "Notes", "bundleId": "com.1password.1password"], ["app": "com.apple.keychainaccess"],
         ] {
             let result = await dispatcher.dispatch(call(target.merging(["action": "tree"]) { $1 }), context: handsFree)
-            #expect(result.isError && result.contentJSON.contains("computerUseBlocked"), "\(target)")
+            #expect(
+                result.isError && result.contentJSON.contains("Computer use never reaches Ohm itself"), "\(target)")
         }
         for target in [["app": "Terminal"], ["app": "Notes", "bundleId": "com.googlecode.iterm2"]] {
             let result = await dispatcher.dispatch(
                 call(target.merging(["action": "type", "text": "ls"]) { $1 }), context: handsFree)
-            #expect(result.isError && result.contentJSON.contains("approvalRequired"), "\(target)")
+            #expect(result.isError && result.contentJSON.contains("Approval required"), "\(target)")
         }
         #expect(await bridge.computerCalls.isEmpty)
         let click = call(["action": "click", "app": "Notes", "ref": "e5"])

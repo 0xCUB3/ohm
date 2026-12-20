@@ -139,9 +139,8 @@ struct OhmCLI {
                 Page methods:
                   page.url()                   page.title()                page.snapshot(opts?)
                   page.read()                  page.screenshot(opts?)      page.annotatedScreenshot()
-                  page.waitForSelector(sel, { timeout? })
                   page.goto(url)               page.goBack()               page.goForward()
-                  page.reload()                page.bringToFront()         page.close()
+                  page.reload({ engine? })        page.close()
                   page.click(ref)              page.fill(ref, text)        page.press(ref, key)   page.hover(ref)
                   page.locator(ref).{click(), fill(text), type(text), press(key), selectOption(val), hover(), focus(),
                                      scroll(dir?), upload(content, { fileName?, mimeType? }), textContent(), innerText()}

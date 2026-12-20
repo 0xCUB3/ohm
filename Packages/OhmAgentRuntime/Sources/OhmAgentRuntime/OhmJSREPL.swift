@@ -821,28 +821,6 @@ public final class OhmJSREPL: @unchecked Sendable {
         ctx.setObject(
             unsafeBitCast(attachActiveBlock, to: AnyObject.self), forKeyedSubscript: "__ohmAttachActiveTab" as NSString)
 
-        let writePDFArtifactBlock: @convention(block) (JSValue, JSValue) -> JSValue = {
-            [weak self] base64Val, pathVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let base64 = base64Val.toString() ?? ""
-            let rawPath = pathVal.toString() ?? ""
-            let token = self.activeEvaluationToken
-            return self.makePromise(token: token) {
-                guard let data = Data(base64Encoded: base64) else {
-                    throw OhmJSREPLError.bridgeFailed("Invalid base64 PDF payload")
-                }
-                let destURL = try self.artifactJail.resolveURL(for: rawPath, createRootIfNeeded: true)
-                try FileManager.default.createDirectory(
-                    at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try data.write(to: destURL, options: .atomic)
-                let rel = self.artifactJail.relativePath(for: destURL)
-                return Self.encodeArgs(["byteCount": data.count, "path": rel])
-            }
-        }
-        ctx.setObject(
-            unsafeBitCast(writePDFArtifactBlock, to: AnyObject.self),
-            forKeyedSubscript: "__ohmWritePDFArtifact" as NSString)
-
         let sleepBlock: @convention(block) (JSValue) -> JSValue = { [weak self] msVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let ms = max(0, min(msVal.toInt32(), 30_000))
@@ -1019,10 +997,6 @@ public final class OhmJSREPL: @unchecked Sendable {
               const fileArgs = (file) => typeof file === 'string'
                 ? uploadArgs('', { path: file })
                 : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
-              const download = (tabID, url, opts) => __ohmDispatch('browser_download', {
-                ...(tabID ? { tabID } : {}), url: String(url ?? ''),
-                ...(opts?.path || opts?.filename ? { filename: String(opts.path ?? opts.filename) } : {})
-              });
               const requireKey = (key) => {
                 if (key === undefined || key === null || key === '') {
                   throw new Error("press(ref, key) needs the element ref that receives the key, e.g. press('e3', 'Enter')");
@@ -1106,18 +1080,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if (typeof out !== 'string') return out;
                     try { return JSON.parse(out); } catch { return out; }
                   },
-                  download: (url, opts) => download(tabID, url, opts),
                   console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
                   network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
-                  // The page's own API responses (redacted), newest last; `json` is the parsed body or null.
-                  networkTap: async (opts) => {
-                    const res = await __ohmDispatch('browser_network_tap', { ...(tabID ? { tabID } : {}), ...(opts || {}) });
-                    return (Array.isArray(res?.entries) ? res.entries : []).map((e) => {
-                      let json = null;
-                      try { json = JSON.parse(e.bodyPreview); } catch {}
-                      return { ...e, json };
-                    });
-                  },
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),
                   read: () => __ohmDispatch('browser_read', tabID ? { tabID } : {}),
                   screenshot: (opts) => __ohmDispatch('browser_screenshot', {
@@ -1128,23 +1092,6 @@ public final class OhmJSREPL: @unchecked Sendable {
                     ...(tabID ? { tabID } : {}),
                     annotated: true
                   }),
-                  pdf: async (opts) => {
-                    const res = await __ohmDispatch('browser_pdf', tabID ? { tabID } : {});
-                    if (opts && typeof opts.path === 'string' && opts.path.length > 0 && res?.base64PDF) {
-                      return await __ohmWritePDFArtifact(res.base64PDF, opts.path);
-                    }
-                    return res;
-                  },
-                  setViewportSize: (size) => __ohmDispatch('browser_viewport', {
-                    ...(tabID ? { tabID } : {}),
-                    width: Number(size?.width ?? 0),
-                    height: Number(size?.height ?? 0)
-                  }),
-                  waitForSelector: (selector, opts) => __ohmDispatch('browser_wait', {
-                    ...(tabID ? { tabID } : {}),
-                    selector: String(selector ?? ''),
-                    timeoutMs: Number(opts?.timeout ?? opts?.timeoutMs ?? 5000)
-                  }),
                   goto: (url) => __ohmDispatch('browser_navigate', {
                     ...(tabID ? { tabID } : {}),
                     action: 'goto',
@@ -1152,15 +1099,12 @@ public final class OhmJSREPL: @unchecked Sendable {
                   }),
                   goBack: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'back' }),
                   goForward: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'forward' }),
-                  reload: () => __ohmDispatch('browser_navigate', { ...(tabID ? { tabID } : {}), action: 'reload' }),
-                  bringToFront: () => __ohmDispatch('browser_bring_to_front', tabID ? { tabID } : {}),
-                  close: () => __ohmDispatch('browser_close', tabID ? { tabID } : {}),
-                  listWebMCPTools: () => __ohmDispatch('browser_webmcp_list', tabID ? { tabID } : {}),
-                  callWebMCPTool: (name, args) => __ohmDispatch('browser_webmcp_call', {
+                  reload: (opts) => __ohmDispatch('browser_navigate', {
                     ...(tabID ? { tabID } : {}),
-                    name: String(name ?? ''),
-                    arguments: (args && typeof args === 'object') ? args : {}
+                    action: 'reload',
+                    ...(opts?.engine ? { engine: String(opts.engine) } : {})
                   }),
+                  close: () => __ohmDispatch('browser_close', tabID ? { tabID } : {}),
                   locator: (ref) => makeLocator(tabID, String(ref ?? '')),
                   click: (ref) => act(tabID, ref, 'click'),
                   fill: (ref, value) => act(tabID, ref, 'type', text(value)),
@@ -1318,8 +1262,6 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.scroll = (ref, direction) => act(undefined, ref, 'scroll', text(direction ?? 'down'));
               globalThis.upload = (ref, fileName, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: fileName ?? 'document.txt' }));
               globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file));
-              // Fetches with the active tab's cookies into ./artifacts/downloads; returns { path, byteCount, mimeType, text? }.
-              globalThis.download = (url, opts) => download(opts?.tabID, url, opts);
               globalThis.batch = (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] });
               globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
               globalThis.read = () => __ohmDispatch('browser_read', {});
@@ -1328,104 +1270,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               // Mac apps outside Ohm, when the person turned computer use on: `computer('tree', { app: 'Notes' })`.
               globalThis.computer = (action, opts) => __ohmDispatch('computer', { ...(opts || {}), action: String(action ?? '') });
 
-              // MARK: - CAPTCHA helper global (checkbox click, slider drag, bitmap OCR).
-              const asBox = (value) => {
-                if (Array.isArray(value) && value.length >= 4) {
-                  return { x: Number(value[0]), y: Number(value[1]), width: Number(value[2]), height: Number(value[3]) };
-                }
-                if (value && typeof value === 'object') {
-                  return {
-                    x: Number(value.x ?? value.left ?? 0),
-                    y: Number(value.y ?? value.top ?? 0),
-                    width: Number(value.width ?? 0),
-                    height: Number(value.height ?? 0)
-                  };
-                }
-                return null;
-              };
-
-              const boxFromRef = async (tabID, ref) => {
-                const snap = await __ohmDispatch('browser_snapshot', {
-                  ...(tabID ? { tabID } : {}),
-                  ref: String(ref),
-                  interactiveOnly: true
-                });
-                const list = Array.isArray(snap?.refs) ? snap.refs : [];
-                const match = list.find((r) => r && r.raw === String(ref)) || list[0];
-                return match ? asBox(match.rect) : null;
-              };
-
-              const resolveBox = async (tabID, bounds) => {
-                if (typeof bounds === 'string' && bounds.length > 0) return await boxFromRef(tabID, bounds);
-                return asBox(bounds);
-              };
-
-              globalThis.captcha = {
-                // Checkbox widget: click the left-center of the widget bounds (where the box sits).
-                click: async (pageOrID, bounds) => {
-                  const tabID = tabIDFrom(pageOrID);
-                  const box = await resolveBox(tabID, bounds);
-                  if (box && Number.isFinite(box.x) && Number.isFinite(box.y)) {
-                    const inset = Number.isFinite(box.width) && box.width > 0
-                      ? Math.min(box.width * 0.12, 24)
-                      : 12;
-                    return __ohmDispatch('browser_click_point', {
-                      ...(tabID ? { tabID } : {}),
-                      x: box.x + inset,
-                      y: box.y + (Number.isFinite(box.height) ? box.height / 2 : 0)
-                    });
-                  }
-                  const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), interactiveOnly: true });
-                  const first = (Array.isArray(snap?.refs) ? snap.refs : [])[0];
-                  return __ohmDispatch('browser_act', {
-                    ...(tabID ? { tabID } : {}),
-                    ref: String(first?.raw ?? ''),
-                    action: 'click'
-                  });
-                },
-
-                drag: async (pageOrID, from, to, opts) => {
-                  const tabID = tabIDFrom(pageOrID);
-                  const a = asBox(from) ?? { x: 0, y: 0, width: 0, height: 0 };
-                  const b = asBox(to) ?? { x: 0, y: 0, width: 0, height: 0 };
-                  return __ohmDispatch('browser_drag_point', {
-                    ...(tabID ? { tabID } : {}),
-                    fromX: a.x,
-                    fromY: a.y,
-                    toX: b.x,
-                    toY: b.y,
-                    steps: Number(opts?.steps ?? 20),
-                    settleMs: Number(opts?.settleMs ?? 1500)
-                  });
-                },
-
-                readText: async (pageOrID, bounds) => {
-                  const tabID = tabIDFrom(pageOrID);
-                  const box = await resolveBox(tabID, bounds);
-                  const args = { ...(tabID ? { tabID } : {}) };
-                  if (box && Number.isFinite(box.width) && Number.isFinite(box.height)
-                      && box.width > 0 && box.height > 0) {
-                    args.x = box.x;
-                    args.y = box.y;
-                    args.width = box.width;
-                    args.height = box.height;
-                  }
-                  const result = await __ohmDispatch('browser_ocr', args);
-                  return result?.text ?? null;
-                },
-
-                // Read-only: { kind, ref, rect } of the interstitial challenge, or null.
-                detect: async (pageOrID) => {
-                  const tabID = tabIDFrom(pageOrID);
-                  const result = await __ohmDispatch('browser_challenge', { ...(tabID ? { tabID } : {}) });
-                  return result?.challenge ?? null;
-                }
-              };
               globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
-              globalThis.historySearch = (query, opts) => __ohmDispatch('history_search', {
-                query: String(query ?? ''), ...(opts?.domain ? { domain: String(opts.domain) } : {}),
-                ...(opts?.limit ? { limit: Number(opts.limit) } : {})
-              });
               globalThis.skillsList = () => __ohmDispatch('skills_list', {});
               globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
 

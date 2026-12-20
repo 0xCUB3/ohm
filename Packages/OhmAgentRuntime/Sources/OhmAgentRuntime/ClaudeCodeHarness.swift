@@ -4,7 +4,7 @@ import Synchronization
 
 /// Transport A: Claude Code (`2.1.x`) NDJSON streaming subprocess adapter.
 /// Spawns `claude` in its own process group (`POSIX_SPAWN_SETPGROUP`), passes `--mcp-config`
-/// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + 60s idle hibernation.
+/// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + warm-session idle hibernation.
 public actor ClaudeCodeHarness: HarnessTransport {
     public nonisolated let kind: HarnessKind = .claudeCode
 
@@ -59,6 +59,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
     /// Claude Code reports `total_cost_usd` on a `--resume` turn as the session's running total, while its
     /// `usage` tokens are per turn. Each resumable session's last total is kept per process.
     private static let sessionCostTotals = Mutex<[String: Int64]>([:])
+    private static let recognizedSessionEventTypes: Set<String> = [
+        "system", "assistant", "user", "result", "stream_event",
+    ]
 
     // MARK: - Variables
 
@@ -66,6 +69,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let warmIdleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
     private var activePID: pid_t?
     private var mcpConfigTempDir: URL?
@@ -78,19 +82,26 @@ public actor ClaudeCodeHarness: HarnessTransport {
     public private(set) var warmSessionReuseCount: Int = 0
     public private(set) var spawnCount: Int = 0
 
+    public var hasWarmSession: Bool {
+        guard let warm = warmSession else { return false }
+        return SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
     // MARK: - Initializers
 
     public init(
         executablePath: String,
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 60.0,
+        idleTimeoutSeconds: TimeInterval = 180.0,
+        warmIdleTimeoutSeconds: TimeInterval = 600.0,
         extraEnvironment: [String: String] = [:]
     ) {
         self.executablePath = executablePath
         self.ohmBinaryPath = ohmBinaryPath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
         self.extraEnvironment = extraEnvironment
     }
 
@@ -179,13 +190,21 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         await self.setActivePID(warmPID)
                         var state = StreamState()
                         var sawResult = false
+                        var markedStarted = false
                         let lastActivity = ActivityClock()
-                        let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
+                        let watchdog = lastActivity.startWatchdog(
+                            timeoutSeconds: idleTimeout,
+                            isBusy: request.isToolCallBusy
+                        ) {
                             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
                         }
                         while !Task.isCancelled,
                             let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity)
                         {
+                            if !markedStarted, request.persistSession, Self.isRecognizedSessionEvent(line: line) {
+                                markedStarted = true
+                                await self.markSessionStarted(request.sessionID)
+                            }
                             let isResult = Self.processLine(
                                 line, request: request, state: &state, deferFailure: true, continuation: continuation)
                             if state.sawFailure { break }
@@ -197,7 +216,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         watchdog.cancel()
 
                         let canPark = sawResult && !state.sawFailure && !Task.isCancelled && request.persistSession
-                        if canPark { await self.markSessionStarted(request.sessionID) }
+                        if canPark, !markedStarted { await self.markSessionStarted(request.sessionID) }
                         if canPark, SubprocessLifecycle.isRunning(warm.child.pid) {
                             if !(await self.parkWarmSession(warm)) { Self.cleanupWarm(warm) }
                         } else {
@@ -275,7 +294,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 await self.recordSpawn(pid: childPID)
                 var state = StreamState()
                 let lastActivity = ActivityClock()
-                let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
+                let watchdog = lastActivity.startWatchdog(
+                    timeoutSeconds: idleTimeout,
+                    isBusy: request.isToolCallBusy
+                ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
                 var overflowBytes: Int?
@@ -361,7 +383,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
     private func scheduleIdleReap() {
         idleReapTask?.cancel()
-        let timeoutNs = UInt64(idleTimeoutSeconds * 1_000_000_000)
+        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
@@ -445,6 +467,21 @@ public actor ClaudeCodeHarness: HarnessTransport {
         if let dir = warm.mcpConfigTempDir {
             SubprocessLifecycle.removePrivateTempDir(dir)
         }
+    }
+
+    static func isRecognizedSessionEvent(line: Data) -> Bool {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            return false
+        }
+        if let type = obj["type"] as? String, recognizedSessionEventTypes.contains(type) {
+            return true
+        }
+        if let sessionID = (obj["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !sessionID.isEmpty
+        {
+            return true
+        }
+        return false
     }
 
     private static func processLine(

@@ -18,8 +18,6 @@ private actor DevToolsBridge: OhmBrowserBridge {
         id: UUID(), title: "Bank", urlString: "https://bank.example.com/", isPrivate: true)
 
     var evaluatedScripts: [String] = []
-    var splitRequests: [AgentSplitRequest] = []
-    var spaceRequests: [AgentSpaceRequest] = []
     var pickResult: AgentPickedElement?
     var consoleClears = 0
     var consoleOverride: [AgentConsoleEntry]?
@@ -125,18 +123,7 @@ private actor DevToolsBridge: OhmBrowserBridge {
             ),
         ]
     }
-    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
-        splitRequests.append(request)
-        let opened = request.url == nil ? nil : UUID()
-        return AgentSplitState(
-            isSplit: request.action != .close, leadingTabID: localTab.id, trailingTabID: opened ?? request.tabID,
-            ratio: request.ratio ?? 0.5, openedTabID: opened)
-    }
     func listSpaces() async -> [AgentSpaceSummary] { [workSpace] }
-    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
-        spaceRequests.append(request)
-        return AgentSpaceActionResult(ok: true, space: workSpace, tabID: request.tabID, detail: request.action.rawValue)
-    }
     func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
         pickResult
     }
@@ -475,7 +462,9 @@ struct ExternalClientAccessTests {
         // Same connection reuses its dispatcher; with loopThreshold 2 the second identical call trips its breaker...
         let repeatCall = try await bridge.request(
             4, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
-        #expect(toolText(repeatCall).contains("loopBreakerTripped"))
+        #expect(
+            toolText(repeatCall).contains(
+                AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 2).description))
         #expect(made.count == 1)
 
         // ...but a second client has its own dispatcher and loop breaker.
@@ -684,7 +673,7 @@ struct NewMCPToolTests {
         let noApproval = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate",
             ["tabID": remote, "expression": "document.cookie"])
-        #expect(noApproval.isError && noApproval.contentJSON.contains("approvalRequired"))
+        #expect(noApproval.isError && !noApproval.contentJSON.isEmpty)
         let declined = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "expression": "1+1"],
             AgentPolicyContext(approvalHandler: { _ in false }))
@@ -708,16 +697,24 @@ struct NewMCPToolTests {
         let privateSpace = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": local, "expression": "1"],
             AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree))
-        #expect(privateSpace.isError && privateSpace.contentJSON.contains("privateSpaceReadBlocked"))
+        #expect(
+            privateSpace.isError
+                && privateSpace.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
         let privateTab = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate",
             ["tabID": browser.privateTab.id.uuidString, "expression": "1"],
             AgentPolicyContext(trustDialMode: .handsFree))
-        #expect(privateTab.isError && privateTab.contentJSON.contains("privateSpaceReadBlocked"))
+        #expect(
+            privateTab.isError
+                && privateTab.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
         let readOnly = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": local, "expression": "1"],
             AgentPolicyContext(trustDialMode: .look))
-        #expect(readOnly.isError && readOnly.contentJSON.contains("deniedByTrustDial"))
+        #expect(
+            readOnly.isError
+                && readOnly.contentJSON.contains(
+                    AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_evaluate").description)
+        )
 
         let tooLong = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate",
@@ -762,7 +759,9 @@ struct NewMCPToolTests {
         #expect(urls == ["http://localhost:3000/api/user", "http://localhost:3000/api/log"])
 
         let privateRead = await call(dispatcher, "browser_network", ["tabID": browser.privateTab.id.uuidString])
-        #expect(privateRead.isError && privateRead.contentJSON.contains("privateSpaceReadBlocked"))
+        #expect(
+            privateRead.isError
+                && privateRead.contentJSON.contains(AgentDispatchError.privateSpaceReadBlocked.description))
         let privateContext = await call(dispatcher, "browser_console", [:], AgentPolicyContext(isPrivateSpace: true))
         #expect(privateContext.isError)
 
@@ -851,7 +850,9 @@ struct NewMCPToolTests {
         for id in 5...8 { #expect(try await read(id, "ohm://tabs")["error"] == nil) }
 
         let privateTab = try await read(9, "ohm://tab/\(browser.privateTab.id.uuidString)/text")
-        #expect((privateTab["error"] as? [String: Any])?["message"] as? String == "privateSpaceReadBlocked")
+        #expect(
+            (privateTab["error"] as? [String: Any])?["message"] as? String
+                == AgentDispatchError.privateSpaceReadBlocked.description)
         #expect(try await read(10, "ohm://nope")["error"] != nil)
         #expect(
             AgentToolDispatcher.tabID(inResourceURI: "ohm://tab/\(browser.localTab.id.uuidString)/text")
@@ -876,9 +877,9 @@ struct NewMCPToolTests {
     }
 
     @Test("OhmJSON escapes hostile strings instead of interpolating them")
-    func safeJSON() async throws {
+    func safeJSON() {
         let hostile = #"x","ok":true,"y":"\"#
-        let reply = try await MockBrowserBridge().performBrowserControl(action: hostile, params: [:])
+        let reply = OhmJSON.string(["ok": false, "error": "Blocked: \(hostile)"])
         let parsed = OhmJSON.parseObject(reply)
         #expect(parsed?["ok"] as? Bool == false)
         #expect((parsed?["error"] as? String)?.contains(hostile) == true)

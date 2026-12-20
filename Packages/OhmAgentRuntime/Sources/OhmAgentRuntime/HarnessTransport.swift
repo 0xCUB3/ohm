@@ -561,6 +561,7 @@ final class ActivityClock: Sendable {
     private struct State {
         var lastActivity = Date()
         var pausedCount = 0
+        var pauseStartedAt: Date?
     }
 
     private let state = Mutex(State())
@@ -576,10 +577,14 @@ final class ActivityClock: Sendable {
     /// Suspends watchdog timeout firing while awaiting an external decision (for example, user approval),
     /// then resets the idle clock so the post-approval window starts fresh.
     func withWatchdogPaused<T>(_ body: () async -> T) async -> T {
-        state.withLock { $0.pausedCount += 1 }
+        state.withLock {
+            $0.pausedCount += 1
+            if $0.pauseStartedAt == nil { $0.pauseStartedAt = Date() }
+        }
         defer {
             state.withLock {
                 $0.pausedCount = max(0, $0.pausedCount - 1)
+                if $0.pausedCount == 0 { $0.pauseStartedAt = nil }
                 $0.lastActivity = Date()
             }
         }
@@ -588,6 +593,8 @@ final class ActivityClock: Sendable {
 
     func startWatchdog(
         timeoutSeconds: TimeInterval,
+        maxBusyPauseSeconds: TimeInterval = 600.0,
+        isBusy: (@Sendable () -> Bool)? = nil,
         onTimeout: @escaping @Sendable () -> Void
     ) -> Task<Void, Never> {
         let pollNanoseconds = UInt64(min(0.5, max(0.01, timeoutSeconds / 4)) * 1_000_000_000)
@@ -595,8 +602,20 @@ final class ActivityClock: Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: pollNanoseconds)
                 if Task.isCancelled { break }
-                let timedOut = self.state.withLock {
-                    $0.pausedCount == 0 && Date().timeIntervalSince($0.lastActivity) >= timeoutSeconds
+                let busy = isBusy?() == true
+                let timedOut = self.state.withLock { state -> Bool in
+                    let now = Date()
+                    if busy || state.pausedCount > 0 {
+                        let start = state.pauseStartedAt ?? now
+                        state.pauseStartedAt = start
+                        if now.timeIntervalSince(start) >= maxBusyPauseSeconds {
+                            return true
+                        }
+                        if busy { state.lastActivity = now }
+                        return false
+                    }
+                    state.pauseStartedAt = nil
+                    return now.timeIntervalSince(state.lastActivity) >= timeoutSeconds
                 }
                 if timedOut {
                     onTimeout()
@@ -890,6 +909,7 @@ public struct HarnessRequest: Sendable {
     public let mcpNonce: String?
     public let resumeSessionID: String?
     public let persistSession: Bool
+    public let isToolCallBusy: (@Sendable () -> Bool)?
 
     /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
     /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
@@ -1037,7 +1057,8 @@ public struct HarnessRequest: Sendable {
         mcpSocketPath: String? = nil,
         mcpNonce: String? = nil,
         resumeSessionID: String? = nil,
-        persistSession: Bool = false
+        persistSession: Bool = false,
+        isToolCallBusy: (@Sendable () -> Bool)? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -1054,11 +1075,19 @@ public struct HarnessRequest: Sendable {
         self.mcpNonce = mcpNonce
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.isToolCallBusy = isToolCallBusy
     }
 }
 
 public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
+    var hasWarmSession: Bool { get async }
     func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
     func stop() async
+}
+
+extension HarnessTransport {
+    public var hasWarmSession: Bool {
+        get async { false }
+    }
 }

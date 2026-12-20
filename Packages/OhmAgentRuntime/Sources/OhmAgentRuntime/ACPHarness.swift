@@ -39,6 +39,7 @@ public actor ACPHarness: HarnessTransport {
     private let ohmExecutablePath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let warmIdleTimeoutSeconds: TimeInterval
     private let authMethodID: String?
     private let extraEnvironment: [String: String]
     private let strippedEnvironmentKeys: Set<String>
@@ -52,6 +53,11 @@ public actor ACPHarness: HarnessTransport {
     /// Agent processes spawned by this harness (turn 2+ on a warm session spawns none).
     public private(set) var spawnCount: Int = 0
 
+    public var hasWarmSession: Bool {
+        guard let warm = warmSession else { return false }
+        return !warm.sessionID.isEmpty && SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
     // MARK: - Initializers
 
     public init(
@@ -60,7 +66,8 @@ public actor ACPHarness: HarnessTransport {
         displayName: String = "ACP",
         ohmExecutablePath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 60.0,
+        idleTimeoutSeconds: TimeInterval = 180.0,
+        warmIdleTimeoutSeconds: TimeInterval = 600.0,
         authMethodID: String? = nil,
         extraEnvironment: [String: String] = [:],
         strippedEnvironmentKeys: Set<String> = []
@@ -71,6 +78,7 @@ public actor ACPHarness: HarnessTransport {
         self.ohmExecutablePath = ohmExecutablePath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
         self.authMethodID = authMethodID
         self.extraEnvironment = extraEnvironment
         self.strippedEnvironmentKeys = strippedEnvironmentKeys
@@ -141,7 +149,10 @@ public actor ACPHarness: HarnessTransport {
         return AsyncStream { continuation in
             let task = Task.detached {
                 let clock = ActivityClock()
-                let watchdog = clock.startWatchdog(timeoutSeconds: idleTimeout) {
+                let watchdog = clock.startWatchdog(
+                    timeoutSeconds: idleTimeout,
+                    isBusy: request.isToolCallBusy
+                ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
                 }
                 var keepWarm = false
@@ -381,7 +392,7 @@ public actor ACPHarness: HarnessTransport {
     }
 
     private func scheduleIdleReap() {
-        let timeoutNs = UInt64(idleTimeoutSeconds * 1_000_000_000)
+        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
         idleReapTask?.cancel()
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)

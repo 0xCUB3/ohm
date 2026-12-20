@@ -189,17 +189,25 @@ struct OhmAgentRuntimeCoreTests {
         #expect(!readRes.isError)
         let actRes = await dispatcher.dispatch(
             AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e1","action":"click"}"#), context: lookCtx)
-        #expect(actRes.isError && actRes.contentJSON.contains("deniedByTrustDial"))
+        #expect(
+            actRes.isError
+                && actRes.contentJSON.contains(
+                    AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_act").description)
+        )
     }
 
     @Test("Loop breaker trips after 3 identical consecutive calls and resets cleanly")
     func loopBreakerTrips() async {
         let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge(), loopThreshold: 3)
-        let call = AgentToolCall(name: "browser_tabs")
+        let call = AgentToolCall(name: "skills_list")
         #expect(!(await dispatcher.dispatch(call)).isError)
         #expect(!(await dispatcher.dispatch(call)).isError)
         let third = await dispatcher.dispatch(call)
-        #expect(third.isError && third.contentJSON.contains("loopBreakerTripped"))
+        #expect(
+            third.isError
+                && third.contentJSON.contains(
+                    AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 3).description)
+        )
         await dispatcher.resetLoopBreaker()
         #expect(!(await dispatcher.dispatch(call)).isError)
     }
