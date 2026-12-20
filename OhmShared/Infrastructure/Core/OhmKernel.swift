@@ -688,11 +688,8 @@ private final class CoreWakeRelay: Sendable {
         guard !isScheduled.exchange(true, ordering: .acquiringAndReleasing) else { return }
         DispatchQueue.main.async { [self] in
             isScheduled.store(false, ordering: .releasing)
-            let teardownHandle = stateLock.withLock { destroyHandle }
-            if teardownHandle != 0 {
-                drainFinalChanges(handle: teardownHandle)
-                return
-            }
+            // Once teardown starts, only the synchronous teardown path owns final drains.
+            guard stateLock.withLock({ destroyHandle == 0 }) else { return }
             MainActor.assumeIsolated {
                 core?.drain()
                 core?.endTurn()

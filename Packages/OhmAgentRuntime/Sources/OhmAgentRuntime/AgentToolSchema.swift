@@ -2144,6 +2144,11 @@ public actor AgentToolDispatcher {
             Data(base64Encoded: $0, options: .ignoreUnknownCharacters)
         }
         if let rawPath = (args["path"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            let domain = URL(string: tabURL)?.host ?? ""
+            let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
+            try enforceBlastRadiusNotBlocked(
+                kind: .submit, targetOrigin: targetOrigin, domain: domain, action: "upload", context: context)
             let jail = ArtifactJail(rootDirectory: artifactsDirectory)
             let fileURL =
                 (try? jail.resolveURL(for: rawPath, createRootIfNeeded: false))
@@ -2155,15 +2160,13 @@ public actor AgentToolDispatcher {
                 throw AgentDispatchError.invalidArguments("'\(rawPath)' is over \(Self.maxUploadBytes / 1_000_000) MB")
             }
             if !fileURL.path.hasPrefix(jail.canonicalRootPath + "/"), context.trustDialMode != .handsFree {
-                let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-                let domain = URL(string: tabURL)?.host ?? ""
                 try await requireApproval(
                     AgentApprovalRequest(
                         toolName: "browser_act", domain: domain,
                         actionSummary:
                             "Upload \(fileURL.lastPathComponent) to \(domain.isEmpty ? "this page" : domain)",
                         reversibility: .irreversible, tabID: tabID,
-                        targetOrigin: Self.strictCanonicalOrigin(forURLString: tabURL)),
+                        targetOrigin: targetOrigin),
                     context: context)
             }
             bytes = try Data(contentsOf: fileURL)
@@ -2209,10 +2212,6 @@ public actor AgentToolDispatcher {
             latestGenerationByTabID[tabID] = fresh.generation
             matchedRef = fresh.refs.first(where: { Self.refMatches($0, target: ref) })
         }
-        if matchedRef?.isSensitive == true {
-            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
-        }
-
         let mutates = !["hover", "focus", "scroll"].contains(action)
         let actionRoles: Set<String> = ["button", "link", "menuitem", "option", "tab"]
         let buttonName =
@@ -2229,22 +2228,19 @@ public actor AgentToolDispatcher {
             && (Self.isSubmitSendOrDelete(action: action, ref: ref, targetName: targetName, text: text)
                 || matchedRef?.isSubmitLike == true)
         let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
+        // Evaluate blast-radius hard blocks BEFORE marking the target sensitive so a sensitive
+        // target field cannot overwrite `lastCredentialedOrigin` and disguise a cross-origin write.
         if mutates {
-            var effectiveTaint = scopeTaintGate
-            if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
-                effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
-            }
-            let rawSourceOrigin = effectiveTaint.readCredentialed ? lastCredentialedOrigin : lastReadOrigin
-            let proposed = ProposedBrowserAction(
+            try enforceBlastRadiusNotBlocked(
                 kind: isIrreversible ? .submit : .fill,
-                origin: targetOrigin ?? "unknown-target",
-                targetSummary: action
+                targetOrigin: targetOrigin,
+                domain: domain,
+                action: action,
+                context: context
             )
-            if ActionBlastRadiusGate.evaluate(
-                action: proposed, taint: effectiveTaint, sourceOrigin: rawSourceOrigin ?? "unknown-source"
-            ).disposition.isBlocked {
-                throw AgentDispatchError.outOfScopeEgressBlocked(origin: targetOrigin ?? domain)
-            }
+        }
+        if matchedRef?.isSensitive == true {
+            markCredentialed(origin: targetOrigin)
         }
         let allowPurchaseBypass =
             context.trustDialMode == .handsFree && context.allowUnattendedPurchases && !context.isPrivateSpace
@@ -2262,6 +2258,30 @@ public actor AgentToolDispatcher {
         let result = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
         if result.ok { invalidatePendingGrantsOnMutation() }
         return result
+    }
+
+    private func enforceBlastRadiusNotBlocked(
+        kind: ProposedBrowserAction.Kind,
+        targetOrigin: String?,
+        domain: String,
+        action: String,
+        context: AgentPolicyContext
+    ) throws {
+        var effectiveTaint = scopeTaintGate
+        if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
+            effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
+        }
+        let rawSourceOrigin = effectiveTaint.readCredentialed ? lastCredentialedOrigin : lastReadOrigin
+        let proposed = ProposedBrowserAction(
+            kind: kind,
+            origin: targetOrigin ?? "unknown-target",
+            targetSummary: action
+        )
+        if ActionBlastRadiusGate.evaluate(
+            action: proposed, taint: effectiveTaint, sourceOrigin: rawSourceOrigin ?? "unknown-source"
+        ).disposition.isBlocked {
+            throw AgentDispatchError.outOfScopeEgressBlocked(origin: targetOrigin ?? domain)
+        }
     }
 
     private func resolveAndAuthorizeTabID(from args: [String: Any], bridge: any OhmBrowserBridge) async throws -> UUID {
