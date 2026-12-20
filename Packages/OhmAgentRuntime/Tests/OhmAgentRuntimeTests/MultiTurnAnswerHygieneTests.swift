@@ -163,7 +163,9 @@ struct MultiTurnAnswerHygieneTests {
         #expect(state.finalText.isEmpty)
     }
 
-    @Test("Codex app-server: commentary completion after missing start phase does not duplicate text")
+    @Test(
+        "Codex app-server: commentary completion after missing start phase emits unseen suffix once without duplicating"
+    )
     func codexAppServerCommentaryMissingStartPhaseNoDuplicate() {
         var state = CodexHarness.AppServerTurnState()
         _ = state.processNotification(
@@ -171,16 +173,25 @@ struct MultiTurnAnswerHygieneTests {
             params: ["item": ["id": "c2", "type": "agentMessage"]])
         let streamed = state.processNotification(
             method: "item/agentMessage/delta",
-            params: ["itemId": "c2", "delta": "Checking the table."])
-        #expect(streamed == [.textDelta("Checking the table.")])
-        #expect(state.finalText == "Checking the table.")
+            params: ["itemId": "c2", "delta": "Checking "])
+        #expect(streamed == [.textDelta("Checking ")])
+        #expect(state.finalText == "Checking ")
 
         let completed = state.processNotification(
             method: "item/completed",
             params: [
                 "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
             ])
-        #expect(completed.isEmpty)
+        #expect(completed == [.textDelta("the table.")])
+        #expect(state.finalText == "Checking the table.")
+
+        // Re-sending completion emits nothing further.
+        let repeatCompleted = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
+            ])
+        #expect(repeatCompleted.isEmpty)
         #expect(state.finalText == "Checking the table.")
     }
 }

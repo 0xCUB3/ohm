@@ -1123,7 +1123,7 @@ public actor CodexHarness: HarnessTransport {
         var commentaryItemIDs: Set<String> = []
         var streamableItemIDs: Set<String> = []
         var streamedItemIDs: Set<String> = []
-        var streamedAnswerItemIDs: Set<String> = []
+        var streamedAnswerTextByItemID: [String: String] = [:]
         var streamedReasoningItemIDs: Set<String> = []
         var streamedCommentaryByItemID: [String: String] = [:]
         var bufferedDeltasByItemID: [String: String] = [:]
@@ -1172,7 +1172,7 @@ public actor CodexHarness: HarnessTransport {
                                 ? "\n\n" : ""
                             let out = sep + buffered
                             streamedItemIDs.insert(itemID)
-                            streamedAnswerItemIDs.insert(itemID)
+                            streamedAnswerTextByItemID[itemID, default: ""].append(buffered)
                             finalText.append(out)
                             return [.textDelta(out)]
                         }
@@ -1214,7 +1214,7 @@ public actor CodexHarness: HarnessTransport {
                 let out = needsJoin ? "\n\n\(delta)" : delta
                 if !itemID.isEmpty {
                     streamedItemIDs.insert(itemID)
-                    streamedAnswerItemIDs.insert(itemID)
+                    streamedAnswerTextByItemID[itemID, default: ""].append(delta)
                 }
                 finalText.append(out)
                 return [.textDelta(out)]
@@ -1241,12 +1241,18 @@ public actor CodexHarness: HarnessTransport {
                     let phase = item["phase"] as? String
                     let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID) ?? ""
                     if phase == "commentary" || commentaryItemIDs.contains(itemID) {
-                        // Already streamed into `finalText` because `item/started` omitted `phase`: do not duplicate.
-                        if !itemID.isEmpty && streamedAnswerItemIDs.contains(itemID) {
-                            return []
-                        }
                         let commentaryText =
                             (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? buffered
+                        // Already streamed into `finalText` because `item/started` omitted `phase`:
+                        // append any unseen suffix once without duplicating already-streamed text.
+                        if !itemID.isEmpty, let streamedAnswer = streamedAnswerTextByItemID[itemID] {
+                            guard !commentaryText.isEmpty, commentaryText.hasPrefix(streamedAnswer) else { return [] }
+                            let suffix = String(commentaryText.dropFirst(streamedAnswer.count))
+                            guard !suffix.isEmpty else { return [] }
+                            streamedAnswerTextByItemID[itemID] = commentaryText
+                            finalText.append(suffix)
+                            return [.textDelta(suffix)]
+                        }
                         guard !commentaryText.isEmpty else { return [] }
                         let streamed = streamedCommentaryByItemID[itemID, default: ""]
                         if streamed.isEmpty {
@@ -1262,7 +1268,7 @@ public actor CodexHarness: HarnessTransport {
                         if !completedText.isEmpty {
                             let delta = finalText.isEmpty ? completedText : "\n\n\(completedText)"
                             finalText.append(delta)
-                            if !itemID.isEmpty { streamedAnswerItemIDs.insert(itemID) }
+                            if !itemID.isEmpty { streamedAnswerTextByItemID[itemID] = completedText }
                             return [.textDelta(delta)]
                         }
                     }

@@ -156,7 +156,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             compatibility ? core.state.engines?.engines.map(\.kind).first(where: { $0 != standard }) : standard
         guard let target else { return false }
         if current == target {
-            _ = try? await probe(page).evaluate("location.reload()")
+            do {
+                _ = try await probe(page).evaluate("location.reload()")
+            } catch {
+                return false
+            }
             forget(tabID)
             await settle(page)
             return true
