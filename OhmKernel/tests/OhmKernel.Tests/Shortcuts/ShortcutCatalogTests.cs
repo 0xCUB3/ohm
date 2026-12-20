@@ -23,7 +23,7 @@ public sealed class ShortcutCatalogTests {
         "toggleTranslationToolbar", "openFile", "findNext", "findPrevious", "capturePage",
         "mostRecentTabBackward", "clearSiteCookies", "clearSiteCache", "toggleSelectedTabSaved", "openNextExtension",
         "clearAllTabs", "collapseAllFolders", "copyPageTitle", "showPageQRCode", "openPageInPrivateWindow",
-        "returnToSavedAddress", "toggleAskPanel", "openAsk", "askAboutPage", "toggleCommandBar"
+        "returnToSavedAddress", "toggleAskPanel", "openAsk", "askAboutPage", "toggleCommandBar", "toggleReaderFocus"
     ];
 
     private static readonly IReadOnlyList<ShortcutCommand> Offered = ShortcutCommand.All;
@@ -72,6 +72,13 @@ public sealed class ShortcutCatalogTests {
         ShortcutCommand.All.Select(command => command.DefaultShortcut(DevicePlatform.Windows)).OfType<ShortcutDefault>(),
         shortcut => Assert.False(shortcut.Keys.Modifiers.HasFlag(ShortcutModifiers.Control)));
 
+    [Fact]
+    public void ReaderFocusIsOfferedOnlyOnDesktop() {
+        Assert.True(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Desktop));
+        Assert.False(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Windows));
+        Assert.False(ShortcutCommand.ToggleReaderFocus.SupportsPlatform(DevicePlatform.Mobile));
+    }
+
     [Theory]
     [InlineData("newQuickWindow", "newBlankWindow", "n", ShortcutChord.Command | ShortcutChord.Option)]
     [InlineData("newTab", "newQuickWindow", "n", ShortcutChord.Command | ShortcutChord.Option | ShortcutChord.Shift)]
@@ -83,6 +90,7 @@ public sealed class ShortcutCatalogTests {
     [InlineData("newTab", "toggleAskPanel", "a", ShortcutChord.Command | ShortcutChord.Option)]
     [InlineData("newTab", "openAsk", "a", ShortcutChord.Command | ShortcutChord.Shift)]
     [InlineData("newTab", "toggleCommandBar", "k", ShortcutChord.Command)]
+    [InlineData("newTab", "toggleReaderFocus", "r", ShortcutChord.Command | ShortcutChord.Control)]
     public void MacDefaultsAddedLaterYieldToAPersistedCustomChord(string owner, string displaced, string key, int modifiers) {
         var overrides = ShortcutOverrides.Restore([new(owner, Key(key, modifiers)), new("showHistory", null)]);
         var bindings = overrides.Bindings(Offered, DevicePlatform.Desktop).ToDictionary(binding => binding.Command.Name);

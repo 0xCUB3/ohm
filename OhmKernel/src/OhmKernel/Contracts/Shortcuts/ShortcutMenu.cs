@@ -18,7 +18,8 @@ public sealed class ShortcutMenu {
         [ShortcutCommand.PrintPage]
     ]);
     public static readonly ShortcutMenu View = new(name: "view", title: "View", symbol: "eye", groups: [
-        [ShortcutCommand.ToggleSidebar, ShortcutCommand.CollapseAllFolders, ShortcutCommand.ToggleTranslationToolbar],
+        [ShortcutCommand.ToggleSidebar, ShortcutCommand.ToggleReaderFocus, ShortcutCommand.CollapseAllFolders,
+            ShortcutCommand.ToggleTranslationToolbar],
         [ShortcutCommand.ShowHistory, ShortcutCommand.ShowArchive, ShortcutCommand.ShowDownloads],
         [ShortcutCommand.ToggleAskPanel, ShortcutCommand.OpenAsk, ShortcutCommand.AskAboutPage]
     ]);

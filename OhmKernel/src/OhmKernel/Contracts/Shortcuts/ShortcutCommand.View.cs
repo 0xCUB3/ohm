@@ -11,6 +11,14 @@ public sealed partial class ShortcutCommand {
         whenPageUsesKeys: ShortcutPreference.UseBoth,
         perform: run => run.Request(new ToggleSidebar()));
 
+    public static readonly ShortcutCommand ToggleReaderFocus = new(Kinds.ToggleReaderFocus, name: "toggleReaderFocus",
+        ShortcutSection.View, title: "Reader Focus", symbol: "text.alignleft",
+        shortcuts: [new(DevicePlatform.Desktop, Character("r", Command | Control), YieldsToOverrides: true)],
+        searchTerms: "reader focus distraction free hide chrome zen",
+        whenPageUsesKeys: ShortcutPreference.PreferOhm, offersInPalette: false,
+        supportedOn: platform => platform == DevicePlatform.Desktop,
+        perform: _ => { });
+
     // Ctrl+Y is Redo on Windows, which shows history on Ctrl+H.
     public static readonly ShortcutCommand ShowHistory = new(Kinds.ShowHistory, name: "showHistory", ShortcutSection.View,
         title: "Show History", symbol: "clock", shortcuts: ElseOnWindows(Character("y", Command), Character("h", Command)),

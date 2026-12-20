@@ -1,6 +1,6 @@
-import OhmKernelABI
 import Foundation
 import Observation
+import OhmKernelABI
 import Synchronization
 
 // MARK: - Types
@@ -248,11 +248,14 @@ final class OhmKernel {
     /// Erases what every registered engine keeps for a profile, as `request`
     /// asks, and answers whether each of them erased all of it. A request the
     /// core refuses erases nothing.
-    func deleteData(_ request: some DataDeletionRequest) async -> Bool {
+    func deleteData(_ request: some DataDeletionRequest, onRefused: ((Rejection) -> Void)? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             dataDeletionWaiters[request.requestID] = { continuation.resume(returning: $0) }
             do {
                 try send(request)
+            } catch let error as Rejection {
+                onRefused?(error)
+                dataDeletionWaiters.removeValue(forKey: request.requestID)?(false)
             } catch {
                 dataDeletionWaiters.removeValue(forKey: request.requestID)?(false)
             }
