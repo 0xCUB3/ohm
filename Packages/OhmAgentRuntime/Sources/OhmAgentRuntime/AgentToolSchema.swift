@@ -1326,14 +1326,18 @@ public actor AgentToolDispatcher {
                 let tab = try await bridge.openBackgroundTab(url: url)
                 defer { Task { _ = await bridge.closeTab(id: tab.id) } }
                 let read = try await bridge.readPage(tabID: tab.id)
-                let finalURLString = read.url.isEmpty ? rawURL : read.url
+                let finalURLString: String
                 if let normalizedAllowed {
-                    guard let finalURL = URL(string: finalURLString),
+                    guard !read.url.isEmpty,
+                        let finalURL = URL(string: read.url),
                         let finalOrigin = Self.canonicalOrigin(for: finalURL)?.lowercased(),
                         normalizedAllowed.contains(finalOrigin)
                     else {
                         return (idx, nil, false)
                     }
+                    finalURLString = read.url
+                } else {
+                    finalURLString = read.url.isEmpty ? rawURL : read.url
                 }
                 let joined = read.paragraphs.joined(separator: "\n")
                 let isCredentialed = Self.isCredentialedContent(

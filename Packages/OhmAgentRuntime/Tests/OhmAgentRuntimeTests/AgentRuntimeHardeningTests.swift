@@ -697,8 +697,10 @@ struct AgentRuntimeHardeningTests {
     func replNestedExecutionLimitAndThenGetterStayResponsive() async throws {
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 0.2)
 
+        // Direct object expression (without `return`) avoids the async wrapper so Swift's
+        // `rawResult.objectForKeyedSubscript("then")` lookup invokes the hostile getter directly.
         do {
-            _ = try await repl.evaluate("return { get then() { for (;;) {} } };")
+            _ = try await repl.evaluate("({ get then() { for (;;) {} } })")
             Issue.record("Expected hostile then getter to time out")
         } catch let error as OhmJSREPLError {
             if case .executionTimedOut = error {

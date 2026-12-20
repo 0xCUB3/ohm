@@ -498,9 +498,11 @@ extension BrowserMacAgents {
             vault.beginCustomEvaluation(forTab: script.tab, documentToken: documentToken)
             defer { vault.endCustomEvaluation(forTab: script.tab) }
 
-            // Stamp `window.__ohmCustomScriptRan` and verify untamperable Vault markers in `.agent`
-            // world first so Vault's `.agent` isolation checks always observe the stamp across worlds.
-            let preflightSource = OhmOhmBrowserBridge.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
+            // Stamp `window.__ohmCustomScriptRan`, verify untamperable Vault markers in `.agent`,
+            // and bind the exact DOM document via a one-time nonce before executing in `.page`.
+            let preflightNonce = UUID().uuidString
+            let preflightSource = OhmOhmBrowserBridge.agentWorldPreflightBody(
+                expectedOrigin: expectedOrigin, preflightNonce: preflightNonce)
             guard
                 let preflight = await page.enginePage.evaluate(preflightSource, in: .agent, timeout: Self.scriptTimeout)
             else { throw .timedOut }
@@ -518,7 +520,7 @@ extension BrowserMacAgents {
                 throw blocked
             }
 
-            // Re-validate privacy, Space lock, Vault state, and canonical origin after the async preflight hop.
+            // Re-validate privacy, Space lock, document identity, Vault state, and canonical origin after preflight.
             let (recheckedSpace, _) = try self.claim(script.tab, call)
             let recheckedPrivate =
                 self.core.state.workspaces.values.first { $0.spaces.model(recheckedSpace.id) != nil }?.kind.isPrivate
@@ -526,6 +528,9 @@ extension BrowserMacAgents {
             guard !recheckedPrivate, !page.isPrivateBrowsing, !self.application.spaceAccess.isLocked(recheckedSpace)
             else {
                 throw .refused("Custom JavaScript evaluation is blocked in Private or locked Spaces.")
+            }
+            guard page.committedNavigationCount == documentToken else {
+                throw originMismatch
             }
             if vault.isVaultFilledDocument(forTab: script.tab, documentToken: page.committedNavigationCount)
                 || vault.hasTrackedSecrets(forTab: script.tab)
@@ -542,6 +547,7 @@ extension BrowserMacAgents {
 
             let atomicSource = OhmOhmBrowserBridge.atomicEvaluateBody(
                 expectedOrigin: expectedOrigin,
+                preflightNonce: preflightNonce,
                 scriptBody: script.function,
                 isExpression: false
             )
