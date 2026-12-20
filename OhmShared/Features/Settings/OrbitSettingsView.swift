@@ -181,12 +181,9 @@ struct OrbitSettingsView: View {
             switch destination.name {
             case "adBlocking", "contentBlocking": return .adBlocker
             case "spaces": return .spaces
-            case "shortcuts":
-                #if os(macOS)
-                    return .shortcuts
-                #else
-                    return .general
-                #endif
+            #if os(macOS)
+                case "shortcuts": return .shortcuts
+            #endif
             case "extensions":
                 #if os(macOS)
                     return .extensions
@@ -206,7 +203,7 @@ struct OrbitSettingsView: View {
     let spaceAccess: BrowserSpaceAccessController
     let dataDeleter: any BrowserSpaceDataDeleting
     #if os(macOS)
-        var shortcuts: BrowserShortcutStore? = nil
+        let shortcuts: BrowserShortcutStore
     #endif
     var initialSection: SectionID = .general
     var onDismiss: (() -> Void)? = nil
@@ -231,7 +228,7 @@ struct OrbitSettingsView: View {
             browser: BrowserStore,
             spaceAccess: BrowserSpaceAccessController,
             dataDeleter: any BrowserSpaceDataDeleting,
-            shortcuts: BrowserShortcutStore? = nil,
+            shortcuts: BrowserShortcutStore,
             initialSection: SectionID = .general,
             onDismiss: (() -> Void)? = nil
         ) {
@@ -498,9 +495,7 @@ struct OrbitSettingsView: View {
             OrbitSpacesSettingsPane(browser: browser, dataDeleter: dataDeleter)
         #if os(macOS)
             case .shortcuts:
-                if let shortcuts {
-                    OrbitShortcutsSettingsPane(shortcuts: shortcuts)
-                }
+                OrbitShortcutsSettingsPane(shortcuts: shortcuts)
             case .extensions:
                 BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
         #endif

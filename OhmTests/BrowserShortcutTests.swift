@@ -76,7 +76,8 @@ final class BrowserShortcutTests: XCTestCase {
         XCTAssertNotNil(model.shortcut(for: openLocation))
     }
 
-    func testShellReservedChordsRejected() {
+    @MainActor
+    func testShellAndWindowCyclingChordsRejected() {
         XCTAssertTrue(
             OrbitShortcutsSettingsPane.isShellReserved(
                 BrowserShortcut(key: .character("q"), modifiers: .command)
@@ -92,11 +93,12 @@ final class BrowserShortcutTests: XCTestCase {
                 BrowserShortcut(key: .character("r"), modifiers: [.control, .command])
             )
         )
-        XCTAssertFalse(
-            OrbitShortcutsSettingsPane.isShellReserved(
-                BrowserShortcut(key: .character("k"), modifiers: .command)
-            )
-        )
+
+        let cycling = BrowserMacWindowCycling(keyCode: 50, modifiers: .command)
+        XCTAssertEqual(cycling.match(keyCode: 50, modifierFlags: .command), false)
+        XCTAssertEqual(cycling.match(keyCode: 50, modifierFlags: [.command, .shift]), true)
+        XCTAssertNil(cycling.match(keyCode: 50, modifierFlags: [.command, .option]))
+        XCTAssertNil(cycling.match(keyCode: 40, modifierFlags: .command))
     }
 
     private func special(

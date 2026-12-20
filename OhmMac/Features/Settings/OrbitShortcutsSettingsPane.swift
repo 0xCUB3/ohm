@@ -77,19 +77,26 @@ struct OrbitShortcutsSettingsPane: View {
                 if model.hasOhmCustomizations {
                     HStack {
                         Spacer()
-                        Button("Reset All Shortcuts", role: .destructive) {
+                        Button(String(localized: SettingsLabel.resetOhmShortcuts.text), role: .destructive) {
                             confirmingResetAll = true
                         }
                     }
                 }
+            } footer: {
+                Text(SettingsLabel.shortcutGuidance.text)
             }
 
             if groups.isEmpty {
                 Section {
-                    Text("No matching shortcuts")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 12)
+                    Text(
+                        String(
+                            format: String(localized: SettingsLabel.noResultsForQuery.text),
+                            model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        )
+                    )
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
                 }
             } else {
                 ForEach(groups) { group in
@@ -125,15 +132,12 @@ struct OrbitShortcutsSettingsPane: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .onChange(of: model.searchText) { _, _ in
-            recordingCommand = nil
-        }
         .confirmationDialog(
             String(localized: SettingsLabel.shortcutAlreadyInUse.text),
             isPresented: $model.isPresentingConflict,
             titleVisibility: .visible
         ) {
-            Button("Replace", role: .destructive) {
+            Button(String(localized: SettingsLabel.replaceExistingShortcut.text), role: .destructive) {
                 model.replacePendingConflict()
             }
             Button("Cancel", role: .cancel) {
@@ -178,7 +182,7 @@ struct OrbitShortcutsSettingsPane: View {
         let isRecording = recordingCommand == command
         let shortcutLabel =
             isRecording
-            ? String(localized: "Type shortcut…")
+            ? String(localized: SettingsLabel.typeShortcut.text)
             : (model.shortcut(for: command)?.displayString ?? String(localized: "None"))
 
         return HStack(spacing: 10) {
@@ -240,6 +244,7 @@ struct OrbitShortcutsSettingsPane: View {
                     String(localized: command.title)
                 )
             )
+            .accessibilityValue(shortcutLabel)
 
             if model.isCustomized(command) {
                 Button {
@@ -339,6 +344,10 @@ private struct OrbitShortcutRecorderMonitor: NSViewRepresentable {
 
             monitoredWindow = window
             let windowNumber = window.windowNumber
+            // End any active text editing (Filter / sidebar Search) and commit IME composition.
+            if window.firstResponder is NSTextView {
+                window.makeFirstResponder(nil)
+            }
 
             resignKeyObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification,
@@ -352,7 +361,8 @@ private struct OrbitShortcutRecorderMonitor: NSViewRepresentable {
 
             eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 let keyCode = event.keyCode
-                let modifiers = ShortcutModifiers(event.modifierFlags)
+                let rawModifiers = event.modifierFlags
+                let modifiers = ShortcutModifiers(rawModifiers)
                 let isARepeat = event.isARepeat
                 let eventWindowNumber = event.windowNumber
                 let capturedShortcut = BrowserShortcut(event: event)
@@ -366,6 +376,15 @@ private struct OrbitShortcutRecorderMonitor: NSViewRepresentable {
                         win.attachedSheet == nil,
                         NSApp.modalWindow == nil
                     else { return false }
+
+                    // If the user focused a text field (Filter / Search) or began IME composition,
+                    // stop recording and let the key reach the text input normally.
+                    if win.firstResponder is NSTextView
+                        || (win.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+                    {
+                        self.onCancel?()
+                        return false
+                    }
 
                     if isARepeat { return true }
 
@@ -384,7 +403,8 @@ private struct OrbitShortcutRecorderMonitor: NSViewRepresentable {
 
                     guard let shortcut = capturedShortcut,
                         shortcut.isValid,
-                        !OrbitShortcutsSettingsPane.isShellReserved(shortcut)
+                        !OrbitShortcutsSettingsPane.isShellReserved(shortcut),
+                        !BrowserMacWindowCycling.matches(keyCode: keyCode, modifierFlags: rawModifiers)
                     else {
                         self.onInvalid?()
                         return true
