@@ -11,6 +11,7 @@ struct OrbitAskComposerView: View {
     private struct HybridOmniboxRow: Identifiable {
         enum Action {
             case ask
+            case command(OrbitPaletteBrowserCommand)
             case navigation(OrbitPaletteNavigationAction)
         }
 
@@ -26,6 +27,7 @@ struct OrbitAskComposerView: View {
         var submitSymbol: String {
             switch action {
             case .ask: "arrow.up"
+            case .command: "return"
             case .navigation(.copyText): "doc.on.doc"
             case .navigation(.openAddress), .navigation(.commitPick), .navigation(.commitDirect):
                 kind == .search || kind == .searchSuggestion ? "magnifyingglass" : "arrow.up.right"
@@ -36,11 +38,25 @@ struct OrbitAskComposerView: View {
         var submitAccessibilityLabel: String {
             switch action {
             case .ask: "Ask"
+            case .command: "Run"
             case .navigation(.copyText): "Copy"
             case .navigation(.openAddress), .navigation(.commitPick), .navigation(.commitDirect):
                 kind == .search || kind == .searchSuggestion ? "Search" : "Open"
             case .navigation(.switchToTab), .navigation(.switchToSpace): "Switch"
             }
+        }
+
+        static func command(_ command: OrbitPaletteBrowserCommand) -> Self {
+            Self(
+                id: command.id,
+                title: command.title,
+                trailingLabel: String(localized: "Command"),
+                symbol: command.symbol,
+                faviconData: nil,
+                isAsk: false,
+                kind: nil,
+                action: .command(command)
+            )
         }
 
         static func navigation(_ item: OrbitPaletteNavigationItem) -> Self {
@@ -106,6 +122,9 @@ struct OrbitAskComposerView: View {
     private var hasAskContext: Bool {
         !attachments.isEmpty || !chosen.isEmpty || ask.attachedPage(for: thread?.id) != nil
             || thread?.workspacePath != nil
+    }
+    private var isCommandQuery: Bool {
+        isUniversalNewTab && OrbitNewTabOmniboxRouter.isCommandQuery(trimmedPrompt)
     }
     private var showsHybridResults: Bool { isUniversalNewTab && !trimmedPrompt.isEmpty }
     private var activeProviderAndModelTitle: (providerID: String?, symbol: String, modelLabel: String) {
@@ -184,7 +203,7 @@ struct OrbitAskComposerView: View {
                 .onKeyPress(.upArrow) { moveHybridSelection(by: -1) }
                 .onKeyPress(.downArrow) { moveHybridSelection(by: 1) }
                 .onKeyPress(.tab) {
-                    guard showsHybridResults, !hasAskContext,
+                    guard showsHybridResults, !hasAskContext, !isCommandQuery,
                         (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
                     else { return .ignored }
                     let currentIsAsk = highlightedHybridRow(in: hybridOmniboxRows)?.isAsk == true
@@ -659,6 +678,19 @@ struct OrbitAskComposerView: View {
     private var hybridOmniboxRows: [HybridOmniboxRow] {
         guard showsHybridResults else { return [] }
         let query = trimmedPrompt
+        if isCommandQuery {
+            guard let model else { return [] }
+            let filter = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            return OrbitPaletteBrowserCommands.matched(
+                query: filter,
+                allowAllWhenEmpty: true,
+                model: model,
+                activeWebPage: nil,
+                onOpenSettings: onOpenSettings
+            )
+            .prefix(6)
+            .map(HybridOmniboxRow.command)
+        }
         let meta = activeProviderAndModelTitle
         let askRow = HybridOmniboxRow(
             id: "hybrid-ask",
@@ -818,7 +850,9 @@ struct OrbitAskComposerView: View {
 
     private func scheduleHybridSearch(for text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isUniversalNewTab, !trimmed.isEmpty, let model, let space = model.browser.shownSpace else {
+        guard isUniversalNewTab, !trimmed.isEmpty, !OrbitNewTabOmniboxRouter.isCommandQuery(trimmed),
+            let model, let space = model.browser.shownSpace
+        else {
             searchEngine.clear()
             return
         }
@@ -848,6 +882,9 @@ struct OrbitAskComposerView: View {
     private func executeHybridRow(_ row: HybridOmniboxRow) {
         switch row.action {
         case .ask: submitAsk()
+        case .command(let command):
+            ask.setDraft("", for: thread?.id)
+            command.action()
         case .navigation(let action):
             if let model, action.execute(in: model, openInNewTab: false) { ask.setDraft("", for: thread?.id) }
         }
@@ -1005,6 +1042,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func canSend(activeRow: HybridOmniboxRow?) -> Bool {
+        if isCommandQuery { return activeRow != nil }
         if let row = activeRow, !row.isAsk { return true }
         return (!trimmedPrompt.isEmpty || !chosen.isEmpty || !attachments.isEmpty) && !reading
             && ask.sendBlocker(in: thread) == nil
@@ -1019,6 +1057,7 @@ struct OrbitAskComposerView: View {
             executeHybridRow(row)
             return
         }
+        if isCommandQuery { return }
         submitAsk()
     }
 
@@ -1136,6 +1175,10 @@ enum OrbitNewTabOmniboxRouter {
 
     // MARK: - Actions - Routing
 
+    static func isCommandQuery(_ query: String) -> Bool {
+        query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
+    }
+
     static func looksLikeAddress(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return false }
@@ -1168,7 +1211,7 @@ enum OrbitNewTabOmniboxRouter {
     ) -> Bool {
         guard override == false, !isPrivateSpace, !hasAskContext, coreAllowsSuggestions else { return false }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(where: \.isNewline),
+        guard !trimmed.isEmpty, !isCommandQuery(trimmed), !trimmed.contains(where: \.isNewline),
             trimmed.count <= maxSearchOnlyLength, !looksLikeAddress(trimmed)
         else { return false }
         return true
@@ -1177,6 +1220,7 @@ enum OrbitNewTabOmniboxRouter {
     /// Computes whether Return routes to Ask by default purely from the prompt, attached
     /// context, and explicit mode override so async suggestions never shift the Return target.
     static func prefersAskByDefault(prompt: String, hasAskContext: Bool, override: Bool?) -> Bool {
+        if isCommandQuery(prompt) { return false }
         if hasAskContext { return true }
         if let override { return override }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)

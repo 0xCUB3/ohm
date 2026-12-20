@@ -265,6 +265,37 @@ final class OrbitCommandPaletteTests: XCTestCase {
             )
         )
     }
+
+    func testCommandQueriesNeverSwitchToAskOrFetchRemoteSuggestions() {
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.isCommandQuery(">"))
+        XCTAssertTrue(OrbitNewTabOmniboxRouter.isCommandQuery("  > open settings"))
+        XCTAssertFalse(OrbitNewTabOmniboxRouter.isCommandQuery("settings"))
+        XCTAssertFalse(OrbitNewTabOmniboxRouter.isCommandQuery(""))
+
+        // Multi-word `>` commands never fall into Ask mode, even with context or override.
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "> open settings with four words", hasAskContext: false, override: nil
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.prefersAskByDefault(
+                prompt: "> what is this?", hasAskContext: true, override: true
+            )
+        )
+
+        // `>` commands never leak to remote search providers, even in explicit Search mode.
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "> open settings", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+        XCTAssertFalse(
+            OrbitNewTabOmniboxRouter.shouldFetchRemoteSuggestions(
+                prompt: "  > sidebar", hasAskContext: false, override: false, isPrivateSpace: false
+            )
+        )
+    }
 }
 
 @MainActor

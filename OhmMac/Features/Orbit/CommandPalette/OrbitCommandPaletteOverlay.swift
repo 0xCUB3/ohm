@@ -630,58 +630,110 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func matchedBrowserCommands(matching filter: String, allowAllWhenEmpty: Bool) -> [OrbitPaletteItem] {
-        let commands = allBrowserCommands()
-        let needle = filter.lowercased()
+        OrbitPaletteBrowserCommands.matched(
+            query: filter,
+            allowAllWhenEmpty: allowAllWhenEmpty,
+            model: model,
+            activeWebPage: activeWebPage,
+            onToggleSidebar: onToggleSidebar,
+            onOpenSettings: onOpenSettings
+        )
+        .map(OrbitPaletteItem.init(command:))
+    }
+
+    private static func looksLikeURL(_ text: String) -> Bool {
+        guard !text.contains(" ") else { return false }
+        let lower = text.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("localhost") {
+            return true
+        }
+        return text.contains(".") && !text.hasPrefix(".") && !text.hasSuffix(".")
+    }
+}
+
+// MARK: - Shared Browser Commands
+
+/// A browser action shared by the Command Bar and the Universal New Tab omnibox.
+struct OrbitPaletteBrowserCommand: Identifiable {
+    // MARK: - Variables
+
+    let id: String
+    let title: String
+    let symbol: String
+    let keywords: [String]
+    let action: @MainActor () -> Void
+}
+
+/// Single source of truth for `>` browser commands across Command Bar surfaces.
+enum OrbitPaletteBrowserCommands {
+    // MARK: - Actions
+
+    @MainActor
+    static func matched(
+        query: String,
+        allowAllWhenEmpty: Bool,
+        model: BrowserRootModel,
+        activeWebPage: BrowserPage?,
+        onToggleSidebar: (() -> Void)? = nil,
+        onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
+    ) -> [OrbitPaletteBrowserCommand] {
+        let commands = allCommands(
+            model: model,
+            activeWebPage: activeWebPage,
+            onToggleSidebar: onToggleSidebar,
+            onOpenSettings: onOpenSettings
+        )
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if needle.isEmpty {
-            return allowAllWhenEmpty ? commands.map(\.item) : []
+            return allowAllWhenEmpty ? commands : []
         }
         return
             commands
-            .compactMap { entry -> (score: Int, item: OrbitPaletteItem)? in
-                let titleLower = entry.item.title.lowercased()
-                if titleLower.hasPrefix(needle) { return (0, entry.item) }
-                if titleLower.contains(needle) { return (1, entry.item) }
-                if entry.keywords.contains(where: { $0.contains(needle) || needle.contains($0) }) {
-                    return (2, entry.item)
+            .compactMap { command -> (score: Int, command: OrbitPaletteBrowserCommand)? in
+                let titleLower = command.title.lowercased()
+                if titleLower.hasPrefix(needle) { return (0, command) }
+                if titleLower.contains(needle) { return (1, command) }
+                if command.keywords.contains(where: { $0.contains(needle) || needle.contains($0) }) {
+                    return (2, command)
                 }
                 return nil
             }
             .sorted { $0.score < $1.score }
-            .map(\.item)
+            .map(\.command)
     }
 
-    private func allBrowserCommands() -> [(keywords: [String], item: OrbitPaletteItem)] {
-        var list: [(keywords: [String], item: OrbitPaletteItem)] = []
+    @MainActor
+    private static func allCommands(
+        model: BrowserRootModel,
+        activeWebPage: BrowserPage?,
+        onToggleSidebar: (() -> Void)?,
+        onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
+    ) -> [OrbitPaletteBrowserCommand] {
+        var list: [OrbitPaletteBrowserCommand] = []
         let space = model.browser.shownSpace
         let actions = model.commandActions(windows: nil, layoutDirection: .leftToRight)
 
         if let page = activeWebPage, page.live.documentURL != nil {
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-copy-clean-link",
+                    title: "Copy Clean Link",
+                    symbol: "link",
                     keywords: ["copy link", "clean link", "copy url", "share link", "super copy"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-copy-clean-link",
-                        title: "Copy Clean Link",
-                        symbol: "link",
-                        faviconData: nil,
-                        action: .command { [model] in Self.copyCleanLink(of: page, chrome: model.chrome) }
-                    )
+                    action: { [model] in copyCleanLink(of: page, chrome: model.chrome) }
                 ))
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-reader-focus",
+                    title: "Toggle Reader Focus",
+                    symbol: "text.alignleft",
                     keywords: ["reader", "reader focus", "focus", "reading"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-reader-focus",
-                        title: "Toggle Reader Focus",
-                        symbol: "text.alignleft",
-                        faviconData: nil,
-                        action: .command { [model] in
-                            NotificationCenter.default.post(
-                                name: .orbitToggleReaderFocus,
-                                object: model.windowID
-                            )
-                        }
-                    )
+                    action: { [model] in
+                        NotificationCenter.default.post(
+                            name: .orbitToggleReaderFocus,
+                            object: model.windowID
+                        )
+                    }
                 ))
         }
 
@@ -690,44 +742,35 @@ struct OrbitCommandPaletteOverlay: View {
         {
             let isMuted = session.isMuted
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-mute-tab",
+                    title: isMuted ? "Unmute Tab" : "Mute Tab",
+                    symbol: isMuted ? "speaker.wave.2" : "speaker.slash",
                     keywords: ["mute tab", "unmute", "silence"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-mute-tab",
-                        title: isMuted ? "Unmute Tab" : "Mute Tab",
-                        symbol: isMuted ? "speaker.wave.2" : "speaker.slash",
-                        faviconData: nil,
-                        action: .command { [model] in model.pages.setMuted(!isMuted, matching: assignment) }
-                    )
+                    action: { [model] in model.pages.setMuted(!isMuted, matching: assignment) }
                 ))
         }
 
         if let tab = model.browser.shownTab, !tab.isStartPage {
             let isPinned = tab.placement == .pinned
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-pin-tab",
+                    title: isPinned ? "Unpin Tab" : "Pin Tab",
+                    symbol: isPinned ? "pin.slash" : "pin",
                     keywords: ["pin tab", "unpin", "favorite"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-pin-tab",
-                        title: isPinned ? "Unpin Tab" : "Pin Tab",
-                        symbol: isPinned ? "pin.slash" : "pin",
-                        faviconData: nil,
-                        action: .command { actions.toggleSelectedTabPinned() }
-                    )
+                    action: { actions.toggleSelectedTabPinned() }
                 ))
         }
 
         if space != nil {
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-reopen-closed-tab",
+                    title: "Reopen Closed Tab",
+                    symbol: "arrow.uturn.backward",
                     keywords: ["reopen", "reopen tab", "undo close", "closed tab"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-reopen-closed-tab",
-                        title: "Reopen Closed Tab",
-                        symbol: "arrow.uturn.backward",
-                        faviconData: nil,
-                        action: .command { actions.reopenClosedTab() }
-                    )
+                    action: { actions.reopenClosedTab() }
                 ))
         }
 
@@ -735,74 +778,68 @@ struct OrbitCommandPaletteOverlay: View {
             let adBlockAction = OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: pageURL)
         {
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-adblock-site",
+                    title: adBlockAction.title,
+                    symbol: adBlockAction.systemImage,
                     keywords: ["adblock", "ad blocker", "pause", "resume", "shield", "ads"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-adblock-site",
-                        title: adBlockAction.title,
-                        symbol: adBlockAction.systemImage,
-                        faviconData: nil,
-                        action: .command { [model] in
-                            adBlockAction.perform(core: model.browser.core, pages: model.pages)
-                        }
-                    )
+                    action: { [model] in
+                        adBlockAction.perform(core: model.browser.core, pages: model.pages)
+                    }
                 ))
         }
 
         list.append(
-            (
+            OrbitPaletteBrowserCommand(
+                id: "cmd-toggle-sidebar",
+                title: "Toggle Sidebar / Topbar",
+                symbol: "sidebar.left",
                 keywords: ["sidebar", "topbar", "layout", "toggle sidebar"],
-                item: OrbitPaletteItem(
-                    id: "cmd-toggle-sidebar",
-                    title: "Toggle Sidebar / Topbar",
-                    symbol: "sidebar.left",
-                    faviconData: nil,
-                    action: .command { onToggleSidebar() }
-                )
+                action: {
+                    if let onToggleSidebar {
+                        onToggleSidebar()
+                    } else {
+                        actions.toggleSidebar()
+                    }
+                }
             ))
 
         list.append(
-            (
+            OrbitPaletteBrowserCommand(
+                id: "cmd-new-split",
+                title: "New Split Pane",
+                symbol: "rectangle.split.2x1",
                 keywords: ["split", "split pane", "new split", "side by side"],
-                item: OrbitPaletteItem(
-                    id: "cmd-new-split",
-                    title: "New Split Pane",
-                    symbol: "rectangle.split.2x1",
-                    faviconData: nil,
-                    action: .command { [model] in performNewSplitPane(model: model) }
-                )
+                action: { [model] in performNewSplitPane(model: model) }
             ))
 
         if let page = activeWebPage, let otherEngine = page.corePage.otherEngines.first {
             let engineName = String(localized: otherEngine.title)
             list.append(
-                (
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-switch-engine-page",
+                    title: "Switch Engine to \(engineName)",
+                    symbol: "arrow.triangle.2.circlepath",
                     keywords: ["engine", "switch engine", "webkit", "chromium"],
-                    item: OrbitPaletteItem(
-                        id: "cmd-switch-engine-page",
-                        title: "Switch Engine to \(engineName)",
-                        symbol: "arrow.triangle.2.circlepath",
-                        faviconData: nil,
-                        action: .command { page.corePage.move(to: otherEngine) }
-                    )
+                    action: { page.corePage.move(to: otherEngine) }
                 ))
         }
 
-        list.append(
-            (
-                keywords: ["settings", "preferences", "options", "extensions", "devices"],
-                item: OrbitPaletteItem(
+        if let onOpenSettings {
+            list.append(
+                OrbitPaletteBrowserCommand(
                     id: "cmd-settings",
                     title: "Settings",
                     symbol: "gearshape",
-                    faviconData: nil,
-                    action: .command { onOpenSettings(nil) }
-                )
-            ))
+                    keywords: ["settings", "preferences", "options", "extensions", "devices"],
+                    action: { onOpenSettings(nil) }
+                ))
+        }
 
         return list
     }
 
+    @MainActor
     private static func copyCleanLink(of page: BrowserPage, chrome: BrowserChromeState) {
         let original = page.live.documentURL
         let cleaned = page.linkToCopy?.url
@@ -827,7 +864,8 @@ struct OrbitCommandPaletteOverlay: View {
         return max(0, before - after)
     }
 
-    private func performNewSplitPane(model: BrowserRootModel) {
+    @MainActor
+    private static func performNewSplitPane(model: BrowserRootModel) {
         if let space = model.browser.shownSpace,
             let selectedID = model.browser.selectedTabID(in: space.id)
         {
@@ -859,15 +897,6 @@ struct OrbitCommandPaletteOverlay: View {
         }
         _ = model.browser.openNewTab()
         model.pages.select()
-    }
-
-    private static func looksLikeURL(_ text: String) -> Bool {
-        guard !text.contains(" ") else { return false }
-        let lower = text.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("localhost") {
-            return true
-        }
-        return text.contains(".") && !text.hasPrefix(".") && !text.hasSuffix(".")
     }
 }
 
@@ -1123,7 +1152,7 @@ struct OrbitPaletteNavigationItem: Identifiable {
 
 private struct OrbitPaletteItem: Identifiable {
     enum Action {
-        case command(() -> Void)
+        case command(@MainActor () -> Void)
         case navigation(OrbitPaletteNavigationAction)
     }
 
@@ -1150,6 +1179,15 @@ private struct OrbitPaletteItem: Identifiable {
         self.symbol = item.symbol
         self.faviconData = item.faviconData
         self.action = .navigation(item.action)
+    }
+
+    init(command: OrbitPaletteBrowserCommand) {
+        self.id = command.id
+        self.title = command.title
+        self.subtitle = nil
+        self.symbol = command.symbol
+        self.faviconData = nil
+        self.action = .command(command.action)
     }
 }
 

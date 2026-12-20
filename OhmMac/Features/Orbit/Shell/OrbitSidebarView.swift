@@ -3,7 +3,7 @@ import SwiftUI
 /// Orbit's exact `236 pt` frosted Sidebar:
 /// 1. `40 pt` header (`[traffic lights spacer] [sidebar.left]` leading, `[←] [→] [↻]` trailing)
 /// 2. NO permanent URL bar
-/// 3. 2-column Favorites grid (`42 pt` tall, `10 pt` continuous radius) when favorites exist
+/// 3. 2-column Favorites grid (`32 pt` tall, `10 pt` continuous radius) when favorites exist
 /// 4. Quiet Space header + collapsible Folders (`14 pt` indent) & inline split-tab rows + `0.5 pt` hairline
 /// 5. Quiet `+ New Tab` row + vertical `30 pt` tab rows (`matchedGeometryEffect` matching Topbar)
 /// 6. Agent-beads footer, rendered only while agent beads are visible (0 pt when idle)
@@ -270,7 +270,7 @@ struct OrbitSidebarView: View {
     }
 }
 
-// MARK: - Favorites Tile (42 pt tall, 10 pt continuous radius)
+// MARK: - Favorites Tile (32 pt tall, 10 pt continuous radius)
 
 private struct OrbitFavoriteTile: View {
     let tab: TabStateModel
@@ -279,6 +279,7 @@ private struct OrbitFavoriteTile: View {
     let isActive: Bool
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     private var isLoading: Bool {
@@ -287,6 +288,7 @@ private struct OrbitFavoriteTile: View {
     }
 
     var body: some View {
+        let title = tab.shownTitle(in: model.browser.core.state)
         Button {
             model.browser.selectTab(tab.id)
             model.pages.select()
@@ -296,27 +298,19 @@ private struct OrbitFavoriteTile: View {
                 if isLoading || icons.icon(of: tab.id) != nil || tab.emojiIcon != nil {
                     OrbitTabFaviconView(tab: tab, favicons: icons, size: 14, isLoading: isLoading)
                 }
-                Text(verbatim: tab.shownTitle(in: model.browser.core.state))
+                Text(verbatim: title)
                     .font(.system(size: 12, weight: .medium)).lineLimit(1)
             }
             .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity)
-            .frame(height: OrbitTokens.favoriteTileHeight)
-            .background {
-                RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous)
-                    .fill(OrbitTokens.favoriteTileFill(for: colorScheme, isActive: isActive, isHovered: isHovered))
-            }
-            .overlay {
-                if isActive {
-                    RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous)
-                        .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.favoriteTileRadius, style: .continuous))
+            .orbitSidebarFavoriteTileChrome(
+                height: OrbitTokens.favoriteTileHeight,
+                fill: OrbitTokens.favoriteTileFill(for: colorScheme, isActive: isActive, isHovered: isHovered),
+                activeRim: isActive ? OrbitTokens.activeTabRim(for: colorScheme) : nil
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
         .onHover { hovering in
-            withAnimation(OrbitTokens.microSpring) { isHovered = hovering }
+            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
         }
         .contextMenu {
             OrbitTabContextMenuContent(
@@ -326,8 +320,8 @@ private struct OrbitFavoriteTile: View {
                 onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
             )
         }
-        .help(tab.shownTitle(in: model.browser.core.state))
-        .accessibilityLabel(tab.shownTitle(in: model.browser.core.state))
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 

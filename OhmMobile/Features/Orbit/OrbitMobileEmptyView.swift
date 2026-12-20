@@ -144,31 +144,15 @@ struct OrbitMobileEmptyView: View {
 
         return LazyVGrid(columns: columns, spacing: 10) {
             ForEach(favorites) { tab in
-                Button {
-                    commandContext?.selectTab(tab.id)
-                } label: {
-                    VStack(spacing: 6) {
-                        favoriteIcon(for: tab, palette: palette)
-                        Text(tab.displayTitle)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 64)
-                    .background(
-                        RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius + 2, style: .continuous)
-                            .fill(palette.subtleControlFill)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius + 2, style: .continuous)
-                            .strokeBorder(palette.hairline, lineWidth: 0.5)
-                    )
+                OrbitStartFavoriteTileView(
+                    title: tab.displayTitle,
+                    fill: palette.subtleControlFill,
+                    borderColor: palette.hairline,
+                    titleColor: palette.secondaryText,
+                    action: { commandContext?.selectTab(tab.id) }
+                ) {
+                    favoriteIcon(for: tab, palette: palette)
                 }
-                .buttonStyle(OrbitStartPageTileButtonStyle(reduceMotion: reduceMotion))
-                .accessibilityLabel(Text(tab.displayTitle))
             }
         }
         .frame(maxWidth: min(368, CGFloat(maxColumns) * 84))
@@ -189,16 +173,5 @@ struct OrbitMobileEmptyView: View {
                 .foregroundStyle(palette.secondaryText)
                 .frame(width: 20, height: 20)
         }
-    }
-}
-
-private struct OrbitStartPageTileButtonStyle: ButtonStyle {
-    let reduceMotion: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1.0)
-            .opacity(configuration.isPressed ? 0.78 : 1.0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
