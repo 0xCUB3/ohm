@@ -100,4 +100,19 @@ final class BrowserAgentCatalogTests: XCTestCase {
         }
         XCTAssertEqual(fixture.application.stackedWindowIDs, before)
     }
+
+    func testSearchHistoryReturnsSubSpaceGroupVisitOnce() async throws {
+        let fixture = try BrowserAgentFixture()
+        let beforeIDs = Set(fixture.application.browser.spaceModels.map(\.id))
+        try fixture.application.browser.addSubSpace(after: fixture.space.id)
+        let subSpace = try XCTUnwrap(fixture.application.browser.spaceModels.first { !beforeIDs.contains($0.id) })
+        try fixture.core.send(AllowAgentSpace(spaceID: subSpace.id, allowed: true))
+
+        let groupURL = try XCTUnwrap(URL(string: "https://example.com/subspace-group-visit"))
+        fixture.application.browser.seedVisit(to: groupURL, titled: "Sub-Space Group Visit", in: subSpace.id)
+
+        let result = try await fixture.invoke("search_history", ["query": .string("Sub-Space Group Visit")])
+        let entries = try XCTUnwrap(result["entries"]?.decoded(as: [Visit].self))
+        XCTAssertEqual(entries.map(\.url), [groupURL.absoluteString])
+    }
 }

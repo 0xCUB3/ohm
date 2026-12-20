@@ -30,7 +30,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// The shell's windows, which the window commands open; nil where no
     /// window can open, such as outside a shell window.
     let windows: BrowserMacWindows?
-    var spaceAccess = BrowserSpaceAccessController()
+    var spaceAccess: BrowserSpaceAccessController
     /// The window a Quick Window should hand its result back to, when the
     /// command was issued from a focused browser window.
     var targetWindowID: UUID?
