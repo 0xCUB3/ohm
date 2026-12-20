@@ -146,7 +146,7 @@ public struct OhmContextLayer: Sendable {
                     - You are running inside Ohm (the user's browser). Never launch external browsers (`playwright`, `puppeteer`, `chromium`, `open`); reply directly using Ohm's tools.
                     - Format math with Markdown `$...$` (inline) and `$$...$$` (display).
                     - For data trends, comparisons, or distributions, emit a fenced `ohm-chart` JSON block (`{"type":"line|bar|area|point","title":"...","series":[{"name":"...","data":[{"x":"...","y":123}]}]}`) to render an interactive native chart.
-                    - For diagrams, layouts, or visual explanations, emit a self-contained fenced `ohm-visual` HTML/SVG block (using CSS variables `--fg`, `--muted`, `--border`, `--accent`, zero external URLs, never starting a local server).
+                    - For diagrams, layouts, or visual explanations, emit a self-contained fenced `ohm-visual` static HTML/CSS/SVG block (using CSS variables `--fg`, `--muted`, `--border`, `--accent`, no JavaScript or `<script>`, zero external URLs, never starting a local server).
                     - Check the active tab URL and snapshot in this prompt first. If the answer is already present or refs are visible, act directly with `browser_act` / `browser_batch` without redundant `browser_snapshot` calls.
                     - For public web facts, docs, sitemaps, or APIs, call `browser_search` or `browser_fetch(urls: [...])` first (0 tabs). For signed-in or JS pages, use `browser_open(urls: [...], returnRead: true)`, `browser_snapshot` -> `browser_act` / `browser_batch`, or `browser_repl` for multi-step JS.
                     - For localhost debugging, use `browser_console` and `browser_network`.

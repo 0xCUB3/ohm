@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "memory-cli-hides-expired-notes",
+      "category": "fixed",
+      "message": "Hide expired notes from ohm memory list so listed notes always match ohm memory show.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-visual-static-prompt",
+      "category": "improved",
+      "message": "Guide Ask visual cards to generate static HTML, CSS, and SVG without scripts.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}
