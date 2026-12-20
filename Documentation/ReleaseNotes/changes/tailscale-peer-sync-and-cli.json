@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "tailscale-lan-direct-peer-sync",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Sync unlocked Spaces, folders, tabs, archived tabs, and history directly between approved paired devices over your local network or mesh VPN, while keeping Private and protected Spaces on-device."
+    },
+    {
+      "id": "cli-sync-and-device-link-setup",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Manage Device Link hosting, pairing invites, per-device sync access, and direct peer sync from the `ohm sync` and `ohm devices` CLI commands."
+    }
+  ]
+}

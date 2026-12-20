@@ -66,7 +66,8 @@ final class OhmDeviceLinkBridge {
         return devices.map { device in
             BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
-                access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly, pairedAt: device.pairedAt,
+                access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
+                syncGranted: device.syncGranted, pairedAt: device.pairedAt,
                 lastSeenAt: device.lastSeenAt, isReachable: !unreachable.contains(device.id))
         }
     }
@@ -167,6 +168,41 @@ final class OhmDeviceLinkBridge {
         access == .askAndTabs ? .approve : .tabsOnly
     }
 
+    @discardableResult
+    func setSyncGranted(_ granted: Bool, for id: UUID) -> Bool {
+        guard FileManager.default.fileExists(atPath: archive.url.path) else {
+            devices = []
+            return false
+        }
+        var updated = false
+        do {
+            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
+                var current = try loadDevicesUnlocked()
+                guard let index = current.firstIndex(where: { $0.id == id }) else {
+                    devices = current
+                    return
+                }
+                current[index].syncGranted = granted
+                try writeDevicesUnlocked(current)
+                devices = current
+                updated = true
+            }
+            lastError = nil
+        } catch {
+            recordPersistenceError(error, action: "update sync grant for")
+            return false
+        }
+        if updated {
+            onChange?()
+        }
+        return updated
+    }
+
+    func isSyncGranted(for id: UUID) -> Bool {
+        guard reloadDevices() else { return false }
+        return devices.first(where: { $0.id == id })?.syncGranted ?? false
+    }
+
     // MARK: - Actions - Linking
 
     /// Returns the displayable host name encoded in an unexpired invite URL, if readable.
@@ -197,7 +233,7 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Pairs with the Mac an invite link, QR payload or address names.
-    func link(using input: String) async throws -> BrowserLinkedDevice {
+    func link(using input: String, grantSync: Bool = false) async throws -> BrowserLinkedDevice {
         switch UniversalLinkInputParser.parse(input) {
         case .invite(let invite)?:
             guard !invite.isExpired() else { throw DeviceLinkError.pairingExpired }
@@ -205,7 +241,8 @@ final class OhmDeviceLinkBridge {
                 id: invite.hostID, name: invite.hostName, kind: invite.hostKind,
                 publicKeyFingerprint: invite.fingerprint,
                 publicKeyData: Data(base64Encoded: invite.publicKeyBase64) ?? Data(), grantedScope: .tabsOnly,
-                routes: invite.routes)
+                syncGranted: grantSync,
+                routes: invite.allRoutes)
             return try await pair(device, preSharedSecret: invite.preSharedSecretData)
         case .directRoute?:
             // A host drops a device that dials it without a pairing secret.
@@ -213,6 +250,134 @@ final class OhmDeviceLinkBridge {
         case .pairingCode?, nil:
             throw Failure.unreadableInvite
         }
+    }
+
+    /// The transport route currently carrying `id`'s open link, if connected.
+    func activeRouteKind(for id: UUID) -> LinkRouteKind? {
+        links[id]?.route
+    }
+
+    /// Detected Tailscale node metadata (MagicDNS and CGNAT IPv4) on this device.
+    func tailscaleNodeInfo() async -> TailscaleNodeInfo {
+        await TailscaleRouteDetector.detectNodeInfo()
+    }
+
+    // MARK: - Actions - Peer Sync
+
+    private(set) var peerSyncEngine: PeerSyncEngine?
+
+    /// Configures the formally-verified `PeerSyncEngine` against `core` and `spaceAccess`.
+    func attachPeerSync(
+        core: OhmKernel,
+        spaceAccess: BrowserSpaceAccessController,
+        syncEnabled: Bool,
+        onRemoteRecordsApplied: (@Sendable () async -> Void)? = nil
+    ) {
+        peerSyncEngine = PeerSyncEngine(
+            syncEnabled: syncEnabled,
+            fetchLocalRecords: { [weak core] in
+                guard let core else { return [] }
+                return try await Task.detached(priority: .utility) {
+                    await core.settleSync()
+                    let records = try core.query(SyncJournalSnapshot()).records
+                    return records.map(Self.wireRecord(from:))
+                }.value
+            },
+            applyRemoteRecords: { [weak core] incoming in
+                guard let core else { return 0 }
+                let mapped = incoming.compactMap(Self.coreRecord(from:))
+                guard !mapped.isEmpty else { return 0 }
+                return try await Task.detached(priority: .utility) {
+                    let receipts = try core.deliver(MergePeerSyncRecords(records: mapped))
+                    let skipped = receipts.compactMap(\.syncRecordsSkipped).reduce(0) {
+                        $0 + $1.unreadable + $1.fromNewerBuild
+                    }
+                    return max(0, mapped.count - skipped)
+                }.value
+            },
+            fetchSpaceIsolation: { [weak core, weak spaceAccess] in
+                await MainActor.run {
+                    guard let core, let spaceAccess else {
+                        return PeerSyncSpaceIsolation()
+                    }
+                    var privateIDs: Set<UUID> = []
+                    var protectedIDs: Set<UUID> = []
+                    for workspace in core.state.workspaces.values {
+                        if workspace.kind.isPrivate || !workspace.kind.keepsAppPreferences {
+                            for space in workspace.spaces.models {
+                                privateIDs.insert(space.id)
+                            }
+                            continue
+                        }
+                        for space in workspace.spaces.models {
+                            if space.settings.requiresAuthentication || spaceAccess.isLocked(space) {
+                                protectedIDs.insert(space.id)
+                            }
+                        }
+                    }
+                    return PeerSyncSpaceIsolation(
+                        privateSpaceIDs: privateIDs,
+                        protectedSpaceIDs: protectedIDs
+                    )
+                }
+            },
+            isPeerSyncGranted: { [weak self] peerID in
+                await MainActor.run { self?.isSyncGranted(for: peerID) ?? false }
+            },
+            onRemoteRecordsApplied: onRemoteRecordsApplied
+        )
+    }
+
+    /// Runs one bidirectional peer sync exchange with paired device `id`.
+    func syncBrowserState(with id: UUID) async throws -> PeerSyncRunSummary {
+        guard let engine = peerSyncEngine else { throw PeerSyncError.syncDisabled }
+        reloadDevices()
+        guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
+        let link = try await connect(device)
+        let client = DeviceLinkClient(session: link.session)
+        let summary = try await engine.syncWithPeer(
+            peerID: device.id,
+            peerName: device.name,
+            routeKind: link.route,
+            client: client
+        )
+        seen(id)
+        return summary
+    }
+
+    /// Subscribes to remote `sync.changed` push notifications from paired device `id`.
+    func subscribeSyncChanged(on id: UUID) async -> AsyncStream<Void>? {
+        reloadDevices()
+        guard let device = devices.first(where: { $0.id == id }),
+            let link = try? await connect(device)
+        else { return nil }
+        return await DeviceLinkClient(session: link.session).subscribeSyncChanged()
+    }
+
+    private nonisolated static func wireRecord(from record: SyncRecord) -> PeerSyncRecord {
+        PeerSyncRecord(
+            kind: record.kind.name,
+            id: record.id,
+            spaceID: record.spaceID,
+            clock: record.version.clock,
+            deviceID: record.version.deviceID,
+            schema: record.schema,
+            body: record.body,
+            isTombstone: record.isTombstone
+        )
+    }
+
+    private nonisolated static func coreRecord(from wire: PeerSyncRecord) -> SyncRecord? {
+        guard let kind = SyncRecordKind.named(wire.kind) else { return nil }
+        return SyncRecord(
+            kind: kind,
+            id: wire.id,
+            spaceID: wire.spaceID,
+            version: SyncVersion(clock: wire.clock, deviceID: wire.deviceID),
+            schema: wire.schema,
+            body: wire.body,
+            isTombstone: wire.isTombstone
+        )
     }
 
     /// Pairs with nearby device `id` using the six-digit `code` it shows.
@@ -254,8 +419,10 @@ final class OhmDeviceLinkBridge {
         }
         let paired = LinkedDevice(
             id: peer.deviceID, name: peer.name, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
-            publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+            publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope,
+            syncGranted: device.syncGranted, routes: device.routes)
         remember(paired)
+        await peerSyncEngine?.reauthorizePeer(paired.id, syncGranted: paired.syncGranted)
         if let lastError {
             await link.session.close()
             throw lastError
@@ -435,7 +602,6 @@ final class OhmDeviceLinkBridge {
         // code pins it on first contact.
         let pinned = device.publicKeyData.isEmpty ? nil : device.publicKeyFingerprint
         let identity = await identity()
-        var lastError: Error = DeviceLinkError.transportClosed
         let routes: [OhmCore.LinkRoute]
         if device.routes.isEmpty {
             let trimmedName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -444,49 +610,40 @@ final class OhmDeviceLinkBridge {
                 ? [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: trimmedName, serviceName: trimmedName)]
                 : []
         } else {
-            routes = device.routes.sorted(by: { Self.rank($0.kind) < Self.rank($1.kind) })
+            routes = device.routes
         }
-        for route in routes {
-            try Task.checkCancellation()
-            guard let transport = transport(for: route.kind, deviceID: identity.deviceID) else { continue }
-            do {
-                let pipe = try await transport.dial(route)
-                // A peer that never answers the handshake would hang it; closing the pipe ends the wait.
-                let watchdog = Task {
-                    try await Task.sleep(for: Self.handshakeTimeout)
-                    await pipe.close()
+        guard !routes.isEmpty else { throw DeviceLinkError.transportClosed }
+
+        let lan =
+            lanTransport
+            ?? {
+                let made = LANLinkTransport(localDeviceID: identity.deviceID)
+                lanTransport = made
+                return made
+            }()
+        let established = try await DeviceLinkRouteDialer.dial(
+            routes: routes,
+            localIdentity: identity,
+            expectedPeerFingerprint: pinned,
+            preSharedSecret: preSharedSecret,
+            lanTransport: lan,
+            directTransport: directTransport,
+            attemptTimeout: Self.handshakeTimeout
+        )
+        let peerID = await established.channel.peer.deviceID
+        // A client serves nothing, so the Mac can't call into it.
+        let session = LinkSession(
+            channel: established.channel,
+            grantedScope: .tabsOnly,
+            hostTrustDial: .look,
+            onClosed: { [weak self] in
+                Task { @MainActor [weak self] in
+                    await self?.pruneClosedLink(for: peerID)
                 }
-                defer { watchdog.cancel() }
-                do {
-                    let channel = try await SecureChannel.establish(
-                        over: pipe, localIdentity: identity, isInitiator: true, expectedPeerFingerprint: pinned,
-                        preSharedSecret: preSharedSecret)
-                    try Task.checkCancellation()
-                    let peerID = await channel.peer.deviceID
-                    // A client serves nothing, so the Mac can't call into it.
-                    let session = LinkSession(
-                        channel: channel,
-                        grantedScope: .tabsOnly,
-                        hostTrustDial: .look,
-                        onClosed: { [weak self] in
-                            Task { @MainActor [weak self] in
-                                await self?.pruneClosedLink(for: peerID)
-                            }
-                        }
-                    )
-                    await session.start()
-                    return Link(session: session, route: route.kind)
-                } catch {
-                    await pipe.close()
-                    throw error
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = error
             }
-        }
-        throw lastError
+        )
+        await session.start()
+        return Link(session: session, route: established.route.kind)
     }
 
     private func drop(_ id: UUID, _ link: Link) async {
@@ -592,22 +749,13 @@ final class OhmDeviceLinkBridge {
 
     private func transport(for kind: LinkRouteKind, deviceID: UUID) -> (any LinkTransport)? {
         switch kind {
-        case .bonjourLAN:
+        case .bonjourLAN, .tailscaleTCP:
             if let lanTransport { return lanTransport }
             let made = LANLinkTransport(localDeviceID: deviceID)
             lanTransport = made
             return made
         case .tailscaleHTTPS, .directURL: return directTransport
         case .cloudMailbox: return nil
-        }
-    }
-
-    private static func rank(_ kind: LinkRouteKind) -> Int {
-        switch kind {
-        case .bonjourLAN: 0
-        case .tailscaleHTTPS: 1
-        case .directURL: 2
-        case .cloudMailbox: 3
         }
     }
 

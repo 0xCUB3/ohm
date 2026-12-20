@@ -158,7 +158,8 @@ struct OhmDaemonMain {
         fputs("ohmd: hosting '\(identity.name)' (fp: \(identity.shortFingerprint))\n", stderr)
 
         if printInvite {
-            let routes = [LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
+            let port = await server.waitUntilListeningPortReady(timeout: .seconds(2))
+            let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
             let invite = await server.startPairingCeremony(routes: routes)
             print("Pairing code: \(invite.formattedCode)")
             if let url = invite.toUniversalURL() {
@@ -1319,15 +1320,38 @@ private actor DaemonLocalControlServer {
     private func dispatch(action: String, params: [String: Any]) async -> [String: Any] {
         switch action {
         case "status":
-            return ["ok": true, "host": identity.name, "fingerprint": identity.shortFingerprint, "pid": Int(getpid())]
+            let hosting = await server.isHosting
+            let port = await server.listeningPort
+            let ts = await TailscaleRouteDetector.detectNodeInfo()
+            var reply: [String: Any] = [
+                "ok": true,
+                "source": "ohmd",
+                "host": identity.name,
+                "deviceID": identity.deviceID.uuidString,
+                "fingerprint": identity.shortFingerprint,
+                "isHosting": hosting,
+                "pid": Int(getpid()),
+            ]
+            if let port { reply["listeningPort"] = Int(port) }
+            if let dns = ts.magicDNSName { reply["tailscaleDNS"] = dns }
+            if let ip = ts.ipv4 { reply["tailscaleIPv4"] = ip }
+            return reply
         case "pair":
-            let routes = [LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
+            let port = await server.waitUntilListeningPortReady(timeout: .seconds(2))
+            let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
             let invite = await server.startPairingCeremony(routes: routes)
-            return [
+            var reply: [String: Any] = [
                 "ok": true,
                 "code": invite.formattedCode,
                 "url": invite.toUniversalURL()?.absoluteString ?? "",
+                "routes": routes.map { route -> [String: Any] in
+                    var obj: [String: Any] = ["kind": route.kind.rawValue, "endpoint": route.endpoint]
+                    if let p = route.port { obj["port"] = p }
+                    return obj
+                },
             ]
+            if let port { reply["listeningPort"] = Int(port) }
+            return reply
         case "tabs", "open", "send", "steer", "stop":
             guard let targetName = params["device"] as? String else {
                 return ["ok": false, "error": "Missing device name or ID"]
@@ -1393,97 +1417,16 @@ private actor DaemonLocalControlServer {
             device.routes.isEmpty
             ? [LinkRoute(kind: .bonjourLAN, endpoint: device.name, serviceName: device.name)]
             : device.routes
-        var lastError: Error = DeviceLinkError.transportClosed
-        for route in routes {
-            do {
-                let channel = try await dialRoute(
-                    route,
-                    expectedFingerprint: device.publicKeyFingerprint,
-                    lan: lan,
-                    direct: direct
-                )
-                let session = LinkSession(channel: channel, grantedScope: device.grantedScope)
-                await session.start()
-                return DeviceLinkClient(session: session)
-            } catch {
-                lastError = error
-            }
-        }
-        throw lastError
-    }
-
-    private func dialRoute(
-        _ route: LinkRoute,
-        expectedFingerprint: String,
-        lan: LANLinkTransport,
-        direct: DirectURLLinkTransport
-    ) async throws -> SecureChannel {
-        let localIdentity = identity
-        let state = Mutex<(pipe: (any LinkPipe)?, finished: Bool)>((nil, false))
-        do {
-            return try await withThrowingTaskGroup(of: SecureChannel.self) { group in
-                group.addTask {
-                    let pipe: any LinkPipe =
-                        route.kind == .bonjourLAN
-                        ? try await lan.dial(route)
-                        : try await direct.dial(route)
-                    let alreadyFinished = state.withLock { s -> Bool in
-                        if s.finished { return true }
-                        s.pipe = pipe
-                        return false
-                    }
-                    if alreadyFinished || Task.isCancelled {
-                        await pipe.close()
-                        throw CancellationError()
-                    }
-                    let channel = try await SecureChannel.establish(
-                        over: pipe,
-                        localIdentity: localIdentity,
-                        isInitiator: true,
-                        expectedPeerFingerprint: expectedFingerprint
-                    )
-                    let didWin = state.withLock { s -> Bool in
-                        if s.finished { return false }
-                        s.finished = true
-                        return true
-                    }
-                    if !didWin {
-                        await pipe.close()
-                        throw CancellationError()
-                    }
-                    return channel
-                }
-                group.addTask {
-                    try await Task.sleep(for: Self.dialHandshakeTimeout)
-                    let pipeToClose = state.withLock { s -> (any LinkPipe)? in
-                        guard !s.finished else { return nil }
-                        s.finished = true
-                        let pipe = s.pipe
-                        s.pipe = nil
-                        return pipe
-                    }
-                    if let pipeToClose {
-                        await pipeToClose.close()
-                    }
-                    throw DeviceLinkError.timeout
-                }
-                guard let channel = try await group.next() else {
-                    throw DeviceLinkError.transportClosed
-                }
-                group.cancelAll()
-                return channel
-            }
-        } catch {
-            let pipeToClose = state.withLock { s -> (any LinkPipe)? in
-                s.finished = true
-                let pipe = s.pipe
-                s.pipe = nil
-                return pipe
-            }
-            if let pipeToClose {
-                await pipeToClose.close()
-            }
-            throw error
-        }
+        let established = try await DeviceLinkRouteDialer.dial(
+            routes: routes,
+            localIdentity: identity,
+            expectedPeerFingerprint: device.publicKeyFingerprint,
+            lanTransport: lan,
+            directTransport: direct,
+            attemptTimeout: Self.dialHandshakeTimeout
+        )
+        let session = LinkSession(channel: established.channel, grantedScope: device.grantedScope)
+        await session.start()
+        return DeviceLinkClient(session: session)
     }
 }

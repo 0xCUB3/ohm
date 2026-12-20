@@ -998,4 +998,52 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "approvals", method: "respond", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "approvals.respond failed") }
     }
+
+    // MARK: - Peer Browser-State Sync
+
+    public func channelAuthState() async -> (authenticated: Bool, pinned: Bool) {
+        let isOpen = await session.isOpen
+        let isRevoked = await session.isPeerRevoked
+        let peer = session.channel.peer
+        let authenticated = isOpen && !isRevoked && !peer.fingerprint.isEmpty
+        let pinned = authenticated && !peer.publicKeyData.isEmpty
+        return (authenticated, pinned)
+    }
+
+    public func fetchSyncManifest(cursor: Int = 0, limit: Int = PeerSyncEngine.defaultManifestPageSize) async throws
+        -> PeerSyncManifestResponse
+    {
+        let data = try JSONEncoder().encode(PeerSyncManifestRequest(cursor: cursor, limit: limit))
+        let reply = try await session.invoke(
+            capability: "sync", method: "manifest", payload: data, timeoutSeconds: 15.0)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.manifest failed") }
+        return try JSONDecoder().decode(PeerSyncManifestResponse.self, from: reply.payload)
+    }
+
+    public func pullSyncRecords(keys: [PeerSyncRecordKey]) async throws -> PeerSyncPullResponse {
+        let data = try JSONEncoder().encode(PeerSyncPullRequest(keys: keys))
+        let reply = try await session.invoke(capability: "sync", method: "pull", payload: data, timeoutSeconds: 20.0)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.pull failed") }
+        return try JSONDecoder().decode(PeerSyncPullResponse.self, from: reply.payload)
+    }
+
+    public func pushSyncRecords(_ records: [PeerSyncRecord]) async throws -> PeerSyncPushResponse {
+        let data = try JSONEncoder().encode(PeerSyncPushRequest(records: records))
+        let reply = try await session.invoke(capability: "sync", method: "push", payload: data, timeoutSeconds: 20.0)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.push failed") }
+        return try JSONDecoder().decode(PeerSyncPushResponse.self, from: reply.payload)
+    }
+
+    public func subscribeSyncChanged() async -> AsyncStream<Void> {
+        let raw = await session.subscribeEvents(capability: "sync", sessionID: nil)
+        return AsyncStream { continuation in
+            let task = Task {
+                for await frame in raw where frame.kind == "sync.changed" {
+                    continuation.yield(())
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }

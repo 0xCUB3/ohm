@@ -96,6 +96,15 @@ struct OrbitDevicesSettingsPane: View {
                             )
                         )
                         if deviceLink.isHosting {
+                            if let tailscale = deviceLink.tailscaleEndpoint {
+                                LabeledContent("Tailscale") {
+                                    Text(
+                                        deviceLink.listeningPort.map { "\(tailscale):\($0)" } ?? tailscale
+                                    )
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
                             if let invite = deviceLink.invite {
                                 LabeledContent("Pairing Code", value: invite.code)
                                 LabeledContent("Expires") {
@@ -123,6 +132,48 @@ struct OrbitDevicesSettingsPane: View {
                             }
                         }
                     }
+                }
+
+                Section {
+                    Toggle(
+                        "Sync Spaces & Tabs Over Device Link",
+                        isOn: Binding(
+                            get: { deviceLink.isPeerSyncEnabled },
+                            set: { isOn in Task { await deviceLink.setPeerSyncEnabled(isOn) } }
+                        )
+                    )
+                    if deviceLink.isPeerSyncEnabled {
+                        if let tailscale = deviceLink.tailscaleEndpoint {
+                            LabeledContent("Tailscale Node") {
+                                Text(tailscale)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let summary = deviceLink.lastPeerSyncSummary {
+                            LabeledContent("Last Peer Sync") {
+                                Text(summary.syncedAt.formatted(date: .abbreviated, time: .shortened))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if let error = deviceLink.lastPeerSyncError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                        if !deviceLink.syncEligibleMacs.isEmpty {
+                            Button(deviceLink.isSyncingPeers ? "Syncing…" : "Sync Now") {
+                                Task { _ = await deviceLink.syncNow() }
+                            }
+                            .disabled(deviceLink.isSyncingPeers)
+                        }
+                    }
+                } header: {
+                    Text("Direct Sync (LAN & Tailscale)")
+                } footer: {
+                    Text(
+                        "Syncs unlocked Spaces, folders, tabs, archived tabs, and history directly with approved devices over your local network or Tailscale. Private and protected Spaces never leave this device."
+                    )
                 }
 
                 let pairedIDStrings = Set(deviceLink.paired.map { $0.id.uuidString.lowercased() })
@@ -202,6 +253,22 @@ struct OrbitDevicesSettingsPane: View {
                                     }
                                 }
                                 Spacer()
+                                if deviceLink.isPeerSyncEnabled {
+                                    Toggle(
+                                        "Sync",
+                                        isOn: Binding(
+                                            get: { device.syncGranted },
+                                            set: { granted in
+                                                Task { await deviceLink.setSyncGranted(granted, for: device.id) }
+                                            }
+                                        )
+                                    )
+                                    #if os(macOS)
+                                        .toggleStyle(.checkbox)
+                                    #else
+                                        .labelsHidden()
+                                    #endif
+                                }
                                 if deviceLink.canHost {
                                     Picker(
                                         "Access",

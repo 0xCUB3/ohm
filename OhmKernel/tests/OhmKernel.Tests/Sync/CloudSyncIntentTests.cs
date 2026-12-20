@@ -351,11 +351,43 @@ public sealed partial class BrowserContractsTests {
         var reference = new SyncRecordReference(SyncRecordKind.Tab, Guid.Parse(carried["id"]!["value"]!.GetValue<string>()));
 
         Assert.Empty(stored.App.Query(new PendingUploads()).Records);
+        Assert.Empty(stored.App.Query(new SyncJournalSnapshot()).Records);
         Assert.Equal([reference], stored.App.Query(new RecordsToUpload([reference])).Gone);
         Assert.Equal(new CloudContentComparison(true, 0, 0, 0, 0), stored.App.Query(new CloudComparison([])));
         stored.App.Drain();
         stored.App.Send(new AcknowledgeUploads([]));
         Assert.Equal(0, stored.App.Drain().OfType<SyncJournalChanged>().Single().PendingRecords);
+    }
+
+    /// A peer-sync snapshot returns every sendable record in the stored
+    /// session's journal even after iCloud uploads were acknowledged, without
+    /// changing pending upload state.
+    [Fact]
+    public void SyncJournalSnapshotReturnsAllSendableRecordsWithoutMutatingPendingUploads() {
+        using var directory = new StorageDirectory();
+        var fixture = SavedSession();
+        using var stored = StoredSyncing(directory, fixture.Document);
+        var pending = stored.App.Query(new PendingUploads()).Records;
+        var batch = stored.App.Query(new RecordsToUpload(pending)).Records;
+        Assert.NotEmpty(batch);
+
+        stored.App.Send(new AcknowledgeUploads([.. batch.Select(record =>
+            new UploadedRecord(new SyncRecordReference(record.Kind, record.Id), record.Version))]));
+        Assert.Empty(stored.App.Query(new PendingUploads()).Records);
+
+        var snapshot = stored.App.Query(new SyncJournalSnapshot()).Records;
+        Assert.Equal(batch.Count, snapshot.Count);
+        Assert.Equal(
+            batch.Select(record => (record.Kind.Name, record.Id)).Order(),
+            snapshot.Select(record => (record.Kind.Name, record.Id)).Order());
+        Assert.Empty(stored.App.Query(new PendingUploads()).Records);
+
+        // Peer-synced records arriving via MergePeerSyncRecords also mark pending for iCloud upload.
+        var peerTab = Guid.NewGuid();
+        stored.App.Send(new MergePeerSyncRecords([CloudTab(peerTab, fixture.Space, clock: 99)]));
+        Assert.Contains(
+            stored.App.Query(new PendingUploads()).Records,
+            reference => reference.Kind == SyncRecordKind.Tab && reference.Id == peerTab);
     }
 
     #endregion

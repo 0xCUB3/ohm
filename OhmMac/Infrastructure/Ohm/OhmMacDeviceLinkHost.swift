@@ -29,6 +29,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var trustDialTask: Task<Void, Never>?
     private var lastTrustDial: TrustDialMode = .ask
     private(set) var isHosting = false
+    private(set) var listeningPort: UInt16?
 
     // MARK: - Initializers
 
@@ -54,24 +55,32 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
         startEventBroadcaster(for: server)
         await server.startHosting()
+        listeningPort = await server.waitUntilListeningPortReady(timeout: .seconds(2))
         isHosting = true
         installTrustDialObserver()
     }
 
     func stop() async {
         isHosting = false
+        listeningPort = nil
         removeTrustDialObserver()
         stopEventBroadcaster()
         await server?.stopHosting()
     }
 
-    func beginPairing() async -> BrowserDeviceInvite? {
+    func beginPairing(grantsPeerSync: Bool = false) async -> BrowserDeviceInvite? {
         guard let server else { return nil }
         let identity = await bridge.identity()
-        let routes = [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: identity.name, serviceName: identity.name)]
-        let invite = await server.startPairingCeremony(routes: routes)
+        let port = await server.waitUntilListeningPortReady(timeout: .seconds(2)) ?? listeningPort
+        listeningPort = port
+        let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
+        let invite = await server.startPairingCeremony(routes: routes, grantsPeerSync: grantsPeerSync)
         guard let url = invite.toUniversalURL() else { return nil }
         return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt)
+    }
+
+    func broadcastSyncChanged() async {
+        await server?.broadcastSyncChanged()
     }
 
     func cancelPairing() async {
@@ -163,7 +172,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             identity: identity, transport: LANLinkTransport(localDeviceID: identity.deviceID),
             lookupPeer: { [weak self] fingerprint in await self?.bridge.device(fingerprint: fingerprint) },
             lookupTrustDial: { await MainActor.run { Self.currentTrustDial() } },
-            onPeerPaired: { [weak self] device in await self?.bridge.remember(device) })
+            onPeerPaired: { [weak self] device in
+                await self?.bridge.remember(device)
+                await self?.bridge.peerSyncEngine?.reauthorizePeer(device.id, syncGranted: device.syncGranted)
+            })
         await server.register(
             TabsLinkCapability(
                 fetchShareableTabs: { [weak self] in await self?.shareableTabs() ?? [] },
@@ -218,6 +230,21 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             ApprovalsLinkCapability { [weak self] decision, _ in
                 await self?.answer(decision) ?? false
             })
+        await server.register(
+            SyncLinkCapability(
+                onManifest: { [weak self] request, peer in
+                    guard let engine = await self?.bridge.peerSyncEngine else { throw PeerSyncError.syncDisabled }
+                    return try await engine.serveManifest(request, for: peer)
+                },
+                onPull: { [weak self] request, peer in
+                    guard let engine = await self?.bridge.peerSyncEngine else { throw PeerSyncError.syncDisabled }
+                    return try await engine.servePull(request, for: peer)
+                },
+                onPush: { [weak self] request, peer in
+                    guard let engine = await self?.bridge.peerSyncEngine else { throw PeerSyncError.syncDisabled }
+                    return try await engine.servePush(request, for: peer)
+                }
+            ))
         return server
     }
 

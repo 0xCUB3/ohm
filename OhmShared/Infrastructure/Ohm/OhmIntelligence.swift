@@ -467,12 +467,18 @@ final class OhmIntelligenceHost {
     }
 
     /// Makes Ohm's intelligence at launch only when the person left Device
-    /// Link hosting on, and resumes hosting.
+    /// Link hosting or peer sync on, and resumes them.
     func resumeHostingIfChosen() {
-        guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
+        let wantsHosting = UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey)
+        let wantsPeerSync = UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.peerSyncPreferenceKey)
+        guard wantsHosting || wantsPeerSync else { return }
         let deviceLink = activate().deviceLink
-        guard deviceLink.canHost else { return }
-        Task { await deviceLink.setHosting(true) }
+        if wantsHosting && deviceLink.canHost {
+            Task { await deviceLink.setHosting(true) }
+        }
+        if wantsPeerSync && !deviceLink.syncEligibleMacs.isEmpty {
+            Task { _ = await deviceLink.syncNow() }
+        }
     }
 
     func shutdown() async {

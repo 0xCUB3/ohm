@@ -87,7 +87,7 @@ public sealed partial class NativeSessionAuthority {
     /// merge deletes each record their edits removed for the reason of the
     /// edit that removed it; a merge that never commits queues them again.
     internal void Converging(NativeSyncAuthority sync, IncomingSyncRecords records, bool replacing, DateTimeOffset now,
-        IIdSource ids, Lock commitGate, bool seedOnly = false) {
+        IIdSource ids, Lock commitGate, bool seedOnly = false, bool markPending = false) {
         // The stages this merge superseded, until the transaction that commits it takes them over.
         var superseded = sync.Supersede();
         NativeSessionReplacement? reserved = null;
@@ -110,7 +110,7 @@ public sealed partial class NativeSessionAuthority {
                         sync.Requeue(superseded);
                         return;
                     }
-                    computed = Converge(journal, pendingRemovals, basis, records, replacing, now, ids);
+                    computed = Converge(journal, pendingRemovals, basis, records, replacing, now, ids, markPending);
                 }
                 sync.RequireNoTransactionHeldHere();
                 lock (commitGate) {
@@ -127,7 +127,7 @@ public sealed partial class NativeSessionAuthority {
                                     transaction.Dispose();
                                     return;
                                 }
-                                computed = Converge(transaction.Journal, pendingRemovals, basis, records, replacing, now, ids);
+                                computed = Converge(transaction.Journal, pendingRemovals, basis, records, replacing, now, ids, markPending);
                             } else if (Revision != revision || !ReferenceEquals(transaction.Journal, journal)
                                 || transaction.Superseded?.Sequence != covered) {
                                 superseded = transaction.Abandon();
@@ -178,11 +178,11 @@ public sealed partial class NativeSessionAuthority {
     /// the edits in `pendingRemovals` are deleted for their reasons, at `now`,
     /// with the tabs repair gave a new identity.
     private Convergence Converge(NativeSyncJournal journal, SyncRemovals pendingRemovals, SessionState basis,
-        IncomingSyncRecords records, bool replacing, DateTimeOffset now, IIdSource ids) {
+        IncomingSyncRecords records, bool replacing, DateTimeOffset now, IIdSource ids, bool markPending = false) {
         if (!replacing) records.RequireSameSpaces(journal);
         var emptySpace = SpaceTemplate.Ordinary.Make(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid, number: 1, now);
         var result = NativeSyncSessionTransition.Prepare(journal, basis, records.Batch(), replacing, now, emptySpace, Access, ids,
-            pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied);
+            pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied, markPending: markPending);
         _ = result.Journal.Read();
         return new(result.Journal, result.Session, new(Copies(basis, result.Session, result.Origins), Favicon: null));
     }

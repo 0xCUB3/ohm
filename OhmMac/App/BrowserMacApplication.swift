@@ -49,6 +49,9 @@ final class BrowserMacApplication {
             made.ask.spaceIDForTab = { [weak self] tabID in
                 self?.browser.core.state.spaceID(forTab: tabID)
             }
+            if let self {
+                made.deviceLink.attachPeerSync(core: self.browser.core, spaceAccess: self.spaceAccess)
+            }
             return made
         }
     }()
@@ -163,9 +166,6 @@ final class BrowserMacApplication {
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
             : BrowserCloudSyncController(core: core)
-        core.syncJournalChangeHandler = { [weak cloudSync] in
-            Task { await cloudSync?.localChangesDidStage() }
-        }
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
         let spaceAccess = BrowserSpaceAccessController()
@@ -333,6 +333,12 @@ final class BrowserMacApplication {
                 self?.openPictureInPictureSettings(from: page, in: window)
             })
         browser.family.configureSpaceDataCleanup(pagePoolRegistry, from: browser)
+        core.syncJournalChangeHandler = { [weak cloudSync, weak self] in
+            Task { await cloudSync?.localChangesDidStage() }
+            Task { @MainActor [weak self] in
+                self?.intelligence?.deviceLink.localChangesDidStage()
+            }
+        }
         memoryPressure?.ohmIntelligence = { [unowned self] in intelligence }
         memoryPressure?.start()
     }
