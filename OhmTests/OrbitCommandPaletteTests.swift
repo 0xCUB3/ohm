@@ -341,6 +341,110 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertTrue(afterCloseIDs.contains("cmd-reopen-closed-tab"))
     }
 
+    func testAskDraftPreservedAcrossDismissAndClearedOnReset() {
+        let controller = OrbitCommandPaletteController()
+
+        // Typing a draft in Ask mode and dismissing (Esc / outside click) preserves it.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        controller.query = "compare swift concurrency and actors"
+        controller.dismiss()
+        XCTAssertEqual(controller.askDraft, "compare swift concurrency and actors")
+
+        // A subsequent ⌘L Search session does not clobber the preserved Ask draft.
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .ask, initialQuery: "https://example.com")
+        XCTAssertEqual(controller.query, "https://example.com")
+        XCTAssertTrue(controller.selectAllOnFocus)
+        controller.dismiss()
+        XCTAssertEqual(controller.askDraft, "compare swift concurrency and actors")
+
+        // Reopening in Ask mode restores the draft without selecting all text.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "compare swift concurrency and actors")
+        XCTAssertFalse(controller.selectAllOnFocus)
+
+        // Toggling empty Search mode into Ask mode also restores the preserved draft.
+        controller.dismiss()
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "")
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertEqual(controller.query, "compare swift concurrency and actors")
+
+        // Submitting / switching Spaces / locking clears the draft.
+        controller.clearAskDraft()
+        XCTAssertEqual(controller.askDraft, "")
+        XCTAssertEqual(controller.query, "")
+        controller.dismiss()
+
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "")
+    }
+
+    func testContextualAskReturnRoutingAndEmptyTabNavigation() {
+        // When a web page is attached: Return -> Side, Option+Return -> full Tab, Command+Return -> Background.
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: true), .sidebar)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: true), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: true), .background)
+        XCTAssertEqual(
+            OrbitAskDispatchDestination.resolve(modifiers: [.command, .shift], hasAttachedPage: true), .background)
+
+        // Without an attached web page (New Tab / Ask tab): Return and Option+Return both open full Tab cleanly.
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: false), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: false), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: false), .background)
+
+        // Blank/empty tabs navigate in place instead of spawning a second tab.
+        XCTAssertTrue(OrbitCommandPaletteOverlay.shouldOpenInNewTab(opensInNewTab: true, shownTabShowsPage: true))
+        XCTAssertFalse(OrbitCommandPaletteOverlay.shouldOpenInNewTab(opensInNewTab: true, shownTabShowsPage: false))
+        XCTAssertFalse(OrbitCommandPaletteOverlay.shouldOpenInNewTab(opensInNewTab: false, shownTabShowsPage: true))
+    }
+
+    func testCommandFilteringReturnsAllMatchingCommandsBeyondSix() async throws {
+        let firstTab = TabState.Seed(
+            title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let secondTab = TabState.Seed(
+            title: "Docs", url: URL(string: "https://developer.apple.com"), placement: .current)
+        let closedTab = TabState.Seed(
+            title: "Closed", url: URL(string: "https://swift.org"), placement: .current)
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [firstTab, secondTab, closedTab]
+        )
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
+        browser.attachSpaceAccess(spaceAccess)
+        let model = BrowserRootModel(
+            browser: browser,
+            pages: BrowserPagePool(browser: browser),
+            chrome: BrowserChromeState(),
+            spaceAccess: spaceAccess,
+            windowState: nil,
+            startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+        )
+        let spaceID = try XCTUnwrap(browser.shownSpace?.id)
+        XCTAssertTrue(browser.closeTab(closedTab.id, in: spaceID))
+        browser.selectTab(firstTab.id)
+        model.pages.select()
+        let page = try XCTUnwrap(model.pages.activePage)
+        let web = try XCTUnwrap(page.webView)
+        web.loadHTMLString("<main>Hello</main>", baseURL: URL(string: "https://example.com"))
+        for _ in 0..<100 where web.isLoading { try await Task.sleep(for: .milliseconds(30)) }
+
+        let commands = OrbitPaletteBrowserCommands.matched(
+            query: "",
+            allowAllWhenEmpty: true,
+            model: model,
+            activeWebPage: page,
+            onToggleSidebar: {},
+            onOpenSettings: { _ in }
+        )
+        let ids = Set(commands.map(\.id))
+        XCTAssertGreaterThan(commands.count, 6)
+        XCTAssertTrue(ids.contains("cmd-new-split"))
+        XCTAssertTrue(ids.contains("cmd-settings"))
+        XCTAssertTrue(ids.contains("cmd-reopen-closed-tab"))
+    }
+
     func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() {
         let openTab = TabState.Seed(
             title: "Open", url: URL(string: "https://shared.example"), placement: .current)

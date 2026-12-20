@@ -307,8 +307,10 @@ struct OrbitMacShellView: View {
                     quickSwitcher.cancel()
                     selectionDot.hideDotIfCollapsed()
                     agentBeads.isCardPresented = false
-                } else if model.chrome.isCommandPalettePresented {
-                    model.chrome.dismissCommandPalette()
+                } else {
+                    if model.chrome.isCommandPalettePresented {
+                        model.chrome.dismissCommandPalette()
+                    }
                 }
             }
             .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
@@ -550,13 +552,7 @@ struct OrbitMacShellView: View {
                     .padding(.trailing, noticeTrailingInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .allowsHitTesting(false)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .orbitFluidPop(
-                                anchor: .topTrailing, appearScale: 0.86, dismissScale: 0.80, appearBlur: 4,
-                                dismissBlur: 5)
-                    )
+                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .topTrailing))
                     .zIndex(50)
             }
 
@@ -564,12 +560,7 @@ struct OrbitMacShellView: View {
             if quickSwitcher.isVisible, !isContentFullscreen {
                 OrbitQuickTabSwitcherOverlay(model: model, controller: quickSwitcher)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .orbitFluidPop(
-                                anchor: .center, appearScale: 0.92, dismissScale: 0.9, appearBlur: 4, dismissBlur: 5)
-                    )
+                    .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
                     .zIndex(110)
             }
 
@@ -579,6 +570,14 @@ struct OrbitMacShellView: View {
                 controller: paletteController,
                 onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
                 onOpenInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
+                onRunInBackground: { _ in
+                    model.chrome.showNotice(
+                        BrowserNotice(
+                            message: String(localized: "Running in background"),
+                            systemImage: "sparkles"
+                        )
+                    )
+                },
                 onToggleSidebar: { toggleSidebarLayout() },
                 onOpenSettings: { destination in openSettingsDestination(destination) }
             )
@@ -766,8 +765,6 @@ struct OrbitMacShellView: View {
                     width: effectiveAskDrawerWidth,
                     boundThreadID: $drawerSelectedThreadID,
                     isPresented: isAskDrawerVisible,
-                    isPalettePresented: paletteController.isPresented,
-                    isEscapeClaimed: true,
                     onOpenSettings: { destination in openSettingsDestination(destination) },
                     onExpandToFullTab: { promoteDrawerToFullTab() },
                     onCloseDrawer: { closeAskDrawer() }
@@ -1207,14 +1204,14 @@ struct OrbitMacShellView: View {
     }
 
     private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
-        guard let responder else { return false }
-        if responder is OrbitAskComposerNSTextView { return true }
         guard let view = responder as? NSView,
             let anchor = askDrawerAnchor.view,
             !anchor.bounds.isEmpty,
             let anchorWindow = anchor.window,
-            anchorWindow === window
+            anchorWindow === window,
+            view.window === window
         else { return false }
+        if view.isDescendant(of: anchor) { return true }
         return anchor.convert(anchor.bounds, to: nil)
             .intersects(view.convert(view.bounds, to: nil))
     }

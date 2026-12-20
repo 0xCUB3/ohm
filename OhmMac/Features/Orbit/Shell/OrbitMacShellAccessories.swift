@@ -107,13 +107,10 @@ struct OrbitAskDrawerCard: View {
     let width: CGFloat
     @Binding var boundThreadID: UUID?
     let isPresented: Bool
-    let isPalettePresented: Bool
-    let isEscapeClaimed: Bool
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     let onExpandToFullTab: () -> Void
     let onCloseDrawer: () -> Void
 
-    @State private var drawerAnchor = DrawerAnchorBox()
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -127,28 +124,6 @@ struct OrbitAskDrawerCard: View {
         .frame(width: width)
         .frame(maxHeight: .infinity)
         .background {
-            OrbitDrawerAnchorView { view in
-                drawerAnchor.view = view
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-        .orbitEscapeMonitor(
-            isActive: isPresented,
-            shouldHandle: {
-                guard !isPalettePresented, !isEscapeClaimed,
-                    let anchor = drawerAnchor.view,
-                    let win = anchor.window,
-                    let responderView = win.firstResponder as? NSView
-                else { return false }
-                // Verify the focused responder lies geometrically inside this Ask Drawer card
-                // so WKWebView modals, video, autocomplete, and the selection card keep Escape.
-                return anchor.convert(anchor.bounds, to: nil)
-                    .intersects(responderView.convert(responderView.bounds, to: nil))
-            },
-            perform: onCloseDrawer
-        )
-        .background {
             if colorScheme == .dark {
                 OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .withinWindow, state: .active)
             } else {
@@ -160,30 +135,6 @@ struct OrbitAskDrawerCard: View {
         .orbitHairlineRim(cornerRadius: OrbitTokens.webViewCornerRadius)
         .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
         .accessibilityIdentifier("orbit-ask-drawer")
-    }
-}
-
-@MainActor
-private final class DrawerAnchorBox {
-    weak var view: NSView?
-}
-
-private struct OrbitDrawerAnchorView: NSViewRepresentable {
-    let onAttach: @MainActor (NSView) -> Void
-
-    func makeNSView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        onAttach(view)
-        return view
-    }
-
-    func updateNSView(_ nsView: AnchorView, context: Context) {
-        onAttach(nsView)
-    }
-
-    @MainActor
-    final class AnchorView: NSView {
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 

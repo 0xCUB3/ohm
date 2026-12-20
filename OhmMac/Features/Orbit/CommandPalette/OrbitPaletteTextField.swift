@@ -18,6 +18,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     var onAcceptInlineCompletion: (() -> Void)? = nil
     var onDeleteInlineCompletion: (() -> Void)? = nil
     var onFieldChange: ((NSTextField?) -> Void)? = nil
+    var onModifiersChange: ((NSEvent.ModifierFlags) -> Void)? = nil
 
     func makeNSView(context: Context) -> FocusablePaletteTextField {
         let field = FocusablePaletteTextField(string: text)
@@ -83,6 +84,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
     static func dismantleNSView(_ field: FocusablePaletteTextField, coordinator: Coordinator) {
         coordinator.stopMonitor()
+        coordinator.parent.onModifiersChange?([])
         coordinator.parent.onFieldChange?(nil)
         if field.delegate === coordinator { field.delegate = nil }
     }
@@ -146,6 +148,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         var lastFocusRevision: Int = -1
         var isApplyingProgrammatic = false
         private var keyMonitor: Any?
+        private var lastReportedModifiers: NSEvent.ModifierFlags = []
 
         init(parent: OrbitPaletteTextField) {
             self.parent = parent
@@ -171,6 +174,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                 editor.isAutomaticTextCompletionEnabled = false
                 editor.isAutomaticSpellingCorrectionEnabled = false
             }
+            reportModifiers(NSEvent.modifierFlags)
             startMonitor()
         }
 
@@ -184,6 +188,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
         func controlTextDidEndEditing(_ notification: Notification) {
             stopMonitor()
+            reportModifiers([])
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -213,12 +218,14 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                 }
                 parent.onAcceptInlineCompletion?()
                 return true
+            case #selector(NSResponder.insertBacktab(_:)) where parent.onTab?() == true:
+                return true
             case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
                 if let up = parent.onMoveUp {
                     up()
                     return true
                 }
-                return selector == #selector(NSResponder.insertBacktab(_:)) && parent.onTab?() == true
+                return false
             case #selector(NSResponder.insertTab(_:)) where parent.onTab?() == true:
                 return true
             case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
@@ -262,16 +269,29 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             }
         }
 
+        private func reportModifiers(_ raw: NSEvent.ModifierFlags) {
+            let relevant = raw.intersection([.command, .option])
+            guard relevant != lastReportedModifiers else { return }
+            lastReportedModifiers = relevant
+            parent.onModifiersChange?(relevant)
+        }
+
         private func startMonitor() {
             guard keyMonitor == nil else { return }
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
                 let window = event.window
+                let eventType = event.type
                 let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 let keyCode = event.keyCode
                 let consumed = MainActor.assumeIsolated { () -> Bool in
                     guard let self, let field = self.field, let editor = field.currentEditor(),
                         window === field.window, window?.firstResponder === editor
                     else { return false }
+
+                    if eventType == .flagsChanged {
+                        self.reportModifiers(mods)
+                        return false
+                    }
 
                     if Self.returnKeyCodes.contains(keyCode),
                         !mods.intersection([.command, .shift, .option]).isEmpty,

@@ -10,6 +10,8 @@ final class OrbitCommandPaletteController {
     var mode: OrbitCommandBarMode = .search
     var opensInNewTab: Bool = false
     var query: String = ""
+    /// Preserved Ask draft kept across Esc and outside-click dismissal until submitted or cleared.
+    private(set) var askDraft: String = ""
     /// Whether an Ask dispatch attaches the active web page as context (toggleable in the Ask footer).
     var attachesActivePage: Bool = true
     /// Preferred host device for Ask when a linked Mac is online; `nil` targets this Mac.
@@ -42,19 +44,41 @@ final class OrbitCommandPaletteController {
             previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
         }
         let requested = explicitMode ?? defaultMode
-        mode = (requested == .ask && !canUseAsk) ? .search : requested
+        let resolvedMode: OrbitCommandBarMode = (requested == .ask && !canUseAsk) ? .search : requested
+        if isPresented && mode == .ask && resolvedMode == .search {
+            askDraft = query
+        }
+        mode = resolvedMode
         self.opensInNewTab = opensInNewTab
-        query = initialQuery
+        if initialQuery.isEmpty && resolvedMode == .ask {
+            query = askDraft
+            selectAllOnFocus = false
+        } else {
+            query = initialQuery
+            selectAllOnFocus = !initialQuery.isEmpty
+        }
         attachesActivePage = attachPage
-        selectAllOnFocus = !initialQuery.isEmpty
         isPresented = true
         focusRevision &+= 1
+    }
+
+    /// Clears the preserved Ask draft (called on submit, Space change, or lock).
+    func clearAskDraft() {
+        askDraft = ""
+        if mode == .ask {
+            query = ""
+        }
     }
 
     /// Switches explicitly between `.search` and `.ask` without mutating the user's typed query.
     func setMode(_ next: OrbitCommandBarMode, canUseAsk: Bool) {
         let resolved: OrbitCommandBarMode = (next == .ask && !canUseAsk) ? .search : next
         guard resolved != mode else { return }
+        if mode == .ask {
+            askDraft = query
+        } else if resolved == .ask && query.isEmpty && !askDraft.isEmpty {
+            query = askDraft
+        }
         mode = resolved
         selectAllOnFocus = false
         focusRevision &+= 1
@@ -68,13 +92,22 @@ final class OrbitCommandPaletteController {
         if mode == .search && query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">") {
             return false
         }
-        mode = mode.toggled
+        let next = mode.toggled
+        if mode == .ask {
+            askDraft = query
+        } else if next == .ask && query.isEmpty && !askDraft.isEmpty {
+            query = askDraft
+        }
+        mode = next
         selectAllOnFocus = false
         focusRevision &+= 1
         return true
     }
 
     func dismiss(restoreFocus: Bool = true) {
+        if mode == .ask {
+            askDraft = query
+        }
         let window = previousWindow
         let responder = previousResponder
         let field = paletteTextField

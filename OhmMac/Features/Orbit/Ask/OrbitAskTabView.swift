@@ -278,8 +278,8 @@ private struct OrbitAskTabContent: View {
                         Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
                     }
                     if isCenteredEmpty {
+                        let emptyTopInset = max(64, min(220, (proxy.size.height - OrbitTokens.topbarHeight) * 0.28))
                         VStack(spacing: 14) {
-                            Spacer(minLength: 0)
                             if let contextLabel = thread?.workspaceName {
                                 Label(contextLabel, systemImage: "folder")
                                     .font(.system(size: 12))
@@ -289,16 +289,20 @@ private struct OrbitAskTabContent: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                             }
-                            composerBar.frame(width: width)
+                            composerBar
+                                .frame(width: width)
+                                .zIndex(10)
                             if !favoriteTabs.isEmpty, let model {
                                 OrbitStartFavoritesGrid(tabs: favoriteTabs, model: model)
                                     .frame(maxWidth: width)
                                     .padding(.top, 6)
+                                    .transition(.opacity)
                             }
                             Spacer(minLength: 0)
-                            Spacer(minLength: 0)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.top, emptyTopInset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: favoriteTabs.isEmpty)
                     } else {
                         transcriptArea(contentWidth: width)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

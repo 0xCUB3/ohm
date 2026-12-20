@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "macos-palette-ask-side-default-and-drafts",
+      "category": "improved",
+      "message": "Command Bar Ask mode now opens in Ask Side when a page is open, keeps your draft across dismisses until sent or cleared, reveals modifier hints when holding Option or Command, and scrolls through all browser commands.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "macos-new-tab-composer-stable-layout",
+      "category": "improved",
+      "message": "The New Tab composer stays anchored in place while typing, displays suggestions in a scrollable floating panel, animates Search and Ask mode switches smoothly, and loads blank-canvas URLs in the current tab.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "macos-selection-dot-scroll-and-dismiss-polish",
+      "category": "improved",
+      "message": "The Selection Dot now handles page scrolling and outside-click dismissal more smoothly.",
+      "platforms": ["mac"]
+    }
+  ]
+}
