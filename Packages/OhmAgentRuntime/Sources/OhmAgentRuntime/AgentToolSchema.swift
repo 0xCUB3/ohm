@@ -111,6 +111,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let detail: String?
     public let scopeTaint: ScopeTaintGate?
     public let sourceOrigin: String?
+    public let targetOrigin: String?
 
     public init(
         requestID: UUID = UUID(),
@@ -122,7 +123,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         ref: String? = nil,
         detail: String? = nil,
         scopeTaint: ScopeTaintGate? = nil,
-        sourceOrigin: String? = nil
+        sourceOrigin: String? = nil,
+        targetOrigin: String? = nil
     ) {
         self.requestID = requestID
         self.toolName = toolName
@@ -134,6 +136,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.detail = detail
         self.scopeTaint = scopeTaint
         self.sourceOrigin = sourceOrigin
+        self.targetOrigin = targetOrigin
     }
 
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?) -> AgentApprovalRequest {
@@ -147,7 +150,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ref: ref,
             detail: detail,
             scopeTaint: taint,
-            sourceOrigin: sourceOrigin
+            sourceOrigin: sourceOrigin,
+            targetOrigin: targetOrigin
         )
     }
 
@@ -155,7 +159,23 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         let pageWrite = ["browser_act", "browser_batch"].contains(toolName)
         let kind: ProposedBrowserAction.Kind =
             reversibility == .irreversible ? (pageWrite ? .pay : .delete) : pageWrite ? .submit : .draft
-        return ProposedBrowserAction(kind: kind, origin: domain, targetSummary: actionSummary)
+        let canonicalTarget =
+            targetOrigin.flatMap(Self.canonicalOriginString(from:))
+            ?? Self.canonicalOriginString(from: domain)
+            ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ProposedBrowserAction(kind: kind, origin: canonicalTarget, targetSummary: actionSummary)
+    }
+
+    private static func canonicalOriginString(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            let url = URL(string: trimmed),
+            let origin = ProbeScript.originString(for: url),
+            origin != "null"
+        else {
+            return nil
+        }
+        return origin.lowercased()
     }
 }
 
@@ -635,6 +655,8 @@ public actor AgentToolDispatcher {
 
     private var hasExplicitPendingGrant = false
     private var inScopeOrigins: Set<String> = []
+    private var lastCredentialedOrigin: String?
+    private var lastReadOrigin: String?
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
     private var latestGenerationByTabID: [UUID: Int] = [:]
     private var lastCallSignature: String?
@@ -730,6 +752,8 @@ public actor AgentToolDispatcher {
 
     public func resetScopeForNewRun(isPrivate: Bool = false, keepOnThisMac: Bool = false) {
         inScopeOrigins.removeAll()
+        lastCredentialedOrigin = nil
+        lastReadOrigin = nil
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
         scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate, keepOnThisMac: keepOnThisMac)
@@ -908,11 +932,12 @@ public actor AgentToolDispatcher {
                         let authorized = try await resolveAndAuthorizeTabID(
                             from: ["tabID": parsed.uuidString], bridge: bridge)
                         let page = try await bridge.readPage(tabID: authorized)
-                        scopeTaintGate.markReadUntrusted()
+                        let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
+                        recordReadOrigin(pageOrigin)
                         if Self.isCredentialedContent(
                             urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
                         {
-                            scopeTaintGate.markReadCredentialed()
+                            markCredentialed(origin: pageOrigin)
                         }
                         outputs.append([
                             "tabID": authorized.uuidString,
@@ -929,11 +954,12 @@ public actor AgentToolDispatcher {
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let page = try await bridge.readPage(tabID: tabID)
-            scopeTaintGate.markReadUntrusted()
+            let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
+            recordReadOrigin(pageOrigin)
             if Self.isCredentialedContent(
                 urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
             {
-                scopeTaintGate.markReadCredentialed()
+                markCredentialed(origin: pageOrigin)
             }
             return try encodeCodable(page)
 
@@ -954,7 +980,8 @@ public actor AgentToolDispatcher {
             let rawData = try await bridge.screenshot(
                 tabID: tabID, annotated: annotated, fullPage: (args["fullPage"] as? Bool) ?? false)
             let image = await ScreenshotScaler.encode(rawData, format: requested)
-            scopeTaintGate.markReadUntrusted()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
             return encodeJSON([
                 "tabID": tabID.uuidString,
                 "byteCount": image.data.count,
@@ -1005,10 +1032,11 @@ public actor AgentToolDispatcher {
                 payload["world"] = world
                 invalidatePendingGrantsOnMutation()
             }
-            scopeTaintGate.markReadUntrusted()
+            let tabOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
+            recordReadOrigin(tabOrigin)
             let safeOutput = SecretRedactor.redact(output)
             if Self.isCredentialedContent(urlString: tabURL, title: "", body: "\(presetName ?? "") \(safeOutput)") {
-                scopeTaintGate.markReadCredentialed()
+                markCredentialed(origin: tabOrigin)
             }
             payload["result"] = safeOutput
             return encodeJSON(payload)
@@ -1035,7 +1063,8 @@ public actor AgentToolDispatcher {
                     timestampMs: entry.timestampMs
                 )
             }
-            scopeTaintGate.markReadUntrusted()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
             return encodeJSON([
                 "tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries)),
             ])
@@ -1069,7 +1098,8 @@ public actor AgentToolDispatcher {
                 return statusOK && (urlContains.map { entry.url.localizedCaseInsensitiveContains($0) } ?? true)
             }
             .suffix(limit)
-            scopeTaintGate.markReadUntrusted()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
             return encodeJSON([
                 "tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries)),
             ])
@@ -1177,7 +1207,8 @@ public actor AgentToolDispatcher {
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let result = try await bridge.vaultFill(tabID: tabID, credentialID: credentialID)
-            scopeTaintGate.markReadCredentialed()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
             invalidatePendingGrantsOnMutation()
             return try encodeCodable(result)
 
@@ -1191,7 +1222,8 @@ public actor AgentToolDispatcher {
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let result = try await bridge.vaultTOTP(tabID: tabID, credentialID: credentialID)
-            scopeTaintGate.markReadCredentialed()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
             invalidatePendingGrantsOnMutation()
             return try encodeCodable(result)
 
@@ -1205,7 +1237,8 @@ public actor AgentToolDispatcher {
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let result = try await bridge.vaultPasskey(tabID: tabID, credentialID: credentialID)
-            scopeTaintGate.markReadCredentialed()
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
             invalidatePendingGrantsOnMutation()
             return try encodeCodable(result)
 
@@ -1244,7 +1277,8 @@ public actor AgentToolDispatcher {
                         allowedOrigins: scopeTaintGate.readCredentialed ? inScopeOrigins : nil)
                     for (idx, fixed, isCredentialed) in recovered {
                         if isCredentialed {
-                            scopeTaintGate.markReadCredentialed()
+                            markCredentialed(
+                                origin: fixed.flatMap { Self.strictCanonicalOrigin(forURLString: $0.finalURL) })
                         }
                         if let fixed { fetched[idx] = fixed }
                     }
@@ -1299,7 +1333,8 @@ public actor AgentToolDispatcher {
                     allowedOrigins: allowedOrigins)
                 for (idx, fixed, isCredentialed) in recovered {
                     if isCredentialed {
-                        scopeTaintGate.markReadCredentialed()
+                        markCredentialed(
+                            origin: fixed.flatMap { Self.strictCanonicalOrigin(forURLString: $0.finalURL) })
                     }
                     if let fixed { pages[idx] = fixed }
                 }
@@ -1777,11 +1812,12 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let authorized = try await resolveAndAuthorizeTabID(from: ["tabID": tabID.uuidString], bridge: bridge)
             let page = try await bridge.readPage(tabID: authorized)
-            scopeTaintGate.markReadUntrusted()
+            let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
+            recordReadOrigin(pageOrigin)
             if Self.isCredentialedContent(
                 urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
             {
-                scopeTaintGate.markReadCredentialed()
+                markCredentialed(origin: pageOrigin)
             }
             let text = (["# \(page.title)", page.url] + page.paragraphs).joined(separator: "\n\n")
             return AgentResourceContent(uri: uri, mimeType: "text/markdown", text: text)
@@ -1960,7 +1996,8 @@ public actor AgentToolDispatcher {
             try await requireHighImpactGrant(
                 AgentApprovalRequest(
                     toolName: toolName, domain: url.host ?? "",
-                    actionSummary: Self.humanSensitiveURLApprovalTitle(for: url), reversibility: .ohmCanUndo),
+                    actionSummary: Self.humanSensitiveURLApprovalTitle(for: url), reversibility: .ohmCanUndo,
+                    targetOrigin: Self.strictCanonicalOrigin(for: url)),
                 tabID: nil, ref: nil, context: context)
         }
     }
@@ -1975,7 +2012,8 @@ public actor AgentToolDispatcher {
             AgentApprovalRequest(
                 toolName: "browser_evaluate", domain: host,
                 actionSummary: "Run custom JavaScript on \(host.isEmpty ? "this page" : host)",
-                reversibility: .siteCanUndo, tabID: tabID),
+                reversibility: .siteCanUndo, tabID: tabID,
+                targetOrigin: Self.strictCanonicalOrigin(forURLString: tabURL)),
             context: context)
     }
 
@@ -1984,19 +2022,9 @@ public actor AgentToolDispatcher {
         if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
             effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
         }
-        let targetOrigin = request.domain.lowercased()
-        let sourceOrigin: String?
-        if effectiveTaint.readCredentialed {
-            sourceOrigin =
-                inScopeOrigins.first { origin in
-                    guard let host = URL(string: origin)?.host?.lowercased() else {
-                        return origin.lowercased() != targetOrigin
-                    }
-                    return host != targetOrigin
-                } ?? inScopeOrigins.first
-        } else {
-            sourceOrigin = inScopeOrigins.first ?? (targetOrigin.isEmpty ? nil : targetOrigin)
-        }
+        let candidateSource =
+            effectiveTaint.readCredentialed ? (lastCredentialedOrigin ?? lastReadOrigin) : lastReadOrigin
+        let sourceOrigin = candidateSource.flatMap { Self.strictCanonicalOrigin(forURLString: $0) }
         let enriched = request.withScopeContext(taint: effectiveTaint, sourceOrigin: sourceOrigin)
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(enriched) }
         if !(await handler(enriched)) { throw AgentDispatchError.approvalRequired(enriched) }
@@ -2030,11 +2058,12 @@ public actor AgentToolDispatcher {
 
     private func recordSnapshot(_ snap: AgentSnapshotResult, tabID: UUID, rootRef: String?, context: AgentPolicyContext)
     {
-        scopeTaintGate.markReadUntrusted()
+        let snapOrigin = Self.strictCanonicalOrigin(forURLString: snap.url)
+        recordReadOrigin(snapOrigin)
         if snap.refs.contains(where: \.isSensitive)
             || Self.isCredentialedContent(urlString: snap.url, title: snap.title, body: snap.tree)
         {
-            scopeTaintGate.markReadCredentialed()
+            markCredentialed(origin: snapOrigin)
         }
         let prevGen = latestGenerationByTabID[tabID]
         if let prevGen, prevGen != snap.generation { invalidatePendingGrantsOnMutation() }
@@ -2089,11 +2118,12 @@ public actor AgentToolDispatcher {
             dict["url"] = snap.url
         }
         if returnRead, let readResult = try? await bridge.readPage(tabID: tab.id) {
-            scopeTaintGate.markReadUntrusted()
+            let readOrigin = Self.strictCanonicalOrigin(forURLString: readResult.url)
+            recordReadOrigin(readOrigin)
             if Self.isCredentialedContent(
                 urlString: readResult.url, title: readResult.title, body: readResult.paragraphs.joined(separator: " "))
             {
-                scopeTaintGate.markReadCredentialed()
+                markCredentialed(origin: readOrigin)
             }
             if !readResult.title.isEmpty { dict["title"] = readResult.title }
             dict["paragraphs"] = readResult.paragraphs
@@ -2125,13 +2155,15 @@ public actor AgentToolDispatcher {
                 throw AgentDispatchError.invalidArguments("'\(rawPath)' is over \(Self.maxUploadBytes / 1_000_000) MB")
             }
             if !fileURL.path.hasPrefix(jail.canonicalRootPath + "/"), context.trustDialMode != .handsFree {
-                let domain = await resolveTabDomain(tabID: tabID, bridge: bridge)
+                let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+                let domain = URL(string: tabURL)?.host ?? ""
                 try await requireApproval(
                     AgentApprovalRequest(
                         toolName: "browser_act", domain: domain,
                         actionSummary:
                             "Upload \(fileURL.lastPathComponent) to \(domain.isEmpty ? "this page" : domain)",
-                        reversibility: .irreversible, tabID: tabID),
+                        reversibility: .irreversible, tabID: tabID,
+                        targetOrigin: Self.strictCanonicalOrigin(forURLString: tabURL)),
                     context: context)
             }
             bytes = try Data(contentsOf: fileURL)
@@ -2166,7 +2198,8 @@ public actor AgentToolDispatcher {
             )
         }
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
-        let domain = await resolveTabDomain(tabID: tabID, bridge: bridge)
+        let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        let domain = URL(string: tabURL)?.host ?? ""
         var matchedRef = latestRefsByTabID[tabID]?.first(where: { Self.refMatches($0, target: ref) })
         if matchedRef == nil,
             let fresh = try? await bridge.snapshot(
@@ -2176,7 +2209,9 @@ public actor AgentToolDispatcher {
             latestGenerationByTabID[tabID] = fresh.generation
             matchedRef = fresh.refs.first(where: { Self.refMatches($0, target: ref) })
         }
-        if matchedRef?.isSensitive == true { scopeTaintGate.markReadCredentialed() }
+        if matchedRef?.isSensitive == true {
+            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
+        }
 
         let mutates = !["hover", "focus", "scroll"].contains(action)
         let actionRoles: Set<String> = ["button", "link", "menuitem", "option", "tab"]
@@ -2202,7 +2237,8 @@ public actor AgentToolDispatcher {
                     actionSummary: Self.humanActionApprovalTitle(
                         action: action, targetName: matchedRef?.name, domain: domain, isIrreversible: isIrreversible),
                     reversibility: isIrreversible ? .irreversible : .siteCanUndo,
-                    tabID: tabID, ref: ref),
+                    tabID: tabID, ref: ref,
+                    targetOrigin: Self.strictCanonicalOrigin(forURLString: tabURL)),
                 tabID: tabID, ref: ref, context: context)
         }
         let result = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
@@ -2234,11 +2270,6 @@ public actor AgentToolDispatcher {
             throw AgentDispatchError.privateSpaceReadBlocked
         }
         return candidateID
-    }
-
-    private func resolveTabDomain(tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
-        let tabs = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
-        return tabs.first(where: { $0.id == tabID }).flatMap { URL(string: $0.urlString)?.host } ?? ""
     }
 
     private func resolveTabURLString(tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
@@ -2425,8 +2456,32 @@ public actor AgentToolDispatcher {
         MemoryRiskScanner.scrubSecrets(SecretRedactor.redact(text)).scrubbed
     }
 
+    private func recordReadOrigin(_ origin: String?) {
+        scopeTaintGate.markReadUntrusted()
+        if let origin {
+            lastReadOrigin = origin
+        }
+    }
+
+    private func markCredentialed(origin: String?) {
+        scopeTaintGate.markReadCredentialed()
+        if let origin {
+            lastCredentialedOrigin = origin
+        }
+    }
+
+    private static func strictCanonicalOrigin(for url: URL) -> String? {
+        guard let origin = ProbeScript.originString(for: url), origin != "null" else { return nil }
+        return origin.lowercased()
+    }
+
+    private static func strictCanonicalOrigin(forURLString raw: String) -> String? {
+        guard let url = URL(string: raw) else { return nil }
+        return strictCanonicalOrigin(for: url)
+    }
+
     private static func canonicalOrigin(for url: URL) -> String? {
-        if let origin = ProbeScript.originString(for: url), origin != "null" { return origin.lowercased() }
+        if let origin = strictCanonicalOrigin(for: url) { return origin }
         return url.host?.lowercased()
     }
 

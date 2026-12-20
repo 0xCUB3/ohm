@@ -49,9 +49,9 @@ public enum SecretRedactor {
         "null", "nil", "undefined", "true", "false", "string", "try", "await", "new", "self",
     ]
 
-    /// `.urlQueryAllowed` minus form/query delimiters so reflected form-encoded secrets (e.g. `&` -> `%26`) match.
-    private static let strictQueryAllowed = CharacterSet.urlQueryAllowed.subtracting(
-        CharacterSet(charactersIn: "&+=@/?#:;% ")
+    /// RFC 3986 unreserved characters (`ALPHA / DIGIT / "-" / "." / "_" / "~"`).
+    private static let rfc3986Unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     )
 
     /// Leading characters of a placeholder or an expression: `$PW`, `<password>`, `{pw}`, `[REDACTED]`, `***`, `==`.
@@ -81,20 +81,26 @@ public enum SecretRedactor {
             .filter { $0.count >= 4 }
             .sorted { $0.count > $1.count }
         for secret in candidates {
-            var variants: [String] = [secret]
-            if let queryEncoded = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                queryEncoded != secret
-            {
-                variants.append(queryEncoded)
+            var variants: [String] = []
+            var seen = Set<String>()
+            func addVariant(_ value: String) {
+                if seen.insert(value).inserted {
+                    variants.append(value)
+                }
             }
-            if let strictEncoded = secret.addingPercentEncoding(withAllowedCharacters: Self.strictQueryAllowed) {
-                if !variants.contains(strictEncoded) {
-                    variants.append(strictEncoded)
-                }
-                let formEncoded = strictEncoded.replacingOccurrences(of: "%20", with: "+")
-                if !variants.contains(formEncoded) {
-                    variants.append(formEncoded)
-                }
+
+            addVariant(secret)
+            if let rfcEncoded = secret.addingPercentEncoding(withAllowedCharacters: Self.rfc3986Unreserved) {
+                let rfcLower = Self.lowercasingPercentEscapes(rfcEncoded)
+                addVariant(rfcEncoded)
+                addVariant(rfcLower)
+                addVariant(rfcEncoded.replacingOccurrences(of: "%20", with: "+"))
+                addVariant(rfcLower.replacingOccurrences(of: "%20", with: "+"))
+            }
+            if let queryEncoded = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                let queryLower = Self.lowercasingPercentEscapes(queryEncoded)
+                addVariant(queryEncoded)
+                addVariant(queryLower)
             }
             for variant in variants.sorted(by: { $0.count > $1.count }) where output.contains(variant) {
                 output = output.replacingOccurrences(of: variant, with: placeholder)
@@ -161,5 +167,27 @@ public enum SecretRedactor {
             || separator == "="
         if isExplicit { return secret }
         return word.count >= 4 && word.contains(where: { !$0.isLetter && $0 != "'" && $0 != "’" }) ? secret : nil
+    }
+
+    /// Lowercases only the hex digits inside `%XX` percent-escape triplets, leaving literal characters intact.
+    private static func lowercasingPercentEscapes(_ encoded: String) -> String {
+        let bytes = Array(encoded.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == UInt8(ascii: "%"), index + 2 < bytes.count {
+                out.append(bytes[index])
+                let first = bytes[index + 1]
+                let second = bytes[index + 2]
+                out.append((first >= UInt8(ascii: "A") && first <= UInt8(ascii: "F")) ? first + 32 : first)
+                out.append((second >= UInt8(ascii: "A") && second <= UInt8(ascii: "F")) ? second + 32 : second)
+                index += 3
+            } else {
+                out.append(bytes[index])
+                index += 1
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }

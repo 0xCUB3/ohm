@@ -54,7 +54,10 @@ extension BrowserStore {
 
         if let successorID = deletion.successorID {
             try await credentialVault.copyAll(from: id, to: successorID)
-            try await agentVault?.copySpaceVault(from: id, to: successorID)
+            let sourceLoginIDs = try await credentialVault.descriptors(in: id).map(\.id)
+            let destinationLoginIDs = Set(try await credentialVault.descriptors(in: successorID).map(\.id))
+            let sharedLoginIDs = sourceLoginIDs.filter { destinationLoginIDs.contains($0) }
+            try await agentVault?.copySpaceVault(from: id, to: successorID, loginCredentialIDs: sharedLoginIDs)
         }
         try await dataDeleter.deleteData(for: deletion)
         try await credentialVault.deleteAll(in: id)

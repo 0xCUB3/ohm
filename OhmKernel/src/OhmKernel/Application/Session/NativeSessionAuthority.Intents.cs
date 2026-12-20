@@ -34,7 +34,8 @@ public sealed partial class NativeSessionAuthority {
     /// it returns to after putting a saved tab's page away. Throws `Rejected`
     /// naming the rule that refused it, or `SaveFailed` for an edit saved
     /// before it returns whose save failed, which changed nothing.
-    internal void Handle(SessionIntent intent, DateTimeOffset now, IIdSource ids, Pages? pages = null) {
+    internal void Handle(SessionIntent intent, DateTimeOffset now, IIdSource ids, Pages? pages = null,
+        DeviceRecords? device = null, Action? onSaved = null) {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(ids);
         try {
@@ -64,12 +65,13 @@ public sealed partial class NativeSessionAuthority {
         }
         if (reserved is not null) {
             try {
-                SaveStaged(reserved, previous, edit.Staging!);
+                SaveStaged(reserved, previous, edit.Staging!, device, onSaved);
             } catch (StorageException error) {
                 throw new Rejected(new SaveFailed(error.Reason));
             }
             return;
         }
+        onSaved?.Invoke();
         var events = edit.Events ?? SessionTabEvents.None;
         if (edit.Next.Equals(previous)) {
             Published(previous, previous, edit.FollowUp, events);

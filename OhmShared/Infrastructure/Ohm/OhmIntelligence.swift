@@ -346,12 +346,19 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     }
 }
 
+/// Outcome of evaluating an `OhmAskTrust` check for a proposed browser action.
+enum OhmAskTrustDecision: Equatable, Sendable {
+    case allow
+    case ask
+    case block
+}
+
 /// How far Ask's agents on this Mac act on their own: the Trust Dial and the
 /// sites where they act without asking. Kept for next launch and read again
 /// at every approval, so a change reaches a running turn's next action.
 /// Whatever the dial or a site's grant says, `ActionBlastRadiusGate` still
 /// holds every send, submit, payment and other irreversible action for the
-/// person's OK.
+/// person's OK, and blocks tainted actions outright.
 struct OhmAskTrust: Hashable, Sendable {
     // MARK: - Static Variables
 
@@ -374,23 +381,35 @@ struct OhmAskTrust: Hashable, Sendable {
 
     // MARK: - Actions
 
-    /// Whether `action` may run without asking: never when the caller omits
-    /// the session's `ScopeTaintGate` (fail closed), never when the
-    /// blast-radius gate holds or blocks it, else when the dial is hands-free
-    /// or the action's site is trusted.
+    /// Evaluates `action` against `taint` and the user's trust dial: returns
+    /// `.ask` when `taint` is missing (fail closed), `.block` when the
+    /// blast-radius gate refuses a tainted action (never offer an approval
+    /// prompt), `.ask` when explicit approval is required, or `.allow` when
+    /// the dial is hands-free or the action's site is trusted.
+    func decision(
+        for action: ProposedBrowserAction,
+        taint: ScopeTaintGate? = nil,
+        sourceOrigin: String? = nil
+    ) -> OhmAskTrustDecision {
+        guard let taint else { return .ask }
+        return
+            switch ActionBlastRadiusGate.evaluate(action: action, taint: taint, sourceOrigin: sourceOrigin ?? "")
+            .disposition
+        {
+        case .blockTainted: .block
+        case .requireExplicitApproval: .ask
+        case .allowSilently, .stageForDryRunCommit:
+            (dial == .handsFree || trusts(action.origin)) ? .allow : .ask
+        }
+    }
+
+    /// Whether `action` may run without asking.
     func allows(
         _ action: ProposedBrowserAction,
         taint: ScopeTaintGate? = nil,
         sourceOrigin: String? = nil
     ) -> Bool {
-        guard let taint else { return false }
-        return
-            switch ActionBlastRadiusGate.evaluate(action: action, taint: taint, sourceOrigin: sourceOrigin ?? "")
-            .disposition
-        {
-        case .requireExplicitApproval, .blockTainted: false
-        case .allowSilently, .stageForDryRunCommit: dial == .handsFree || trusts(action.origin)
-        }
+        decision(for: action, taint: taint, sourceOrigin: sourceOrigin) == .allow
     }
 
     /// Whether `host`, or a site it belongs to, is trusted.

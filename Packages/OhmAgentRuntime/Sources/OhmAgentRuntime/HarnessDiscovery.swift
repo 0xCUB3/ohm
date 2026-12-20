@@ -2081,15 +2081,15 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(scrubbed)
         let tempURL = dir.appendingPathComponent(".\(storageURL.lastPathComponent).\(UUID().uuidString).tmp")
-        var didReplace = false
-        defer {
-            if !didReplace {
-                try? FileManager.default.removeItem(at: tempURL)
-            }
-        }
         let fd = Darwin.open(tempURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var didReplace = false
+        defer {
+            if !didReplace {
+                _ = Darwin.unlink(tempURL.path)
+            }
         }
         var closed = false
         defer {
@@ -2109,6 +2109,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     if errno == EINTR { continue }
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
+                if count == 0 {
+                    throw POSIXError(.EIO)
+                }
                 written += count
             }
         }
@@ -2124,5 +2127,10 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
         didReplace = true
+        let dirFD = Darwin.open(dir.path, O_RDONLY | O_DIRECTORY)
+        if dirFD >= 0 {
+            _ = Darwin.fsync(dirFD)
+            _ = Darwin.close(dirFD)
+        }
     }
 }

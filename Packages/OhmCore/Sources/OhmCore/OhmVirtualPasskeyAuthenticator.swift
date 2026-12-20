@@ -233,6 +233,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
                 rpId: rpId,
                 userName: record.metadata.userName,
                 preAuthorized: false,
+                preAuthorizedUserVerified: false,
                 userVerificationRequired: false,
                 context: context
             )
@@ -249,7 +250,8 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
     /// Performs a WebAuthn `navigator.credentials.get` assertion for `rpId` on `tabOrigin`.
     /// When `preAuthorized` is true (from an immediate prior `authorizePasskey` call for this
     /// tab and credential), `.ask` skips re-prompting while Private Space, Locked Space, `rpId`,
-    /// `.never`, and `.whileUnlocked` checks remain enforced.
+    /// `.never`, and `.whileUnlocked` checks remain enforced. The `UV` flag is set only when real
+    /// user verification succeeded during this call or when `preAuthorized && preAuthorizedUserVerified`.
     public func assert(
         rpId: String,
         tabOrigin: String,
@@ -257,6 +259,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         allowCredentialIDs: [Data] = [],
         preferredRecordID: UUID? = nil,
         preAuthorized: Bool = false,
+        preAuthorizedUserVerified: Bool = false,
         userVerification: String? = nil,
         context: VirtualAuthenticatorContext
     ) async throws -> WebAuthnAssertionResponse {
@@ -306,6 +309,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
                 rpId: rpId,
                 userName: initialRecord.metadata.userName,
                 preAuthorized: preAuthorized,
+                preAuthorizedUserVerified: preAuthorizedUserVerified,
                 userVerificationRequired: userVerificationRequired,
                 context: context
             )
@@ -326,9 +330,14 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         let recordID = initialRecord.metadata.id
         let response: WebAuthnAssertionResponse
         await Self.signCountSerializer.acquire(recordID)
+        var lockedWhileQueued = false
         do {
             guard var record = try await store.passkeyRecord(id: recordID, in: context.spaceID) else {
                 throw OhmVaultError.credentialNotFound(recordID)
+            }
+            if let check = context.isSpaceLockedCheck, await check() {
+                lockedWhileQueued = true
+                throw OhmVaultError.lockedSpaceBlocked
             }
             let privateKey = try Self.importP256PrivateKey(from: record.privateKeyData)
             let newSignCount = record.metadata.signCount &+ 1
@@ -364,6 +373,11 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             await Self.signCountSerializer.release(recordID)
         } catch {
             await Self.signCountSerializer.release(recordID)
+            if lockedWhileQueued {
+                await recordAudit(
+                    context: context, origin: tabOrigin, rpId: rpId, credentialID: recordID,
+                    action: .signPasskey, outcome: .denied, detail: "Locked Space blocked")
+            }
             throw error
         }
 
@@ -372,6 +386,19 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             action: .signPasskey, outcome: .allowed, detail: "signCount=\(response.signCount)")
 
         return response
+    }
+
+    /// Deletes a passkey under the same per-record serializer used by `assert` so a concurrent
+    /// assertion can never save an incremented `signCount` over a deleted credential.
+    public func deletePasskey(id: UUID, in spaceID: UUID) async throws {
+        await Self.signCountSerializer.acquire(id)
+        do {
+            try await store.deletePasskey(id: id, in: spaceID)
+            await Self.signCountSerializer.release(id)
+        } catch {
+            await Self.signCountSerializer.release(id)
+            throw error
+        }
     }
 
     // MARK: - Actions - Creation (Attestation)
@@ -503,6 +530,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         rpId: String,
         userName: String,
         preAuthorized: Bool,
+        preAuthorizedUserVerified: Bool,
         userVerificationRequired: Bool,
         context: VirtualAuthenticatorContext
     ) async throws -> Bool {
@@ -511,13 +539,21 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             throw OhmVaultError.deniedByPolicy(.never)
         case .ask:
             if preAuthorized {
-                return true
+                if userVerificationRequired && !preAuthorizedUserVerified {
+                    let approved = await context.requestConfirmation(rpId, userName)
+                    guard approved else { throw OhmVaultError.userDeclined }
+                    return true
+                }
+                return preAuthorizedUserVerified
             }
             let approved = await context.requestConfirmation(rpId, userName)
             guard approved else { throw OhmVaultError.userDeclined }
             return true
         case .whileUnlocked:
             guard context.isDeviceUnlocked() else { throw OhmVaultError.deviceLocked }
+            if preAuthorized && preAuthorizedUserVerified {
+                return true
+            }
             if !context.isAgentInitiated || userVerificationRequired {
                 let approved = await context.requestConfirmation(rpId, userName)
                 guard approved else { throw OhmVaultError.userDeclined }
@@ -525,6 +561,9 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             }
             return false
         case .always:
+            if preAuthorized && preAuthorizedUserVerified {
+                return true
+            }
             if !context.isAgentInitiated || userVerificationRequired {
                 let approved = await context.requestConfirmation(rpId, userName)
                 guard approved else { throw OhmVaultError.userDeclined }

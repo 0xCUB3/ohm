@@ -56,10 +56,12 @@ public sealed partial class NativeSessionAuthority {
     /// a reservation just committed. The caller holds the gate.
     internal void Committed(SessionState previous) => identities.Accepted(previous, session);
 
-    /// Saves a state reserved from `previous` with the journal it stages, then
-    /// publishes it, all before this returns; a failed stage or save leaves
-    /// the session, the journal and the file as they were.
-    private void SaveStaged(NativeSessionReplacement reserved, SessionState previous, SyncStaging staging) {
+    /// Saves a state reserved from `previous` with the journal it stages and
+    /// `device` when given, then publishes it, all before this returns; a
+    /// failed stage or save leaves the session, the journal, the device store
+    /// and the file as they were.
+    private void SaveStaged(NativeSessionReplacement reserved, SessionState previous, SyncStaging staging,
+        DeviceRecords? device = null, Action? onSaved = null) {
         NativeSyncTransaction? staged;
         try {
             staged = StageWithSave(previous, reserved.Session, staging);
@@ -69,7 +71,7 @@ public sealed partial class NativeSessionAuthority {
             throw;
         }
         try {
-            SaveAndCommit(reserved);
+            SaveAndCommit(reserved, device, onSaved);
         } catch {
             staged?.Dispose();
             throw;
@@ -95,15 +97,20 @@ public sealed partial class NativeSessionAuthority {
         target.Queue(previous, next, staging);
     }
 
-    /// Saves a reserved state, then publishes it. No lock is held while the
-    /// file is written, and other writers stay excluded by the reservation.
-    private void SaveAndCommit(NativeSessionReplacement reserved) {
+    /// Saves a reserved state (and `device` when given), then publishes it.
+    /// No lock is held while the file is written, and other writers stay
+    /// excluded by the reservation.
+    private void SaveAndCommit(NativeSessionReplacement reserved, DeviceRecords? device = null, Action? onSaved = null) {
         try {
-            storage?.Save(reserved.Session, reserved.Revision, reserved.SyncTransaction?.Journal, reserved.Checkpoint);
+            storage?.Save(reserved.Session, reserved.Revision, reserved.SyncTransaction?.Journal, reserved.Checkpoint, device);
         } catch {
             reserved.Dispose();
             throw;
         }
+        // Apply companion in-memory device updates before `Commit` publishes
+        // the session change so any `EnqueueDevice` triggered by publishing
+        // already sees the cleaned device state instead of reviving old rows.
+        onSaved?.Invoke();
         reserved.Commit();
     }
 

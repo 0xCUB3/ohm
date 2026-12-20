@@ -26,6 +26,7 @@ final class OhmAgentVaultController {
         let rpId: String
         let origin: String
         let preAuthorized: Bool
+        let preAuthorizedUserVerified: Bool
         let expiresAt: Date
     }
 
@@ -39,7 +40,6 @@ final class OhmAgentVaultController {
     // MARK: - Static Variables
 
     private static let spacePolicyPrefix = "ohm.vault.policy.space."
-    private static let credentialPolicyPrefix = "ohm.vault.policy.credential."
     private static let secretTTL: TimeInterval = 600
     private static let armedPasskeyTTL: TimeInterval = 45
 
@@ -115,10 +115,6 @@ final class OhmAgentVaultController {
             + ".credential." + credentialID.uuidString.lowercased()
     }
 
-    private static func legacyCredentialPolicyKey(for credentialID: UUID) -> String {
-        credentialPolicyPrefix + credentialID.uuidString.lowercased()
-    }
-
     nonisolated static func canonicalOriginString(from raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,23 +142,13 @@ final class OhmAgentVaultController {
     }
 
     func credentialPolicyOverride(for credentialID: UUID, in spaceID: UUID) -> VaultAgentPolicy? {
-        if let scopedRaw = defaults?.string(
-            forKey: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID)),
-            let policy = VaultAgentPolicy(rawValue: scopedRaw)
-        {
-            return policy
-        }
-        guard let legacyRaw = defaults?.string(forKey: Self.legacyCredentialPolicyKey(for: credentialID)) else {
+        guard
+            let scopedRaw = defaults?.string(
+                forKey: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID))
+        else {
             return nil
         }
-        return VaultAgentPolicy(rawValue: legacyRaw)
-    }
-
-    func credentialPolicyOverride(for credentialID: UUID) -> VaultAgentPolicy? {
-        guard let raw = defaults?.string(forKey: Self.legacyCredentialPolicyKey(for: credentialID)) else {
-            return nil
-        }
-        return VaultAgentPolicy(rawValue: raw)
+        return VaultAgentPolicy(rawValue: scopedRaw)
     }
 
     func effectivePolicy(for credentialID: UUID, in spaceID: UUID) -> VaultAgentPolicy {
@@ -171,15 +157,6 @@ final class OhmAgentVaultController {
 
     func setCredentialPolicy(_ policy: VaultAgentPolicy?, for credentialID: UUID, in spaceID: UUID) {
         let key = Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID)
-        if let policy {
-            defaults?.set(policy.rawValue, forKey: key)
-        } else {
-            defaults?.removeObject(forKey: key)
-        }
-    }
-
-    func setCredentialPolicy(_ policy: VaultAgentPolicy?, for credentialID: UUID) {
-        let key = Self.legacyCredentialPolicyKey(for: credentialID)
         if let policy {
             defaults?.set(policy.rawValue, forKey: key)
         } else {
@@ -197,17 +174,11 @@ final class OhmAgentVaultController {
         return overrides
     }
 
-    func policyOverridesSnapshot(for credentialIDs: [UUID]) -> [UUID: VaultAgentPolicy] {
-        var overrides: [UUID: VaultAgentPolicy] = [:]
-        for id in credentialIDs {
-            if let policy = credentialPolicyOverride(for: id) {
-                overrides[id] = policy
-            }
-        }
-        return overrides
-    }
-
-    func copySpaceVault(from source: UUID, to destination: UUID) async throws {
+    func copySpaceVault(
+        from source: UUID,
+        to destination: UUID,
+        loginCredentialIDs: [UUID] = []
+    ) async throws {
         guard source != destination else { return }
         let sourcePasskeys = try await passkeyStore.passkeys(in: source)
         try await passkeyStore.copyAll(from: source, to: destination)
@@ -219,10 +190,11 @@ final class OhmAgentVaultController {
         {
             defaults?.set(sourcePolicy, forKey: destinationKey)
         }
-        for passkey in sourcePasskeys where destinationPasskeyIDs.contains(passkey.id) {
-            let destOverrideKey = Self.scopedCredentialPolicyKey(spaceID: destination, credentialID: passkey.id)
+        let overrideIDs = Set(sourcePasskeys.map(\.id)).intersection(destinationPasskeyIDs).union(loginCredentialIDs)
+        for id in overrideIDs {
+            let destOverrideKey = Self.scopedCredentialPolicyKey(spaceID: destination, credentialID: id)
             if defaults?.string(forKey: destOverrideKey) == nil,
-                let policy = credentialPolicyOverride(for: passkey.id, in: source)
+                let policy = credentialPolicyOverride(for: id, in: source)
             {
                 defaults?.set(policy.rawValue, forKey: destOverrideKey)
             }
@@ -231,6 +203,9 @@ final class OhmAgentVaultController {
 
     func deleteSpaceVault(in spaceID: UUID, successorID: UUID? = nil) async throws {
         let sourcePasskeys = try await passkeyStore.passkeys(in: spaceID)
+        for passkey in sourcePasskeys {
+            try await authenticator.deletePasskey(id: passkey.id, in: spaceID)
+        }
         try await passkeyStore.deleteAll(in: spaceID)
         defaults?.removeObject(forKey: Self.spacePolicyKey(for: spaceID))
         for passkey in sourcePasskeys {
@@ -341,43 +316,50 @@ final class OhmAgentVaultController {
 
     // MARK: - Actions - Armed Agent Passkey Requests
 
+    @discardableResult
     func armPasskeyAssertion(
         tabID: UUID,
         credentialID: UUID,
         rpId: String,
-        origin: String? = nil,
-        preAuthorized: Bool = true
-    ) {
+        origin: String,
+        preAuthorized: Bool = true,
+        preAuthorizedUserVerified: Bool = false
+    ) -> Bool {
+        guard let canonicalOrigin = Self.canonicalOriginString(from: origin),
+            !canonicalOrigin.isEmpty
+        else {
+            return false
+        }
         armedPasskeysByTab[tabID] = ArmedPasskeyRequest(
             credentialID: credentialID,
             rpId: rpId.lowercased(),
-            origin: Self.canonicalOriginString(from: origin) ?? "",
+            origin: canonicalOrigin,
             preAuthorized: preAuthorized,
+            preAuthorizedUserVerified: preAuthorizedUserVerified,
             expiresAt: Date().addingTimeInterval(Self.armedPasskeyTTL)
         )
+        return true
     }
 
     func consumeArmedPasskey(
         tabID: UUID,
         rpId: String,
         origin: String? = nil
-    ) -> (credentialID: UUID, preAuthorized: Bool)? {
+    ) -> (credentialID: UUID, preAuthorized: Bool, preAuthorizedUserVerified: Bool)? {
         guard let armed = armedPasskeysByTab[tabID] else { return nil }
         if armed.expiresAt < Date() {
             armedPasskeysByTab[tabID] = nil
             return nil
         }
         guard armed.rpId == rpId.lowercased() else { return nil }
-        if !armed.origin.isEmpty {
-            guard let canonicalOrigin = Self.canonicalOriginString(from: origin),
-                armed.origin == canonicalOrigin
-            else {
-                armedPasskeysByTab[tabID] = nil
-                return nil
-            }
+        guard let canonicalOrigin = Self.canonicalOriginString(from: origin),
+            armed.origin == canonicalOrigin
+        else {
+            armedPasskeysByTab[tabID] = nil
+            return nil
         }
         armedPasskeysByTab[tabID] = nil
-        return (armed.credentialID, armed.preAuthorized)
+        return (armed.credentialID, armed.preAuthorized, armed.preAuthorizedUserVerified)
     }
 
     // MARK: - Actions - Policy Enforcement
@@ -389,10 +371,12 @@ final class OhmAgentVaultController {
             if let locked = dict["CGSSessionScreenIsLocked"] as? Bool {
                 return !locked
             }
-            if let onConsole = dict["kCGSSessionOnConsoleKey"] as? Bool, !onConsole {
-                return false
+            if dict["CGSSessionScreenIsLocked"] == nil,
+                let onConsole = dict["kCGSSessionOnConsoleKey"] as? Bool
+            {
+                return onConsole
             }
-            return true
+            return false
         #else
             return false
         #endif
@@ -459,15 +443,22 @@ final class OhmAgentVaultController {
         for descriptor in inventory.descriptors {
             let originStr = descriptor.origin.description
             if let originFilter {
-                let matches: Bool
-                if let filterURL, let credentialURL = URL(string: originStr) {
-                    matches = VaultOriginMatcher.matchesForAgentFill(credentialURL: credentialURL, pageURL: filterURL)
-                } else {
-                    matches = VaultOriginMatcher.originsMatch(originFilter, originStr)
+                let matches = descriptor.origins.contains { origin in
+                    let candidate = origin.description
+                    if let filterURL, let credentialURL = URL(string: candidate) {
+                        return VaultOriginMatcher.matchesForAgentFill(credentialURL: credentialURL, pageURL: filterURL)
+                    }
+                    return VaultOriginMatcher.originsMatch(originFilter, candidate)
                 }
                 if !matches { continue }
             }
             let hasTOTP = inventory.extras[descriptor.id]?.hasCode ?? false
+            let hasPassword: Bool
+            if hasTOTP, let credential = try? await browser.credential(id: descriptor.id, in: spaceID) {
+                hasPassword = !credential.password.isEmpty
+            } else {
+                hasPassword = true
+            }
             summaries.append(
                 VaultCredentialSummary(
                     id: descriptor.id,
@@ -476,7 +467,7 @@ final class OhmAgentVaultController {
                     rpId: nil,
                     username: descriptor.username,
                     displayName: descriptor.displayName,
-                    hasPassword: true,
+                    hasPassword: hasPassword,
                     hasTOTP: hasTOTP,
                     hasPasskey: false,
                     policy: effectivePolicy(for: descriptor.id, in: spaceID)
@@ -627,6 +618,7 @@ final class OhmAgentVaultController {
                     allowCredentialIDs: allowIDs,
                     preferredRecordID: armed?.credentialID,
                     preAuthorized: armed?.preAuthorized ?? false,
+                    preAuthorizedUserVerified: armed?.preAuthorizedUserVerified ?? false,
                     userVerification: userVerification,
                     context: context
                 )

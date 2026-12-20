@@ -135,5 +135,13 @@ struct SecretRedactorTests {
         #expect(!scrubbed.contains("%26word"))
         #expect(!scrubbed.contains(secret))
         #expect(scrubbed == "body=pw=[REDACTED]&alt=[REDACTED]&raw=[REDACTED]")
+
+        let rfcSecret = "a/b!c(d)*e,f$g[h]&i+j k"
+        let rfcUpper = "a%2Fb%21c%28d%29%2Ae%2Cf%24g%5Bh%5D%26i%2Bj%20k"
+        let rfcLower = "a%2fb%21c%28d%29%2ae%2cf%24g%5bh%5d%26i%2bj%20k"
+        let formLower = "a%2fb%21c%28d%29%2ae%2cf%24g%5bh%5d%26i%2bj+k"
+        let mixed = "u=\(rfcUpper)&l=\(rfcLower)&f=\(formLower)"
+        let rfcScrubbed = SecretRedactor.redact(mixed, knownSecrets: [rfcSecret])
+        #expect(rfcScrubbed == "u=[REDACTED]&l=[REDACTED]&f=[REDACTED]")
     }
 }

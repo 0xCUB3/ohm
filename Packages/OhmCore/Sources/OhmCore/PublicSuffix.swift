@@ -70,7 +70,7 @@ public enum PublicSuffix {
         "myshopify.com", "azurestaticapps.net", "azurewebsites.net", "github.io", "gitlab.io", "bitbucket.io",
         "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "fly.dev", "onrender.com",
         "web.app", "firebaseapp.com", "appspot.com", "cloudfront.net", "amazonaws.com", "s3.amazonaws.com",
-        "storage.googleapis.com", "blogspot.com", "wordpress.com", "tumblr.com", "wixsite.com", "squarespace.com",
+        "storage.googleapis.com", "blogspot.com", "wordpress.com", "wixsite.com",
         "notion.site", "replit.app", "railway.app", "supabase.co", "ngrok.io", "ngrok-free.app",
         "trycloudflare.com", "surge.sh", "glitch.me", "deno.dev", "koyeb.app", "b-cdn.net", "r2.dev",
         "pythonanywhere.com",

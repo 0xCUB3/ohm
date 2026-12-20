@@ -264,13 +264,14 @@ internal sealed class SessionStorage : IDisposable {
         }
     }
 
-    /// Writes `session` at `revision`, with `journal` when it changed, before
-    /// returning; `encoded` holds parts already encoded for it. Throws
-    /// `StorageException` and leaves the file as it was when the write fails.
+    /// Writes `session` at `revision`, with `journal` when it changed and
+    /// `device` when given, in one transaction before returning; `encoded`
+    /// holds parts already encoded for it. Throws `StorageException` and
+    /// leaves the file as it was when the write fails.
     public void Save(SessionState session, ulong revision, NativeSyncJournal? journal = null,
-        NativeSessionCheckpoint? encoded = null) {
+        NativeSessionCheckpoint? encoded = null, DeviceRecords? device = null) {
         ArgumentNullException.ThrowIfNull(session);
-        Announce(Write(session, revision, journal, encoded));
+        Announce(Write(session, revision, journal, encoded, device));
     }
 
     /// Writes `journal` before returning, in one transaction with the newest
@@ -416,11 +417,11 @@ internal sealed class SessionStorage : IDisposable {
     }
 
     /// Writes one transaction under the writer lock: `session` or, without
-    /// one, the newest pending revision, and `journal`. A durable `session`
-    /// takes the next file revision once it is written. Answers `Saved` when
-    /// the file now holds a newer file revision.
+    /// one, the newest pending revision, `journal`, and `device` when given.
+    /// A durable `session` takes the next file revision once it is written.
+    /// Answers `Saved` when the file now holds a newer file revision.
     private Saved? Write(SessionState? session, ulong revision, NativeSyncJournal? journal,
-        NativeSessionCheckpoint? encoded = null) {
+        NativeSessionCheckpoint? encoded = null, DeviceRecords? device = null) {
         lock (writing) {
             RequireOpen();
             Unwritten<(SessionState Session, ulong Revision)>? owed = null;
@@ -434,17 +435,20 @@ internal sealed class SessionStorage : IDisposable {
             } else if (revision <= writtenRevision) {
                 throw new InvalidOperationException("A durable save must be newer than the file.");
             }
-            if (session is null && journal is null) return null;
-            WriteParts(session, journal, encoded);
-            if (session is null) return null;
-            writtenRevision = revision;
+            if (session is null && journal is null && device is null) return null;
+            WriteParts(session, journal, encoded, device);
+            if (session is null && device is null) return null;
+            if (session is not null) writtenRevision = revision;
             lock (queue) {
-                if (owed is not null) {
-                    pending = pending?.After(owed.Revision);
-                } else {
-                    handedRevision = Math.Max(handedRevision, revision);
-                    fileRevision++;
-                    if (pending is { } superseded && superseded.Value.Revision <= revision) pending = null;
+                if (device is not null) pendingDevice = null;
+                if (session is not null) {
+                    if (owed is not null) {
+                        pending = pending?.After(owed.Revision);
+                    } else {
+                        handedRevision = Math.Max(handedRevision, revision);
+                        fileRevision++;
+                        if (pending is { } superseded && superseded.Value.Revision <= revision) pending = null;
+                    }
                 }
                 return Advance();
             }
@@ -460,9 +464,11 @@ internal sealed class SessionStorage : IDisposable {
         return new Saved(checked((long)through));
     }
 
-    /// Writes every part of `session` and `journal` whose bytes changed, in
-    /// one transaction. The caller holds the writer lock.
-    private void WriteParts(SessionState? session, NativeSyncJournal? journal, NativeSessionCheckpoint? encoded = null) {
+    /// Writes every part of `session` and `journal` whose bytes changed, and
+    /// `device` when it differs from what the file holds, in one transaction.
+    /// The caller holds the writer lock.
+    private void WriteParts(SessionState? session, NativeSyncJournal? journal, NativeSessionCheckpoint? encoded = null,
+        DeviceRecords? device = null) {
         var puts = new List<(string Part, byte[] Data)>();
         var removals = new List<string>();
         if (session is not null) {
@@ -481,13 +487,16 @@ internal sealed class SessionStorage : IDisposable {
             removals.AddRange(written.Keys.Where(name => new StoragePart(name).IsHistory && !retained.Contains(name)));
         }
         if (journal is not null && !ReferenceEquals(journal, writtenJournal)) AddIfChanged(puts, StoragePart.Journal, journal.Read());
-        if (puts.Count > 0 || removals.Count > 0) {
+        bool writesDevice = device is not null && !device.Equals(writtenDevice);
+        if (puts.Count > 0 || removals.Count > 0 || writesDevice) {
             connection.InTransaction(() => {
                 foreach (var (part, data) in puts) connection.Write(part, data);
                 foreach (var part in removals) connection.Remove(part);
+                if (writesDevice) connection.WriteDevice(device!, writtenDevice);
             });
             foreach (var (part, data) in puts) written[part] = data;
             foreach (var part in removals) written.Remove(part);
+            if (writesDevice) writtenDevice = device;
         }
         if (session is not null) writtenSession = session;
         if (journal is not null) writtenJournal = journal;

@@ -59,14 +59,28 @@ extension CredentialVault {
     // MARK: - Actions - Moving
 
     /// Saves every credential the Space `source` keeps into the Space
-    /// `destination`'s, each with its identity, leaving the source's in place.
-    /// Copying again after an interruption skips the credentials already
-    /// copied, so it never replaces an edit made to a copy since.
+    /// `destination`'s, each with its identity and companion extras (notes and
+    /// TOTP setup key), leaving the source's in place. Copying again after an
+    /// interruption skips credentials already copied so it never replaces an
+    /// edit made to a copy since, while still restoring missing companion
+    /// extras so TOTP-only logins keep their secret.
     func copyAll(from source: UUID, to destination: UUID) async throws {
         let copied = Set(try await descriptors(in: destination).map(\.id))
-        for descriptor in try await descriptors(in: source) where !copied.contains(descriptor.id) {
-            guard let credential = try await credential(id: descriptor.id, in: source) else { continue }
-            try await save(credential.moved(to: destination), in: destination)
+        for descriptor in try await descriptors(in: source) {
+            if !copied.contains(descriptor.id) {
+                guard let credential = try await credential(id: descriptor.id, in: source) else { continue }
+                let moved = credential.moved(to: destination)
+                try await save(moved, in: destination)
+                if let extras = try await extras(id: descriptor.id, in: source), !extras.isEmpty {
+                    try await saveExtras(extras, for: moved.descriptor, in: destination)
+                }
+            } else if let sourceExtras = try await extras(id: descriptor.id, in: source),
+                !sourceExtras.isEmpty,
+                try await extras(id: descriptor.id, in: destination) == nil,
+                let existing = try await credential(id: descriptor.id, in: destination)
+            {
+                try await saveExtras(sourceExtras, for: existing.descriptor, in: destination)
+            }
         }
     }
 }

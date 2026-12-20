@@ -195,7 +195,16 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(authorized.signCount, 4)
         XCTAssertEqual(auth.callCount, 1)
 
-        controller.armPasskeyAssertion(tabID: tabID, credentialID: metadata.id, rpId: "github.com", preAuthorized: true)
+        XCTAssertTrue(
+            controller.armPasskeyAssertion(
+                tabID: tabID,
+                credentialID: metadata.id,
+                rpId: "github.com",
+                origin: "https://github.com",
+                preAuthorized: true,
+                preAuthorizedUserVerified: true
+            )
+        )
 
         // Now the real page `navigator.credentials.get` arrives: consumes pre-authorization,
         // signs the real challenge, increments signCount ONCE (4 -> 5), and does NOT prompt again!
@@ -417,7 +426,14 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             privateKeyData: privateKey.derRepresentation
         )
         await store.savePasskey(record, in: spaceID)
-        controller.armPasskeyAssertion(tabID: tabID, credentialID: record.metadata.id, rpId: "github.com")
+        XCTAssertTrue(
+            controller.armPasskeyAssertion(
+                tabID: tabID,
+                credentialID: record.metadata.id,
+                rpId: "github.com",
+                origin: "https://github.com"
+            )
+        )
 
         // 1. Through `handleWebAuthnMessage`: Space locks after initial checks and before signing.
         let bridgeRes = await controller.handleWebAuthnMessage(
@@ -1194,17 +1210,224 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         controller.setCredentialPolicy(.always, for: sharedID, in: spaceA)
         controller.setCredentialPolicy(.never, for: sharedID, in: spaceB)
 
-        // Legacy override fallback still applies when a Space has no scoped override.
+        // Legacy global override keys must be ignored so clearing a Space-scoped
+        // override cleanly inherits the Space Default without reviving an old grant.
         let legacyOnlyID = UUID()
-        controller.setCredentialPolicy(.ask, for: legacyOnlyID)
+        let legacyKey = "ohm.vault.policy.credential.\(legacyOnlyID.uuidString.lowercased())"
+        defaults.set(VaultAgentPolicy.always.rawValue, forKey: legacyKey)
+        XCTAssertNil(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB))
+        controller.setCredentialPolicy(.ask, for: legacyOnlyID, in: spaceB)
         XCTAssertEqual(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB), .ask)
+        controller.setCredentialPolicy(nil, for: legacyOnlyID, in: spaceB)
+        XCTAssertNil(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB))
+        controller.setSpaceDefaultPolicy(.never, for: spaceB)
+        XCTAssertEqual(controller.effectivePolicy(for: legacyOnlyID, in: spaceB), .never)
+        controller.setSpaceDefaultPolicy(.always, for: spaceB)
 
         try await controller.deleteSpaceVault(in: spaceA)
 
         XCTAssertNil(controller.credentialPolicyOverride(for: sharedID, in: spaceA))
         XCTAssertEqual(controller.credentialPolicyOverride(for: sharedID, in: spaceB), .never)
         XCTAssertEqual(controller.effectivePolicy(for: sharedID, in: spaceB), .never)
-        XCTAssertEqual(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB), .ask)
+        XCTAssertNil(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB))
+    }
+
+    func testPreAuthorizedWithoutUserVerificationDoesNotClaimUVAndRejectsInvalidOrigin() async throws {
+        let spaceID = UUID()
+        let tabID = UUID()
+        let store = InMemoryVaultPasskeyStore()
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { _ in false }
+
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: spaceID,
+                credentialID: Data([0x11, 0x22, 0x33]),
+                rpId: "example.com",
+                userHandle: Data("user".utf8),
+                userName: "alice",
+                userDisplayName: "Alice",
+                signCount: 1,
+                agentPolicy: .ask
+            ),
+            privateKeyData: P256.Signing.PrivateKey().derRepresentation
+        )
+        await store.savePasskey(record, in: spaceID)
+
+        // Invalid or empty origin must refuse to arm.
+        XCTAssertFalse(
+            controller.armPasskeyAssertion(
+                tabID: tabID,
+                credentialID: record.metadata.id,
+                rpId: "example.com",
+                origin: "",
+                preAuthorized: true,
+                preAuthorizedUserVerified: true
+            )
+        )
+        XCTAssertFalse(
+            controller.armPasskeyAssertion(
+                tabID: tabID,
+                credentialID: record.metadata.id,
+                rpId: "example.com",
+                origin: "not-a-valid-origin",
+                preAuthorized: true,
+                preAuthorizedUserVerified: true
+            )
+        )
+        XCTAssertNil(controller.consumeArmedPasskey(tabID: tabID, rpId: "example.com", origin: "https://example.com"))
+
+        // Pre-authorized without UV must re-verify under `.ask` with `userVerification: "required"`.
+        auth.shouldApprove = false
+        XCTAssertTrue(
+            controller.armPasskeyAssertion(
+                tabID: tabID,
+                credentialID: record.metadata.id,
+                rpId: "example.com",
+                origin: "https://example.com",
+                preAuthorized: true,
+                preAuthorizedUserVerified: false
+            )
+        )
+        let denied = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "example.com",
+                "challenge": VaultBase64URL.encode(Data("uv-required-challenge".utf8)),
+                "userVerification": "required",
+            ],
+            tabID: tabID,
+            tabOrigin: "https://example.com/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertEqual(denied["fallback"] as? Bool, true)
+        XCTAssertEqual(auth.callCount, 1)
+
+        // When user verification actually approves, UV bit (0x04) is set in authenticatorData flags (byte 32).
+        auth.shouldApprove = true
+        XCTAssertTrue(
+            controller.armPasskeyAssertion(
+                tabID: tabID,
+                credentialID: record.metadata.id,
+                rpId: "example.com",
+                origin: "https://example.com",
+                preAuthorized: true,
+                preAuthorizedUserVerified: false
+            )
+        )
+        let allowed = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "example.com",
+                "challenge": VaultBase64URL.encode(Data("uv-required-challenge-2".utf8)),
+                "userVerification": "required",
+            ],
+            tabID: tabID,
+            tabOrigin: "https://example.com/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertNil(allowed["fallback"])
+        let authData = try XCTUnwrap(VaultBase64URL.decode(try XCTUnwrap(allowed["authenticatorData"] as? String)))
+        XCTAssertGreaterThan(authData.count, 32)
+        XCTAssertNotEqual(authData[32] & 0x04, 0)
+        XCTAssertEqual(auth.callCount, 2)
+    }
+
+    func testSpaceSuccessionCopiesLoginOverridesTOTPExtrasAndMatchesSecondaryOrigins() async throws {
+        let suiteName = "ohm.tests.vault.login-succession.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = OhmAgentVaultController(isolated: true, defaults: defaults)
+        let vault = InMemoryCredentialVault()
+        let browser = BrowserStore(seed: SessionState.Seed.preview, credentialVault: vault)
+        try browser.addSpace()
+        let spaces = browser.spaceModels
+        XCTAssertGreaterThanOrEqual(spaces.count, 2)
+        let sourceSpace = spaces[0].id
+        let successorSpace = spaces[1].id
+
+        let primaryOrigin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://primary.example"))))
+        let secondaryOrigin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://alt.example"))))
+        let descriptor = CredentialDescriptor(
+            spaceID: sourceSpace,
+            origin: primaryOrigin,
+            username: "totp-only",
+            displayName: "TOTP Only",
+            sites: [secondaryOrigin]
+        )
+        try await vault.save(BrowserCredential(descriptor: descriptor, password: ""), in: sourceSpace)
+        let otpauth = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+        try await vault.saveExtras(
+            BrowserCredentialExtras(notes: "Recovery note", codeLink: otpauth),
+            for: descriptor,
+            in: sourceSpace
+        )
+        controller.setCredentialPolicy(.never, for: descriptor.id, in: sourceSpace)
+
+        // Summaries must match secondary origins and report `hasPassword: false` for TOTP-only logins.
+        let secondarySummaries = try await controller.listSummaries(
+            in: sourceSpace,
+            browser: browser,
+            originFilter: "https://alt.example/signin"
+        )
+        XCTAssertEqual(secondarySummaries.count, 1)
+        XCTAssertEqual(secondarySummaries[0].id, descriptor.id)
+        XCTAssertFalse(secondarySummaries[0].hasPassword)
+        XCTAssertTrue(secondarySummaries[0].hasTOTP)
+
+        // Space succession copies credential, companion TOTP extras, and login policy override.
+        try await vault.copyAll(from: sourceSpace, to: successorSpace)
+        let sourceIDs = try await vault.descriptors(in: sourceSpace).map(\.id)
+        let destIDs = Set(try await vault.descriptors(in: successorSpace).map(\.id))
+        try await controller.copySpaceVault(
+            from: sourceSpace,
+            to: successorSpace,
+            loginCredentialIDs: sourceIDs.filter { destIDs.contains($0) }
+        )
+        try await vault.deleteAll(in: sourceSpace)
+        try await controller.deleteSpaceVault(in: sourceSpace, successorID: successorSpace)
+
+        let copiedExtras = try await vault.extras(id: descriptor.id, in: successorSpace)
+        XCTAssertEqual(copiedExtras?.codeLink, otpauth)
+        XCTAssertEqual(copiedExtras?.notes, "Recovery note")
+        XCTAssertEqual(controller.credentialPolicyOverride(for: descriptor.id, in: successorSpace), .never)
+        XCTAssertNil(controller.credentialPolicyOverride(for: descriptor.id, in: sourceSpace))
+    }
+
+    func testOhmAskTrustDecisionBlocksTaintedAction() {
+        var trust = OhmAskTrust(dial: .handsFree, trustedSites: ["bank.example"])
+        trust.trust("bank.example")
+        let readAction = ProposedBrowserAction(kind: .read, origin: "https://bank.example", targetSummary: "Read page")
+        let writeAction = ProposedBrowserAction(
+            kind: .submit, origin: "https://bank.example", targetSummary: "Submit transfer")
+
+        // Missing taint fails closed to `.ask`.
+        XCTAssertEqual(trust.decision(for: readAction, taint: nil, sourceOrigin: "https://bank.example"), .ask)
+
+        // Untainted read is allowed under hands-free / trusted site.
+        var cleanTaint = ScopeTaintGate()
+        cleanTaint.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+        XCTAssertEqual(trust.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
+
+        // Tainted credentialed irreversible write MUST return `.block`, never `.ask` or `.allow`.
+        var tainted = ScopeTaintGate()
+        tainted.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+        tainted.markReadUntrusted()
+        tainted.markReadCredentialed()
+        XCTAssertEqual(
+            trust.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"),
+            .block
+        )
     }
 
     func testCXFImportPreservesTOTPOnlyLoginAndSkipsNonP256PasskeyWithoutAbortingBatch() async throws {

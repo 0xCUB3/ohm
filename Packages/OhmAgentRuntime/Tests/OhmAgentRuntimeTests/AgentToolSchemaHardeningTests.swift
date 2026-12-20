@@ -118,6 +118,11 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         tabs = [AgentTabSummary(id: tabID, title: tabs[0].title, urlString: url, isPrivate: false, isActive: true)]
     }
 
+    func setPage(_ page: AgentPageReadResult) {
+        pageResult = page
+        tabs = [AgentTabSummary(id: tabID, title: page.title, urlString: page.url, isPrivate: false, isActive: true)]
+    }
+
     func recordApproval(_ request: AgentApprovalRequest) {
         seenApprovalRequests.append(request)
     }
@@ -261,6 +266,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(!result.isError)
         let seenRequests = await bridge.seenApprovalRequests
         #expect(seenRequests.count == 1)
+        #expect(seenRequests[0].proposedAction.origin == "https://app.example:8443")
         let evals = await bridge.recordedEvaluations
         #expect(evals.count == 1)
         #expect(evals[0].expectedOrigin == "https://app.example:8443")
@@ -410,5 +416,51 @@ struct AgentToolSchemaHardeningTests {
         #expect(AgentToolDispatcher.listLimit(Double.infinity) == 50)
         #expect(AgentToolDispatcher.listLimit(1e30) == 50)
         #expect(AgentToolDispatcher.listLimit(99_999) == 500)
+    }
+
+    @Test("Approval requests carry canonical sourceOrigin preferring lastCredentialedOrigin")
+    func canonicalSourceOriginProvenance() async throws {
+        let bridge = HardeningTestBridge(
+            url: "https://bank.example/account",
+            title: "Bank Account",
+            paragraphs: ["API key: secret_key=abc"]
+        )
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let context = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { request in
+                await bridge.recordApproval(request)
+                return false
+            }
+        )
+
+        _ = await dispatcher.dispatch(AgentToolCall(name: "browser_read", argumentsJSON: "{}"), context: context)
+        await bridge.setPage(
+            AgentPageReadResult(
+                title: "Docs",
+                url: "https://other.example/docs",
+                paragraphs: ["Public doc"],
+                links: []
+            )
+        )
+        _ = await dispatcher.dispatch(AgentToolCall(name: "browser_read", argumentsJSON: "{}"), context: context)
+        _ = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
+            context: context
+        )
+
+        let requests = await bridge.seenApprovalRequests
+        let req = try #require(requests.first)
+        #expect(req.sourceOrigin == "https://bank.example")
+        #expect(req.proposedAction.origin == "https://other.example")
+
+        await dispatcher.resetScopeForNewRun()
+        _ = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_evaluate", argumentsJSON: #"{"expression":"1 + 1"}"#),
+            context: context
+        )
+        let afterReset = await bridge.seenApprovalRequests
+        #expect(afterReset.count == 2)
+        #expect(afterReset[1].sourceOrigin == nil)
     }
 }

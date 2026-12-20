@@ -125,20 +125,21 @@ internal sealed partial class Device {
     /// The Space `successor` names keeps the choices `from`, a primary whose
     /// deletion began, kept for the group it took over. Called without the
     /// device lock, since it reads the sessions.
-    internal void HandOverSitePermissions(Guid from, Guid successor, ChangeFeed changes) =>
-        Revise(changes, PermissionGroups(), ledger => ledger.HandingOver(from, successor));
+    internal void HandOverSitePermissions(Guid from, Guid successor, ChangeFeed changes, bool enqueue = true) =>
+        Revise(changes, PermissionGroups(), ledger => ledger.HandingOver(from, successor), enqueue);
 
     /// A removed Space keeps no choice of its own. Called without the device
     /// lock, since it reads the sessions.
-    internal void ForgetSitePermissions(Guid spaceId, ChangeFeed changes) =>
-        Revise(changes, PermissionGroups(), ledger => ledger.ResetSpace([spaceId]));
+    internal void ForgetSitePermissions(Guid spaceId, ChangeFeed changes, bool enqueue = true) =>
+        Revise(changes, PermissionGroups(), ledger => ledger.ResetSpace([spaceId]), enqueue);
 
     /// Applies `revise` to both ledgers, saving and publishing what changed.
-    private void Revise(ChangeFeed changes, Func<Guid, IReadOnlyList<Guid>> groups, Func<SitePermissionLedger, SitePermissionOutcome> revise) {
+    private void Revise(ChangeFeed changes, Func<Guid, IReadOnlyList<Guid>> groups, Func<SitePermissionLedger, SitePermissionOutcome> revise,
+        bool enqueue = true) {
         lock (gate) {
             var kept = revise(keptPermissions);
             var passing = revise(passingPermissions);
-            if (kept.PersistenceChanged) storage?.EnqueueDevice(Records());
+            if (enqueue && kept.PersistenceChanged) storage?.EnqueueDevice(Records());
             PublishPermissions(new(kept.PersistenceChanged, [.. kept.Changes.Concat(passing.Changes).Distinct()]), changes, groups);
         }
     }

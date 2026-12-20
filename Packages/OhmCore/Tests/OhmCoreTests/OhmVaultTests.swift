@@ -212,6 +212,15 @@ struct OhmVaultTests {
         }
 
         // Reject cross-tenant multi-label public suffix siblings (a.github.io != b.github.io).
+        // Non-PSL domains (tumblr.com, squarespace.com) remain same-site with their subdomains.
+        try VaultOriginMatcher.validateOriginMatch(
+            tabOrigin: "https://www.tumblr.com/blog",
+            credentialOrigin: "https://tumblr.com"
+        )
+        try VaultOriginMatcher.validateOriginMatch(
+            tabOrigin: "https://site.squarespace.com/admin",
+            credentialOrigin: "https://squarespace.com"
+        )
         #expect(throws: OhmVaultError.self) {
             try VaultOriginMatcher.validateOriginMatch(
                 tabOrigin: "https://attacker.github.io/phish",
@@ -587,14 +596,18 @@ struct OhmVaultTests {
         #expect(clientDataString.contains(#""origin":"https://[::1]:8443""#))
     }
 
-    @Test("VaultAuditLog strips URL query/fragment/userinfo and compacts on disk when exceeding bounds")
+    @Test(
+        "VaultAuditLog strips URL query/fragment/userinfo on encode and decode, enforces O_NOFOLLOW/0600, caps detail, and compacts"
+    )
     func auditLogSanitizationAndCompaction() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-audit-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileURL = dir.appendingPathComponent("vault-audit.jsonl")
 
+        // Hysteresis compaction triggers at maxEntries + 50 (55) and compacts to maxEntries / 2 (2).
         let log = VaultAuditLog(fileURL: fileURL, maxEntries: 5)
-        for index in 0..<12 {
+        for index in 0..<56 {
             await log.record(
                 VaultAuditEntry(
                     spaceID: UUID(),
@@ -609,14 +622,39 @@ struct OhmVaultTests {
 
         let contents = try String(contentsOf: fileURL, encoding: .utf8)
         let lines = contents.split(separator: "\n")
-        #expect(lines.count == 5)
+        #expect(lines.count == 2)
         #expect(!contents.contains("?token="))
         #expect(!contents.contains("#frag-"))
         #expect(!contents.contains("user:pass@"))
-        #expect(contents.contains("entry-11"))
+        #expect(contents.contains("entry-55"))
+        #expect(contents.contains("entry-54"))
         #expect(!contents.contains("entry-0"))
+        let perms = try FileManager.default.attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? Int
+        #expect(perms == 0o600)
 
-        // Byte-size compaction caps file at 512 KiB even when maxEntries is large.
+        // Legacy/tampered decoded entry still sanitizes origin and caps detail length.
+        let legacyJSON = #"""
+            {"id":"\#(UUID().uuidString)","timestamp":"2026-01-01T00:00:00Z","origin":"https://alice:hunter2@example.com/cb?code=abc#frag","actor":"agent","action":"fill_password","outcome":"allowed","detail":"\#(String(repeating: "z", count: 2_000))"}
+            """#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(VaultAuditEntry.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.origin == "https://example.com/cb")
+        #expect(decoded.detail?.count == VaultAuditEntry.maxDetailCharacters)
+
+        // Append refuses to follow symlinks (O_NOFOLLOW).
+        let victimURL = dir.appendingPathComponent("victim.txt")
+        try Data("intact".utf8).write(to: victimURL)
+        let symlinkURL = dir.appendingPathComponent("audit-link.jsonl")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: victimURL)
+        let symlinkLog = VaultAuditLog(fileURL: symlinkURL, maxEntries: 10)
+        await symlinkLog.record(
+            VaultAuditEntry(
+                spaceID: UUID(), origin: "https://example.com", actor: "agent", action: .list, outcome: .allowed)
+        )
+        #expect(try String(contentsOf: victimURL, encoding: .utf8) == "intact")
+
+        // Oversized detail is capped cleanly and keeps file well below 512 KiB.
         let sizeURL = dir.appendingPathComponent("vault-audit-size.jsonl")
         let bigLog = VaultAuditLog(fileURL: sizeURL, maxEntries: 500)
         let bigDetail = String(repeating: "x", count: 80_000)
@@ -635,6 +673,8 @@ struct OhmVaultTests {
         let attrs = try FileManager.default.attributesOfItem(atPath: sizeURL.path)
         let fileSize = try #require(attrs[.size] as? Int)
         #expect(fileSize <= 512 * 1024)
+        let recentEntry = try #require(await bigLog.recent(limit: 1).first)
+        #expect(recentEntry.detail?.count == VaultAuditEntry.maxDetailCharacters)
     }
 
     @Test("CXF planner keeps usernames case-sensitive, skips non-P-256 passkeys, and preserves TOTP-only entries")
@@ -788,8 +828,8 @@ struct OhmVaultTests {
         #expect(authorized.signCount == 10)
         #expect(await prompts.count == 1)
 
-        // Follow-up pre-authorized assertion signs the real challenge, increments signCount ONCE (10 -> 11),
-        // and does NOT trigger a second confirmation prompt.
+        // Follow-up pre-authorized assertion WITHOUT preAuthorizedUserVerified signs the real challenge,
+        // increments signCount ONCE (10 -> 11), does NOT trigger a second prompt, and does NOT set UV (0x04).
         let realChallenge = Data("real-page-challenge-xyz".utf8)
         let assertion = try await authenticator.assert(
             rpId: "github.com",
@@ -797,6 +837,7 @@ struct OhmVaultTests {
             challenge: realChallenge,
             preferredRecordID: metadata.id,
             preAuthorized: true,
+            preAuthorizedUserVerified: false,
             context: VirtualAuthenticatorContext(
                 spaceID: spaceID,
                 requestConfirmation: { _, _ in
@@ -806,8 +847,145 @@ struct OhmVaultTests {
             )
         )
         #expect(assertion.signCount == 11)
+        #expect(assertion.authenticatorData[32] == 0x01)
         #expect(await prompts.count == 1)
         #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion, publicKey: privateKey.publicKey))
+
+        // With userVerification == "required" and preAuthorizedUserVerified == false, real verification is required.
+        await #expect(throws: OhmVaultError.userDeclined) {
+            _ = try await authenticator.assert(
+                rpId: "github.com",
+                tabOrigin: "https://github.com/login",
+                challenge: realChallenge,
+                preferredRecordID: metadata.id,
+                preAuthorized: true,
+                preAuthorizedUserVerified: false,
+                userVerification: "required",
+                context: VirtualAuthenticatorContext(
+                    spaceID: spaceID,
+                    requestConfirmation: { _, _ in
+                        await prompts.increment()
+                        return false
+                    }
+                )
+            )
+        }
+        #expect(await prompts.count == 2)
+
+        // When preAuthorized && preAuthorizedUserVerified, UV (0x04) IS set without re-prompting.
+        let verifiedAssertion = try await authenticator.assert(
+            rpId: "github.com",
+            tabOrigin: "https://github.com/login",
+            challenge: realChallenge,
+            preferredRecordID: metadata.id,
+            preAuthorized: true,
+            preAuthorizedUserVerified: true,
+            userVerification: "required",
+            context: VirtualAuthenticatorContext(
+                spaceID: spaceID,
+                requestConfirmation: { _, _ in
+                    await prompts.increment()
+                    return false
+                }
+            )
+        )
+        #expect(verifiedAssertion.signCount == 12)
+        #expect(verifiedAssertion.authenticatorData[32] == 0x05)
+        #expect(await prompts.count == 2)
+
+        // Space lock flipping while queued behind PasskeyAssertionSerializer blocks signing before incrementing signCount.
+        actor Gate {
+            var locked = false
+            var queuedEntered = false
+            var enteredContinuation: CheckedContinuation<Void, Never>?
+            var releaseContinuation: CheckedContinuation<Void, Never>?
+
+            func waitForBlocker() async {
+                queuedEntered = true
+                enteredContinuation?.resume()
+                enteredContinuation = nil
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func awaitBlockerEntered() async {
+                if queuedEntered { return }
+                await withCheckedContinuation { enteredContinuation = $0 }
+            }
+
+            func lockAndRelease() {
+                locked = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+
+            func isLocked() -> Bool { locked }
+        }
+        actor GatedPasskeyStore: VaultPasskeyStoring {
+            let base: InMemoryVaultPasskeyStore
+            let gate: Gate
+
+            init(base: InMemoryVaultPasskeyStore, gate: Gate) {
+                self.base = base
+                self.gate = gate
+            }
+
+            func passkeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
+                await base.passkeys(in: spaceID)
+            }
+            func passkeys(matchingRPID rpId: String, in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
+                await base.passkeys(matchingRPID: rpId, in: spaceID)
+            }
+            func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord? {
+                await base.passkeyRecord(id: id, in: spaceID)
+            }
+            func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws {
+                await gate.waitForBlocker()
+                await base.savePasskey(record, in: spaceID)
+            }
+            func deletePasskey(id: UUID, in spaceID: UUID) async throws {
+                await base.deletePasskey(id: id, in: spaceID)
+            }
+        }
+
+        let gate = Gate()
+        let gatedStore = GatedPasskeyStore(base: store, gate: gate)
+        let gatedAuth = OhmVirtualPasskeyAuthenticator(store: gatedStore, auditLog: audit)
+
+        let firstTask = Task {
+            try await gatedAuth.assert(
+                rpId: "github.com",
+                tabOrigin: "https://github.com/login",
+                challenge: realChallenge,
+                preferredRecordID: metadata.id,
+                preAuthorized: true,
+                context: VirtualAuthenticatorContext(spaceID: spaceID)
+            )
+        }
+        await gate.awaitBlockerEntered()
+
+        let queuedTask = Task {
+            try await gatedAuth.assert(
+                rpId: "github.com",
+                tabOrigin: "https://github.com/login",
+                challenge: realChallenge,
+                preferredRecordID: metadata.id,
+                preAuthorized: true,
+                context: VirtualAuthenticatorContext(
+                    spaceID: spaceID,
+                    isSpaceLockedCheck: { await gate.isLocked() }
+                )
+            )
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        await gate.lockAndRelease()
+
+        let firstResult = try await firstTask.value
+        #expect(firstResult.signCount == 13)
+        await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
+            _ = try await queuedTask.value
+        }
+        let persistedAfterLock = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
+        #expect(persistedAfterLock.metadata.signCount == 13)
 
         // Locked Space is STILL blocked even if preAuthorized is true.
         await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
@@ -820,6 +998,10 @@ struct OhmVaultTests {
                 context: VirtualAuthenticatorContext(spaceID: spaceID, isSpaceLocked: true)
             )
         }
+
+        // Serialized deletion removes the credential cleanly.
+        try await authenticator.deletePasskey(id: metadata.id, in: spaceID)
+        #expect(await store.passkeyRecord(id: metadata.id, in: spaceID) == nil)
     }
 
     // MARK: - 5. SecretRedactor Vault Extensions

@@ -45,12 +45,12 @@ internal sealed partial class Device {
     /// Keeps the preferences `revise` makes of the device's own, and publishes
     /// them when they changed. Agents turned off disconnect, and an agent the
     /// person no longer allows does too.
-    internal void ReviseAgents(ChangeFeed changes, Func<AgentPreferences, AgentPreferences> revise) {
+    internal void ReviseAgents(ChangeFeed changes, Func<AgentPreferences, AgentPreferences> revise, bool enqueue = true) {
         lock (gate) {
             var revised = revise(agents);
             if (revised.Equals(agents)) return;
             agents = revised;
-            storage?.EnqueueDevice(Records());
+            if (enqueue) storage?.EnqueueDevice(Records());
             changes.Publish(new AgentPreferencesChanged(agents));
             if (agentSessions.End(session => !revised.IsOn || !revised.Approves(session.Identity)))
                 changes.Publish(new AgentSessionsChanged([.. agentSessions.All]));
@@ -62,9 +62,9 @@ internal sealed partial class Device {
     }
 
     /// Forgets a deleted Space in the agent preferences.
-    public void ForgetAgents(Guid spaceId, ChangeFeed changes) {
+    public void ForgetAgents(Guid spaceId, ChangeFeed changes, bool enqueue = true) {
         ArgumentNullException.ThrowIfNull(changes);
-        ReviseAgents(changes, preferences => preferences.Forgetting(spaceId));
+        ReviseAgents(changes, preferences => preferences.Forgetting(spaceId), enqueue);
     }
 
     /// Connects an approved agent as `sessionId`. Refused with `AgentsOff`
