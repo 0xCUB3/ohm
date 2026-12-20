@@ -293,6 +293,7 @@ struct OrbitVaultSettingsPane: View {
     // MARK: - Actions - Data
 
     private func reload(for targetSpace: SpaceModel? = nil) async {
+        if let targetSpace, selectedSpace?.id != targetSpace.id { return }
         reloadGeneration &+= 1
         let generation = reloadGeneration
         guard let space = targetSpace ?? selectedSpace, let vault else {
@@ -302,7 +303,6 @@ struct OrbitVaultSettingsPane: View {
             isLoading = false
             return
         }
-        guard selectedSpace?.id == space.id else { return }
         guard !spaceAccess.isLocked(space) else {
             summaries = []
             auditEntries = []
