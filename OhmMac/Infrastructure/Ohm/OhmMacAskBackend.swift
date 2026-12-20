@@ -464,16 +464,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         approvals.deny(turnID: turnID)
         // A delayed stop for an earlier turn never stops its replacement;
-        // stopping a claimed-but-pending turn cancels it immediately.
-        guard turns.isLatest(threadID: threadID, turnID: turnID) else { return }
+        // even if the canceled stream's defer already cleared `latest`, still
+        // stop the transport as long as no newer turn has claimed the thread.
+        guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
-        if let host = threadHosts[threadID], host.activeTurn?.turnID == turnID {
-            host.activeTurn = nil
-        }
+        finish(threadID: threadID, turnID: turnID)
         let stoppingTransport = transports[threadID]?.transport
         await threadHosts[threadID]?.server.cancelAllInFlightRequests()
-        guard turns.isLatest(threadID: threadID, turnID: turnID) else { return }
-        finish(threadID: threadID, turnID: turnID)
+        guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         guard let stoppingTransport, transports[threadID]?.transport === stoppingTransport else { return }
         await stoppingTransport.stop()
     }
@@ -866,9 +864,11 @@ final class OhmAskApprovalRouter {
 final class OhmThreadTurnRegistry {
     private var latestTurnByThread: [UUID: UUID] = [:]
     private var activeTurnByThread: [UUID: UUID] = [:]
+    private var lastClaimedTurnByThread: [UUID: UUID] = [:]
 
     func claim(threadID: UUID, turnID: UUID) {
         latestTurnByThread[threadID] = turnID
+        lastClaimedTurnByThread[threadID] = turnID
     }
 
     func activate(threadID: UUID, turnID: UUID) -> Bool {
@@ -885,6 +885,10 @@ final class OhmThreadTurnRegistry {
         latestTurnByThread[threadID] == turnID
     }
 
+    func isMostRecentClaim(threadID: UUID, turnID: UUID) -> Bool {
+        lastClaimedTurnByThread[threadID] == turnID
+    }
+
     func finish(threadID: UUID, turnID: UUID) {
         if activeTurnByThread[threadID] == turnID { activeTurnByThread[threadID] = nil }
         if latestTurnByThread[threadID] == turnID { latestTurnByThread[threadID] = nil }
@@ -893,11 +897,13 @@ final class OhmThreadTurnRegistry {
     func revoke(threadID: UUID) {
         latestTurnByThread[threadID] = nil
         activeTurnByThread[threadID] = nil
+        lastClaimedTurnByThread[threadID] = nil
     }
 
     func clearAll() {
         latestTurnByThread.removeAll()
         activeTurnByThread.removeAll()
+        lastClaimedTurnByThread.removeAll()
     }
 
     /// Uses all 128 bits of `threadID` (32 hex chars) so distinct UUIDs with a
