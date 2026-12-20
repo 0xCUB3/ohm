@@ -297,23 +297,6 @@ extension BrowserStore {
         return setSessionTabIcon(.automatic, tabID: id, in: assignment.spaceID)
     }
 
-    @discardableResult
-    func replaceTabSavedLocationWithCurrent(
-        _ id: UUID,
-        in spaceID: UUID
-    ) -> Bool {
-        replaceSessionSavedAddress(tabID: id, in: spaceID)
-    }
-
-    @discardableResult
-    func restoreTabSavedLocation(
-        _ id: UUID,
-        in spaceID: UUID
-    ) -> URL? {
-        guard returnSessionTabToSavedAddress(tabID: id, in: spaceID) else { return nil }
-        return spaceModel(spaceID)?.shownTab(id)?.address
-    }
-
     /// Archives the tab this window shows, where the core allows it.
     @discardableResult
     func archiveSelectedTab() -> UUID? {

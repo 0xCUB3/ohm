@@ -569,14 +569,6 @@ public actor CodexHarness: HarnessTransport {
         }
     }
 
-    static func resetAppServerFailureCache() {
-        failedAppServerExecutables.withLock { $0.removeAll() }
-    }
-
-    static func resetSupportedFeaturesCache() {
-        supportedFeaturesCache.withLock { $0.removeAll() }
-    }
-
     static func parseSupportedFeatures(from output: String) -> Set<String> {
         var features: Set<String> = []
         for rawLine in output.components(separatedBy: .newlines) {

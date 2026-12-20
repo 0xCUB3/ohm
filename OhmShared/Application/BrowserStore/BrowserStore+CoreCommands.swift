@@ -25,29 +25,6 @@ extension BrowserStore {
         return spaceModel(spaceID)?.folders.contains(id) == true ? id : nil
     }
 
-    /// Turns a folder into a group, or a group back into a folder, and answers
-    /// whether the core accepted it.
-    @discardableResult
-    func setSessionFolderGroup(_ folderID: UUID, in spaceID: UUID, isGroup: Bool) -> Bool {
-        family.send(setFolderGroup(folderID, in: spaceID, isGroup: isGroup), from: self)
-    }
-
-    /// Whether the core would turn the folder into a group, or back.
-    func canSetSessionFolderGroup(_ folderID: UUID, in spaceID: UUID, isGroup: Bool) -> Bool {
-        family.canSend(setFolderGroup(folderID, in: spaceID, isGroup: isGroup), from: self)
-    }
-
-    private func setFolderGroup(_ folderID: UUID, in spaceID: UUID, isGroup: Bool) -> SetFolderGroup {
-        SetFolderGroup(workspaceID: family.workspaceID, spaceID: spaceID, folderID: folderID, isGroup: isGroup)
-    }
-
-    /// Files the Space's loose open tabs into a Group for each of Tidy's
-    /// `topics`, in one edit. Throws the rule that refused it, such as a tab
-    /// that moved while the topics were found.
-    func tidySessionTabs(into topics: [TidyTopic], in spaceID: UUID) throws(Rejection) {
-        _ = try family.commit(TidyTabs(workspaceID: family.workspaceID, spaceID: spaceID, topics: topics), from: self)
-    }
-
     /// Chooses how a tab's icon is filled, and answers whether the core
     /// accepted the choice. A pulled icon wears `faviconData`, the image this
     /// platform holds for the page, so it needs one.
@@ -60,22 +37,6 @@ extension BrowserStore {
             workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, mode: mode, emoji: emoji,
             accent: iconAccent.map { TabIconAccent(red: $0.red, green: $0.green, blue: $0.blue) })
         return family.perform(choice, from: self, offering: faviconData) != nil
-    }
-
-    /// Makes the page a saved or pinned tab shows the one it belongs to, and
-    /// answers whether that changed its saved address.
-    func replaceSessionSavedAddress(tabID: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            ReplaceSavedAddress(workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID),
-            from: self)
-    }
-
-    /// Returns a saved or pinned tab to the address it belongs to, and answers
-    /// whether the core accepted it, including for a tab already there.
-    func returnSessionTabToSavedAddress(tabID: UUID, in spaceID: UUID) -> Bool {
-        family.perform(
-            ReturnToSavedAddress(workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID),
-            from: self) != nil
     }
 
     /// Keeps a Quick Window's or Peek's page as a new tab of `spaceID` at the

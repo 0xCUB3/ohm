@@ -11,10 +11,6 @@ extension TabStateModel {
         surface == .startPage
     }
 
-    var isWebPage: Bool {
-        surface == .webPage
-    }
-
     /// The address the tab shows, as the platform reads addresses.
     var address: URL? {
         url.flatMap(URL.init(address:))
@@ -36,16 +32,6 @@ extension TabStateModel {
     /// The emoji the tab wears in place of its icon, if it chose one.
     var emojiIcon: String? {
         BrowserIconSymbol.emoji(from: symbol)
-    }
-
-    /// The accent the tab's icon was given, in the vocabulary the views draw.
-    var iconTint: BrowserTabIconAccent? {
-        iconAccent.map { BrowserTabIconAccent(red: $0.red, green: $0.green, blue: $0.blue) }
-    }
-
-    /// Whether a person can replace or return to the address the tab keeps.
-    var supportsSavedLocationEditing: Bool {
-        placement.isDurable && (savedURL ?? url) != nil
     }
 
     // MARK: - Actions - Titles

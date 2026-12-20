@@ -218,14 +218,4 @@ final class BrowserSoftwareUpdateService {
             startErrorDescription = error.localizedDescription
         }
     }
-
-    // MARK: - Mutators
-
-    func setAutomaticallyChecksForUpdates(_ isEnabled: Bool) {
-        updater.automaticallyChecksForUpdates = isEnabled
-    }
-
-    func setAutomaticallyDownloadsUpdates(_ isEnabled: Bool) {
-        updater.automaticallyDownloadsUpdates = isEnabled
-    }
 }

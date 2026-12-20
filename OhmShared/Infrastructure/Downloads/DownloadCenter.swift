@@ -185,21 +185,6 @@ final class BrowserDownloadCenter: NSObject {
         send(RemoveProfileDownloads(profileID: profileID))
     }
 
-    /// Retries a download the site's choices blocked, while its Space is
-    /// still there to hold it: the core has its engine replay it.
-    @discardableResult
-    func retryAutomaticDownload(
-        _ itemID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment,
-        isAssignmentAvailable: @MainActor (BrowserSpaceRuntimeAssignment) -> Bool
-    ) -> Bool {
-        guard let item = item(itemID), item.profileID == assignment.profileID, item.phase.canRetry,
-            isAssignmentAvailable(assignment)
-        else { return false }
-        send(RestartDownload(downloadID: itemID))
-        return true
-    }
-
     // MARK: - Actions - Native data saves
 
     /// Saves bytes supplied by a trusted native user action, such as WebKit's

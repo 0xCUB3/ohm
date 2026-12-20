@@ -174,19 +174,6 @@ extension BrowserStore {
 // MARK: - Generated passwords and system Passwords
 
 extension BrowserStore {
-    /// How to compose a generated password in `style` that meets
-    /// `requirements`, the limits of the field it is for. The password itself
-    /// is drawn natively, so it never enters the core.
-    func strongPasswordRecipe(
-        for requirements: PasswordRequirements = .none, style: PasswordStyle = .grouped
-    ) throws -> StrongPasswordRecipe {
-        do {
-            return try core.query(StrongPassword(requirements: requirements, style: style))
-        } catch {
-            throw BrowserStrongPasswordGenerationError.unavailable
-        }
-    }
-
     /// Whether this launch can offer saved passwords to the system's Passwords
     /// app. A core that refuses the platform's facts reports it unsupported.
     var systemPasswordWriteThroughAvailability: SystemPasswordWriteThroughAvailability {

@@ -35,30 +35,6 @@ final class BrowserMacWindowCoordinator {
     /// The page pool of each open window.
     var openWindowPages: [BrowserPagePool] { windows.values.map(\.pages) }
 
-    @discardableResult
-    func activateExistingWindow(for source: BrowserStore) -> Bool {
-        guard let space = source.shownSpace, !spaceAccess.isLocked(space) else { return false }
-        let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        let candidates = windows.values.filter {
-            !$0.isTemporary && $0.window != nil && $0.browser.family === source.family
-                && $0.browser.spaceModel(matching: assignment) != nil
-        }
-        let destination =
-            candidates.first { $0.browser === source }
-            ?? candidates.first { $0.browser.shownSpace?.id == space.id }
-            ?? candidates.first
-        guard let destination, let window = destination.window else { return false }
-        destination.browser.selectSpace(space.id)
-        if let tab = source.shownTab {
-            destination.browser.selectTab(tab.id)
-        }
-        destination.pages.select()
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-        return true
-    }
-
     func preparePresentation(_ window: NSWindow, for id: UUID) {
         guard let model = windows[id] else { return }
         model.window = window

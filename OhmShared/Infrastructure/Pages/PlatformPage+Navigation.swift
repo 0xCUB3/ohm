@@ -78,19 +78,6 @@ extension BrowserPlatformPage {
         corePage.load(url)
     }
 
-    var canProceedAfterCertificateFailure: Bool {
-        live.failure?.error == .secureConnectionFailed
-            && pendingServerTrustIdentity != nil
-    }
-
-    func proceedAfterCertificateFailure() {
-        guard canProceedAfterCertificateFailure,
-            let identity = pendingServerTrustIdentity
-        else { return }
-        serverTrustOverrides.approve(identity, for: profileID)
-        retryAfterNavigationFailure()
-    }
-
     /// Leaves the failure notice for the document behind it, or goes back
     /// past a failure that replaced the document.
     func returnFromNavigationFailure() {

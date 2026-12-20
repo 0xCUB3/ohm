@@ -345,22 +345,6 @@ public struct AgentPickedElement: Sendable, Codable, Hashable {
     }
 }
 
-/// One page from the person's browser history, for `history_search`.
-public struct AgentHistoryEntry: Sendable, Codable, Hashable {
-    public let url: String
-    public let title: String
-    public let spaceName: String?
-    /// ISO 8601.
-    public let lastVisitedAt: String
-
-    public init(url: String, title: String, spaceName: String? = nil, lastVisitedAt: String) {
-        self.url = url
-        self.title = title
-        self.spaceName = spaceName
-        self.lastVisitedAt = lastVisitedAt
-    }
-}
-
 public enum BrowserBridgeError: Error, Sendable, Equatable {
     case tabNotFound(UUID)
     case noActiveTab

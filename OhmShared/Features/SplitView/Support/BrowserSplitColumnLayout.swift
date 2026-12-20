@@ -202,46 +202,6 @@ enum BrowserSplitColumnLayout {
         return shares
     }
 
-    /// How far one divider's handle sits from the row's leading edge, which
-    /// centers its hit width on the gap after `dividerIndex`.
-    ///
-    /// Pure, and deliberately so: the handle's position is a function of the
-    /// widths the drag is writing, which is exactly why a drag can never be
-    /// measured against the handle's own frame. `BrowserSplitResizeSpace` is
-    /// where it is measured instead, and the test that pairs the two is what
-    /// keeps the boundary tracking the pointer one to one.
-    static func dividerLeadingDistance(
-        after dividerIndex: Int,
-        cardWidths: [CGFloat],
-        gap: CGFloat = BrowserSplitLayoutMetrics.interCardGap,
-        handleWidth: CGFloat = BrowserSplitLayoutMetrics.resizeHandleHitWidth
-    ) -> CGFloat {
-        guard dividerIndex >= 0 else { return 0 }
-        let cards = cardWidths.prefix(dividerIndex + 1).reduce(0, +)
-        let gapCenter = cards + gap * CGFloat(dividerIndex) + gap / 2
-        return gapCenter - handleWidth / 2
-    }
-
-    /// The fractions after a card joins at `index`.
-    ///
-    /// The newcomer takes an equal share of the wider split it creates and the
-    /// existing cards give it up in proportion, so a resized pair stays as
-    /// lopsided as its owner left it.
-    ///
-    /// A drag in flight lays its drop placeholder out with these same fractions.
-    /// The placeholder is not a hint about where a card would go, it is that
-    /// card's own column drawn a moment early — half the row beside a lone card,
-    /// a third among two, a quarter among three — so the slot under the pointer
-    /// is already the width the card that lands in it will have.
-    static func fractionsInserting(at index: Int, into fractions: [Double]) -> [Double] {
-        guard !fractions.isEmpty else { return [1] }
-        let shares = normalizedFractions(fractions)
-        let newcomerShare = 1 / Double(shares.count + 1)
-        var result = shares.map { $0 * (1 - newcomerShare) }
-        result.insert(newcomerShare, at: min(max(index, 0), result.count))
-        return result
-    }
-
     /// The width columns share once the gaps between them are paid for.
     private static func availableWidth(
         containerWidth: CGFloat,
@@ -272,8 +232,4 @@ enum BrowserSplitColumnLayout {
 enum BrowserSplitLayoutMetrics {
     static let interCardGap = BrowserChromeLayout.pageFrameInset
     static let minimumCardWidth: CGFloat = 240
-    static let resizeHandleOverhang: CGFloat = 4
-    static let resizeHandleHitWidth = interCardGap + resizeHandleOverhang * 2
-    static let restingCardZIndex: Double = 0
-    static let focusedCardZIndex: Double = 1
 }

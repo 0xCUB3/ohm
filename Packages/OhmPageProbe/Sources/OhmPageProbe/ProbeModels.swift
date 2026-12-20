@@ -148,32 +148,6 @@ public struct PageSnapshot: Sendable, Codable, Equatable {
     }
 }
 
-/// Result of hit-testing a viewport point for Inspector / Pick Element / modified-click routing.
-public struct ElementPickResult: Sendable, Codable, Equatable {
-    public let ref: PageRef
-    public let computedStyles: [String: String]
-    public let cssSelector: String
-    public let textPreview: String
-    public let frameworkHint: String?
-    public let isSensitive: Bool
-
-    public init(
-        ref: PageRef,
-        computedStyles: [String: String],
-        cssSelector: String,
-        textPreview: String,
-        frameworkHint: String? = nil,
-        isSensitive: Bool
-    ) {
-        self.ref = ref
-        self.computedStyles = computedStyles
-        self.cssSelector = cssSelector
-        self.textPreview = textPreview
-        self.frameworkHint = frameworkHint
-        self.isSensitive = isSensitive
-    }
-}
-
 /// Supported actions executed on a validated `PageRef`.
 public enum PageActionKind: Sendable, Equatable, Codable {
     case click
@@ -291,7 +265,8 @@ public enum QuoteCitationMatcher {
 
         var best: QuoteCitationMatch?
         for (index, paragraph) in paragraphs.enumerated() {
-            let pTokens = Set(normalize(paragraph).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+            let pTokens = Set(
+                normalize(paragraph).split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
             guard !pTokens.isEmpty else { continue }
             let intersection = quoteTokens.intersection(pTokens).count
             let score = Double(intersection) / Double(quoteTokens.count)

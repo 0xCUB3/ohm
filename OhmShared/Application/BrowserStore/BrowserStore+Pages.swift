@@ -31,14 +31,4 @@ extension BrowserStore {
     func adoptPage(_ page: CorePage, in spaceID: UUID, as tabID: UUID?) -> Bool {
         page.move(to: window.workspaceID, spaceID: spaceID, tabID: tabID, windowID: windowID)
     }
-
-    /// Whether returning `tabID` to its saved address would change anything,
-    /// as the core answers it for this window: the tab is away from that
-    /// page, or its page here is heading to another.
-    func returnsToSavedAddress(_ tabID: UUID, in spaceID: UUID) -> Bool {
-        let question = CanReturnToSavedAddress(
-            workspaceID: window.workspaceID, windowID: windowID, spaceID: spaceID,
-            tabID: tabID)
-        return (try? core.query(question))?.changesPage ?? false
-    }
 }

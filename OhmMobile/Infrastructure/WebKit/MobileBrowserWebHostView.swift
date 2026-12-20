@@ -128,23 +128,6 @@ final class MobileBrowserWebHostView: UIView {
         bounds.inset(by: viewport.webViewFrameInsets)
     }
 
-    // MARK: - Actions - History swipe
-
-    /// Moves the page `offset` points sideways while a history swipe follows
-    /// the finger, clipping it to this host so it never slides over what sits
-    /// beside it. Zero puts it back.
-    func shiftPage(by offset: CGFloat) {
-        guard let hostedWebView, hostedWebView.superview === self else { return }
-        clipsToBounds = true
-        hostedWebView.transform = CGAffineTransform(translationX: offset, y: 0)
-    }
-
-    /// Stops clipping once a history swipe has settled the page back in place.
-    func endPageShift() {
-        hostedWebView?.transform = .identity
-        clipsToBounds = false
-    }
-
     // MARK: - Actions - Viewport
 
     func configureViewport(_ viewport: MobileBrowserPageViewport) {

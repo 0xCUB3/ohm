@@ -280,15 +280,6 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
     public var errorDescription: String? { description }
 }
 
-extension DrivingSession {
-    public enum State: String, Sendable, Equatable {
-        case idle
-        case agentDriving
-        case humanDriving
-        case stopped
-    }
-}
-
 public struct SpendReservation: Sendable, Equatable, Codable {
     public let id: UUID
     public let reservedMicros: Int64
@@ -317,11 +308,6 @@ public actor SpendLedger {
     public var reservedMicros: Int64 { Int64(governor.reservedMicros) }
     public var remainingMicros: Int64 {
         Int64(max(0, governor.capMicros - governor.committedMicros - governor.reservedMicros))
-    }
-
-    public func setMonthlyCap(micros: Int64) {
-        let floorCap = Int64(governor.committedMicros + governor.reservedMicros)
-        governor.capMicros = Int(max(floorCap, max(0, micros)))
     }
 
     public func reserve(estimatedMicros: Int64) throws -> SpendReservation {
@@ -371,12 +357,6 @@ public actor SpendLedger {
         guard !governor.hasPendingReservation, activeReservations.isEmpty else { return false }
         governor.resetPeriod(newCapMicros: Int(max(0, newCapMicros)))
         return true
-    }
-
-    public func recordDirectSpend(micros: Int64) throws {
-        guard micros >= 0 else { throw SpendLedgerError.negativeAmount }
-        let res = try reserve(estimatedMicros: micros)
-        settle(reservation: res, actualMicros: micros)
     }
 }
 
@@ -693,7 +673,6 @@ public actor AgentToolDispatcher {
     public private(set) var dispatchGrantGate = DispatchGrantGate()
     public let loopThreshold: Int
 
-    private var hasExplicitPendingGrant = false
     private var inScopeOrigins: Set<String> = []
     private var credentialedOrigins: Set<String> = []
     private var lastReadOrigin: String?
@@ -701,12 +680,6 @@ public actor AgentToolDispatcher {
     private var latestGenerationByTabID: [UUID: Int] = [:]
     private var lastCallSignature: String?
     private var identicalCallStreak: Int = 0
-
-    public var drivingSessionState: DrivingSession.State {
-        if drivingSession.killRevoked { return .stopped }
-        if drivingSession.humanDriving { return .humanDriving }
-        return drivingSession.sessionActive ? .agentDriving : .idle
-    }
 
     // MARK: - Initializers
 
@@ -747,7 +720,6 @@ public actor AgentToolDispatcher {
     public func humanTakeover() {
         drivingSession.humanTakeover()
         dispatchGrantGate.revokeByStop()
-        hasExplicitPendingGrant = false
     }
 
     public func handBack(attachedTabs: Int = 1) {
@@ -758,36 +730,15 @@ public actor AgentToolDispatcher {
     public func hardwareKill() {
         drivingSession.hardwareKill()
         dispatchGrantGate.revokeByStop()
-        hasExplicitPendingGrant = false
     }
 
     public func stopDriving() {
         drivingSession.stop()
         dispatchGrantGate.revokeByStop()
-        hasExplicitPendingGrant = false
-    }
-
-    public func stopDrivingUnlessKilled() {
-        guard !drivingSession.killRevoked else { return }
-        stopDriving()
-    }
-
-    public func issueDispatchGrant(bindingValid: Bool = true) {
-        dispatchGrantGate.issueGrant(bindingValid: bindingValid)
-        hasExplicitPendingGrant = true
     }
 
     public func invalidatePendingGrantsOnMutation() {
         dispatchGrantGate.invalidateOnMutation()
-    }
-
-    public func revokeAllGrantsOnStop() {
-        dispatchGrantGate.revokeByStop()
-        hasExplicitPendingGrant = false
-    }
-
-    public func markScopeCredentialed() {
-        scopeTaintGate.markReadCredentialed()
     }
 
     public func resetScopeForNewRun(isPrivate: Bool = false, keepOnThisMac: Bool = false) {
@@ -819,18 +770,6 @@ public actor AgentToolDispatcher {
         attachedTabID = id
         attachedTabIDs = id.map { [$0] } ?? []
         inScopeOrigins.removeAll()
-        invalidatePendingGrantsOnMutation()
-    }
-
-    public func setAttachedTabIDs(_ ids: Set<UUID>, activeTabID: UUID? = nil) {
-        attachedTabIDs = ids
-        if let activeTabID, ids.contains(activeTabID) {
-            attachedTabID = activeTabID
-        } else if let current = attachedTabID, ids.contains(current) {
-            // keep current
-        } else {
-            attachedTabID = ids.first
-        }
         invalidatePendingGrantsOnMutation()
     }
 
@@ -2019,16 +1958,6 @@ public actor AgentToolDispatcher {
     private func requireHighImpactGrant(
         _ request: AgentApprovalRequest, tabID: UUID?, ref: String?, context: AgentPolicyContext
     ) async throws {
-        if hasExplicitPendingGrant {
-            hasExplicitPendingGrant = false
-            guard dispatchGrantGate.attemptDispatch() else {
-                if drivingSession.killRevoked { throw AgentDispatchError.sessionStopped }
-                if drivingSession.humanDriving { throw AgentDispatchError.humanDriving }
-                throw AgentDispatchError.dispatchGrantInvalidated
-            }
-            _ = dispatchGrantGate.attemptDispatch()
-            return
-        }
         dispatchGrantGate.issueGrant(bindingValid: isBindingValid(tabID: tabID, ref: ref))
         do {
             try await requireApproval(request, context: context)
@@ -2117,13 +2046,6 @@ public actor AgentToolDispatcher {
     }
 
     // MARK: - Snapshots & Actions Helpers
-
-    public func prewarmActiveSnapshot(
-        tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext
-    ) async -> AgentSnapshotResult? {
-        guard !context.isPrivateSpace else { return nil }
-        return try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
-    }
 
     public func recordPrewarmedSnapshot(_ snap: AgentSnapshotResult, tabID: UUID, context: AgentPolicyContext) {
         guard !context.isPrivateSpace else { return }

@@ -45,10 +45,6 @@ public actor LinkSession {
         self.gate = g
     }
 
-    public func setOnClosed(_ handler: (@Sendable () async -> Void)?) {
-        onClosed = handler
-    }
-
     public func register(_ capability: any LinkCapability) {
         capabilities[capability.id] = capability
     }
@@ -989,11 +985,5 @@ public struct DeviceLinkClient: Sendable {
                 approvalID: approvalID, approved: approved, chosenWorkspacePath: chosenWorkspacePath))
         let reply = try await session.invoke(capability: "approvals", method: "respond", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "approvals.respond failed") }
-    }
-
-    public func reclaimMemory() async throws -> Int {
-        let reply = try await session.invoke(capability: "vitals", method: "reclaim")
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "vitals.reclaim failed") }
-        return try JSONDecoder().decode(Int.self, from: reply.payload)
     }
 }

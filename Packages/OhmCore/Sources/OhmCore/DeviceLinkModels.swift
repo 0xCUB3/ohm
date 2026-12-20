@@ -155,16 +155,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
     }
-
-    public func lastSeenLabel(now: Date = Date()) -> String {
-        let elapsed = max(0, now.timeIntervalSince(lastSeenAt))
-        if elapsed < 90 { return "Just now" }
-        let mins = Int(elapsed / 60)
-        if mins < 60 { return "Seen \(mins)m ago" }
-        let hrs = Int(elapsed / 3600)
-        if hrs < 48 { return "Seen \(hrs)h ago" }
-        return "Seen \(Int(elapsed / 86400))d ago"
-    }
 }
 
 /// Structural Private Space wall: `validated(...)` refuses Private Spaces and non-web schemes at the boundary.
@@ -256,11 +246,4 @@ public struct DeviceLiveState: Sendable, Equatable {
         self.previewPorts = previewPorts
         self.updatedAt = updatedAt
     }
-}
-
-public enum DeviceLinkLifecycle: String, Sendable, Equatable {
-    case off
-    case dormant
-    case live
-    case hosting
 }
