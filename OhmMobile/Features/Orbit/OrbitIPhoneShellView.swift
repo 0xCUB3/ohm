@@ -77,6 +77,7 @@ struct OrbitIPhoneShellView: View {
                 space: activeSpace,
                 page: activePage,
                 spaceAccess: spaceAccess,
+                isPrivateBrowsing: browser.isPrivateBrowsing,
                 cornerRadius: OrbitMobileTokens.iphoneWebViewCornerRadius,
                 bottomCornerRadius: OrbitMobileTokens.iphoneWebViewBottomCornerRadius,
                 emptyEmblemSize: 74,

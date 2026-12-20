@@ -692,4 +692,34 @@ struct AgentRuntimeHardeningTests {
         )
         #expect(CodexHarness.exitFailureMessage(waitResult: 42, status: 0, waitErrno: 0, stderrTail: "") == nil)
     }
+
+    @Test("OhmJSREPL interrupts hostile then getters and nested toJSON microtask loops while staying responsive")
+    func replNestedExecutionLimitAndThenGetterStayResponsive() async throws {
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 0.2)
+
+        do {
+            _ = try await repl.evaluate("return { get then() { for (;;) {} } };")
+            Issue.record("Expected hostile then getter to time out")
+        } catch let error as OhmJSREPLError {
+            if case .executionTimedOut = error {
+                // Expected.
+            } else {
+                Issue.record("Expected executionTimedOut for then getter, got \(error)")
+            }
+        }
+
+        let afterGetter = try await repl.evaluate("return 1 + 1;")
+        #expect(afterGetter.valueJSON == "2")
+
+        // A microtask spawned inside nested `toJSON()` runs while the outer `invokeMethod("then")`
+        // watchdog is still active (depth counter prevents the inner `runWithExecutionLimit` from
+        // clearing it), so the runaway microtask is terminated and the serial queue stays healthy.
+        let nestedResult = try await repl.evaluate(
+            "return { toJSON() { Promise.resolve().then(() => { for (;;) {} }); return 1; } };"
+        )
+        #expect(nestedResult.valueJSON == "1")
+
+        let afterNested = try await repl.evaluate("return 2 + 2;")
+        #expect(afterNested.valueJSON == "4")
+    }
 }

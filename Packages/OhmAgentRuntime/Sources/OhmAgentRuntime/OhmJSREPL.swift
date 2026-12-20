@@ -327,6 +327,7 @@ public final class OhmJSREPL: @unchecked Sendable {
     private let artifactJail: ArtifactJail
     private var activeEvaluationToken: REPLEvaluationToken?
     private var activeTerminateFlag: TerminateFlag?
+    private var executionLimitDepth = 0
 
     public init(
         dispatcher: AgentToolDispatcher,
@@ -476,11 +477,16 @@ public final class OhmJSREPL: @unchecked Sendable {
 
                     if let exception = jsCtx.exception {
                         jsCtx.exception = nil
+                        let message = self.describeException(
+                            exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                             self.activeTerminateFlag = nil
                         }
-                        let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                        if token.isRevoked {
+                            controller.complete(.failure(CancellationError()))
+                            return
+                        }
                         // JSC's own termination, not a script error that merely mentions "terminated".
                         if message == Self.terminationMessage {
                             controller.complete(.failure(token.timedOut(after: timeout)))
@@ -490,13 +496,41 @@ public final class OhmJSREPL: @unchecked Sendable {
                         return
                     }
 
-                    if let rawResult,
-                        !rawResult.isUndefined,
-                        !rawResult.isNull,
-                        rawResult.isObject,
-                        let thenProp = rawResult.objectForKeyedSubscript("then"),
-                        !thenProp.isUndefined
-                    {
+                    let isThenable: Bool = self.runWithExecutionLimit(
+                        in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit
+                    ) {
+                        guard let rawResult,
+                            !rawResult.isUndefined,
+                            !rawResult.isNull,
+                            rawResult.isObject,
+                            let thenProp = rawResult.objectForKeyedSubscript("then"),
+                            !thenProp.isUndefined
+                        else {
+                            return false
+                        }
+                        return true
+                    }
+                    if let exception = jsCtx.exception {
+                        jsCtx.exception = nil
+                        let message = self.describeException(
+                            exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
+                        if self.activeEvaluationToken === token {
+                            self.activeEvaluationToken = nil
+                            self.activeTerminateFlag = nil
+                        }
+                        if token.isRevoked {
+                            controller.complete(.failure(CancellationError()))
+                            return
+                        }
+                        if message == Self.terminationMessage {
+                            controller.complete(.failure(token.timedOut(after: timeout)))
+                        } else {
+                            controller.complete(.failure(token.failed(message)))
+                        }
+                        return
+                    }
+
+                    if let rawResult, isThenable {
                         let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
                             guard !token.isRevoked, self.activeEvaluationToken === token else {
                                 jsCtx.exception = nil
@@ -509,13 +543,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                             }
                             let exception = jsCtx.exception
                             jsCtx.exception = nil
+                            let exceptionMessage = exception.map {
+                                self.describeException(
+                                    $0, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
+                            }
                             if self.activeEvaluationToken === token {
                                 self.activeEvaluationToken = nil
                                 self.activeTerminateFlag = nil
                             }
                             guard !token.isRevoked else { return }
-                            if let exception {
-                                let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                            if let message = exceptionMessage {
                                 if message == Self.terminationMessage {
                                     controller.complete(.failure(token.timedOut(after: timeout)))
                                 } else {
@@ -537,13 +574,16 @@ public final class OhmJSREPL: @unchecked Sendable {
                             }
                             let exception = jsCtx.exception
                             jsCtx.exception = nil
+                            let exceptionMessage = exception.map {
+                                self.describeException(
+                                    $0, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
+                            }
                             if self.activeEvaluationToken === token {
                                 self.activeEvaluationToken = nil
                                 self.activeTerminateFlag = nil
                             }
                             guard !token.isRevoked else { return }
-                            if let exception {
-                                let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                            if let message = exceptionMessage {
                                 if message == Self.terminationMessage {
                                     controller.complete(.failure(token.timedOut(after: timeout)))
                                 } else {
@@ -565,6 +605,8 @@ public final class OhmJSREPL: @unchecked Sendable {
                         }
                         if let exception = jsCtx.exception {
                             jsCtx.exception = nil
+                            let message = self.describeException(
+                                exception, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
                             if self.activeEvaluationToken === token {
                                 self.activeEvaluationToken = nil
                                 self.activeTerminateFlag = nil
@@ -573,7 +615,6 @@ public final class OhmJSREPL: @unchecked Sendable {
                                 controller.complete(.failure(CancellationError()))
                                 return
                             }
-                            let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
                             if message == Self.terminationMessage {
                                 controller.complete(.failure(token.timedOut(after: timeout)))
                             } else {
@@ -588,6 +629,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                         }
                         let exception = jsCtx.exception
                         jsCtx.exception = nil
+                        let exceptionMessage = exception.map {
+                            self.describeException($0, in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit)
+                        }
                         if self.activeEvaluationToken === token {
                             self.activeEvaluationToken = nil
                             self.activeTerminateFlag = nil
@@ -596,8 +640,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                             controller.complete(.failure(CancellationError()))
                             return
                         }
-                        if let exception {
-                            let message = SecretRedactor.redact(exception.toString() ?? "Unknown JS exception")
+                        if let message = exceptionMessage {
                             if message == Self.terminationMessage {
                                 controller.complete(.failure(token.timedOut(after: timeout)))
                             } else {
@@ -741,10 +784,12 @@ public final class OhmJSREPL: @unchecked Sendable {
                         throw AgentDispatchError.privateSpaceReadBlocked
                     }
                 }
-                guard let token, !token.isRevoked, !Task.isCancelled else {
+                guard let token,
+                    await self.dispatcher.setAttachedTabID(
+                        uuid, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
+                else {
                     throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                 }
-                await self.dispatcher.setAttachedTabID(uuid)
                 return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
             }
         }
@@ -764,10 +809,12 @@ public final class OhmJSREPL: @unchecked Sendable {
                 guard nonPrivate.contains(where: { $0.id == active }) else {
                     throw AgentDispatchError.privateSpaceReadBlocked
                 }
-                guard let token, !token.isRevoked, !Task.isCancelled else {
+                guard let token,
+                    await self.dispatcher.setAttachedTabID(
+                        active, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
+                else {
                     throw OhmJSREPLError.bridgeFailed("Evaluation expired")
                 }
-                await self.dispatcher.setAttachedTabID(active)
                 return OhmJSON.string(["attached": active.uuidString, "id": active.uuidString])
             }
         }
@@ -1398,12 +1445,34 @@ public final class OhmJSREPL: @unchecked Sendable {
             """)
     }
 
+    private func describeException(
+        _ exception: JSValue,
+        in jsCtx: JSContext,
+        terminateFlag: TerminateFlag,
+        pollLimit: Double
+    ) -> String {
+        let raw = runWithExecutionLimit(in: jsCtx, terminateFlag: terminateFlag, pollLimit: pollLimit) {
+            exception.toString() ?? "Unknown JS exception"
+        }
+        if jsCtx.exception != nil {
+            jsCtx.exception = nil
+            return terminateFlag.shouldStop() ? Self.terminationMessage : "Unknown JS exception"
+        }
+        return SecretRedactor.redact(raw)
+    }
+
     private func runWithExecutionLimit<T>(
         in jsCtx: JSContext,
         terminateFlag: TerminateFlag,
         pollLimit: Double,
         _ work: () -> T
     ) -> T {
+        let isOutermost = executionLimitDepth == 0
+        executionLimitDepth += 1
+        defer { executionLimitDepth -= 1 }
+        guard isOutermost else {
+            return work()
+        }
         let groupRef = JSContextGetGroup(jsCtx.jsGlobalContextRef)
         return withExtendedLifetime(terminateFlag) {
             let flagPtr = Unmanaged.passUnretained(terminateFlag).toOpaque()

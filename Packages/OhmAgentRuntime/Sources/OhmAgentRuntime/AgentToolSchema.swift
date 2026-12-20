@@ -724,6 +724,12 @@ public actor AgentToolDispatcher {
         invalidatePendingGrantsOnMutation()
     }
 
+    public func setAttachedTabID(_ id: UUID?, ifAuthorized: @Sendable () -> Bool) -> Bool {
+        guard ifAuthorized() else { return false }
+        setAttachedTabID(id)
+        return true
+    }
+
     public func setAttachedTabIDs(_ ids: Set<UUID>, activeTabID: UUID? = nil) {
         attachedTabIDs = ids
         if let activeTabID, ids.contains(activeTabID) {
@@ -1213,8 +1219,14 @@ public actor AgentToolDispatcher {
                 }
                 if !blocked.isEmpty {
                     let recovered = await recoverBlockedPages(
-                        blocked, bridge: bridge, context: context, maxChars: maxChars, maxLinks: 12)
-                    for (idx, fixed) in recovered { if let fixed { fetched[idx] = fixed } }
+                        blocked, bridge: bridge, context: context, maxChars: maxChars, maxLinks: 12,
+                        allowedOrigins: scopeTaintGate.readCredentialed ? inScopeOrigins : nil)
+                    for (idx, fixed, isCredentialed) in recovered {
+                        if isCredentialed {
+                            scopeTaintGate.markReadCredentialed()
+                        }
+                        if let fixed { fetched[idx] = fixed }
+                    }
                     let orig = responses[rIdx]
                     responses[rIdx] = BrowserFetchService.SearchResponse(
                         query: orig.query, hits: orig.hits, fetched: fetched, error: orig.error)
@@ -1262,8 +1274,14 @@ public actor AgentToolDispatcher {
             }
             if !blocked.isEmpty {
                 let recovered = await recoverBlockedPages(
-                    blocked, bridge: bridge, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks)
-                for (idx, fixed) in recovered { if let fixed { pages[idx] = fixed } }
+                    blocked, bridge: bridge, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks,
+                    allowedOrigins: allowedOrigins)
+                for (idx, fixed, isCredentialed) in recovered {
+                    if isCredentialed {
+                        scopeTaintGate.markReadCredentialed()
+                    }
+                    if let fixed { pages[idx] = fixed }
+                }
             }
         }
         scopeTaintGate.markReadUntrusted()
@@ -1282,39 +1300,60 @@ public actor AgentToolDispatcher {
         bridge: any OhmBrowserBridge,
         context: AgentPolicyContext,
         maxChars: Int,
-        maxLinks: Int
-    ) async -> [(Int, BrowserFetchService.FetchedPage?)] {
+        maxLinks: Int,
+        allowedOrigins: Set<String>?
+    ) async -> [(Int, BrowserFetchService.FetchedPage?, Bool)] {
         guard context.trustDialMode != .look, !context.isPrivateSpace else { return [] }
+        let normalizedAllowed = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
         let allowed = blocked.filter { _, rawURL in
             guard let url = URL(string: rawURL) else { return false }
+            if let normalizedAllowed {
+                guard let origin = Self.canonicalOrigin(for: url)?.lowercased(),
+                    normalizedAllowed.contains(origin)
+                else {
+                    return false
+                }
+            }
             return (try? authorizeOutboundURL(url)) != nil
         }
         guard !allowed.isEmpty else { return [] }
         let safeMaxChars = max(0, maxChars)
         let safeMaxLinks = max(0, maxLinks)
-        return await allowed.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?) in
+        return await allowed.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?, Bool) in
             let (idx, rawURL) = item
-            guard let url = URL(string: rawURL) else { return (idx, nil) }
+            guard let url = URL(string: rawURL) else { return (idx, nil, false) }
             do {
                 let tab = try await bridge.openBackgroundTab(url: url)
                 defer { Task { _ = await bridge.closeTab(id: tab.id) } }
                 let read = try await bridge.readPage(tabID: tab.id)
+                let finalURLString = read.url.isEmpty ? rawURL : read.url
+                if let normalizedAllowed {
+                    guard let finalURL = URL(string: finalURLString),
+                        let finalOrigin = Self.canonicalOrigin(for: finalURL)?.lowercased(),
+                        normalizedAllowed.contains(finalOrigin)
+                    else {
+                        return (idx, nil, false)
+                    }
+                }
                 let joined = read.paragraphs.joined(separator: "\n")
+                let isCredentialed = Self.isCredentialedContent(
+                    urlString: finalURLString, title: read.title, body: joined)
                 let capped = joined.count > safeMaxChars ? String(joined.prefix(safeMaxChars)) + "…" : joined
                 if !capped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     return (
                         idx,
                         BrowserFetchService.FetchedPage(
-                            url: rawURL, finalURL: read.url.isEmpty ? rawURL : read.url,
+                            url: rawURL, finalURL: finalURLString,
                             status: 200, contentType: "text/html (browser-fallback)",
                             title: read.title, text: capped,
                             links: Array(read.links.prefix(safeMaxLinks)),
                             truncated: joined.count > safeMaxChars, error: nil
-                        )
+                        ),
+                        isCredentialed
                     )
                 }
             } catch {}
-            return (idx, nil)
+            return (idx, nil, false)
         }
     }
 
@@ -2008,6 +2047,11 @@ public actor AgentToolDispatcher {
         }
         if returnRead, let readResult = try? await bridge.readPage(tabID: tab.id) {
             scopeTaintGate.markReadUntrusted()
+            if Self.isCredentialedContent(
+                urlString: readResult.url, title: readResult.title, body: readResult.paragraphs.joined(separator: " "))
+            {
+                scopeTaintGate.markReadCredentialed()
+            }
             if !readResult.title.isEmpty { dict["title"] = readResult.title }
             dict["paragraphs"] = readResult.paragraphs
             dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }

@@ -14,6 +14,7 @@ struct OrbitMobileAskView: View {
 
     var showsHeader: Bool = true
     var space: SpaceModel? = nil
+    var isPrivateBrowsing: Bool? = nil
     var pageContext: BrowserAskPageContext? = nil
     var bottomOverlayInset: CGFloat = 0
     var onOpenDevicesSettings: (() -> Void)? = nil
@@ -56,6 +57,9 @@ struct OrbitMobileAskView: View {
     }
 
     private var resolvedSpaceState: (space: SpaceModel?, isPrivate: Bool) {
+        if isPrivateBrowsing == true {
+            return (nil, true)
+        }
         let candidate: SpaceModel?
         if let space {
             candidate = space
@@ -64,19 +68,27 @@ struct OrbitMobileAskView: View {
         } else {
             candidate = nil
         }
-        guard let core else { return (candidate, false) }
+        guard let core else { return (candidate, isPrivateBrowsing ?? false) }
         if let candidate,
             let workspace = core.state.workspaces.values.first(where: { $0.spaces.model(candidate.id) != nil }),
             workspace.kind.isPrivate
         {
             return (nil, true)
         }
-        if candidate == nil,
-            core.state.windows.count == 1,
-            let window = core.state.windows.values.first,
-            core.state.workspaces[window.workspaceID]?.kind.isPrivate == true
-        {
-            return (nil, true)
+        if candidate == nil, isPrivateBrowsing == nil {
+            if core.state.windows.count == 1,
+                let window = core.state.windows.values.first,
+                core.state.workspaces[window.workspaceID]?.kind.isPrivate == true
+            {
+                return (nil, true)
+            }
+            if core.state.windows.count > 1,
+                core.state.windows.values.contains(where: {
+                    core.state.workspaces[$0.workspaceID]?.kind.isPrivate == true
+                })
+            {
+                return (nil, true)
+            }
         }
         if let candidate,
             candidate.settings.requiresAuthentication,

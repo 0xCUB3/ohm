@@ -326,7 +326,7 @@ public enum OhmMCPStdioBridge {
             Darwin.close(fd)
             return nil
         }
-        SubprocessLifecycle.configureBoundedSocket(fd: fd)
+        SubprocessLifecycle.configureBoundedSocket(fd: fd, sendTimeoutSeconds: 10)
         return fd
     }
 
@@ -407,13 +407,14 @@ private final class BridgeConnection: Sendable {
         }
     }
 
-    func writeFrame(_ data: Data) -> Bool {
+    func writeFrame(_ data: Data, beforeShutdownOnFailure: (() -> Void)? = nil) -> Bool {
         writeLock.withLock { _ in
             guard let targetFD = beginWrite() else { return false }
             defer { endOp() }
             if OhmMCPStdioBridge.writeAll(fd: targetFD, data: data) {
                 return true
             }
+            beforeShutdownOnFailure?()
             shutdownSocket()
             return false
         }
@@ -475,8 +476,9 @@ private final class BridgeConnection: Sendable {
         }
     }
 
-    func removePending(_ id: MCPRequestID) {
-        state.withLock { _ = $0.pending.removeValue(forKey: id) }
+    @discardableResult
+    func removePending(_ id: MCPRequestID) -> Bool {
+        state.withLock { $0.pending.removeValue(forKey: id) != nil }
     }
 
     /// Marks the connection dead and hands back every request it still owed a reply.
@@ -610,8 +612,22 @@ private final class StdioSession {
                 live = connection
             }
             if live.addPending(id, method: method) {
-                if live.writeFrame(encode(frame)) { return }
-                live.removePending(id)
+                var removedPendingBeforeShutdown = false
+                if live.writeFrame(
+                    encode(frame),
+                    beforeShutdownOnFailure: {
+                        removedPendingBeforeShutdown = live.removePending(id)
+                    }
+                ) {
+                    return
+                }
+                let ownsRetry = removedPendingBeforeShutdown || live.removePending(id)
+                retire(live)
+                if !ownsRetry {
+                    // The reader already drained and answered this request before we could retry it.
+                    return
+                }
+                continue
             }
             retire(live)
         }

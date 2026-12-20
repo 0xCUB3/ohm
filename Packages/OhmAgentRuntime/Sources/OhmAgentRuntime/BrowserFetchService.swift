@@ -62,7 +62,9 @@ public enum BrowserFetchService {
         let initialURL: URL
         let allowedOrigins: Set<String>?
         private let blocked = Mutex(false)
-        private let metricsState = Mutex<(finished: Bool, waiters: [CheckedContinuation<Void, Never>])>((false, []))
+        private let metricsState = Mutex<
+            (validated: Bool, completed: Bool, waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)])
+        >((false, false, []))
 
         var wasBlocked: Bool {
             blocked.withLock { $0 }
@@ -80,33 +82,56 @@ public enum BrowserFetchService {
 
         // MARK: - Actions
 
-        func waitForMetrics(timeoutMilliseconds: Int = 250) async {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let shouldWait = metricsState.withLock { state -> Bool in
-                    if state.finished { return false }
-                    state.waiters.append(continuation)
-                    return true
+        func waitForMetrics(timeoutMilliseconds: Int = 1_000) async -> Bool {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let waiterID = UUID()
+                let immediateResult = metricsState.withLock { state -> Bool? in
+                    if state.validated { return true }
+                    if state.completed { return false }
+                    state.waiters.append((waiterID, continuation))
+                    return nil
                 }
-                guard shouldWait else {
-                    continuation.resume()
+                if let immediateResult {
+                    continuation.resume(returning: immediateResult)
                     return
                 }
                 Task.detached { [weak self] in
                     try? await Task.sleep(for: .milliseconds(timeoutMilliseconds))
-                    self?.markMetricsFinished()
+                    self?.expireWaiter(id: waiterID)
                 }
             }
         }
 
-        private func markMetricsFinished() {
-            let waiters = metricsState.withLock { state -> [CheckedContinuation<Void, Never>] in
-                guard !state.finished else { return [] }
-                state.finished = true
-                defer { state.waiters.removeAll() }
-                return state.waiters
+        private func expireWaiter(id: UUID) {
+            let waiter = metricsState.withLock { state -> CheckedContinuation<Bool, Never>? in
+                guard let index = state.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                return state.waiters.remove(at: index).continuation
+            }
+            waiter?.resume(returning: false)
+        }
+
+        private func markMetricsValidated() {
+            let waiters = metricsState.withLock { state -> [CheckedContinuation<Bool, Never>] in
+                state.validated = true
+                state.completed = true
+                let pending = state.waiters.map(\.continuation)
+                state.waiters.removeAll()
+                return pending
             }
             for waiter in waiters {
-                waiter.resume()
+                waiter.resume(returning: true)
+            }
+        }
+
+        private func markTaskCompleted() {
+            let (validated, waiters) = metricsState.withLock { state -> (Bool, [CheckedContinuation<Bool, Never>]) in
+                state.completed = true
+                let pending = state.waiters.map(\.continuation)
+                state.waiters.removeAll()
+                return (state.validated, pending)
+            }
+            for waiter in waiters {
+                waiter.resume(returning: validated)
             }
         }
 
@@ -133,7 +158,7 @@ public enum BrowserFetchService {
             task: URLSessionTask,
             didFinishCollecting metrics: URLSessionTaskMetrics
         ) {
-            defer { markMetricsFinished() }
+            defer { markMetricsValidated() }
             for transaction in metrics.transactionMetrics {
                 guard transaction.resourceFetchType == .networkLoad, !transaction.isProxyConnection else {
                     continue
@@ -149,7 +174,7 @@ public enum BrowserFetchService {
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            markMetricsFinished()
+            markTaskCompleted()
         }
     }
 
@@ -407,8 +432,8 @@ public enum BrowserFetchService {
             if bodyTruncated || redirectGuard.wasBlocked {
                 bytes.task.cancel()
             }
-            await redirectGuard.waitForMetrics()
-            if redirectGuard.wasBlocked {
+            let metricsValidated = await redirectGuard.waitForMetrics()
+            if redirectGuard.wasBlocked || !metricsValidated {
                 let errorMessage =
                     finalURL == url ? "Blocked private or disallowed host" : "Blocked redirect to disallowed host"
                 return FetchedPage(

@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 import OhmCore
+import OhmPageProbe
+import WebKit
 import XCTest
 
 @testable import Ohm
@@ -451,6 +453,57 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         controller.clearTrackedSecrets(forTab: tabID)
         XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
         XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
+    }
+
+    func testAgentWorldPreflightBlocksVaultFillAfterPageWorldScriptAndPushState() async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let delegate = NavigationFinishedDelegate()
+        webView.navigationDelegate = delegate
+        let html = """
+            <!doctype html><html><body>
+              <form><input id="u" type="email"><input id="p" type="password"></form>
+            </body></html>
+            """
+        let baseURL = try XCTUnwrap(URL(string: "https://login.example.com/sign-in"))
+        try await delegate.load(html: html, baseURL: baseURL, in: webView)
+
+        let preflightBody = OhmOhmBrowserBridge.agentWorldPreflightBody(expectedOrigin: "https://login.example.com")
+        let preflightResult =
+            try await webView.callAsyncJavaScript(
+                preflightBody, arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? [String: Any]
+        XCTAssertEqual(preflightResult?["ok"] as? Bool, true)
+
+        let pageScript = OhmOhmBrowserBridge.atomicEvaluateBody(
+            expectedOrigin: "https://login.example.com",
+            scriptBody: "history.pushState({}, '', '/next'); return location.pathname;",
+            isExpression: false
+        )
+        let pageResult =
+            try await webView.callAsyncJavaScript(
+                pageScript, arguments: [:], in: nil, contentWorld: .page
+            ) as? [String: Any]
+        XCTAssertEqual(pageResult?["ok"] as? Bool, true)
+        XCTAssertEqual(pageResult?["value"] as? String, "/next")
+
+        let fillScript = ProbeScript.vaultFillLoginScript(
+            username: "alice@example.com",
+            password: "s3cr3t-password",
+            expectedOrigin: "https://login.example.com"
+        )
+        let fillResult =
+            try await webView.callAsyncJavaScript(
+                "return (\(fillScript));", arguments: [:], in: nil, contentWorld: .defaultClient
+            ) as? [String: Any]
+        XCTAssertEqual(fillResult?["ok"] as? Bool, false)
+        XCTAssertEqual(fillResult?["error"] as? String, "custom_script_ran")
+
+        let values =
+            try await webView.callAsyncJavaScript(
+                "return [document.getElementById('u').value, document.getElementById('p').value];",
+                arguments: [:], in: nil, contentWorld: .page
+            ) as? [String]
+        XCTAssertEqual(values, ["", ""])
     }
 
     func testSpaceVaultCopyAndDeleteTransfersPasskeysAndClearsSourcePolicy() async throws {
@@ -938,5 +991,32 @@ private actor FailingOnceCredentialVault: CredentialVault {
         async throws
     {
         try await base.saveExtras(extras, for: descriptor, in: spaceID)
+    }
+}
+
+@MainActor
+private final class NavigationFinishedDelegate: NSObject, WKNavigationDelegate {
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    func load(html: String, baseURL: URL, in webView: WKWebView) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            webView.loadHTMLString(html, baseURL: baseURL)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        continuation?.resume()
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        continuation?.resume(throwing: error)
+        continuation = nil
     }
 }

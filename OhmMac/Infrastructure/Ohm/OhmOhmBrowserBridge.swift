@@ -1163,6 +1163,49 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         application.vault.beginCustomEvaluation(forTab: tabID, documentToken: documentToken)
         defer { application.vault.endCustomEvaluation(forTab: tabID) }
 
+        let knownSecretsBefore = application.vault.recentSecrets(forTab: tabID)
+        if inPageWorld {
+            // Check untamperable `.agent`-world Vault markers and stamp `window.__ohmCustomScriptRan`
+            // in `.agent` BEFORE executing in `.page`, so Vault's `.agent` checks always observe the stamp
+            // across WebKit/Chromium isolated worlds even after pushState or BFCache restores.
+            let preflightWrapped =
+                "(async () => {\n"
+                + Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
+                + "\n})()"
+            let preflightRaw: Any?
+            do {
+                preflightRaw = try await probe(targetPage, world: .agent).evaluateJSON(preflightWrapped)
+            } catch {
+                throw BrowserBridgeError.scriptError(
+                    SecretRedactor.redact(error.localizedDescription, knownSecrets: knownSecretsBefore))
+            }
+            guard let preflightDict = preflightRaw as? [String: Any] else { throw blocked }
+            if preflightDict["ok"] as? Bool != true {
+                if preflightDict["error"] as? String == "origin_mismatch" { throw originMismatch }
+                throw blocked
+            }
+            // Re-validate privacy, Space lock, Vault state, and canonical origin after the async preflight hop.
+            if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
+            let recheckedPage = try page(tabID)
+            guard !recheckedPage.isPrivateBrowsing else {
+                throw BrowserBridgeError.scriptError("Custom JavaScript evaluation is blocked in Private browsing.")
+            }
+            if let expectedOrigin {
+                guard let documentURL = recheckedPage.live.documentURL,
+                    let liveOrigin = ProbeScript.originString(for: documentURL),
+                    liveOrigin != "null",
+                    liveOrigin.lowercased() == expectedOrigin.lowercased()
+                else {
+                    throw originMismatch
+                }
+            }
+            if application.vault.isVaultFilledDocument(
+                forTab: tabID, documentToken: recheckedPage.committedNavigationCount)
+            {
+                throw blocked
+            }
+        }
+
         let wrapped =
             "(async () => {\n"
             + Self.atomicEvaluateBody(
@@ -1710,6 +1753,60 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 message: String(__ohmError && __ohmError.message ? __ohmError.message : __ohmError)
               };
             }
+            """
+    }
+
+    /// `.agent`-world preflight body that checks origin, checks untamperable Vault DOM/window markers,
+    /// and stamps immutable `window.__ohmCustomScriptRan = true` in `.agent` before any `.page`-world eval.
+    static func agentWorldPreflightBody(expectedOrigin: String?) -> String {
+        let encodedOrigin: String
+        if let expectedOrigin,
+            let data = try? JSONSerialization.data(withJSONObject: [expectedOrigin.lowercased()]),
+            let array = String(data: data, encoding: .utf8),
+            array.count >= 2
+        {
+            encodedOrigin = String(array.dropFirst().dropLast())
+        } else {
+            encodedOrigin = "null"
+        }
+        return """
+            const __ohmExpectedOrigin = \(encodedOrigin);
+            if (__ohmExpectedOrigin !== null) {
+              const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
+              if (__ohmActualOrigin !== __ohmExpectedOrigin) {
+                return { ok: false, error: 'origin_mismatch' };
+              }
+            }
+            if (window.__ohmVaultDocumentFilled === true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            const __ohmHasFilled = (root) => {
+              if (!root || typeof root.querySelector !== 'function') return false;
+              if (root.querySelector('[data-ohm-vault-filled]')) return true;
+              for (const node of root.querySelectorAll('*')) {
+                if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
+                if (node.tagName === 'IFRAME') {
+                  try {
+                    if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
+                  } catch (_) {}
+                }
+              }
+              return false;
+            };
+            if (__ohmHasFilled(document)) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            try {
+              if (window.__ohmCustomScriptRan !== true) {
+                Object.defineProperty(window, '__ohmCustomScriptRan', {
+                  value: true, writable: false, configurable: false
+                });
+              }
+            } catch (_) {}
+            if (window.__ohmCustomScriptRan !== true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            return { ok: true };
             """
     }
 

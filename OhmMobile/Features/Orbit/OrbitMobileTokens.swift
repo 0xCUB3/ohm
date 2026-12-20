@@ -365,6 +365,7 @@ struct OrbitMobilePageCardView: View {
     let space: SpaceModel?
     let page: MobileBrowserPage?
     let spaceAccess: BrowserSpaceAccessController
+    var isPrivateBrowsing: Bool = false
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
     let emptyEmblemSize: CGFloat
@@ -431,7 +432,9 @@ struct OrbitMobilePageCardView: View {
         case .ask?:
             OrbitMobileAskView(
                 showsHeader: true,
-                pageContext: askPageContext,
+                space: space,
+                isPrivateBrowsing: isPrivateBrowsing,
+                pageContext: isPrivateBrowsing ? nil : askPageContext,
                 bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
                 onOpenDevicesSettings: onOpenDevicesSettings ?? onOpenSettings
             )
