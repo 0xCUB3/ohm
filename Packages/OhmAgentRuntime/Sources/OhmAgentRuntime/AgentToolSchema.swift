@@ -655,7 +655,7 @@ public actor AgentToolDispatcher {
 
     private var hasExplicitPendingGrant = false
     private var inScopeOrigins: Set<String> = []
-    private var lastCredentialedOrigin: String?
+    private var credentialedOrigins: Set<String> = []
     private var lastReadOrigin: String?
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
     private var latestGenerationByTabID: [UUID: Int] = [:]
@@ -752,7 +752,7 @@ public actor AgentToolDispatcher {
 
     public func resetScopeForNewRun(isPrivate: Bool = false, keepOnThisMac: Bool = false) {
         inScopeOrigins.removeAll()
-        lastCredentialedOrigin = nil
+        credentialedOrigins.removeAll()
         lastReadOrigin = nil
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
@@ -2023,7 +2023,9 @@ public actor AgentToolDispatcher {
             effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
         }
         let candidateSource =
-            effectiveTaint.readCredentialed ? (lastCredentialedOrigin ?? lastReadOrigin) : lastReadOrigin
+            effectiveTaint.readCredentialed
+            ? (credentialedSourceOrigin(forTargetOrigin: request.targetOrigin) ?? lastReadOrigin)
+            : lastReadOrigin
         let sourceOrigin = candidateSource.flatMap { Self.strictCanonicalOrigin(forURLString: $0) }
         let enriched = request.withScopeContext(taint: effectiveTaint, sourceOrigin: sourceOrigin)
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(enriched) }
@@ -2228,8 +2230,8 @@ public actor AgentToolDispatcher {
             && (Self.isSubmitSendOrDelete(action: action, ref: ref, targetName: targetName, text: text)
                 || matchedRef?.isSubmitLike == true)
         let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
-        // Evaluate blast-radius hard blocks BEFORE marking the target sensitive so a sensitive
-        // target field cannot overwrite `lastCredentialedOrigin` and disguise a cross-origin write.
+        // Evaluate blast-radius hard blocks BEFORE marking the target sensitive, and keep
+        // `credentialedOrigins` monotonic so touching a second site never washes prior provenance.
         if mutates {
             try enforceBlastRadiusNotBlocked(
                 kind: isIrreversible ? .submit : .fill,
@@ -2271,7 +2273,10 @@ public actor AgentToolDispatcher {
         if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
             effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
         }
-        let rawSourceOrigin = effectiveTaint.readCredentialed ? lastCredentialedOrigin : lastReadOrigin
+        let rawSourceOrigin =
+            effectiveTaint.readCredentialed
+            ? credentialedSourceOrigin(forTargetOrigin: targetOrigin)
+            : lastReadOrigin
         let proposed = ProposedBrowserAction(
             kind: kind,
             origin: targetOrigin ?? "unknown-target",
@@ -2503,9 +2508,20 @@ public actor AgentToolDispatcher {
 
     private func markCredentialed(origin: String?) {
         scopeTaintGate.markReadCredentialed()
-        if let origin {
-            lastCredentialedOrigin = origin
+        if let origin, let canonical = Self.strictCanonicalOrigin(forURLString: origin) {
+            credentialedOrigins.insert(canonical)
         }
+    }
+
+    /// Monotonic credentialed provenance: once any credentialed origin has been read, touching or
+    /// focusing another origin cannot erase prior origins, so any write to a different origin
+    /// deterministically surfaces a foreign credentialed source.
+    private func credentialedSourceOrigin(forTargetOrigin targetOrigin: String?) -> String? {
+        let sorted = credentialedOrigins.sorted()
+        if let targetOrigin, let foreign = sorted.first(where: { $0 != targetOrigin }) {
+            return foreign
+        }
+        return sorted.first
     }
 
     private static func strictCanonicalOrigin(for url: URL) -> String? {
