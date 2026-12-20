@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "ask-native-math-and-tables",
+      "category": "improved",
+      "message": "Render LaTeX math and Markdown tables natively in Ask replies, with centered display equations and inline math in headings and tables.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-chronological-timeline-and-scroll",
+      "category": "improved",
+      "message": "Show reasoning and tool steps in chronological order in Ask, hide empty work headers on plain replies, and keep transcripts pinned to the bottom until you scroll up.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-native-sidebar-and-done-label",
+      "category": "improved",
+      "message": "Use a native macOS sidebar list for Ask threads with keyboard navigation, unify \"Mark as Done\" and \"Reopen\" actions, and combine composer context chips inside the input card.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-ios-receipts-and-copy",
+      "category": "improved",
+      "message": "Add action receipts, attachments, approval counts, code-block copy, Share, and Edit & Resend to Ask on iPhone and iPad.",
+      "platforms": ["ios"]
+    }
+  ]
+}

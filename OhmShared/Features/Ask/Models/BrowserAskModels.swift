@@ -154,6 +154,35 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var detail: String?
     var isFinished = false
     var isError = false
+    /// Character offset into `BrowserAskTurn.reasoning` when this step began,
+    /// or `nil` for legacy steps persisted before offsets were recorded.
+    var reasoningOffset: Int? = nil
+
+    init(
+        id: String,
+        toolName: String,
+        detail: String? = nil,
+        isFinished: Bool = false,
+        isError: Bool = false,
+        reasoningOffset: Int? = nil
+    ) {
+        self.id = id
+        self.toolName = toolName
+        self.detail = detail
+        self.isFinished = isFinished
+        self.isError = isError
+        self.reasoningOffset = reasoningOffset
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        toolName = try values.decode(String.self, forKey: .toolName)
+        detail = try values.decodeIfPresent(String.self, forKey: .detail)
+        isFinished = try values.decodeIfPresent(Bool.self, forKey: .isFinished) ?? false
+        isError = try values.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+        reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset)
+    }
 }
 
 /// An action an agent asks the person to allow before it runs.
@@ -377,18 +406,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         return prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Quiet duration label ("Worked for 9s") once the turn has finished and
-    /// recorded a finish timestamp, or nil when unavailable.
-    var workedDurationLabel: String? {
-        guard !state.isRunning, let finishedAt else { return nil }
-        let seconds = max(1, Int(finishedAt.timeIntervalSince(startedAt).rounded()))
-        if seconds < 60 { return String(localized: "Worked for \(seconds)s") }
-        let minutes = seconds / 60
-        let rem = seconds % 60
-        return rem == 0
-            ? String(localized: "Worked for \(minutes)m")
-            : String(localized: "Worked for \(minutes)m \(rem)s")
-    }
+    /// Whether this turn recorded tool steps or reasoning worth showing in the timeline.
+    var hasWorkLog: Bool { !steps.isEmpty || !reasoning.isEmpty }
 
     enum CodingKeys: String, CodingKey {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,

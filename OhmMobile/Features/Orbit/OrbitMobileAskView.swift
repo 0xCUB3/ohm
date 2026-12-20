@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Clean, 100% self-contained Orbit Ask surface for normal Tabs (`NativeView.ask`)
-/// and iPad Split Panes. Renders native Latin Modern LaTeX via `OrbitAskMarkdownView`,
-/// quiet collapsible `Worked for 3s ›` steps, optional Memory footnotes, inline
+/// Clean, self-contained Orbit Ask surface for normal Tabs (`NativeView.ask`)
+/// and iPad Split Panes. Renders native SwiftUI Markdown and math via `OrbitAskMarkdownView`,
+/// quiet collapsible work timelines, optional Memory footnotes, inline
 /// approvals, and a slim bottom composer with zero legacy Ohm UI dependencies.
 struct OrbitMobileAskView: View {
     // MARK: - Static Variables
@@ -39,6 +39,7 @@ struct OrbitMobileAskView: View {
                 OrbitMobileAskContent(
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
+                    core: core,
                     showsHeader: showsHeader,
                     space: state.space,
                     isPrivateBrowsing: state.isPrivate,
@@ -116,15 +117,11 @@ private struct OrbitMobileAskContent: View {
 
     private static let readingColumnWidth: CGFloat = 680
 
-    private struct TranscriptScrollKey: Equatable {
-        let turnCount: Int
-        let lastReply: String
-    }
-
     // MARK: - Variables
 
     let ask: AskSessionStore
     let deviceLink: DeviceLinkSessionStore
+    let core: OhmKernel?
     let showsHeader: Bool
     let space: SpaceModel?
     let isPrivateBrowsing: Bool
@@ -143,12 +140,10 @@ private struct OrbitMobileAskContent: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var attachesPage = OrbitMobileAskView.prefersAttachingPage
-    @State private var isNearBottom = true
-    @State private var hasUnseenUpdates = false
-    @State private var isRetryingHost = false
-    @State private var scrollToBottomRequest = 0
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
+    @State private var attachesPage = OrbitMobileAskView.prefersAttachingPage
+    @State private var isRetryingHost = false
+    @State private var scrollToBottomTrigger = 0
     @FocusState private var isComposerFocused: Bool
 
     private var draftBinding: Binding<String> {
@@ -236,6 +231,10 @@ private struct OrbitMobileAskContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(askBackdrop)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTintKey)
+        .onAppear(perform: installSpaceAuthorizationHooks)
+        .task(id: core.map(ObjectIdentifier.init)) {
+            installSpaceAuthorizationHooks()
+        }
     }
 
     private var askBackdrop: some View {
@@ -271,47 +270,21 @@ private struct OrbitMobileAskContent: View {
     private var headerBar: some View {
         HStack(spacing: 8) {
             Menu {
-                let buckets = ask.triageBuckets(
-                    workingShelfEnabled: workingShelfEnabled,
-                    isSpaceLocked: isSpaceLocked,
-                    spaceIDForTab: spaceIDForTab
+                OrbitAskThreadMenuContent(
+                    buckets: ask.triageBuckets(
+                        workingShelfEnabled: workingShelfEnabled,
+                        isSpaceLocked: isSpaceLocked,
+                        spaceIDForTab: spaceIDForTab
+                    ),
+                    selectedThreadID: activeThread?.id,
+                    onSelect: { ask.selectThread($0, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) }
                 )
-
-                if !buckets.pinned.isEmpty {
-                    Section("Pinned") {
-                        ForEach(buckets.pinned) { thread in
-                            threadMenuButton(thread)
-                        }
-                    }
-                }
-                if !buckets.active.isEmpty {
-                    Section("Active") {
-                        ForEach(buckets.active) { thread in
-                            threadMenuButton(thread)
-                        }
-                    }
-                }
-                if !buckets.working.isEmpty {
-                    Section("Working (\(buckets.working.count))") {
-                        ForEach(buckets.working) { thread in
-                            threadMenuButton(thread)
-                        }
-                    }
-                }
-                if !buckets.settled.isEmpty {
-                    Menu {
-                        ForEach(buckets.settled) { thread in
-                            threadMenuButton(thread)
-                        }
-                        .labelStyle(.titleAndIcon)
-                    } label: {
-                        Label("Settled (\(buckets.settled.count))", systemImage: "checkmark.circle")
-                    }
-                }
+                .labelStyle(.titleAndIcon)
 
                 if let thread = activeThread, thread.canSettle || thread.isSettled {
                     Divider()
                     settleButton(for: thread)
+                        .labelStyle(.titleAndIcon)
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -381,201 +354,112 @@ private struct OrbitMobileAskContent: View {
             }
         } label: {
             Label(
-                thread.isSettled ? "Un-settle" : "Settle",
+                thread.isSettled ? "Reopen" : "Mark as Done",
                 systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
             )
         }
     }
 
-    private func threadMenuButton(_ thread: BrowserAskThread) -> some View {
-        Button {
-            ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-        } label: {
-            let badge =
-                thread.pendingApproval != nil
-                ? " · Needs input"
-                : (thread.isRunning ? " · Working" : (thread.hasUnread ? " · Done" : ""))
-            let folder = thread.workspaceName.map { " [\($0)]" } ?? ""
-            Label {
-                Text(verbatim: "\(thread.title)\(folder)\(badge)")
-            } icon: {
-                if thread.id == activeThread?.id {
-                    Image(systemName: "checkmark")
-                } else if thread.pendingApproval != nil {
-                    Image(systemName: "exclamationmark.circle")
-                } else if thread.isRunning {
-                    Image(systemName: "ellipsis.circle")
-                } else {
-                    OrbitProviderIcon.menuImage(providerID: thread.providerID ?? ask.defaultProviderID, size: 14)
-                }
-            }
-        }
-    }
-
+    @ViewBuilder
     private var transcriptArea: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                if let thread = activeThread, !thread.turns.isEmpty {
-                    LazyVStack(alignment: .leading, spacing: 20) {
-                        ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
-                            VStack(alignment: .leading, spacing: 14) {
-                                if index > 0,
-                                    let handoff = OrbitAskHandoffRow.transition(
-                                        from: thread.turns[index - 1],
-                                        to: turn,
-                                        fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
-                                        ask: ask
-                                    )
-                                {
-                                    OrbitAskHandoffRow(
-                                        from: handoff.from,
-                                        to: handoff.to,
-                                        hairlineColor: palette.hairline
-                                    )
-                                }
-                                OrbitAskTurnContentView(
-                                    turn: turn,
-                                    isSteered: turn.isSteered,
-                                    showsPrompt: true,
-                                    resolvingApprovalIDs: ask.resolvingApprovalIDs,
-                                    approvalErrorsByID: ask.approvalErrorsByID,
-                                    onAnswerApproval: { approvalID, allowed, path in
-                                        ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-                                    },
-                                    onRetry: turn.id == thread.turns.last?.id && ask.sendBlocker(in: thread) == nil
-                                        ? { ask.retry(turn.id, in: thread.id) }
-                                        : nil,
-                                    onEditAndResend: { prompt in
-                                        ask.setDraft(prompt, for: thread.id)
-                                        isComposerFocused = true
-                                    }
+        if let thread = activeThread, !thread.turns.isEmpty {
+            OrbitAskTranscriptScrollView(
+                scrollIdentity: thread.id,
+                isRunning: thread.isRunning,
+                bottomInset: 12,
+                scrollToBottomTrigger: scrollToBottomTrigger
+            ) {
+                LazyVStack(alignment: .leading, spacing: 20) {
+                    ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
+                        VStack(alignment: .leading, spacing: 14) {
+                            if index > 0,
+                                let handoff = OrbitAskHandoffRow.transition(
+                                    from: thread.turns[index - 1],
+                                    to: turn,
+                                    fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
+                                    ask: ask
+                                )
+                            {
+                                OrbitAskHandoffRow(
+                                    from: handoff.from,
+                                    to: handoff.to,
+                                    hairlineColor: palette.hairline
                                 )
                             }
-                            .id(turn.id)
-                        }
-
-                        if let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
-                            OrbitAskHandoffRow(
-                                from: pending.from,
-                                to: pending.to,
-                                isPending: true,
-                                hairlineColor: palette.hairline
+                            OrbitAskTurnView(
+                                turn: turn,
+                                isSteeredTurn: turn.isSteered,
+                                isRemoteHost: thread.hostDeviceID != nil,
+                                showsPrompt: true,
+                                isCompact: horizontalSizeClass != .regular,
+                                resolvingApprovalIDs: ask.resolvingApprovalIDs,
+                                approvalErrorsByID: ask.approvalErrorsByID,
+                                pendingApprovalCount: turn.pendingApprovals.count,
+                                answer: { approvalID, allowed, path in
+                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
+                                },
+                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
+                                retry: turn.id == thread.turns.last?.id
+                                    ? { ask.retry(turn.id, in: thread.id) } : nil,
+                                retryBlocker: ask.sendBlocker(in: thread),
+                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
+                                onEditAndResend: { prompt in
+                                    ask.setDraft(prompt, for: thread.id)
+                                    isComposerFocused = true
+                                },
+                                showsShareButton: true
                             )
                         }
+                        .id(turn.id)
+                    }
 
-                        Color.clear
-                            .frame(height: 1)
-                            .id("ask-transcript-bottom")
-                    }
-                    .padding(.vertical, 16)
-                    .frame(maxWidth: Self.readingColumnWidth, alignment: .leading)
-                    .padding(.horizontal, horizontalMargin)
-                    .frame(maxWidth: .infinity)
-                } else {
-                    VStack(spacing: 12) {
-                        ZStack {
-                            if !reduceTransparency, let spaceTint {
-                                Circle()
-                                    .fill(
-                                        RadialGradient(
-                                            colors: [
-                                                spaceTint.opacity(palette.isDark ? 0.16 : 0.12),
-                                                Color.clear,
-                                            ],
-                                            center: .center,
-                                            startRadius: 4,
-                                            endRadius: 56
-                                        )
-                                    )
-                                    .frame(width: 112, height: 112)
-                            }
-                            OrbitOhmEmblem(size: 46)
-                                .foregroundStyle(palette.primaryText.opacity(0.18))
-                        }
-                        Text("Ask anything")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    .frame(maxWidth: Self.readingColumnWidth)
-                    .padding(.horizontal, horizontalMargin)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 84)
-                }
-            }
-            .id(activeThread?.id)
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                let maxY = max(0, geometry.contentSize.height - geometry.containerSize.height)
-                return maxY - geometry.contentOffset.y <= 96
-            } action: { _, nearBottom in
-                isNearBottom = nearBottom
-                if nearBottom {
-                    hasUnseenUpdates = false
-                }
-            }
-            .onChange(
-                of: TranscriptScrollKey(
-                    turnCount: activeThread?.turns.count ?? 0,
-                    lastReply: activeThread?.turns.last?.reply ?? ""
-                )
-            ) {
-                if isNearBottom {
-                    proxy.scrollTo("ask-transcript-bottom", anchor: .bottom)
-                } else {
-                    hasUnseenUpdates = true
-                }
-            }
-            .onChange(of: scrollToBottomRequest) {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    proxy.scrollTo("ask-transcript-bottom", anchor: .bottom)
-                }
-                isNearBottom = true
-                hasUnseenUpdates = false
-            }
-            .overlay(alignment: .bottom) {
-                if !isNearBottom, activeThread?.turns.isEmpty == false {
-                    Button {
-                        scrollToBottomRequest += 1
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("Jump to latest")
-                                .font(.system(size: 12, weight: .medium))
-                            if hasUnseenUpdates {
-                                Circle()
-                                    .fill(palette.primaryText)
-                                    .frame(width: 5, height: 5)
-                            }
-                        }
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .background(
-                            Capsule()
-                                .fill(baseSurfaceColor.opacity(0.94))
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(palette.hairline, lineWidth: 0.5)
-                                )
+                    if let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
+                        OrbitAskHandoffRow(
+                            from: pending.from,
+                            to: pending.to,
+                            isPending: true,
+                            hairlineColor: palette.hairline
                         )
-                        .shadow(color: Color.black.opacity(palette.isDark ? 0.28 : 0.10), radius: 8, y: 2)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 10)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
-                    )
                 }
+                .padding(.vertical, 16)
+                .frame(maxWidth: Self.readingColumnWidth, alignment: .leading)
+                .padding(.horizontal, horizontalMargin)
+                .frame(maxWidth: .infinity)
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isNearBottom)
-        }
-        .onChange(of: activeThread?.id) {
-            isNearBottom = true
-            hasUnseenUpdates = false
+            .scrollDismissesKeyboard(.interactively)
+        } else {
+            ScrollView {
+                VStack(spacing: 12) {
+                    ZStack {
+                        if !reduceTransparency, let spaceTint {
+                            Circle()
+                                .fill(
+                                    RadialGradient(
+                                        colors: [
+                                            spaceTint.opacity(palette.isDark ? 0.16 : 0.12),
+                                            Color.clear,
+                                        ],
+                                        center: .center,
+                                        startRadius: 4,
+                                        endRadius: 56
+                                    )
+                                )
+                                .frame(width: 112, height: 112)
+                        }
+                        OrbitOhmEmblem(size: 46)
+                            .foregroundStyle(palette.primaryText.opacity(0.18))
+                    }
+                    Text("Ask anything")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.secondaryText)
+                }
+                .frame(maxWidth: Self.readingColumnWidth)
+                .padding(.horizontal, horizontalMargin)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 84)
+            }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -768,15 +652,34 @@ private struct OrbitMobileAskContent: View {
         }
     }
 
+    private func installSpaceAuthorizationHooks() {
+        let kernel = core
+        ask.isSpaceLocked = { [weak kernel] spaceID in
+            guard let kernel else { return true }
+            for workspace in kernel.state.workspaces.values {
+                if let space = workspace.spaces.model(spaceID) {
+                    return OrbitMobileTokens.isSpaceLocked(space, in: kernel)
+                }
+            }
+            return true
+        }
+        ask.spaceIDForTab = { [weak kernel] tabID in
+            guard let kernel else { return nil }
+            return OrbitMobileTokens.spaceID(forTab: tabID, in: kernel)
+        }
+    }
+
     private func send() {
         guard !isPrivateBrowsing else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isActiveHostOffline else { return }
+        installSpaceAuthorizationHooks()
         let thread = activeThread ?? ask.startThread(on: defaultMacID)
         ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-        ask.send(trimmed, in: thread.id, page: attachesPage ? pageContext : nil)
-        ask.setDraft("", for: thread.id)
-        scrollToBottomRequest += 1
+        if ask.submit(prompt: trimmed, steer: false, in: thread.id, page: attachesPage ? pageContext : nil) {
+            ask.setDraft("", for: thread.id)
+            scrollToBottomTrigger &+= 1
+        }
     }
 }
 
@@ -906,275 +809,5 @@ struct OrbitMobileAskPairingPrompt: View {
             .buttonBorderShape(.capsule)
             .tint(palette.primaryText)
             .foregroundStyle(palette.isDark ? Color.black : Color.white)
-    }
-}
-
-/// Reusable quiet Orbit turn view shared by both `OrbitMobileAskView` (Tab / Split Pane)
-/// and `OrbitMobileCommandPalette` (inline Ask expansion).
-struct OrbitAskTurnContentView: View {
-    let turn: BrowserAskTurn
-    var isSteered: Bool = false
-    var showsPrompt: Bool = true
-    var resolvingApprovalIDs: Set<UUID> = []
-    var approvalErrorsByID: [UUID: String] = [:]
-    let onAnswerApproval: (UUID, Bool, String?) -> Void
-    var onRetry: (() -> Void)? = nil
-    var onEditAndResend: ((String) -> Void)? = nil
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .subheadline) private var mathFontSize: CGFloat = 14.5
-    @State private var showsMemory = false
-    @State private var copiedReply = false
-
-    private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
-    private var hasStepDetails: Bool { !turn.steps.isEmpty || !turn.reasoning.isEmpty }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if showsPrompt {
-                VStack(alignment: .trailing, spacing: 4) {
-                    if isSteered {
-                        OrbitAskSteerEyebrow(color: palette.secondaryText.opacity(0.78))
-                    }
-                    HStack {
-                        Spacer(minLength: 40)
-                        Text(turn.prompt)
-                            .font(.subheadline)
-                            .foregroundStyle(palette.primaryText)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                palette.activeTabFill,
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            )
-                            .contextMenu {
-                                Button("Copy", systemImage: "doc.on.doc") {
-                                    UIPasteboard.general.string = turn.prompt
-                                }
-                                if let onEditAndResend {
-                                    Button("Edit & Resend", systemImage: "arrow.uturn.backward") {
-                                        onEditAndResend(turn.prompt)
-                                    }
-                                }
-                            }
-                    }
-                }
-            }
-
-            if turn.state.isRunning || hasStepDetails || turn.workedDurationLabel != nil {
-                OrbitAskWorkTimelineView(
-                    turn: turn,
-                    isSteered: isSteered,
-                    primaryTextColor: palette.primaryText,
-                    secondaryTextColor: palette.secondaryText,
-                    tertiaryTextColor: palette.secondaryText.opacity(0.7),
-                    hairlineColor: palette.hairline,
-                    reduceMotion: reduceMotion
-                )
-            }
-
-            if !turn.reply.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    OrbitAskMarkdownView(
-                        text: turn.reply,
-                        bodyFont: .subheadline,
-                        mathFontSize: mathFontSize
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !turn.state.isRunning {
-                        HStack(spacing: 12) {
-                            Button {
-                                UIPasteboard.general.string = turn.reply
-                                copiedReply = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.5))
-                                    copiedReply = false
-                                }
-                            } label: {
-                                Label(
-                                    copiedReply ? "Copied" : "Copy",
-                                    systemImage: copiedReply ? "checkmark" : "doc.on.doc"
-                                )
-                                .font(.caption)
-                                .foregroundStyle(palette.secondaryText)
-                                .contentShape(Rectangle().inset(by: -6))
-                            }
-                            .buttonStyle(.plain)
-
-                            ShareLink(item: turn.reply) {
-                                Label("Share", systemImage: "square.and.arrow.up")
-                                    .font(.caption)
-                                    .foregroundStyle(palette.secondaryText)
-                                    .contentShape(Rectangle().inset(by: -6))
-                            }
-                            .buttonStyle(.plain)
-
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.top, 2)
-                    }
-                }
-            }
-
-            if let approval = turn.approval {
-                OrbitMobileApprovalCard(
-                    approval: approval,
-                    isResolving: resolvingApprovalIDs.contains(approval.id),
-                    errorMessage: approvalErrorsByID[approval.id],
-                    onAnswer: onAnswerApproval
-                )
-                .id(approval.id)
-            }
-
-            if !turn.memoryReceipts.isEmpty {
-                memoryRow
-            }
-
-            let failure = turn.state.failureMessage.flatMap { $0.isEmpty ? nil : $0 }
-            if let message = failure ?? (turn.state == .stopped ? String(localized: "Stopped") : nil) {
-                let isFailure = failure != nil
-                HStack(spacing: 8) {
-                    if isFailure {
-                        Label(message, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.red.opacity(0.85))
-                    } else {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(palette.secondaryText)
-                    }
-                    Spacer(minLength: 4)
-                    if let onRetry {
-                        Button("Retry", action: onRetry)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.primaryText)
-                            .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var memoryRow: some View {
-        let count = turn.memoryReceipts.count
-        let title = count == 1 ? String(localized: "1 memory used") : String(localized: "\(count) memories used")
-        return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                    showsMemory.toggle()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "brain")
-                        .font(.system(size: 10.5))
-                    Text(title)
-                        .font(.system(size: 11.5))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .rotationEffect(.degrees(showsMemory ? 90 : 0))
-                }
-                .foregroundStyle(palette.secondaryText)
-            }
-            .buttonStyle(.plain)
-
-            if showsMemory {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(turn.memoryReceipts) { receipt in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: receipt.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(palette.primaryText)
-                            Text(verbatim: "\(receipt.scopeLabel) · \(receipt.matchReason)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.secondaryText)
-                            if let excerpt = receipt.excerpt, !excerpt.isEmpty {
-                                Text(verbatim: excerpt)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(palette.secondaryText)
-                                    .lineLimit(3)
-                            }
-                        }
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    palette.subtleControlFill,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-            }
-        }
-    }
-}
-
-struct OrbitMobileApprovalCard: View {
-    let approval: BrowserAskApproval
-    var isResolving: Bool = false
-    var errorMessage: String? = nil
-    let onAnswer: (UUID, Bool, String?) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var folderPath = ""
-    @State private var editsFolderPath = false
-
-    private var needsFolderInput: Bool {
-        approval.kind == .workspaceMissing || (approval.kind == .workspaceWrite && editsFolderPath)
-    }
-
-    private var trimmedPath: String {
-        folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var subtitle: String? {
-        approval.candidatePath.map(AskSessionStore.abbreviateHome)
-            ?? (approval.site.isEmpty ? nil : approval.site)
-    }
-
-    private var secondaryActions: [OrbitApprovalSecondaryAction] {
-        guard approval.kind == .workspaceWrite, !editsFolderPath else { return [] }
-        return [
-            OrbitApprovalSecondaryAction(title: String(localized: "Other…")) {
-                folderPath = approval.candidatePath ?? ""
-                editsFolderPath = true
-            }
-        ]
-    }
-
-    var body: some View {
-        OrbitApprovalCard(
-            approval: approval,
-            subtitle: subtitle,
-            primaryDisabled: needsFolderInput && !trimmedPath.hasPrefix("/"),
-            isResolving: isResolving,
-            resolvingMessage: String(localized: "Waiting for Mac…"),
-            errorMessage: errorMessage,
-            accessibilityPrefix: "orbit-ask-approval",
-            secondaryActions: secondaryActions,
-            onPrimary: {
-                let chosenPath =
-                    needsFolderInput
-                    ? trimmedPath
-                    : (approval.kind == .workspaceWrite ? approval.candidatePath : nil)
-                onAnswer(approval.id, true, chosenPath)
-            },
-            onSkip: { onAnswer(approval.id, false, nil) },
-            accessory: {
-                if needsFolderInput {
-                    TextField("/Users/you/Projects/app", text: $folderPath)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.system(size: 12, design: .monospaced))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(
-                            OrbitMobilePalette(colorScheme: colorScheme).subtleControlFill,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                }
-            }
-        )
     }
 }

@@ -739,6 +739,55 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testSubmitRefusesLockedSpaceAndAttachedPageWithoutMutatingBindings() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+        await store.refreshProviders()
+
+        let lockedSpaceID = UUID()
+        let openSpaceID = UUID()
+        let lockedTabID = UUID()
+        store.isSpaceLocked = { $0 == lockedSpaceID }
+        store.spaceIDForTab = { $0 == lockedTabID ? lockedSpaceID : nil }
+
+        let thread = store.startThread()
+        store.bindThread(thread.id, toTab: nil, spaceID: openSpaceID)
+        store.setDraft("Keep this draft", for: thread.id)
+
+        // Attaching a locked page Space fails closed without mutating bindings, turns, queue, or draft.
+        let lockedPage = BrowserAskPageContext(link: nil, title: "Vault", spaceID: lockedSpaceID)
+        XCTAssertFalse(
+            store.submit(
+                prompt: "Read vault",
+                in: thread.id,
+                page: lockedPage,
+                boundTabID: lockedTabID,
+                spaceID: lockedSpaceID
+            )
+        )
+        XCTAssertEqual(store.thread(thread.id)?.spaceID, openSpaceID)
+        XCTAssertNil(store.thread(thread.id)?.boundTabID)
+        XCTAssertTrue(store.thread(thread.id)?.turns.isEmpty == true)
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        XCTAssertEqual(store.draft(for: thread.id), "Keep this draft")
+
+        // Locking the thread's own Space also refuses submission.
+        let lockedThread = store.startThread()
+        store.bindThread(lockedThread.id, toTab: nil, spaceID: lockedSpaceID)
+        store.setDraft("Vault draft", for: lockedThread.id)
+        XCTAssertFalse(store.submit(prompt: "Secret prompt", in: lockedThread.id))
+        XCTAssertTrue(store.thread(lockedThread.id)?.turns.isEmpty == true)
+        XCTAssertEqual(store.draft(for: lockedThread.id), "Vault draft")
+    }
+
+    @MainActor
     private static func makeReadyEventStreamBackend() -> StubEventStreamBackend {
         StubEventStreamBackend(providersList: [
             BrowserAskProvider(id: "codex", title: "Codex", symbol: "terminal", models: [], isReady: true)
@@ -780,6 +829,35 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(legacyDecoded.providerID)
         XCTAssertNil(legacyDecoded.modelID)
         XCTAssertNil(legacyDecoded.modelTitle)
+    }
+
+    func testStepReasoningOffsetRoundTripsAndDecodesLegacyAsNil() throws {
+        let step = BrowserAskStep(
+            id: "call-1",
+            toolName: "workspace_read",
+            detail: "README.md",
+            isFinished: true,
+            isError: false,
+            reasoningOffset: 42
+        )
+        let encoded = try JSONEncoder().encode(step)
+        let decoded = try JSONDecoder().decode(BrowserAskStep.self, from: encoded)
+        XCTAssertEqual(decoded.reasoningOffset, 42)
+
+        let toolFirstStep = BrowserAskStep(
+            id: "call-first",
+            toolName: "workspace_read",
+            isFinished: true,
+            isError: false,
+            reasoningOffset: 0
+        )
+        let toolFirstDecoded = try JSONDecoder().decode(
+            BrowserAskStep.self, from: JSONEncoder().encode(toolFirstStep))
+        XCTAssertEqual(toolFirstDecoded.reasoningOffset, 0)
+
+        let legacyJSON = Data(#"{"id":"call-0","toolName":"workspace_read","isFinished":true,"isError":false}"#.utf8)
+        let legacyDecoded = try JSONDecoder().decode(BrowserAskStep.self, from: legacyJSON)
+        XCTAssertNil(legacyDecoded.reasoningOffset)
     }
 
     @MainActor

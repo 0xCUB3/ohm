@@ -194,10 +194,9 @@ struct OrbitAskComposerView: View {
             }
 
             queuedFollowUpsStrip
-            activeContextStrip
-            if !attachments.isEmpty { attachmentStrip }
 
             VStack(alignment: .leading, spacing: 10) {
+                mergedContextChipRow
                 OrbitAskComposerTextView(
                     text: draftBinding,
                     placeholder: isUniversalNewTab
@@ -242,7 +241,8 @@ struct OrbitAskComposerView: View {
             .padding(.bottom, 10)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background(
-                colorScheme == .dark ? Color.primary.opacity(0.055) : Color(nsColor: .textBackgroundColor),
+                colorScheme == .dark
+                    ? AnyShapeStyle(.background.secondary) : AnyShapeStyle(Color(nsColor: .textBackgroundColor)),
                 in: RoundedRectangle(cornerRadius: isUniversalNewTab ? 18 : 16, style: .continuous)
             )
             .overlay {
@@ -482,53 +482,27 @@ struct OrbitAskComposerView: View {
         .help("Attach files, folder, or browser tab")
     }
 
-    /// Quiet strip of queued follow-up prompts waiting behind the active turn.
+    /// Quiet borderless rows of queued follow-up prompts waiting behind the active turn.
     @ViewBuilder
     private var queuedFollowUpsStrip: some View {
         if let thread, !queuedFollowUps.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
                 ForEach(queuedFollowUps) { item in
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                        Text(verbatim: item.prompt)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Button {
-                            ask.removeQueuedFollowUp(item.id, in: thread.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 18, height: 18)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove queued message")
-                        .help("Remove queued message")
+                    OrbitQueuedFollowUpRow(prompt: item.prompt) {
+                        ask.removeQueuedFollowUp(item.id, in: thread.id)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        Color.primary.opacity(colorScheme == .dark ? 0.045 : 0.03),
-                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
                 }
             }
             .frame(maxWidth: readingWidth)
         }
     }
 
-    /// Slim removable chips shown above the composer when a tab or workspace folder is attached.
+    /// Single horizontal chip row inside the composer card combining workspace, tab, and file attachments.
     @ViewBuilder
-    private var activeContextStrip: some View {
+    private var mergedContextChipRow: some View {
         let attachedPage = ask.attachedPage(for: thread?.id)
         let workspaceName = thread?.workspaceName
-        if attachedPage != nil || workspaceName != nil {
+        if attachedPage != nil || workspaceName != nil || !attachments.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if let workspaceName {
@@ -536,7 +510,6 @@ struct OrbitAskComposerView: View {
                             title: workspaceName,
                             weight: .medium,
                             maxWidth: 150,
-                            fill: Color.primary.opacity(0.06),
                             leading: { Image(systemName: "folder.fill").font(.system(size: 10)) },
                             onRemove: thread?.isRunning != true
                                 ? { if let id = thread?.id { ask.setWorkspace(nil, for: id) } } : nil
@@ -547,7 +520,6 @@ struct OrbitAskComposerView: View {
                             title: attachedPage.displayTitle,
                             weight: .regular,
                             maxWidth: 180,
-                            fill: Color.accentColor.opacity(0.10),
                             leading: {
                                 Text("@tab")
                                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -556,19 +528,27 @@ struct OrbitAskComposerView: View {
                             onRemove: { ask.setAttachedPage(nil, for: thread?.id) }
                         )
                     }
+                    ForEach(attachments) { file in
+                        contextChip(
+                            title: file.filename,
+                            maxWidth: 160,
+                            leading: { Image(systemName: file.symbolName).font(.system(size: 10.5)) },
+                            onRemove: {
+                                ask.setAttachments(attachments.filter { $0.id != file.id }, for: thread?.id)
+                            }
+                        )
+                    }
                 }
             }
-            .frame(maxWidth: readingWidth)
         }
     }
 
-    private func composerChipLabel<Leading: View, Trailing: View>(
+    private func contextChip<Leading: View>(
         title: String,
-        weight: Font.Weight,
+        weight: Font.Weight = .regular,
         maxWidth: CGFloat,
-        fill: Color,
         @ViewBuilder leading: () -> Leading,
-        @ViewBuilder trailing: () -> Trailing
+        onRemove: (() -> Void)?
     ) -> some View {
         HStack(spacing: 4) {
             leading()
@@ -577,23 +557,6 @@ struct OrbitAskComposerView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: maxWidth)
-            trailing()
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(fill, in: Capsule())
-    }
-
-    private func contextChip<Leading: View>(
-        title: String,
-        weight: Font.Weight = .regular,
-        maxWidth: CGFloat,
-        fill: Color = Color.primary.opacity(0.06),
-        @ViewBuilder leading: () -> Leading,
-        onRemove: (() -> Void)?
-    ) -> some View {
-        composerChipLabel(title: title, weight: weight, maxWidth: maxWidth, fill: fill, leading: leading) {
             if let onRemove {
                 Button(action: onRemove) {
                     Image(systemName: "xmark").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.tertiary)
@@ -602,24 +565,10 @@ struct OrbitAskComposerView: View {
                 .accessibilityLabel("Remove \(title)")
             }
         }
-    }
-
-    private var attachmentStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(attachments) { file in
-                    contextChip(
-                        title: file.filename,
-                        maxWidth: 160,
-                        leading: { Image(systemName: file.symbolName).font(.system(size: 10.5)) },
-                        onRemove: {
-                            ask.setAttachments(attachments.filter { $0.id != file.id }, for: thread?.id)
-                        }
-                    )
-                }
-            }
-        }
-        .frame(maxWidth: readingWidth)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(.fill.tertiary, in: Capsule())
     }
 
     private func attach(_ urls: [URL], to threadID: UUID?) {
@@ -1020,16 +969,11 @@ struct OrbitAskComposerView: View {
                 HStack(spacing: 5) {
                     OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol, size: 14)
                     Text(verbatim: label).foregroundStyle(.primary.opacity(0.86))
-                    Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(
-                        .tertiary)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .menuStyle(.button)
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.visible)
+            .fixedSize()
             .help("Change model")
             .accessibilityLabel("Model: \(label)")
 
@@ -1146,12 +1090,51 @@ struct OrbitAskComposerView: View {
         let active = ensureActiveThread()
         let prompt = typedPrompt.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
         let page = ask.attachedPage(for: active.id)
-        if active.isRunning && !steer {
-            ask.enqueue(prompt, in: active.id, page: page, attachments: files)
-        } else {
-            ask.send(prompt, in: active.id, page: page, attachments: files)
+        if ask.submit(prompt: prompt, steer: steer, in: active.id, page: page, attachments: files) {
+            ask.setDraft("", for: active.id)
+            ask.setAttachments([], for: pendingID)
         }
-        ask.setDraft("", for: active.id)
-        ask.setAttachments([], for: pendingID)
+    }
+}
+
+/// Quiet borderless queued follow-up row with hover-reveal dismiss button.
+private struct OrbitQueuedFollowUpRow: View {
+    // MARK: - Variables
+
+    let prompt: String
+    let onRemove: () -> Void
+
+    @State private var isHovered = false
+
+    // MARK: - Body
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+            Text(verbatim: prompt)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .opacity(isHovered ? 1 : 0)
+            .allowsHitTesting(isHovered)
+            .accessibilityLabel("Remove queued message")
+            .help("Remove queued message")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
     }
 }
