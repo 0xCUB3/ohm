@@ -314,13 +314,6 @@ private struct OrbitPageFailureView: View {
                 onRetry: { page.retryAfterNavigationFailure() },
                 onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil
             )
-        } else {
-            OrbitPageFailureCardView(
-                title: page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"),
-                symbol: "wifi.exclamationmark",
-                message: nil,
-                onRetry: { page.performReload(.standard) }
-            )
         }
     }
 }

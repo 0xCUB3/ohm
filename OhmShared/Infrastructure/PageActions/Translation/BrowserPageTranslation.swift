@@ -15,19 +15,7 @@ final class BrowserPageTranslation {
 
     // MARK: - Variables
 
-    /// The unsupported-language notice speaks for Detect Language only; a
-    /// source the person picks from the menu is one Apple translates.
-    var sourceID = "" {
-        didSet {
-            guard let unsupportedSourceID, sourceID != oldValue else { return }
-            let notice = unsupportedNotice(for: unsupportedSourceID)
-            if sourceID.isEmpty {
-                status = notice
-            } else if status == notice {
-                status = ""
-            }
-        }
-    }
+    var sourceID = ""
     var targetID = ""
     private(set) var languages: [Locale.Language] = []
     @ObservationIgnored private var supportedLanguages = BrowserTranslationPreference.Languages.unloaded
@@ -48,9 +36,6 @@ final class BrowserPageTranslation {
     private(set) var isWorking = false
     private(set) var isTranslated = false
     private(set) var status = ""
-    /// The page's language when Apple cannot translate it, which no menu
-    /// offers as a source.
-    private(set) var unsupportedSourceID: String?
     var showsInformation = false
 
     @ObservationIgnored private var document: BrowserTranslationDocument?
@@ -67,11 +52,9 @@ final class BrowserPageTranslation {
         isTranslated && sourceID == translatedSourceID && targetID == translatedTargetID
     }
 
-    /// Whether Translate can run: a target is chosen, and the source is one
-    /// Apple translates. A page in a language Apple does not translate waits
-    /// for the person to choose a source language themselves.
+    /// Whether Translate can run.
     var canTranslate: Bool {
-        !targetID.isEmpty && (unsupportedSourceID == nil || !sourceID.isEmpty)
+        !targetID.isEmpty
     }
 
     var showsToolbar: Bool {
@@ -89,10 +72,6 @@ final class BrowserPageTranslation {
     /// default model for a language they leave out, such as Swedish.
     private func usesLowLatency(from source: String, to target: String) -> Bool {
         supportedLanguages.usesLowLatency(from: source, to: target)
-    }
-
-    private func unsupportedNotice(for identifier: String) -> String {
-        String(localized: "Apple Translation doesn’t support \(languageName(identifier)).")
     }
 
     /// Whole-page translation rewrites the live DOM of `document`, the page's
@@ -358,7 +337,6 @@ final class BrowserPageTranslation {
         cancel(restoringCompleted: true)
         documentRevision &+= 1
         sourceID = ""
-        unsupportedSourceID = nil
         isOffered = false
         isDismissed = false
         showsInformation = false
