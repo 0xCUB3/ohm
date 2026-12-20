@@ -163,10 +163,11 @@ public actor ACPHarness: HarnessTransport {
                     _ params: [String: Any],
                     id: Int,
                     onNotification: ([String: Any]) -> Void = { _ in }
-                ) throws(CallError) -> [String: Any] {
-                    try Self.call(
+                ) async throws(CallError) -> [String: Any] {
+                    try await Self.call(
                         method, params: params, id: id, child: child, agentName: agentName, buffer: &readBuffer,
                         clock: clock, permissionMode: request.effectivePermissionMode,
+                        policyContext: request.policyContext,
                         deniedPermission: &deniedPermissionInTurn, onNotification: onNotification
                     )
                 }
@@ -180,7 +181,7 @@ public actor ACPHarness: HarnessTransport {
                     var appliedEffortValue = resumed?.appliedEffortValue
                     if resumed == nil {
                         var rpcID = 1
-                        let initResult = try call(
+                        let initResult = try await call(
                             "initialize",
                             [
                                 "protocolVersion": 1,
@@ -206,7 +207,7 @@ public actor ACPHarness: HarnessTransport {
                         if shouldAuthenticateEagerly, let methodID = resolvedAuthMethod {
                             attemptedAuth = true
                             do throws(CallError) {
-                                _ = try call("authenticate", ["methodId": methodID], id: rpcID)
+                                _ = try await call("authenticate", ["methodId": methodID], id: rpcID)
                                 rpcID += 1
                             } catch {
                                 throw CallError(
@@ -227,16 +228,16 @@ public actor ACPHarness: HarnessTransport {
                         ]
                         let session: [String: Any]
                         do throws(CallError) {
-                            session = try call("session/new", sessionParams, id: rpcID)
+                            session = try await call("session/new", sessionParams, id: rpcID)
                             rpcID += 1
                         } catch {
                             rpcID += 1
                             if error.code == -32000, !attemptedAuth, let methodID = resolvedAuthMethod {
                                 attemptedAuth = true
                                 do throws(CallError) {
-                                    _ = try call("authenticate", ["methodId": methodID], id: rpcID)
+                                    _ = try await call("authenticate", ["methodId": methodID], id: rpcID)
                                     rpcID += 1
-                                    session = try call("session/new", sessionParams, id: rpcID)
+                                    session = try await call("session/new", sessionParams, id: rpcID)
                                     rpcID += 1
                                 } catch {
                                     throw CallError(
@@ -264,7 +265,7 @@ public actor ACPHarness: HarnessTransport {
                     if let requestedModel = target?.trimmingCharacters(in: .whitespacesAndNewlines),
                         !requestedModel.isEmpty, requestedModel != resolvedModelID
                     {
-                        _ = try call(
+                        _ = try await call(
                             "session/set_model", ["sessionId": sessionID, "modelId": requestedModel], id: promptID)
                         resolvedModelID = requestedModel
                         appliedEffortValue = nil
@@ -277,9 +278,9 @@ public actor ACPHarness: HarnessTransport {
                         if desiredEffort != appliedEffortValue {
                             let params = ["sessionId": sessionID, "configId": configID, "value": desiredEffort]
                             if agentName == "Pi" {
-                                _ = try call("session/set_config_option", params, id: promptID)
+                                _ = try await call("session/set_config_option", params, id: promptID)
                                 appliedEffortValue = desiredEffort
-                            } else if (try? call("session/set_config_option", params, id: promptID)) != nil {
+                            } else if (try? await call("session/set_config_option", params, id: promptID)) != nil {
                                 appliedEffortValue = desiredEffort
                             }
                             promptID += 1
@@ -291,7 +292,7 @@ public actor ACPHarness: HarnessTransport {
 
                     let promptText =
                         resumed == nil ? Self.combinedPrompt(for: request) : request.userMessageForPersistentTurn
-                    let result = try call(
+                    let result = try await call(
                         "session/prompt",
                         [
                             "sessionId": sessionID,
@@ -312,12 +313,11 @@ public actor ACPHarness: HarnessTransport {
                     if finalText.isEmpty,
                         stopReason == "cancelled" || stopReason == "refused" || deniedPermissionInTurn
                     {
-                        continuation.yield(
-                            .failed(
-                                message:
-                                    "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
-                            )
-                        )
+                        let failureMessage =
+                            request.policyContext.approvalHandler != nil
+                            ? "\(agentName)'s local action was denied in Guard Mode."
+                            : "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
+                        continuation.yield(.failed(message: failureMessage))
                     } else {
                         continuation.yield(.completed(finalText: finalText))
                     }
@@ -765,9 +765,10 @@ public actor ACPHarness: HarnessTransport {
         buffer: inout LineBuffer,
         clock: ActivityClock,
         permissionMode: HarnessPermissionMode,
+        policyContext: AgentPolicyContext,
         deniedPermission: inout Bool,
         onNotification: ([String: Any]) -> Void
-    ) throws(CallError) -> [String: Any] {
+    ) async throws(CallError) -> [String: Any] {
         guard
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "id": id, "method": method, "params": params], to: child.inWriteFD)
@@ -779,9 +780,9 @@ public actor ACPHarness: HarnessTransport {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let requestMethod = obj["method"] as? String {
                 if let requestID = obj["id"] {
-                    let result = replyWithDecision(
+                    let result = await replyWithDecision(
                         toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                        permissionMode: permissionMode)
+                        permissionMode: permissionMode, policyContext: policyContext, clock: clock)
                     if result.deniedPermission { deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(result.payload, to: child.inWriteFD)
                 } else {
@@ -845,35 +846,183 @@ public actor ACPHarness: HarnessTransport {
         params: Any?,
         permissionMode: HarnessPermissionMode
     ) -> [String: Any] {
-        replyWithDecision(toAgentRequest: method, id: id, params: params, permissionMode: permissionMode).payload
+        guard let parsed = parsePermissionRequest(method: method, params: params) else {
+            return methodNotFoundReply(method: method, id: id)
+        }
+        let allow = allowsWithoutPrompt(
+            permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall)
+        return permissionOutcomeReply(id: id, options: parsed.options, allow: allow).payload
     }
 
     private static func replyWithDecision(
         toAgentRequest method: String,
         id: Any,
         params: Any?,
-        permissionMode: HarnessPermissionMode
-    ) -> (payload: [String: Any], deniedPermission: Bool) {
-        guard method == "session/request_permission" else {
-            return (
-                ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found: \(method)"]],
-                false
-            )
+        permissionMode: HarnessPermissionMode,
+        policyContext: AgentPolicyContext,
+        clock: ActivityClock
+    ) async -> (payload: [String: Any], deniedPermission: Bool) {
+        guard let parsed = parsePermissionRequest(method: method, params: params) else {
+            return (methodNotFoundReply(method: method, id: id), false)
         }
+        let allow: Bool
+        let wasPrompted: Bool
+        if allowsWithoutPrompt(permissionMode: permissionMode, kind: parsed.kind, toolCall: parsed.toolCall) {
+            allow = true
+            wasPrompted = false
+        } else if !policyContext.isPrivateSpace,
+            policyContext.trustDialMode != .look,
+            let handler = policyContext.approvalHandler
+        {
+            wasPrompted = true
+            if let approval = makeApprovalRequest(toolCall: parsed.toolCall, kind: parsed.kind) {
+                let approved = await clock.withWatchdogPaused { await handler(approval) }
+                allow = approved && !Task.isCancelled
+            } else {
+                allow = false
+            }
+        } else {
+            allow = false
+            wasPrompted = false
+        }
+        return permissionOutcomeReply(id: id, options: parsed.options, allow: allow, wasPrompted: wasPrompted)
+    }
+
+    private static func allowsWithoutPrompt(
+        permissionMode: HarnessPermissionMode,
+        kind: String,
+        toolCall: [String: Any]?
+    ) -> Bool {
+        permissionMode == .fullAccess
+            || guardAllowedPermissionKinds.contains(kind)
+            || isOhmMCPToolCall(toolCall)
+    }
+
+    private static func parsePermissionRequest(
+        method: String,
+        params: Any?
+    ) -> (options: [[String: Any]], toolCall: [String: Any]?, kind: String)? {
+        guard method == "session/request_permission" else { return nil }
         let params = params as? [String: Any]
         let options = (params?["options"] as? [[String: Any]]) ?? []
         let toolCall = params?["toolCall"] as? [String: Any]
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
-        let allow =
-            permissionMode == .fullAccess
-            || guardAllowedPermissionKinds.contains(kind)
-            || isOhmMCPToolCall(toolCall)
-        let preferred = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
+        return (options, toolCall, kind)
+    }
+
+    private static func methodNotFoundReply(method: String, id: Any) -> [String: Any] {
+        ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found: \(method)"]]
+    }
+
+    private static func permissionOutcomeReply(
+        id: Any,
+        options: [[String: Any]],
+        allow: Bool,
+        wasPrompted: Bool = false
+    ) -> (payload: [String: Any], deniedPermission: Bool) {
+        let preferred: [String]
+        if wasPrompted {
+            preferred = allow ? ["allow_once"] : ["reject_once"]
+        } else {
+            preferred = allow ? ["allow_once", "allow_always"] : ["reject_once", "reject_always"]
+        }
         let optionID = preferred.lazy.compactMap { wanted in
             options.first { ($0["kind"] as? String) == wanted }?["optionId"] as? String
         }.first
         let outcome: [String: Any] =
             optionID.map { ["outcome": "selected", "optionId": $0] } ?? ["outcome": "cancelled"]
         return (["jsonrpc": "2.0", "id": id, "result": ["outcome": outcome]], !allow)
+    }
+
+    private static func sanitizedNonEmpty(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = ApprovalTextSanitizer.sanitize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
+    }
+
+    private static func sanitizeJSONValue(_ value: Any) -> Any {
+        if let string = value as? String {
+            return ApprovalTextSanitizer.sanitize(string)
+        }
+        if let dict = value as? [String: Any] {
+            var sanitized: [String: Any] = [:]
+            sanitized.reserveCapacity(dict.count)
+            for (k, v) in dict {
+                sanitized[ApprovalTextSanitizer.sanitize(k)] = sanitizeJSONValue(v)
+            }
+            return sanitized
+        }
+        if let array = value as? [Any] {
+            return array.map(sanitizeJSONValue)
+        }
+        return value
+    }
+
+    private static func extractRealOperation(from rawInput: Any?) -> (summary: String, detail: String)? {
+        guard let rawInput else { return nil }
+        if let string = rawInput as? String {
+            guard let clean = sanitizedNonEmpty(string) else { return nil }
+            return (clean, clean)
+        }
+        if let dict = rawInput as? [String: Any] {
+            guard !dict.isEmpty else { return nil }
+            let primaryKeys = ["command", "cmd", "script", "path", "filePath", "url", "code"]
+            var primary: String?
+            for key in primaryKeys {
+                if let str = sanitizedNonEmpty(dict[key] as? String) {
+                    primary = str
+                    break
+                }
+                if let arr = dict[key] as? [String],
+                    let joined = sanitizedNonEmpty(arr.joined(separator: " "))
+                {
+                    primary = joined
+                    break
+                }
+            }
+            let sanitizedDict = sanitizeJSONValue(dict)
+            guard JSONSerialization.isValidJSONObject(sanitizedDict),
+                let data = try? JSONSerialization.data(
+                    withJSONObject: sanitizedDict, options: [.sortedKeys, .withoutEscapingSlashes]),
+                let json = sanitizedNonEmpty(String(data: data, encoding: .utf8))
+            else {
+                return primary.map { ($0, $0) }
+            }
+            return (primary ?? json, json)
+        }
+        if let array = rawInput as? [Any] {
+            guard !array.isEmpty else { return nil }
+            let sanitizedArray = sanitizeJSONValue(array)
+            guard JSONSerialization.isValidJSONObject(sanitizedArray),
+                let data = try? JSONSerialization.data(
+                    withJSONObject: sanitizedArray, options: [.sortedKeys, .withoutEscapingSlashes]),
+                let json = sanitizedNonEmpty(String(data: data, encoding: .utf8))
+            else {
+                return nil
+            }
+            return (json, json)
+        }
+        return nil
+    }
+
+    private static func makeApprovalRequest(toolCall: [String: Any]?, kind: String) -> AgentApprovalRequest? {
+        guard let toolCall else { return nil }
+        let rawInput = toolCall["rawInput"] ?? toolCall["args"] ?? toolCall["arguments"]
+        guard let operation = extractRealOperation(from: rawInput) else { return nil }
+
+        let rawToolName =
+            [toolCall["toolName"] as? String, toolCall["name"] as? String]
+            .compactMap(sanitizedNonEmpty)
+            .first
+            ?? (sanitizedNonEmpty(kind) ?? "tool")
+        let toolName = String(rawToolName.prefix(64))
+
+        return AgentApprovalRequest(
+            toolName: toolName,
+            domain: "",
+            actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
+            reversibility: .irreversible,
+            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000)
+        )
     }
 }

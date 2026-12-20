@@ -51,6 +51,7 @@ public actor CodexHarness: HarnessTransport {
 
     private struct WarmKey: Equatable, Sendable {
         let permissionMode: HarnessPermissionMode
+        let approvalPolicy: String
         let workingDirPath: String
         let mcpSocketPath: String?
         let mcpNonce: String?
@@ -60,6 +61,7 @@ public actor CodexHarness: HarnessTransport {
 
         init(request: HarnessRequest) {
             self.permissionMode = request.effectivePermissionMode
+            self.approvalPolicy = CodexHarness.desiredApprovalPolicy(for: request)
             self.workingDirPath = request.spawnDirectory.path
             self.mcpSocketPath = request.mcpSocketPath
             self.mcpNonce = request.mcpNonce
@@ -74,6 +76,7 @@ public actor CodexHarness: HarnessTransport {
         var readBuffer: LineBuffer
         let profileTempDir: URL?
         let threadID: String
+        let approvalPolicy: String
         let resolvedModel: String?
         var nextRPCID: Int
         var threadUsage: CodexThreadUsage?
@@ -248,7 +251,7 @@ public actor CodexHarness: HarnessTransport {
 
                 if var warm = activeWarm {
                     await self.setActivePID(warm.child.pid)
-                    let turnResult = Self.runAppServerTurn(
+                    let turnResult = await Self.runAppServerTurn(
                         warm: &warm,
                         request: request,
                         idleTimeout: idleTimeout,
@@ -735,11 +738,28 @@ public actor CodexHarness: HarnessTransport {
             readBuffer: buffer,
             profileTempDir: profileDir,
             threadID: threadID,
+            approvalPolicy: key.approvalPolicy,
             resolvedModel: resolvedModel?.isEmpty == true ? nil : resolvedModel,
             nextRPCID: 3,
             threadUsage: initialUsage,
             key: key
         )
+    }
+
+    static let supportedApprovalMethods: Set<String> = [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+    ]
+
+    static func desiredApprovalPolicy(for request: HarnessRequest) -> String {
+        if request.effectivePermissionMode == .guardMode,
+            !request.policyContext.isPrivateSpace,
+            request.policyContext.trustDialMode != .look,
+            request.policyContext.approvalHandler != nil
+        {
+            return "on-request"
+        }
+        return "never"
     }
 
     private static func isOhmMCPApproval(_ params: [String: Any]?) -> Bool {
@@ -754,13 +774,144 @@ public actor CodexHarness: HarnessTransport {
         return false
     }
 
+    private static func sanitizedNonEmpty(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = ApprovalTextSanitizer.sanitize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
+    }
+
+    private static func extractCommand(from params: [String: Any]?) -> String? {
+        guard let params else { return nil }
+        if let command = sanitizedNonEmpty(params["command"] as? String) {
+            return command
+        }
+        if let args = params["command"] as? [String],
+            let joined = sanitizedNonEmpty(args.joined(separator: " "))
+        {
+            return joined
+        }
+        if let argv = params["argv"] as? [String],
+            let joined = sanitizedNonEmpty(argv.joined(separator: " "))
+        {
+            return joined
+        }
+        if let parsed = params["parsedCmd"] as? String,
+            let clean = sanitizedNonEmpty(parsed)
+        {
+            return clean
+        }
+        if let parsedArgs = params["parsedCmd"] as? [String],
+            let joined = sanitizedNonEmpty(parsedArgs.joined(separator: " "))
+        {
+            return joined
+        }
+        if let parsedDict = params["parsedCmd"] as? [String: Any] {
+            if let cmd = sanitizedNonEmpty((parsedDict["cmd"] as? String) ?? (parsedDict["command"] as? String)) {
+                return cmd
+            }
+            if let argv = parsedDict["argv"] as? [String],
+                let joined = sanitizedNonEmpty(argv.joined(separator: " "))
+            {
+                return joined
+            }
+        }
+        if let parsedList = params["parsedCmd"] as? [[String: Any]] {
+            let parts = parsedList.compactMap { entry in
+                sanitizedNonEmpty((entry["cmd"] as? String) ?? (entry["command"] as? String))
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: " && ")
+            }
+        }
+        return nil
+    }
+
+    private static func extractFileChanges(from params: [String: Any]?) -> [String] {
+        guard let params else { return [] }
+        var items: [String] = []
+        var seen: Set<String> = []
+        func appendUnique(_ value: String?) {
+            guard let clean = sanitizedNonEmpty(value), seen.insert(clean).inserted else { return }
+            items.append(clean)
+        }
+        func appendPathEntry(_ entry: [String: Any]) {
+            guard let path = sanitizedNonEmpty((entry["path"] as? String) ?? (entry["filePath"] as? String)) else {
+                return
+            }
+            if let kind = sanitizedNonEmpty((entry["kind"] as? String) ?? (entry["type"] as? String)) {
+                appendUnique("\(kind) \(path)")
+            } else {
+                appendUnique(path)
+            }
+        }
+        if let changes = params["changes"] as? [[String: Any]] {
+            for entry in changes { appendPathEntry(entry) }
+        } else if let changesMap = params["changes"] as? [String: Any] {
+            for key in changesMap.keys.sorted() { appendUnique(key) }
+        } else if let changesList = params["changes"] as? [String] {
+            for item in changesList { appendUnique(item) }
+        }
+        if let files = params["files"] as? [String] {
+            for item in files { appendUnique(item) }
+        } else if let fileDicts = params["files"] as? [[String: Any]] {
+            for entry in fileDicts { appendPathEntry(entry) }
+        }
+        appendUnique(params["path"] as? String)
+        appendUnique(params["filePath"] as? String)
+        appendUnique(params["grantRoot"] as? String)
+        return items
+    }
+
+    private static func makeApprovalRequest(method: String, params: [String: Any]?) -> AgentApprovalRequest? {
+        guard supportedApprovalMethods.contains(method) else { return nil }
+        let explicitTool = ["toolName", "tool"].compactMap { key in
+            sanitizedNonEmpty(params?[key] as? String)
+        }.first
+
+        switch method {
+        case "item/commandExecution/requestApproval":
+            guard let command = extractCommand(from: params) else { return nil }
+            let toolName = String((explicitTool ?? "command").prefix(64))
+            let summary = "Run command (outside sandbox): \(ApprovalTextSanitizer.bounded(command, limit: 180))"
+            let cwd = sanitizedNonEmpty(params?["cwd"] as? String)
+            let detailSource = cwd.map { "\(command)\ncwd: \($0)" } ?? command
+            return AgentApprovalRequest(
+                toolName: toolName,
+                domain: "",
+                actionSummary: summary,
+                reversibility: .irreversible,
+                detail: ApprovalTextSanitizer.bounded(detailSource, limit: 16_000)
+            )
+
+        case "item/fileChange/requestApproval":
+            let changes = extractFileChanges(from: params)
+            guard !changes.isEmpty else { return nil }
+            let toolName = String((explicitTool ?? "file_change").prefix(64))
+            let headline =
+                changes.count == 1
+                ? changes[0]
+                : "\(changes.count) files: \(changes.joined(separator: ", "))"
+            let summary = "Modify files: \(ApprovalTextSanitizer.bounded(headline, limit: 180))"
+            return AgentApprovalRequest(
+                toolName: toolName,
+                domain: "",
+                actionSummary: summary,
+                reversibility: .irreversible,
+                detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 16_000)
+            )
+
+        default:
+            return nil
+        }
+    }
+
     /// Runs one `app-server` turn off the actor so `stop()` / Kill Switch never blocks behind `read()`.
     private nonisolated static func runAppServerTurn(
         warm: inout WarmAppServerSession,
         request: HarnessRequest,
         idleTimeout: TimeInterval,
         continuation: AsyncStream<HarnessEvent>.Continuation
-    ) -> (didDispatch: Bool, succeeded: Bool) {
+    ) async -> (didDispatch: Bool, succeeded: Bool) {
         let rpcID = warm.nextRPCID
         warm.nextRPCID += 1
         let turnParams = appServerTurnStartParams(threadID: warm.threadID, request: request)
@@ -791,15 +942,31 @@ public actor CodexHarness: HarnessTransport {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
 
             if let reqMethod = obj["method"] as? String, let reqID = obj["id"] {
-                let reqParams = obj["params"] as? [String: Any]
-                let accept = request.effectivePermissionMode == .fullAccess || isOhmMCPApproval(reqParams)
-                let reply: [String: Any] =
-                    reqMethod.contains("requestApproval")
-                    ? ["jsonrpc": "2.0", "id": reqID, "result": ["decision": accept ? "accept" : "decline"]]
-                    : [
+                let reply: [String: Any]
+                if reqMethod.contains("requestApproval") {
+                    let reqParams = obj["params"] as? [String: Any]
+                    let accept: Bool
+                    if request.effectivePermissionMode == .fullAccess {
+                        accept = true
+                    } else if !Self.supportedApprovalMethods.contains(reqMethod) {
+                        accept = reqMethod.lowercased().contains("mcp") && isOhmMCPApproval(reqParams)
+                    } else if !request.policyContext.isPrivateSpace,
+                        request.policyContext.trustDialMode != .look,
+                        let handler = request.policyContext.approvalHandler,
+                        let approval = Self.makeApprovalRequest(method: reqMethod, params: reqParams)
+                    {
+                        let allowed = await clock.withWatchdogPaused { await handler(approval) }
+                        accept = allowed && !Task.isCancelled
+                    } else {
+                        accept = false
+                    }
+                    reply = ["jsonrpc": "2.0", "id": reqID, "result": ["decision": accept ? "accept" : "decline"]]
+                } else {
+                    reply = [
                         "jsonrpc": "2.0", "id": reqID,
                         "error": ["code": -32601, "message": "Unsupported: \(reqMethod)"],
                     ]
+                }
                 _ = SubprocessLifecycle.writeJSONLine(reply, to: warm.child.inWriteFD)
                 continue
             }
@@ -1194,7 +1361,7 @@ public actor CodexHarness: HarnessTransport {
         var threadParams: [String: Any] = [
             "cwd": request.spawnDirectory.path,
             "sandbox": request.effectivePermissionMode == .fullAccess ? "danger-full-access" : "read-only",
-            "approvalPolicy": "never",
+            "approvalPolicy": desiredApprovalPolicy(for: request),
         ]
         if let model = request.model, !model.isEmpty { threadParams["model"] = model }
         if let base = baseInstructions, !base.isEmpty { threadParams["baseInstructions"] = base }

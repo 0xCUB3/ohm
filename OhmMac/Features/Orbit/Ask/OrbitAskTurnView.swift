@@ -311,7 +311,6 @@ struct OrbitAskApprovalView: View {
     var allowAlways: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var showsDetail = false
     @State private var showsRemotePathEntry = false
     @State private var remoteFolderPath = ""
 
@@ -357,12 +356,6 @@ struct OrbitAskApprovalView: View {
             return []
         case .action:
             var actions: [OrbitApprovalSecondaryAction] = []
-            if approval.detail != nil {
-                actions.append(
-                    OrbitApprovalSecondaryAction(
-                        title: showsDetail ? String(localized: "Hide") : String(localized: "Details")
-                    ) { showsDetail.toggle() })
-            }
             if let takeOver {
                 actions.append(OrbitApprovalSecondaryAction(title: String(localized: "Take Over"), action: takeOver))
             }
@@ -403,17 +396,6 @@ struct OrbitAskApprovalView: View {
 
     @ViewBuilder
     private var approvalAccessory: some View {
-        if showsDetail, let detail = approval.detail, !detail.isEmpty {
-            Text(verbatim: detail)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-
         if showsRemoteEntry {
             HStack(spacing: 6) {
                 TextField("/Users/you/Projects/app", text: $remoteFolderPath)
