@@ -1770,8 +1770,14 @@ public actor CodexHarness: HarnessTransport {
             return (query ?? "web_search", .webSearch, query, nil)
 
         case "mcp_tool_call", "mcpToolCall":
-            let tool = (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType
+            let rawTool = (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType
             let server = (item["server"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isOhm = HarnessToolKind.isOhmToolName(rawTool, server: server)
+            let tool =
+                isOhm
+                ? HarnessToolKind.canonicalOhmToolName(rawTool)
+                : rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
+            let kind = HarnessToolKind.ohmToolKind(for: rawTool, server: server) ?? .mcp
             let arguments: [String: Any]? =
                 if let dict = item["arguments"] as? [String: Any] {
                     dict
@@ -1795,7 +1801,7 @@ public actor CodexHarness: HarnessTransport {
                 } else {
                     nil
                 }
-            return (tool, .mcp, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
+            return (tool, kind, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
 
         default:
             return nil

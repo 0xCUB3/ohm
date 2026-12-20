@@ -28,12 +28,42 @@ public final class ProviderAuthController {
         case antigravity, codex, claude
     }
 
-    public enum CodexAuthMethod: String, Sendable, Equatable {
+    public enum CodexAuthMethod: String, CaseIterable, Sendable, Equatable {
         case chatgpt, apiKey
+
+        public var title: String {
+            switch self {
+            case .chatgpt: "ChatGPT"
+            case .apiKey: "API key"
+            }
+        }
+
+        public var symbolName: String {
+            switch self {
+            case .chatgpt: "person.crop.circle"
+            case .apiKey: "key"
+            }
+        }
     }
 
-    public enum ClaudeAuthMethod: String, Sendable, Equatable {
+    public enum ClaudeAuthMethod: String, CaseIterable, Sendable, Equatable {
         case claudeai, console, sso
+
+        public var title: String {
+            switch self {
+            case .claudeai: "Claude.ai"
+            case .console: "Console"
+            case .sso: "SSO"
+            }
+        }
+
+        public var symbolName: String {
+            switch self {
+            case .claudeai: "person.crop.circle"
+            case .console: "key"
+            case .sso: "building.2"
+            }
+        }
     }
 
     public struct SignInRequest: Sendable {

@@ -2,10 +2,10 @@ import Foundation
 import Observation
 import os
 
-/// Ohm's downloads for one browsing mode: the core's download records, the
-/// feedback they present, and native data saves. Every record change is an
-/// intent sent to the core; engines report their own downloads to the core,
-/// which records them and hands the person's row actions back to the engine.
+/// Ohm's downloads for one browsing mode: the core's download records and
+/// native data saves. Every record change is an intent sent to the core;
+/// engines report their own downloads to the core, which records them and
+/// hands the person's row actions back to the engine.
 @Observable
 @MainActor
 final class BrowserDownloadCenter: NSObject {
@@ -35,7 +35,6 @@ final class BrowserDownloadCenter: NSObject {
     /// The core whose read model holds the download records. Views observe
     /// its records directly.
     let core: OhmKernel
-    private(set) var feedbackEvents: [BrowserDownloadFeedbackEvent] = []
 
     var items: [DownloadState] {
         core.state.downloads
@@ -44,7 +43,6 @@ final class BrowserDownloadCenter: NSObject {
     @ObservationIgnored let permissionCenter: BrowserSitePermissionCenter
     @ObservationIgnored let approveRiskyDownload: RiskApprovalHandler
     @ObservationIgnored let resolveDownloadDestination: DownloadDestinationChooser
-    @ObservationIgnored private var feedbackExpirationTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var dataSaveAssignments: [UUID: BrowserSpaceRuntimeAssignment] = [:]
     @ObservationIgnored private var isOrdinaryProfileByItemID: [UUID: Bool] = [:]
 
@@ -222,12 +220,6 @@ final class BrowserDownloadCenter: NSObject {
         let itemID = begin(profileID: assignment.profileID, filename: assessment.sanitizedFilename)
         send(AssessDownloadRisk(downloadID: itemID, assessment: assessment))
         dataSaveAssignments[itemID] = assignment
-        if let feedbackSource {
-            presentFeedback(
-                BrowserDownloadFeedbackEvent(
-                    id: itemID, profileID: assignment.profileID, spaceID: assignment.spaceID,
-                    filename: assessment.sanitizedFilename, source: feedbackSource))
-        }
         await finishSavingData(
             data, itemID: itemID, verdict: verdict, originatingURL: originatingURL,
             assignment: assignment, spaceName: spaceName)
@@ -313,31 +305,6 @@ final class BrowserDownloadCenter: NSObject {
         core.state.workspaces.values.contains { workspace in
             workspace.kind.isPrivate
                 && workspace.spaces.models.contains { $0.profileID == profileID }
-        }
-    }
-
-    // MARK: - Actions - Feedback
-
-    func dismissFeedback(_ eventID: UUID) {
-        feedbackEvents.removeAll { $0.id == eventID }
-        feedbackExpirationTasks.removeValue(forKey: eventID)?.cancel()
-    }
-
-    /// Shows a download leaving where it started. Every window over the page
-    /// hears its start, so an event already shown is shown once.
-    func presentFeedback(_ event: BrowserDownloadFeedbackEvent) {
-        guard !feedbackEvents.contains(where: { $0.id == event.id }) else { return }
-        let previousIDs = Set(feedbackEvents.map(\.id))
-        feedbackEvents = event.appended(to: feedbackEvents)
-        let retainedIDs = Set(feedbackEvents.map(\.id))
-        for removedID in previousIDs.subtracting(retainedIDs) {
-            feedbackExpirationTasks.removeValue(forKey: removedID)?.cancel()
-        }
-        feedbackExpirationTasks[event.id]?.cancel()
-        feedbackExpirationTasks[event.id] = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: BrowserDownloadFeedbackEvent.lifetime)
-            guard !Task.isCancelled else { return }
-            self?.dismissFeedback(event.id)
         }
     }
 }

@@ -14,11 +14,6 @@ struct BrowserSoftwareUpdateCheck: Equatable, Sendable {
     static let background = Self(name: "background", rank: 0) {
         $0.checkForUpdatesInBackground()
     }
-    /// A check that downloads the newest update it finds, so the person
-    /// installs the latest build rather than the one first offered.
-    static let downloadLatest = Self(name: "downloadLatest", rank: 2, downloadsOffer: true) {
-        $0.checkForUpdates()
-    }
 
     // MARK: - Variables
 
@@ -32,21 +27,17 @@ struct BrowserSoftwareUpdateCheck: Equatable, Sendable {
     /// progress still hears of it.
     let isUserInitiated: Bool
 
-    /// Whether the update the check finds downloads at once.
-    let downloadsOffer: Bool
-
     private let begin: @MainActor @Sendable (any BrowserSoftwareUpdateChecking) -> Void
 
     // MARK: - Initializers
 
     private init(
-        name: String, rank: Int, isUserInitiated: Bool = false, downloadsOffer: Bool = false,
+        name: String, rank: Int, isUserInitiated: Bool = false,
         begin: @escaping @MainActor @Sendable (any BrowserSoftwareUpdateChecking) -> Void
     ) {
         self.name = name
         self.rank = rank
         self.isUserInitiated = isUserInitiated
-        self.downloadsOffer = downloadsOffer
         self.begin = begin
     }
 

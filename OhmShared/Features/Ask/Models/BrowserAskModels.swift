@@ -76,7 +76,7 @@ struct BrowserAskReadiness: Hashable, Sendable {
     static let noAgentsInstalled = BrowserAskReadiness(
         name: "noAgentsInstalled", title: String(localized: "No agents installed"),
         symbol: "exclamationmark.circle.fill", tone: .warning,
-        guidance: String(localized: "Install Claude Code or Codex to ask on this Mac."), canSend: false)
+        guidance: String(localized: "Install Claude Code, Codex, or Antigravity to ask on this Mac."), canSend: false)
     static let checking = BrowserAskReadiness(
         name: "checking", title: String(localized: "Finding agents…"), symbol: "ellipsis.circle", tone: nil,
         guidance: nil, canSend: false)
@@ -146,12 +146,18 @@ enum BrowserAskTurnState: Hashable, Sendable, Codable {
     var isShown: Bool { self != .done }
 }
 
+/// Canonical tool category attached to an Ask timeline step.
+enum BrowserAskStepKind: String, Codable, Hashable, Sendable {
+    case browser, webSearch, codeSearch, fetch, memory, read, edit, command, mcp, other
+}
+
 /// One tool call an agent made in a turn.
 struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     /// The agent's call ID.
     let id: String
     var toolName: String
     var detail: String?
+    var kind: BrowserAskStepKind? = nil
     var isFinished = false
     var isError = false
     /// Character offset into `BrowserAskTurn.reasoning` when this step began,
@@ -162,6 +168,7 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         id: String,
         toolName: String,
         detail: String? = nil,
+        kind: BrowserAskStepKind? = nil,
         isFinished: Bool = false,
         isError: Bool = false,
         reasoningOffset: Int? = nil
@@ -169,6 +176,7 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         self.id = id
         self.toolName = toolName
         self.detail = detail
+        self.kind = kind
         self.isFinished = isFinished
         self.isError = isError
         self.reasoningOffset = reasoningOffset
@@ -179,6 +187,7 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         id = try values.decode(String.self, forKey: .id)
         toolName = try values.decode(String.self, forKey: .toolName)
         detail = try values.decodeIfPresent(String.self, forKey: .detail)
+        kind = try values.decodeIfPresent(String.self, forKey: .kind).flatMap(BrowserAskStepKind.init(rawValue:))
         isFinished = try values.decodeIfPresent(Bool.self, forKey: .isFinished) ?? false
         isError = try values.decodeIfPresent(Bool.self, forKey: .isError) ?? false
         reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset)
@@ -742,7 +751,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         switch turn.state {
         case .running:
             if let step = turn.steps.last(where: { !$0.isFinished }) {
-                return Self.line(step.detail).map { "\(step.toolName): \($0)" } ?? step.toolName
+                return OrbitAskWorkSummary.liveStepSummary(for: step)
             }
             return Self.line(turn.reply) ?? String(localized: "Thinking…")
         case .failed(let message):
@@ -940,7 +949,7 @@ enum BrowserAskEvent: Sendable {
     case reasoningDelta(String)
     case modelResolved(String)
     case stepStarted(id: String, toolName: String)
-    case stepDetail(id: String, detail: String)
+    case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil)
     case stepFinished(id: String, isError: Bool)
     case approval(BrowserAskApproval)
     /// Removes a pending approval that was cancelled or settled on the host.

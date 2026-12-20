@@ -156,11 +156,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             compatibility ? core.state.engines?.engines.map(\.kind).first(where: { $0 != standard }) : standard
         guard let target else { return false }
         if current == target {
-            do {
-                _ = try await probe(page).evaluate("location.reload()")
-            } catch {
-                return false
-            }
+            guard !page.enginePage.closed,
+                page.enginePage.pages.request(ReloadPage(pageID: page.enginePage.id, bypassesCache: false))
+            else { return false }
             forget(tabID)
             await settle(page)
             return true
@@ -179,9 +177,26 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         case "goto":
             guard let url, url.webScheme != nil else { throw BrowserBridgeError.navigationFailed("Missing URL") }
             page.load(URLRequest(url: url))
-        case "back": _ = try await probe(page).evaluate("history.back()")
-        case "forward": _ = try await probe(page).evaluate("history.forward()")
-        case "reload": _ = try await probe(page).evaluate("location.reload()")
+        case "back":
+            page.refreshNavigationState()
+            guard !page.corePage.history.back.isEmpty else {
+                guard let (space, tab) = locate(tabID) else { throw BrowserBridgeError.tabNotFound(tabID) }
+                return summary(of: tab, in: space, activeID: await activeTabID())
+            }
+            page.goBack()
+        case "forward":
+            page.refreshNavigationState()
+            guard !page.corePage.history.forward.isEmpty else {
+                guard let (space, tab) = locate(tabID) else { throw BrowserBridgeError.tabNotFound(tabID) }
+                return summary(of: tab, in: space, activeID: await activeTabID())
+            }
+            page.goForward()
+        case "reload":
+            guard !page.enginePage.closed,
+                page.enginePage.pages.request(ReloadPage(pageID: page.enginePage.id, bypassesCache: false))
+            else {
+                throw BrowserBridgeError.navigationFailed("Page is unavailable to reload.")
+            }
         default: throw BrowserBridgeError.unsupportedAction("navigate(\(action))")
         }
         forget(tabID)

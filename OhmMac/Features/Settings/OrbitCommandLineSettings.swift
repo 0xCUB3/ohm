@@ -20,6 +20,7 @@ struct OrbitCommandLineSettings: View {
     @State private var skillFailure: String?
     @State private var controlsApps = false
     @State private var recordsScreen = false
+    @State private var promptedPanes: Set<String> = []
 
     private let tool = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
     /// A test launch shares the person's preferences and home folder, so
@@ -100,12 +101,16 @@ struct OrbitCommandLineSettings: View {
             if isAllowed {
                 Label("Allowed", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)
-            } else {
+            } else if promptedPanes.contains(pane) {
                 Button("Open System Settings…") {
-                    request()
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
                         OrbitSettingsPlatform.openURL(url)
                     }
+                }
+            } else {
+                Button("Allow…") {
+                    promptedPanes.insert(pane)
+                    request()
                 }
             }
         }

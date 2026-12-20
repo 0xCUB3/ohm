@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "agent-readable-tool-labels",
+      "category": "fixed",
+      "message": "Show readable labels for browser, memory, skills, and workspace actions in the Ask timeline across Claude, Codex, and Antigravity.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "unified-agent-approval-controls",
+      "category": "improved",
+      "message": "Unify Ask and agent popover approval cards with native Allow and Don't Allow controls and expandable change details.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "cli-agent-always-allow-site",
+      "category": "new",
+      "message": "Add an Always Allow option for trusted sites in command-line agent approval prompts.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "native-mac-settings-sidebar",
+      "category": "improved",
+      "message": "Redesign macOS Settings with a native searchable sidebar and collapsible provider sections.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "provider-account-method-fix",
+      "category": "fixed",
+      "message": "Keep the configured Codex and Claude sign-in method selected in Settings so account status and Sign Out match.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-history-and-downloads-menus",
+      "category": "new",
+      "message": "Add recent visits to the macOS History menu and wire Show History and Show Downloads menu commands.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "native-mac-software-update-dialogs",
+      "category": "improved",
+      "message": "Use native Sparkle dialogs for manual software update checks on macOS.",
+      "platforms": ["mac"]
+    }
+  ]
+}

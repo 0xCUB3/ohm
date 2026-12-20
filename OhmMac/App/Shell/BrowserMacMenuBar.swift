@@ -12,6 +12,13 @@ import Observation
 /// a command acts on enables it through its own engine.
 @MainActor
 final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
+    // MARK: - Types
+
+    private struct HistoryMenuEntry {
+        let url: URL
+        let spaceID: UUID
+    }
+
     // MARK: - Variables
 
     private unowned let shell: BrowserMacShell
@@ -30,6 +37,10 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private weak var pageMenu: NSMenu?
     /// The Page menu's engine rows as last built, with their separator.
     private var engineMoveItems: [NSMenuItem] = []
+    /// The History menu, which shows recent visits from the active Space.
+    private weak var historyMenu: NSMenu?
+    /// The History menu's dynamic recent-visit rows, with their separator.
+    private var recentHistoryItems: [NSMenuItem] = []
     /// The symbol each row shows, made into an image only once its menu
     /// first opens, so launch draws none for menus nobody opens.
     private var pendingSymbols: [ObjectIdentifier: String] = [:]
@@ -67,6 +78,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                     modifiers: [.command, .control], in: items)
             }
             if menu == .file { editMenu(in: bar) }
+            if menu == .navigate { historySubmenu(in: bar) }
         }
         windowMenu(in: bar)
         let help = submenu(String(localized: "Help"), in: bar)
@@ -124,6 +136,19 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         textItems(in: edit)
     }
 
+    private func historySubmenu(in bar: NSMenu) {
+        let menu = submenu(String(localized: "History"), in: bar)
+        historyMenu = menu
+        let showItem = NSMenuItem(
+            title: String(localized: "Show History"),
+            action: #selector(showHistory(_:)),
+            keyEquivalent: ""
+        )
+        setSymbol("clock", of: showItem)
+        showItem.target = self
+        menu.addItem(showItem)
+    }
+
     private func windowMenu(in bar: NSMenu) {
         let window = submenu(String(localized: "Window"), in: bar)
         standard(String(localized: "Minimize"), #selector(NSWindow.performMiniaturize(_:)), key: "m", in: window)
@@ -140,6 +165,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     func menuNeedsUpdate(_ menu: NSMenu) {
         loadSymbols(in: menu)
         if menu === pageMenu { refreshEngineMoves() }
+        if menu === historyMenu { refreshRecentHistory() }
         refreshBindings()
         refreshOffers()
         refreshTitles(in: menu)
@@ -236,6 +262,62 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     @objc private func forgetSiteEngineRule(_ item: NSMenuItem) {
         shell.pageActions?.forgetSavedSiteEngineRule()
+    }
+
+    @objc private func showHistory(_ item: NSMenuItem) {
+        shell.perform(.showHistory)
+    }
+
+    @objc private func openHistoryItem(_ item: NSMenuItem) {
+        guard let entry = item.representedObject as? HistoryMenuEntry,
+            let actions = shell.activeActions,
+            !actions.browser.isPrivateBrowsing,
+            let space = actions.browser.shownSpace,
+            space.id == entry.spaceID,
+            !actions.spaceAccess.isLocked(space)
+        else { return }
+        guard actions.browser.openNewTab(url: entry.url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
+        else {
+            return
+        }
+        actions.pages.select()
+    }
+
+    private func refreshRecentHistory() {
+        guard let historyMenu else { return }
+        for item in recentHistoryItems { historyMenu.removeItem(item) }
+        recentHistoryItems = []
+        guard let actions = shell.activeActions,
+            !actions.browser.isPrivateBrowsing,
+            let space = actions.browser.shownSpace,
+            !actions.spaceAccess.isLocked(space)
+        else { return }
+        var seen = Set<String>()
+        var recent: [(title: String, entry: HistoryMenuEntry)] = []
+        for entry in space.history.entries {
+            guard seen.insert(entry.url).inserted,
+                let url = URL(string: entry.url),
+                url.webScheme != nil
+            else { continue }
+            let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmedTitle.isEmpty ? (url.host() ?? entry.url) : trimmedTitle
+            recent.append((label, HistoryMenuEntry(url: url, spaceID: space.id)))
+            if recent.count >= 10 { break }
+        }
+        guard !recent.isEmpty else { return }
+        recentHistoryItems.append(.separator())
+        for itemEntry in recent {
+            let item = NSMenuItem(
+                title: itemEntry.title,
+                action: #selector(openHistoryItem(_:)),
+                keyEquivalent: ""
+            )
+            item.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
+            item.target = self
+            item.representedObject = itemEntry.entry
+            recentHistoryItems.append(item)
+        }
+        for item in recentHistoryItems { historyMenu.addItem(item) }
     }
 
     // MARK: - Actions - Read model

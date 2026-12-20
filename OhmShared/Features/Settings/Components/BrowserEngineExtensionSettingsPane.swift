@@ -1,9 +1,7 @@
 import SwiftUI
 
 #if os(macOS)
-    /// WebKit fallback for the Extensions settings destination.
-    /// Excluded from `ChromiumHostFramework` in `project.yml`, where
-    /// `ChromiumSiteSections.swift` provides the Chromium extension manager.
+    /// Fallback for the Extensions settings destination when no engine provides extensions.
     struct BrowserEngineExtensionSettingsPane: View {
         // MARK: - Variables
 
@@ -13,13 +11,11 @@ import SwiftUI
         var spaceID: UUID?
 
         var body: some View {
-            Form {
-                Section("Manifest V3 Extensions") {
-                    Text("Chromium MV3 extensions are managed when running with the Chromium engine host.")
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .formStyle(.grouped)
+            ContentUnavailableView(
+                "No Extensions",
+                systemImage: "puzzlepiece.extension",
+                description: Text("No extensions are available for the active browser engine.")
+            )
         }
     }
 #endif

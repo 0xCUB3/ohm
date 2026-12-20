@@ -55,7 +55,7 @@ struct UnifiedGrammarTests {
         #expect(events.contains(.toolCallDetail(callID: "t5", kind: .webSearch, target: "swift testing", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t6", kind: .fetch, target: "https://example.com", count: nil)))
         #expect(events.contains(.toolCallDetail(callID: "t7", kind: .agent, target: "Audit tests", count: nil)))
-        #expect(events.contains(.toolCallDetail(callID: "t8", kind: .mcp, target: "https://ohm.app", count: nil)))
+        #expect(events.contains(.toolCallDetail(callID: "t8", kind: .browser, target: "https://ohm.app", count: nil)))
 
         // Multi-line stream with prior thinking_delta must not emit duplicate reasoningDelta on finalized assistant block.
         var toolNames: [String: String] = [:]
@@ -129,7 +129,7 @@ struct UnifiedGrammarTests {
         #expect(
             mcpEvents == [
                 .toolCallStarted(name: "browser_snapshot", callID: "m1"),
-                .toolCallDetail(callID: "m1", kind: .mcp, target: nil, count: nil),
+                .toolCallDetail(callID: "m1", kind: .browser, target: nil, count: nil),
             ])
 
         let mcpWithURLDict = Data(
@@ -138,7 +138,7 @@ struct UnifiedGrammarTests {
         #expect(
             CodexHarness.parseJSONLEvents(mcpWithURLDict, finalText: &finalText) == [
                 .toolCallStarted(name: "browser_open", callID: "m2"),
-                .toolCallDetail(callID: "m2", kind: .mcp, target: "https://example.com/path", count: nil),
+                .toolCallDetail(callID: "m2", kind: .browser, target: "https://example.com/path", count: nil),
             ])
 
         let mcpWithURLString = Data(
@@ -147,7 +147,7 @@ struct UnifiedGrammarTests {
         #expect(
             CodexHarness.parseJSONLEvents(mcpWithURLString, finalText: &finalText) == [
                 .toolCallStarted(name: "browser_fetch", callID: "m3"),
-                .toolCallDetail(callID: "m3", kind: .mcp, target: "https://ohm.app/docs", count: nil),
+                .toolCallDetail(callID: "m3", kind: .fetch, target: "https://ohm.app/docs", count: nil),
             ])
 
         let mcpExternalFallback = Data(
@@ -165,7 +165,7 @@ struct UnifiedGrammarTests {
         #expect(
             CodexHarness.parseJSONLEvents(mcpOhmNoTarget, finalText: &finalText) == [
                 .toolCallStarted(name: "browser_focus", callID: "m5"),
-                .toolCallDetail(callID: "m5", kind: .mcp, target: nil, count: nil),
+                .toolCallDetail(callID: "m5", kind: .browser, target: nil, count: nil),
             ])
     }
 
@@ -331,7 +331,7 @@ struct UnifiedGrammarTests {
         #expect(
             CodexHarness.parseJSONLEvents(execFailed, finalText: &finalText) == [
                 .toolCallFinished(name: "browser_read", callID: "item_err", isError: true),
-                .toolCallDetail(callID: "item_err", kind: .mcp, target: nil, count: nil),
+                .toolCallDetail(callID: "item_err", kind: .browser, target: nil, count: nil),
             ])
 
         // Real captured codex app-server notification (codex-cli 0.172)
@@ -592,5 +592,105 @@ struct UnifiedGrammarTests {
                 params: ["itemId": "r1", "summaryIndex": 1, "delta": "Second part"]) == [
                     .reasoningDelta("\n\nSecond part")
                 ])
+    }
+
+    @Test("Canonical Ohm tool names and kinds normalize consistently across Claude, Codex, and ACP")
+    func canonicalOhmToolNormalization() throws {
+        let cases: [(raw: String, name: String, kind: HarnessToolKind)] = [
+            ("mcp__ohm__browser_tabs", "browser_tabs", .browser),
+            ("ohm/browser_read", "browser_read", .browser),
+            ("mcp__ohm__vault_search", "vault_search", .memory),
+            ("mcp__ohm__skills_list", "skills_list", .read),
+            ("mcp__ohm__workspace_create", "workspace_create", .edit),
+        ]
+
+        var finalText = ""
+        for (index, item) in cases.enumerated() {
+            #expect(HarnessToolKind.canonicalOhmToolName(item.raw) == item.name)
+            #expect(HarnessToolKind.ohmToolKind(for: item.raw) == item.kind)
+
+            let callID = "norm_\(index)"
+            let claudePayload: [String: Any] = [
+                "type": "assistant",
+                "message": ["content": [["type": "tool_use", "id": callID, "name": item.raw, "input": [:]]]],
+            ]
+            let claudeData = try JSONSerialization.data(withJSONObject: claudePayload)
+            let claudeEvents = ClaudeCodeHarness.parseNDJSONEvents(claudeData, finalText: &finalText)
+            #expect(claudeEvents.contains(.toolCallStarted(name: item.name, callID: callID)))
+            #expect(claudeEvents.contains(.toolCallDetail(callID: callID, kind: item.kind, target: nil, count: nil)))
+
+            let codexData = try JSONSerialization.data(withJSONObject: [
+                "type": "item.started",
+                "item": ["id": callID, "type": "mcp_tool_call", "server": "ohm", "tool": item.raw],
+            ])
+            let codexEvents = CodexHarness.parseJSONLEvents(codexData, finalText: &finalText)
+            #expect(codexEvents.contains(.toolCallStarted(name: item.name, callID: callID)))
+            #expect(codexEvents.contains(.toolCallDetail(callID: callID, kind: item.kind, target: nil, count: nil)))
+
+            var toolNames: [String: String] = [:]
+            var toolKinds: [String: HarnessToolKind] = [:]
+            let acpPayload: [String: Any] = [
+                "method": "session/update",
+                "params": [
+                    "update": [
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": callID,
+                        "name": "call_mcp_tool",
+                        "rawInput": ["ServerName": "ohm", "ToolName": item.raw, "Arguments": [:]],
+                    ]
+                ],
+            ]
+            let acpEvents = ACPHarness.parseSessionUpdates(
+                acpPayload, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds)
+            #expect(acpEvents.contains(.toolCallStarted(name: item.name, callID: callID)))
+            #expect(acpEvents.contains(.toolCallDetail(callID: callID, kind: item.kind, target: nil, count: nil)))
+        }
+
+        // Non-Ohm MCP servers sharing Ohm tool name prefixes must stay `.mcp`.
+        #expect(HarnessToolKind.ohmToolKind(for: "browser_navigate", server: "playwright") == nil)
+        #expect(HarnessToolKind.isOhmToolName("browser_navigate", server: "playwright") == false)
+        #expect(HarnessToolKind.ohmToolKind(for: "browser_navigate", server: "ohm") == .browser)
+
+        let playwrightCodexData = try JSONSerialization.data(withJSONObject: [
+            "type": "item.started",
+            "item": [
+                "id": "pw_1",
+                "type": "mcp_tool_call",
+                "server": "playwright",
+                "tool": "browser_navigate",
+                "arguments": ["url": "https://example.com"],
+            ],
+        ])
+        let playwrightCodexEvents = CodexHarness.parseJSONLEvents(playwrightCodexData, finalText: &finalText)
+        #expect(
+            playwrightCodexEvents == [
+                .toolCallStarted(name: "browser_navigate", callID: "pw_1"),
+                .toolCallDetail(callID: "pw_1", kind: .mcp, target: "https://example.com", count: nil),
+            ])
+
+        var pwToolNames: [String: String] = [:]
+        var pwToolKinds: [String: HarnessToolKind] = [:]
+        let playwrightACPPayload: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "pw_2",
+                    "name": "call_mcp_tool",
+                    "rawInput": [
+                        "ServerName": "playwright",
+                        "ToolName": "browser_navigate",
+                        "Arguments": ["url": "https://example.com"],
+                    ],
+                ]
+            ],
+        ]
+        let playwrightACPEvents = ACPHarness.parseSessionUpdates(
+            playwrightACPPayload, finalText: &finalText, toolNames: &pwToolNames, toolKinds: &pwToolKinds)
+        #expect(
+            playwrightACPEvents == [
+                .toolCallStarted(name: "browser_navigate", callID: "pw_2"),
+                .toolCallDetail(callID: "pw_2", kind: .mcp, target: "https://example.com", count: nil),
+            ])
     }
 }

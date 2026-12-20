@@ -15,6 +15,9 @@ struct OrbitAIMemorySettingsPane: View {
 
     let browser: BrowserStore
     let ohm: OhmIntelligenceHost?
+    #if os(macOS)
+        var focusedProviderID: Binding<String?> = .constant(nil)
+    #endif
     let onOpenDevices: () -> Void
 
     @State private var memoryQuery = ""
@@ -41,7 +44,11 @@ struct OrbitAIMemorySettingsPane: View {
         Form {
             #if os(macOS)
                 if let ask = ohm?.intelligence?.ask {
-                    OrbitProviderSettingsPane(ask: ask, deviceLink: ohm?.intelligence?.deviceLink)
+                    OrbitProviderSettingsPane(
+                        ask: ask,
+                        deviceLink: ohm?.intelligence?.deviceLink,
+                        focusedProviderID: focusedProviderID
+                    )
                     permissionsSection(ask)
                     OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
                 } else {
@@ -122,7 +129,7 @@ struct OrbitAIMemorySettingsPane: View {
     #if os(macOS)
         @ViewBuilder
         private func permissionsSection(_ ask: AskSessionStore) -> some View {
-            Section("Permissions") {
+            Section {
                 Picker("Agents May", selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })) {
                     ForEach(TrustDialMode.allCases, id: \.self) { mode in
                         Text(mode.title).tag(mode)
@@ -133,16 +140,24 @@ struct OrbitAIMemorySettingsPane: View {
                     "Edit files and run commands in project folder",
                     isOn: Binding(get: { ask.grantsFullAccess }, set: { ask.grantsFullAccess = $0 })
                 )
+            } header: {
+                Text("Permissions")
+            } footer: {
+                Text(ask.trust.dial.subtitle)
+            }
 
-                ForEach(ask.trust.trustedSites, id: \.self) { site in
-                    LabeledContent {
-                        Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(.secondary)
-                            .help("Remove")
-                    } label: {
-                        Text(verbatim: site)
+            if !ask.trust.trustedSites.isEmpty {
+                Section("Trusted Sites") {
+                    ForEach(ask.trust.trustedSites, id: \.self) { site in
+                        LabeledContent {
+                            Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .foregroundStyle(.secondary)
+                                .help("Remove")
+                        } label: {
+                            Text(verbatim: site)
+                        }
                     }
                 }
             }

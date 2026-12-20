@@ -203,7 +203,6 @@ struct OrbitCommandPaletteOverlay: View {
                     allowsInlineCompletion = false
                     heldModifiers = []
                     lastObservedQuery = controller.query
-                    model.chrome.setPaletteAskMode(activeMode == .ask)
                     scheduleSearchRefresh(for: controller.query)
                 }
                 .onChange(of: controller.query) { _, newValue in
@@ -214,12 +213,11 @@ struct OrbitCommandPaletteOverlay: View {
                     hoveredIndex = nil
                     scheduleSearchRefresh(for: newValue)
                 }
-                .onChange(of: controller.mode) { _, newMode in
+                .onChange(of: controller.mode) { _, _ in
                     selectedIndex = 0
                     hoveredIndex = nil
                     allowsInlineCompletion = false
                     lastObservedQuery = controller.query
-                    model.chrome.setPaletteAskMode(newMode == .ask && canUseAsk)
                     scheduleSearchRefresh(for: controller.query)
                 }
                 .onChange(of: controller.focusRevision) { _, _ in

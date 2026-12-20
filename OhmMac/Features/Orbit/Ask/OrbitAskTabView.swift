@@ -609,7 +609,7 @@ private struct OrbitAskTabContent: View {
                                     ensureThread: ensureActiveThread
                                 )
                             } label: {
-                                Label("Change Folder…", systemImage: "folder.badge.plus")
+                                Label("Change Project Folder…", systemImage: "folder.badge.plus")
                             }
                             .disabled(thread.isRunning)
                             Button {
@@ -623,7 +623,7 @@ private struct OrbitAskTabContent: View {
                         Button(role: .destructive) {
                             ask.setWorkspace(nil, for: thread.id)
                         } label: {
-                            Label("Clear Folder", systemImage: "xmark.circle")
+                            Label("Clear Project Folder", systemImage: "xmark.circle")
                         }
                         .disabled(thread.isRunning)
                     }
@@ -826,7 +826,10 @@ private struct OrbitAskTabContent: View {
                                     requestComposerFocus()
                                 },
                                 onPickLocalFolder: { completion in
-                                    Self.pickLocalFolder(completion: completion)
+                                    OrbitAskComposerView.pickLocalFolder(
+                                        startingAt: thread.workspacePath,
+                                        completion: completion
+                                    )
                                 },
                                 onRevealPath: { path in
                                     guard path.hasPrefix("/") else { return }
@@ -856,7 +859,14 @@ private struct OrbitAskTabContent: View {
                                         }
                                     }
                                     : nil,
-                                onOpenSettings: onOpenSettings.map { open in { open(.ask) } }
+                                onOpenSettings: onOpenSettings.map { open in
+                                    {
+                                        OrbitSettingsWindowController.shared.focusProvider(
+                                            turn.providerID ?? thread.providerID ?? ask.defaultProviderID
+                                        )
+                                        open(.ask)
+                                    }
+                                }
                             )
                         }
                     }
@@ -876,25 +886,6 @@ private struct OrbitAskTabContent: View {
             guard let memory = host?.activate().memory else { return }
             memory.access = BrowserMemoryAccess(spaceID: spaceID, isPrivate: false)
             await memory.forget(blockID: blockID)
-        }
-    }
-
-    private static func pickLocalFolder(completion: @escaping (String) -> Void) {
-        let panel = NSOpenPanel()
-        panel.title = String(localized: "Choose a Project Folder")
-        panel.prompt = String(localized: "Use Folder")
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
-            completion(url.path)
-        }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            panel.begin(completionHandler: handleResponse)
         }
     }
 }

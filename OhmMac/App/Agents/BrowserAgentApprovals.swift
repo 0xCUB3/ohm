@@ -87,12 +87,20 @@ final class BrowserAgentApprovals {
     }
 
     /// Whether the person let `waiter`'s agent do `action`; no when too many
-    /// questions already wait.
-    func allows(_ action: BrowserAgentAction, for waiter: ObjectIdentifier) async -> Bool {
+    /// questions already wait. Invokes `onAlwaysAllow` when the user opted to
+    /// remember the choice and the prompt was not dismissed.
+    func allows(
+        _ action: BrowserAgentAction, for waiter: ObjectIdentifier,
+        onAlwaysAllow: (@MainActor () -> Void)? = nil
+    ) async -> Bool {
         let answer = try? await ask(about: nil, for: waiter) { [dialogs] dismissal in
-            await dialogs.approveAction(action, dismissal: dismissal) ? .once : .declined
+            await dialogs.approveActionChoice(action, dismissal: dismissal)
         }
-        return answer?.allows == true
+        guard let answer, answer.allows else { return false }
+        if answer.lasts {
+            onAlwaysAllow?()
+        }
+        return true
     }
 
     /// Asks `question` once the questions before it are answered, and answers

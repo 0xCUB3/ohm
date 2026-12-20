@@ -9,12 +9,6 @@ extension BrowserPage {
     /// saw the person start it. Whichever engine runs the download, this is
     /// where its window hears of it.
     func showDownloadStarted(_ started: DownloadStarted) {
-        let engineSource = startedDownloadSource
         startedDownloadSource = nil
-        guard let source = BrowserMacDownloadFeedbackSource.capture(in: nativeView) ?? engineSource else { return }
-        downloadCenter.presentFeedback(
-            BrowserDownloadFeedbackEvent(
-                id: started.downloadID, profileID: profileID, spaceID: spaceID,
-                filename: downloadCenter.item(started.downloadID)?.filename ?? "download", source: source))
     }
 }

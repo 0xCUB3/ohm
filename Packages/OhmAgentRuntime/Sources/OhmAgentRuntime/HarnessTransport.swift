@@ -679,7 +679,54 @@ extension HarnessReasoningEffort {
 }
 
 public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
-    case read, edit, command, webSearch, codeSearch, fetch, browser, reasoning, agent, mcp, other
+    case read, edit, command, webSearch, codeSearch, fetch, browser, memory, reasoning, agent, mcp, other
+
+    private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
+    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "skills_", "workspace_"]
+
+    /// Strips any Ohm MCP server prefix (`mcp__ohm__`, `ohm/`, `ohm__`) and returns the canonical bare tool name.
+    /// Non-Ohm tool names are returned trimmed as-is.
+    public static func canonicalOhmToolName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        for prefix in ohmToolPrefixes where lower.hasPrefix(prefix) {
+            let bare = String(lower.dropFirst(prefix.count))
+            return bare.isEmpty ? trimmed : bare
+        }
+        return trimmed
+    }
+
+    /// Returns whether `raw` names an Ohm MCP tool. When `server` is non-nil and non-empty,
+    /// only tools served by `"ohm"` match.
+    public static func isOhmToolName(_ raw: String, server: String? = nil) -> Bool {
+        if let trimmedServer = server?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedServer.isEmpty {
+            return trimmedServer.lowercased() == "ohm"
+        }
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ohmToolPrefixes.contains(where: { lower.hasPrefix($0) }) { return true }
+        return knownOhmFamilies.contains(where: { lower.hasPrefix($0) }) || lower == "computer"
+    }
+
+    /// Maps an Ohm MCP tool name (with or without `mcp__ohm__`, `ohm/`, or `ohm__` prefix) to a canonical
+    /// `HarnessToolKind` shared across Claude, Codex, and ACP. Returns `nil` for non-Ohm tools.
+    public static func ohmToolKind(for rawToolName: String, server: String? = nil) -> HarnessToolKind? {
+        guard isOhmToolName(rawToolName, server: server) else { return nil }
+        let name = canonicalOhmToolName(rawToolName).lowercased()
+        switch name {
+        case "browser_search": return .webSearch
+        case "browser_fetch": return .fetch
+        case "workspace_read", "workspace_list", "workspace_locate": return .read
+        case "workspace_write", "workspace_edit", "workspace_create": return .edit
+        case "workspace_run": return .command
+        case "computer": return .other
+        default: break
+        }
+        if name.hasPrefix("browser_") { return .browser }
+        if name.hasPrefix("vault_") || name.hasPrefix("memory_") { return .memory }
+        if name.hasPrefix("skills_") { return .read }
+        if name.hasPrefix("workspace_") { return .read }
+        return .mcp
+    }
 
     /// Extracts the leading executable token (basename without path) from a shell command string,
     /// unwrapping outer shell wrappers (`sh`, `bash`, `zsh`, `env`, ...) and skipping `KEY=VALUE` assignments.
@@ -952,7 +999,7 @@ public struct HarnessRequest: Sendable {
         """
 
     private static let browserVisualsAndToolsGuidance = """
-        Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for KaTeX rendering, never raw fenced latex code blocks. \
+        Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for math rendering, never raw fenced latex code blocks. \
         RICH VISUALS (NATIVE IN OHM): NEVER draw ASCII or text-art charts/graphs. Whenever the user asks for a chart, plot, graph, forecast chart, trend, or numeric comparison, ALWAYS emit a fenced `ohm-chart` JSON block (Ohm renders it as an interactive native Swift Chart): ```ohm-chart\\n{"type":"line","title":"7-Day Temps","unit":"°F","series":[{"name":"High","data":[{"x":"Sat","y":40},{"x":"Sun","y":41}]},{"name":"Low","data":[{"x":"Sat","y":27},{"x":"Sun","y":21}]}]}\\n``` (types: line, bar, area, point). \
         Whenever the user asks to display weather, cards, dashboards, architecture diagrams, or visual summaries nicely, emit a self-contained fenced `ohm-visual` HTML/SVG block (using CSS variables `--fg`, `--muted`, `--surface`, `--border`, `--accent`, zero external URLs, never starting a local server). \
         For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \

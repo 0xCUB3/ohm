@@ -26,6 +26,14 @@ struct BrowserAgentAction: Equatable, Sendable {
     let agentName: String
     let summary: String
     let site: String
+    let isUndoable: Bool
+
+    init(agentName: String, summary: String, site: String, isUndoable: Bool = false) {
+        self.agentName = agentName
+        self.summary = summary
+        self.site = site
+        self.isUndoable = isUndoable
+    }
 }
 
 /// How the person answered an agent's question: no, yes this once, or yes
@@ -51,6 +59,16 @@ protocol BrowserAgentAsking: AnyObject {
     func approveWindow(_ opening: BrowserAgentWindowOpening, dismissal: BrowserPromptDismissal?) async
         -> BrowserAgentAnswer
     func approveAction(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal?) async -> Bool
+    func approveActionChoice(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal?) async
+        -> BrowserAgentAnswer
+}
+
+extension BrowserAgentAsking {
+    func approveActionChoice(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal?) async
+        -> BrowserAgentAnswer
+    {
+        await approveAction(action, dismissal: dismissal) ? .once : .declined
+    }
 }
 
 extension BrowserDialogPresenter: BrowserAgentAsking {}

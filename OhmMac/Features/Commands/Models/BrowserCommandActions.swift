@@ -42,12 +42,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// `BrowserSplitCardMoveDirection`.
     var layoutDirection: LayoutDirection = .leftToRight
 
-    /// Reopens the archived tab `id` in the Space it left, and shows it.
-    func reopenArchivedTab(_ id: UUID) {
-        browser.restoreArchivedTab(id)
-        pages.select()
-    }
-
     /// Whether the page the page commands act on shows a site, whose data
     /// the site commands clear.
     var commandPageShowsSite: Bool {
@@ -115,9 +109,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     /// Shows the stop or Space a numbered selection leads to.
     func select(_ selection: NumberedSelection) {
-        let spaceID = browser.selectedSpaceID
         selection.select(on: self)
-        if browser.selectedSpaceID != spaceID { chrome.requestSpaceShortcutSidebar() }
     }
 
     /// The page the page commands act on: a Quick Window's in front, or else
@@ -233,7 +225,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         }
         // A Peek open over the tab closes first, as it is what shows.
         if pages.closePeek() { return }
-        if closeSidebarSelection() { return }
         guard let selectedTab = browser.shownTab, let space = browser.shownSpace,
             !browser.closingLeavesOnlyTheWindow(selectedTab.id, in: space.id)
         else {
@@ -258,8 +249,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
             archiveSelectedTab()
         }
     }
-
-    private func closeSidebarSelection() -> Bool { false }
 
     // MARK: - Conditions
 
@@ -389,13 +378,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     func copyPageTitle() {
         guard let title = commandPage?.live.title, !title.isEmpty else { return }
         chrome.copy(title)
-    }
-
-    /// Opens the Site Controls of the page the page commands act on, on its
-    /// QR code.
-    func showPageQRCode() {
-        guard let page = commandPage else { return }
-        chrome.requestSiteControls(.qrCode, for: page)
     }
 
     /// Opens the address of the page the page commands act on in private
@@ -683,7 +665,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     func selectAdjacentSpace(_ direction: AdjacentDirection) {
         guard browser.selectAdjacentSpace(direction) != nil else { return }
         pages.selectSpace(accessController: spaceAccess)
-        chrome.requestSpaceShortcutSidebar()
     }
 
     func selectSpace(_ spaceID: UUID) {

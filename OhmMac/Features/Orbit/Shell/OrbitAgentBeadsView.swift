@@ -71,30 +71,11 @@ final class OrbitAgentBeadsController {
         focusedThreadID = nil
     }
 
-    /// Consistent concise thread title used uniformly across status popovers and approvals.
+    /// Consistent thread title used uniformly across status popovers and approvals.
     static func taskTag(for thread: BrowserAskThread) -> String {
         let raw = (thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Ask") : thread.title)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return "Ask" }
-        return raw.count > 26 ? String(raw.prefix(25)).trimmingCharacters(in: .whitespaces) + "…" : raw
-    }
-
-    static func humanLiveSummary(for thread: BrowserAskThread) -> String {
-        let raw = thread.shortLiveSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = raw.lowercased()
-        if lower.hasPrefix("mcp__") || lower.contains("__") {
-            if lower.contains("read") || lower.contains("file") || lower.contains("workspace") {
-                return "Reading files…"
-            }
-            if lower.contains("search") || lower.contains("grep") || lower.contains("find") {
-                return "Searching code…"
-            }
-            if lower.contains("browser") || lower.contains("page") || lower.contains("tab") {
-                return "Reading page…"
-            }
-            return "Working…"
-        }
-        return raw.isEmpty ? "Working…" : raw
+        return raw.isEmpty ? "Ask" : raw
     }
 
     /// Reuse Ask's parser so amounts such as $90 stay intact in the status preview.
@@ -281,12 +262,14 @@ struct OrbitAgentBeadsButton: View {
                 approvalErrorsByID: ask?.approvalErrorsByID ?? [:],
                 onFocusThread: { id in controller.focusedThreadID = id },
                 onAnswerApproval: { thread, approval, allowed in
-                    ask?.answer(
-                        approval.id,
-                        allowed: allowed,
-                        chosenWorkspacePath: allowed ? (approval.candidatePath ?? thread.workspacePath) : nil
-                    )
+                    if allowed {
+                        approveOrPick(approval, in: thread)
+                    } else {
+                        ask?.answer(approval.id, allowed: false)
+                    }
                 },
+                onAlwaysAllowApproval: { approval in ask?.allowAlways(approval.id) },
+                onTakeOverThread: { id in ask?.takeOver(id) },
                 onStopThread: { id in ask?.stop(id) },
                 onSettleThread: { id in
                     ask?.settleThread(id)
@@ -295,19 +278,11 @@ struct OrbitAgentBeadsButton: View {
                     }
                 },
                 onOpenInDrawer: { id in
-                    var t = Transaction()
-                    t.disablesAnimations = true
-                    withTransaction(t) {
-                        controller.closeCard()
-                    }
+                    closeCardWithoutAnimation()
                     controller.onOpenInDrawer?(id)
                 },
                 onOpenInTab: { id in
-                    var t = Transaction()
-                    t.disablesAnimations = true
-                    withTransaction(t) {
-                        controller.closeCard()
-                    }
+                    closeCardWithoutAnimation()
                     controller.onOpenInTab?(id)
                 },
                 onSettleAllDone: {
@@ -332,11 +307,15 @@ struct OrbitAgentBeadsButton: View {
                 errorMessage: ask?.approvalErrorsByID[approval.id],
                 onAllow: {
                     OrbitHaptics.tick()
-                    ask?.answer(
-                        approval.id,
-                        allowed: true,
-                        chosenWorkspacePath: approval.candidatePath ?? thread.workspacePath
-                    )
+                    approveOrPick(approval, in: thread)
+                },
+                onAlwaysAllow: {
+                    OrbitHaptics.tick()
+                    ask?.allowAlways(approval.id)
+                },
+                onTakeOver: {
+                    OrbitHaptics.tick()
+                    ask?.takeOver(thread.id)
                 },
                 onSkip: {
                     OrbitHaptics.tick()
@@ -352,6 +331,31 @@ struct OrbitAgentBeadsButton: View {
         }
     }
 
+    private func approveOrPick(_ approval: BrowserAskApproval, in thread: BrowserAskThread) {
+        if approval.kind == .workspaceMissing, thread.hostDeviceID == nil {
+            let startPath = approval.candidatePath ?? thread.workspacePath
+            closeCardWithoutAnimation()
+            controller.dismissUrgentPopover()
+            OrbitAskComposerView.pickLocalFolder(startingAt: startPath) { path in
+                ask?.answer(approval.id, allowed: true, chosenWorkspacePath: path)
+            }
+            return
+        }
+        ask?.answer(
+            approval.id,
+            allowed: true,
+            chosenWorkspacePath: approval.candidatePath ?? thread.workspacePath
+        )
+    }
+
+    private func closeCardWithoutAnimation() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            controller.closeCard()
+        }
+    }
+
     private func pillFill(for state: BrowserAskLifecycleState, tone: Color) -> Color {
         if controller.isCardPresented && isActiveHost {
             return OrbitTokens.activeTabFill(for: colorScheme)
@@ -363,9 +367,9 @@ struct OrbitAgentBeadsButton: View {
     }
 }
 
-/// Compact, dedicated auto-budding popover when an agent needs your input (Allow / Skip).
-/// Uses click-first buttons with zero window-wide key hijack so typing or tab shortcuts (`⌘1`–`⌘9`)
-/// can never accidentally grant filesystem access.
+/// Compact, dedicated auto-budding popover when an agent needs your input.
+/// Uses click-first native controls with zero window-wide key hijack so typing or tab shortcuts
+/// (`⌘1`–`⌘9`) can never accidentally grant access.
 private struct OrbitNeedsYouPopover: View {
     let thread: BrowserAskThread
     let approval: BrowserAskApproval
@@ -373,40 +377,30 @@ private struct OrbitNeedsYouPopover: View {
     var isResolving: Bool = false
     var errorMessage: String? = nil
     let onAllow: () -> Void
+    let onAlwaysAllow: () -> Void
+    let onTakeOver: () -> Void
     let onSkip: () -> Void
     let onDismiss: () -> Void
 
-    private static let cachedHomePaths: [String] = {
-        [
-            ProcessInfo.processInfo.environment["HOME"],
-            FileManager.default.homeDirectoryForCurrentUser.path,
-        ]
-        .compactMap { $0 }
-        .map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
-    }()
-
-    private var promptCopy: String {
-        if approval.kind != .action, let raw = approval.candidatePath ?? thread.workspacePath, !raw.isEmpty {
-            let clean = raw.replacingOccurrences(of: "/private/var/", with: "/var/")
-            let shown =
-                Self.cachedHomePaths.first(where: { clean.hasPrefix($0 + "/") })
-                .map { "~" + clean.dropFirst($0.count) }
-                ?? clean
-            return "Allow access to \(shown)?"
-        }
-        return approval.summary
-    }
-
     var body: some View {
+        let presentation = OrbitApprovalPresentation(
+            approval: approval,
+            thread: thread,
+            isRemoteHost: thread.hostDeviceID != nil
+        )
         OrbitApprovalCard(
             approval: approval,
             threadTag: OrbitAgentBeadsController.taskTag(for: thread),
-            prompt: promptCopy,
+            prompt: presentation.prompt,
+            subtitle: presentation.subtitle,
+            primaryTitle: presentation.primaryTitle,
             isResolving: isResolving,
             errorMessage: errorMessage,
             isElevated: true,
             usesBuiltInSurface: false,
             accessibilityPrefix: "orbit-needs-you",
+            allowAlways: presentation.canAlwaysAllow ? onAlwaysAllow : nil,
+            takeOver: presentation.canTakeOver ? onTakeOver : nil,
             onPrimary: onAllow,
             onSkip: onSkip,
             onDismiss: onDismiss
@@ -423,6 +417,8 @@ private struct OrbitAgentBeadsPopover: View {
     var approvalErrorsByID: [UUID: String] = [:]
     let onFocusThread: (UUID) -> Void
     let onAnswerApproval: (BrowserAskThread, BrowserAskApproval, Bool) -> Void
+    let onAlwaysAllowApproval: (BrowserAskApproval) -> Void
+    let onTakeOverThread: (UUID) -> Void
     let onStopThread: (UUID) -> Void
     let onSettleThread: (UUID) -> Void
     let onOpenInDrawer: (UUID) -> Void
@@ -485,9 +481,9 @@ private struct OrbitAgentBeadsPopover: View {
                     .padding(14)
             } else {
                 let rows = VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(threads.prefix(6).enumerated()), id: \.element.id) { idx, thread in
+                    ForEach(Array(threads.enumerated()), id: \.element.id) { idx, thread in
                         threadRow(thread)
-                        if idx < min(threads.count, 6) - 1 {
+                        if idx < threads.count - 1 {
                             Rectangle().fill(hairline).frame(height: 0.5).padding(.horizontal, 14)
                         }
                     }
@@ -553,14 +549,22 @@ private struct OrbitAgentBeadsPopover: View {
             }
 
             if let approval = thread.pendingApproval {
+                let presentation = OrbitApprovalPresentation(
+                    approval: approval,
+                    thread: thread,
+                    isRemoteHost: thread.hostDeviceID != nil
+                )
                 OrbitApprovalCard(
                     approval: approval,
-                    prompt: approval.kind != .action
-                        ? thread.workspaceName.map { "Allow access to ~/…/\($0)?" } : nil,
+                    prompt: presentation.prompt,
+                    subtitle: presentation.subtitle,
+                    primaryTitle: presentation.primaryTitle,
                     isResolving: resolvingApprovalIDs.contains(approval.id),
                     errorMessage: approvalErrorsByID[approval.id],
                     usesBuiltInSurface: false,
                     accessibilityPrefix: "orbit-agent-approval",
+                    allowAlways: presentation.canAlwaysAllow ? { onAlwaysAllowApproval(approval) } : nil,
+                    takeOver: presentation.canTakeOver ? { onTakeOverThread(thread.id) } : nil,
                     onPrimary: { onAnswerApproval(thread, approval, true) },
                     onSkip: { onAnswerApproval(thread, approval, false) }
                 )
@@ -572,19 +576,15 @@ private struct OrbitAgentBeadsPopover: View {
                 .padding(.top, 1)
             } else if thread.isRunning {
                 HStack(spacing: 10) {
-                    Text(verbatim: OrbitAgentBeadsController.humanLiveSummary(for: thread))
+                    Text(verbatim: thread.shortLiveSummary)
                         .font(.system(size: 11.5))
                         .foregroundStyle(secondaryInk)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button("Stop") { onStopThread(thread.id) }
-                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(secondaryInk)
-                    Button("Open in Side") { onOpenInDrawer(thread.id) }
-                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(primaryInk.opacity(0.85))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    openInSideButton(thread.id)
                 }
             } else if !latestReply.isEmpty {
                 Button {
@@ -603,21 +603,10 @@ private struct OrbitAgentBeadsPopover: View {
                 .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
 
                 HStack(spacing: 8) {
-                    Button("Open in Side") { onOpenInDrawer(thread.id) }
-                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 5))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(primaryInk.opacity(0.9))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(primaryInk.opacity(0.08))
-                        }
-
+                    openInSideButton(thread.id)
                     Button("Open in Tab") { onOpenInTab(thread.id) }
-                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(secondaryInk)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     Spacer(minLength: 0)
                 }
                 .padding(.top, 1)
@@ -626,5 +615,11 @@ private struct OrbitAgentBeadsPopover: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background { isFocused ? primaryInk.opacity(0.055) : Color.clear }
+    }
+
+    private func openInSideButton(_ id: UUID) -> some View {
+        Button("Open in Side") { onOpenInDrawer(id) }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
     }
 }

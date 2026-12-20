@@ -103,6 +103,11 @@ final class AskSessionStore {
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
+    @ObservationIgnored private var providerSettingsSyncGeneration = 0
+    /// Monotonic counter ensuring concurrent provider scans never commit stale snapshots.
+    @ObservationIgnored private var providerRefreshGeneration = 0
+    @ObservationIgnored private var providerRefreshTask: Task<Void, Never>?
     /// Active delta batchers keyed by thread ID so stop/redirect flushes
     /// buffered text and reasoning synchronously before changing turn state.
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
@@ -171,17 +176,38 @@ final class AskSessionStore {
 
     /// Asks this Mac which agents are installed and what they offer.
     func refreshProviders() async {
-        guard let local, !isRefreshingProviders else { return }
-        isRefreshingProviders = true
-        providers = await local.providers()
-        isRefreshingProviders = false
-        hasFoundProviders = true
-        if defaultProviderID == nil || !providers.contains(where: { $0.id == defaultProviderID }) {
-            let provider = providers.first(where: \.isReady) ?? providers.first
-            defaultProviderID = provider?.id
-            defaultModelID = provider?.defaultModel?.id
-            defaultEffortID = provider?.defaultModel?.defaultEffortID
+        guard let local else { return }
+        providerRefreshGeneration += 1
+        if let existing = providerRefreshTask {
+            await existing.value
+            return
         }
+        isRefreshingProviders = true
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isRefreshingProviders = false
+                self.providerRefreshTask = nil
+            }
+            var scannedGeneration = 0
+            while scannedGeneration != self.providerRefreshGeneration {
+                scannedGeneration = self.providerRefreshGeneration
+                let refreshed = await local.providers()
+                guard scannedGeneration == self.providerRefreshGeneration else { continue }
+                self.providers = refreshed
+                self.hasFoundProviders = true
+                if self.defaultProviderID == nil
+                    || !self.providers.contains(where: { $0.id == self.defaultProviderID })
+                {
+                    let provider = self.providers.first(where: \.isReady) ?? self.providers.first
+                    self.defaultProviderID = provider?.id
+                    self.defaultModelID = provider?.defaultModel?.id
+                    self.defaultEffortID = provider?.defaultModel?.defaultEffortID
+                }
+            }
+        }
+        providerRefreshTask = task
+        await task.value
     }
 
     /// Reads the CLI provider status/configuration snapshot for `scope` (This Mac, a linked Mac, or All Macs).
@@ -222,6 +248,12 @@ final class AskSessionStore {
         _ patch: RemoteProviderSettingsPatch,
         scope: ProviderSettingsScope
     ) async -> ProviderSettingsApplyOutcome {
+        let affectsLocalDefaults = scope == .thisMac || scope == .allMacs
+        var syncGeneration: Int?
+        if affectsLocalDefaults {
+            providerSettingsSyncGeneration += 1
+            syncGeneration = providerSettingsSyncGeneration
+        }
         let linkedMacs = deviceLink.pairedMacs.map { (id: $0.id, name: $0.name) }
         let outcome = await ProviderSettingsCoordinator.apply(
             patch,
@@ -236,9 +268,9 @@ final class AskSessionStore {
                 return try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
             }
         )
-        if scope == .thisMac || scope == .allMacs {
+        if affectsLocalDefaults, syncGeneration == providerSettingsSyncGeneration {
             await refreshProviders()
-            if let snapshot = outcome.primarySnapshot {
+            if syncGeneration == providerSettingsSyncGeneration, let snapshot = outcome.primarySnapshot {
                 syncDefaults(from: snapshot)
             }
         }
@@ -922,12 +954,6 @@ final class AskSessionStore {
         }
     }
 
-    /// Allows or denies the approval `approvalID` a turn waits on. An allow
-    /// spends one grant of the thread's lease, so a page the person took
-    /// over denies it. Browser action decisions and workspace skips record a
-    /// factual receipt correlated by `approvalID`; workspace allows wait for
-    /// the host's confirmed `.workspaceBound` event so no false or duplicate
-    /// receipt is recorded before the host validates and binds the folder.
     /// Allows the approval `approvalID` and every later one like it on its
     /// site, which the person now trusts.
     func allowAlways(_ approvalID: UUID) {
@@ -937,6 +963,12 @@ final class AskSessionStore {
         answer(approvalID, allowed: true)
     }
 
+    /// Allows or denies the approval `approvalID` a turn waits on. An allow
+    /// spends one grant of the thread's lease, so a page the person took
+    /// over denies it. Browser action decisions and workspace skips record a
+    /// factual receipt correlated by `approvalID`; workspace allows wait for
+    /// the host's confirmed `.workspaceBound` event so no false or duplicate
+    /// receipt is recorded before the host validates and binds the folder.
     func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
         guard !resolvingApprovalIDs.contains(approvalID), let context = approvalContext(for: approvalID) else { return }
         let hostDeviceID = context.thread.hostDeviceID
@@ -1376,9 +1408,15 @@ final class AskSessionStore {
                     )
                 }
             }
-        case .stepDetail(let callID, let detail):
+        case .stepDetail(let callID, let detail, let kind):
             setTurn(turnID, in: id) { turn in
-                if let index = turn.steps.firstIndex(where: { $0.id == callID }) { turn.steps[index].detail = detail }
+                guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
+                if let detail, !detail.isEmpty {
+                    turn.steps[index].detail = detail
+                }
+                if let kind {
+                    turn.steps[index].kind = kind
+                }
             }
         case .stepFinished(let callID, let isError):
             setTurn(turnID, in: id) { turn in
@@ -1590,7 +1628,7 @@ final class AskSessionStore {
             && isDirectory.boolValue
     }
 
-    static func abbreviateHome(_ path: String) -> String {
+    nonisolated static func abbreviateHome(_ path: String) -> String {
         let home = NSHomeDirectory()
         if path == home { return "~" }
         if path.hasPrefix(home + "/") {

@@ -709,9 +709,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
             guard toolUses.isEmpty else {
                 finalText = ""
                 for call in toolUses {
-                    toolNames[call.id] = call.name
-                    out.append(.toolCallStarted(name: call.name, callID: call.id))
-                    let detail = toolDetail(name: call.name, input: call.input)
+                    let canonicalName = HarnessToolKind.canonicalOhmToolName(call.name)
+                    toolNames[call.id] = canonicalName
+                    out.append(.toolCallStarted(name: canonicalName, callID: call.id))
+                    let detail = toolDetail(name: canonicalName, input: call.input)
                     out.append(
                         .toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))
                 }
@@ -771,6 +772,11 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
     static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
     {
+        if let ohmKind = HarnessToolKind.ohmToolKind(for: name) {
+            let extracted = HarnessToolKind.extractTarget(
+                from: input, keys: ["url", "urls", "file_path", "path", "query", "selector"])
+            return (ohmKind, extracted.target, extracted.count)
+        }
         let lower = name.lowercased()
         if lower.hasPrefix("mcp__") {
             let extracted = HarnessToolKind.extractTarget(

@@ -82,17 +82,6 @@ struct OrbitGeneralSettingsPane: View {
     @State private var appearance = BrowserDeviceAppearanceStore.shared
     @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
 
-    // MARK: - Initializers
-
-    init(browser: BrowserStore, searchCatalog: BrowserSearchCatalog) {
-        self.browser = browser
-        self.searchCatalog = searchCatalog
-        _workingShelfEnabled = AppStorage(
-            wrappedValue: Self.migrateWorkingShelfPreference(),
-            Self.workingShelfKey
-        )
-    }
-
     /// Migrates the legacy `workingShelfEnabled` preference from the removed row-layout JSON once.
     @discardableResult
     static func migrateWorkingShelfPreference(in defaults: UserDefaults = .standard) -> Bool {
@@ -304,15 +293,10 @@ struct OrbitGeneralSettingsPane: View {
         }
 
         private func addEngineRule() {
-            let raw = newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !raw.isEmpty else { return }
-            let candidate = raw.contains("://") ? raw : "https://\(raw)"
-            guard let url = URL(string: candidate),
-                url.webScheme != nil,
-                let origin = SiteOrigin(url: url),
-                origin.host.contains(".") || origin.host == "localhost"
-            else {
-                engineFailure = String(localized: "Enter a valid domain such as example.com.")
+            guard let origin = SiteOrigin(domainInput: newRuleDomain) else {
+                if !newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    engineFailure = String(localized: "Enter a valid domain such as example.com.")
+                }
                 return
             }
             do {
@@ -476,19 +460,14 @@ struct OrbitAdBlockerSettingsPane: View {
     }
 
     private func addException() {
-        let raw = newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
         guard let spaceID = browser.selectedSpaceID ?? browser.spaceModels.first?.id else {
             exceptionError = String(localized: "No active Space available.")
             return
         }
-        let candidate = raw.contains("://") ? raw : "https://\(raw)"
-        guard let url = URL(string: candidate),
-            url.webScheme != nil,
-            let origin = SiteOrigin(url: url),
-            origin.host.contains(".") || origin.host == "localhost"
-        else {
-            exceptionError = String(localized: "Enter a valid domain such as example.com.")
+        guard let origin = SiteOrigin(domainInput: newExceptionDomain) else {
+            if !newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                exceptionError = String(localized: "Enter a valid domain such as example.com.")
+            }
             return
         }
         do {
@@ -692,5 +671,19 @@ struct OrbitSpacesSettingsPane: View {
             accent: space.settings.accent
         )
         renamingSpace = nil
+    }
+}
+
+extension SiteOrigin {
+    fileprivate init?(domainInput raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: candidate),
+            url.webScheme != nil,
+            let origin = SiteOrigin(url: url),
+            origin.host.contains(".") || origin.host == "localhost"
+        else { return nil }
+        self = origin
     }
 }

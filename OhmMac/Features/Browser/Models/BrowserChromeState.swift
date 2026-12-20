@@ -2,26 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
-enum SiteControlsPage: Equatable, Sendable {
-    case overview
-    case qrCode
-    case translate
-    case permissions
-    case siteData
-    case downloads
-    case connection
-}
-
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
     case editLocation(String)
     case ask(attachingPage: Bool)
-
-    var startsInAskMode: Bool {
-        if case .ask = self { return true }
-        return false
-    }
 
     var initialQuery: String {
         if case .editLocation(let text) = self { return text }
@@ -33,12 +18,6 @@ struct BrowserCommandPaletteAskSwitchRequest: Equatable, Sendable {
     let id: Int
     let isAsk: Bool
     let attachPage: Bool
-}
-
-struct BrowserSiteControlsRequest: Equatable {
-    let page: ObjectIdentifier
-    let destination: SiteControlsPage
-    let id = UUID()
 }
 
 @Observable
@@ -56,11 +35,9 @@ final class BrowserChromeState {
         set { publish(newValue, into: \.commandPaletteModeStorage, as: \.commandPaletteMode) }
     }
     @ObservationIgnored private var commandPaletteModeStorage: BrowserCommandPaletteMode?
-    private(set) var isPaletteInAskMode = false
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
-    private(set) var siteControlsRequest: BrowserSiteControlsRequest?
     private(set) var startPageFocusRequest = 0
-    private(set) var spaceShortcutSidebarRequest = 0
+    var isDownloadsPresented = false
     var isAskDrawerPresented = false
     private(set) var askDrawerToggleRequest = 0
 
@@ -86,8 +63,6 @@ final class BrowserChromeState {
     func requestToggleAskDrawer() {
         askDrawerToggleRequest &+= 1
     }
-
-    func toggleUtility(_ surface: BrowserUtilitySurface) {}
 
     func openLocation(_ address: String = "") {
         open(.editLocation(address))
@@ -116,7 +91,6 @@ final class BrowserChromeState {
     func openAsk(attachingPage: Bool) {
         if isCommandPalettePresented {
             let nextID = (askModeSwitchRequest?.id ?? 0) &+ 1
-            isPaletteInAskMode = true
             askModeSwitchRequest = BrowserCommandPaletteAskSwitchRequest(
                 id: nextID, isAsk: true, attachPage: attachingPage)
             return
@@ -124,13 +98,7 @@ final class BrowserChromeState {
         open(.ask(attachingPage: attachingPage))
     }
 
-    func setPaletteAskMode(_ isAsk: Bool) {
-        guard isCommandPalettePresented else { return }
-        isPaletteInAskMode = isAsk
-    }
-
     private func open(_ mode: BrowserCommandPaletteMode) {
-        isPaletteInAskMode = mode.startsInAskMode
         askModeSwitchRequest = nil
         commandPaletteMode = mode
     }
@@ -148,18 +116,9 @@ final class BrowserChromeState {
         startPageFocusRequest &+= 1
     }
 
-    func requestSpaceShortcutSidebar() {
-        spaceShortcutSidebarRequest &+= 1
-    }
-
     func dismissCommandPalette() {
-        isPaletteInAskMode = false
         askModeSwitchRequest = nil
         commandPaletteMode = nil
-    }
-
-    func requestSiteControls(_ destination: SiteControlsPage, for page: BrowserPage) {
-        siteControlsRequest = BrowserSiteControlsRequest(page: ObjectIdentifier(page), destination: destination)
     }
 
     func showNotice(_ notice: BrowserNotice) {
