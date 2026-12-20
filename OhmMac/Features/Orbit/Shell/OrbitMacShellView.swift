@@ -268,8 +268,6 @@ struct OrbitMacShellView: View {
                             opensInNewTab: true
                         )
                     case .commandBar:
-                        let resolved = BrowserDeviceAppearanceStore.shared.defaultCommandBarMode
-                        model.chrome.setPaletteAskMode(resolved == .ask && canUseAsk)
                         paletteController.open(
                             mode: nil,
                             canUseAsk: canUseAsk,

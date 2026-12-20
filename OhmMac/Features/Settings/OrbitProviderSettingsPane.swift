@@ -166,6 +166,7 @@ struct OrbitProviderSettingsPane: View {
 
     @State private var settingsScope: ProviderSettingsScope = .thisMac
     @State private var loadGeneration: UInt64 = 0
+    @State private var requestGeneration = 0
     @State private var pendingForceRefresh = false
     @State private var snapshotScope: ProviderSettingsScope?
     @State private var providerSnapshot: RemoteProviderSettingsSnapshot?
@@ -267,6 +268,7 @@ struct OrbitProviderSettingsPane: View {
         settingsScope = next
         pendingForceRefresh = false
         loadGeneration &+= 1
+        requestGeneration &+= 1
         snapshotScope = nil
         providerSnapshot = nil
         scopeNotice = nil
@@ -279,6 +281,7 @@ struct OrbitProviderSettingsPane: View {
     private func requestRefresh() {
         pendingForceRefresh = true
         loadGeneration &+= 1
+        requestGeneration &+= 1
     }
 
     // MARK: - Actions - Providers
@@ -1080,8 +1083,14 @@ struct OrbitProviderSettingsPane: View {
         }
     }
 
+    private func nextRequestGeneration() -> Int {
+        requestGeneration &+= 1
+        return requestGeneration
+    }
+
     private func sendPatch(_ patch: RemoteProviderSettingsPatch) {
-        Task { await applyPatch(patch) }
+        let generation = nextRequestGeneration()
+        Task { await applyPatch(patch, generation: generation) }
     }
 
     private func applySnapshot(
@@ -1093,11 +1102,15 @@ struct OrbitProviderSettingsPane: View {
         providerSnapshot = snapshot
         scopeNotice = notice
         guard let loaded = snapshot?.providers else { return }
-        if let requestedID = focusedProviderID,
-            let requested = loaded.first(where: { $0.id == requestedID })
-        {
-            expandProvider(requested)
+        if let requestedID = focusedProviderID {
             focusedProviderID = nil
+            if let requested = loaded.first(where: { $0.id == requestedID }) {
+                expandProvider(requested)
+            } else if let expandedID = expandedProviderID,
+                let refreshed = loaded.first(where: { $0.id == expandedID })
+            {
+                draft.load(from: refreshed)
+            }
         } else if let expandedID = expandedProviderID,
             let refreshed = loaded.first(where: { $0.id == expandedID })
         {
@@ -1106,34 +1119,40 @@ struct OrbitProviderSettingsPane: View {
     }
 
     private func loadProviderSettings(for key: LoadKey) async {
+        let generation = nextRequestGeneration()
         let forceRefresh = pendingForceRefresh
         pendingForceRefresh = false
         isCheckingProviders = true
         defer {
-            if key == loadKey {
+            if generation == requestGeneration {
                 isCheckingProviders = false
             }
         }
         if ask.providers.isEmpty { await ask.refreshProviders() }
-        guard !Task.isCancelled, key == loadKey else { return }
+        guard !Task.isCancelled, key == loadKey, generation == requestGeneration else { return }
         let result = await ask.fetchProviderSettings(scope: key.scope, forceRefresh: forceRefresh)
-        guard !Task.isCancelled, key == loadKey else { return }
+        guard !Task.isCancelled, key == loadKey, generation == requestGeneration else { return }
         applySnapshot(result.snapshot, scope: key.scope, notice: result.warning)
     }
 
     @discardableResult
-    private func applyPatch(_ patch: RemoteProviderSettingsPatch, scope: ProviderSettingsScope? = nil) async -> Bool {
+    private func applyPatch(
+        _ patch: RemoteProviderSettingsPatch,
+        scope: ProviderSettingsScope? = nil,
+        generation: Int? = nil
+    ) async -> Bool {
         let requestedScope = scope ?? snapshotScope ?? settingsScope
-        let expectedGeneration = loadGeneration
         guard requestedScope == settingsScope else { return false }
+        let expectedGeneration = generation ?? nextRequestGeneration()
+        guard expectedGeneration == requestGeneration else { return false }
         isCheckingProviders = true
         defer {
-            if settingsScope == requestedScope, loadGeneration == expectedGeneration {
+            if settingsScope == requestedScope, expectedGeneration == requestGeneration {
                 isCheckingProviders = false
             }
         }
         let outcome = await ask.applyProviderSettings(patch, scope: requestedScope)
-        guard settingsScope == requestedScope, loadGeneration == expectedGeneration else { return false }
+        guard settingsScope == requestedScope, expectedGeneration == requestGeneration else { return false }
         guard let snapshot = outcome.primarySnapshot else {
             scopeNotice = outcome.warningMessage ?? String(localized: "Could not save provider settings.")
             return false

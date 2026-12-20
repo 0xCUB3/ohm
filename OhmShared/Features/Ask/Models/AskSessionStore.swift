@@ -1382,7 +1382,7 @@ final class AskSessionStore {
                 if let detail, !detail.isEmpty {
                     turn.steps[index].detail = detail
                 }
-                if let kind, !kind.isEmpty {
+                if let kind {
                     turn.steps[index].kind = kind
                 }
             }

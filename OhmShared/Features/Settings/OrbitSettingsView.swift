@@ -207,6 +207,9 @@ struct OrbitSettingsView: View {
 
     @State private var searchQuery = ""
     @State private var searchCatalog: BrowserSearchCatalog
+    #if os(macOS)
+        @FocusState private var isSearchFocused: Bool
+    #endif
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.filterListUpdater) private var filterListUpdater
@@ -278,6 +281,12 @@ struct OrbitSettingsView: View {
                     }
                 }
                 .searchable(text: $searchQuery, placement: .sidebar, prompt: Text("Search"))
+                .searchFocused($isSearchFocused)
+                .background {
+                    Button("") { isSearchFocused = true }
+                        .keyboardShortcut("f", modifiers: .command)
+                        .hidden()
+                }
                 .onSubmit(of: .search) {
                     if let first = filteredGroups.first?.items.first {
                         sectionSelection = first

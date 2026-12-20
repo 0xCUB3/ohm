@@ -311,6 +311,16 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 .disabled(isResolving)
                 .accessibilityIdentifier("\(accessibilityPrefix)-skip")
 
+            #if os(iOS)
+                if let takeOver {
+                    Button(String(localized: "Take Over"), action: takeOver)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isResolving)
+                        .accessibilityIdentifier("\(accessibilityPrefix)-take-over")
+                }
+            #endif
+
             if showsPrimary {
                 primaryControl
             }
@@ -321,33 +331,43 @@ struct OrbitApprovalCard<Accessory: View>: View {
     @ViewBuilder
     private var primaryControl: some View {
         let disabled = primaryDisabled || isResolving
-        if allowAlways != nil || takeOver != nil {
-            Menu {
-                Group {
-                    if let allowAlways {
-                        Button(action: allowAlways) {
-                            Label("Always Allow on \(approval.site)", systemImage: "checkmark.shield")
+        #if os(macOS)
+            if allowAlways != nil || takeOver != nil {
+                Menu {
+                    Group {
+                        if let allowAlways {
+                            Button(action: allowAlways) {
+                                Label("Always Allow on \(approval.site)", systemImage: "checkmark.shield")
+                            }
+                        }
+                        if let takeOver {
+                            Button(action: takeOver) {
+                                Label("Take Over", systemImage: "hand.raised")
+                            }
                         }
                     }
-                    if let takeOver {
-                        Button(action: takeOver) {
-                            Label("Take Over", systemImage: "hand.raised")
-                        }
-                    }
+                    .labelStyle(.titleAndIcon)
+                } label: {
+                    Text(verbatim: resolvedPrimaryTitle)
+                } primaryAction: {
+                    onPrimary()
                 }
-                .labelStyle(.titleAndIcon)
-            } label: {
-                Text(verbatim: resolvedPrimaryTitle)
-            } primaryAction: {
-                onPrimary()
+                .menuStyle(.button)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(disabled)
+                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+            } else {
+                Button(action: onPrimary) {
+                    Text(verbatim: resolvedPrimaryTitle)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(disabled)
+                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
             }
-            .menuStyle(.button)
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize()
-            .disabled(disabled)
-            .accessibilityIdentifier("\(accessibilityPrefix)-allow")
-        } else {
+        #else
             Button(action: onPrimary) {
                 Text(verbatim: resolvedPrimaryTitle)
             }
@@ -355,7 +375,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
             .controlSize(.small)
             .disabled(disabled)
             .accessibilityIdentifier("\(accessibilityPrefix)-allow")
-        }
+        #endif
     }
 
     private var diffRows: some View {

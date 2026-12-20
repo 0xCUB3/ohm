@@ -82,6 +82,11 @@ final class BrowserSoftwareUpdateRefreshCoordinator {
 
     @discardableResult
     private func request(_ check: BrowserSoftwareUpdateCheck) -> Bool {
+        if updater.sessionInProgress, check.isUserInitiated, updater.canCheckForUpdates {
+            pendingCheck = nil
+            updater.checkForUpdates()
+            return true
+        }
         if let pendingCheck {
             if check.replaces(pendingCheck) {
                 self.pendingCheck = check
@@ -90,9 +95,6 @@ final class BrowserSoftwareUpdateRefreshCoordinator {
         }
         if updater.sessionInProgress {
             pendingCheck = check
-            if check.isUserInitiated, updater.canCheckForUpdates {
-                updater.checkForUpdates()
-            }
             return false
         }
 

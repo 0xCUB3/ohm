@@ -12,6 +12,13 @@ import Observation
 /// a command acts on enables it through its own engine.
 @MainActor
 final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
+    // MARK: - Types
+
+    private struct HistoryMenuEntry {
+        let url: URL
+        let spaceID: UUID
+    }
+
     // MARK: - Variables
 
     private unowned let shell: BrowserMacShell
@@ -262,17 +269,18 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     @objc private func openHistoryItem(_ item: NSMenuItem) {
-        guard let url = item.representedObject as? URL,
+        guard let entry = item.representedObject as? HistoryMenuEntry,
             let actions = shell.activeActions,
             !actions.browser.isPrivateBrowsing,
             let space = actions.browser.shownSpace,
+            space.id == entry.spaceID,
             !actions.spaceAccess.isLocked(space)
         else { return }
-        guard actions.browser.openNewTab(url: url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil else {
+        guard actions.browser.openNewTab(url: entry.url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
+        else {
             return
         }
         actions.pages.select()
-        actions.pages.load(url)
     }
 
     private func refreshRecentHistory() {
@@ -285,28 +293,28 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             !actions.spaceAccess.isLocked(space)
         else { return }
         var seen = Set<String>()
-        var recent: [(title: String, url: URL)] = []
-        for entry in space.groupHistory {
+        var recent: [(title: String, entry: HistoryMenuEntry)] = []
+        for entry in space.history.entries {
             guard seen.insert(entry.url).inserted,
                 let url = URL(string: entry.url),
                 url.webScheme != nil
             else { continue }
             let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = trimmedTitle.isEmpty ? (url.host() ?? entry.url) : trimmedTitle
-            recent.append((label, url))
+            recent.append((label, HistoryMenuEntry(url: url, spaceID: space.id)))
             if recent.count >= 10 { break }
         }
         guard !recent.isEmpty else { return }
         recentHistoryItems.append(.separator())
-        for entry in recent {
+        for itemEntry in recent {
             let item = NSMenuItem(
-                title: entry.title,
+                title: itemEntry.title,
                 action: #selector(openHistoryItem(_:)),
                 keyEquivalent: ""
             )
             item.image = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)
             item.target = self
-            item.representedObject = entry.url
+            item.representedObject = itemEntry.entry
             recentHistoryItems.append(item)
         }
         for item in recentHistoryItems { historyMenu.addItem(item) }

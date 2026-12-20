@@ -98,8 +98,6 @@ final class BrowserChromeState {
         open(.ask(attachingPage: attachingPage))
     }
 
-    func setPaletteAskMode(_ isAsk: Bool) {}
-
     private func open(_ mode: BrowserCommandPaletteMode) {
         askModeSwitchRequest = nil
         commandPaletteMode = mode

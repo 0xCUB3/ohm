@@ -313,7 +313,16 @@ final class OhmMacExternalAgentHost {
             site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let question = Question()
         return await withTaskCancellationHandler {
-            await approvals.allows(action, for: ObjectIdentifier(question))
+            await approvals.allows(action, for: ObjectIdentifier(question)) { [weak self] in
+                guard let self, action.isUndoable, !action.site.isEmpty else { return }
+                if let ask = self.application.intelligence?.ask {
+                    ask.trust.trust(action.site)
+                } else {
+                    var trust = OhmAskTrust.saved
+                    trust.trust(action.site)
+                    trust.save()
+                }
+            }
         } onCancel: {
             Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
         }

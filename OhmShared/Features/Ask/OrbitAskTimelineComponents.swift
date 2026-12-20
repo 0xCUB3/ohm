@@ -351,19 +351,19 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         return trimmed
     }
 
-    static func category(for toolName: String, kind: String? = nil) -> Category {
+    static func category(for toolName: String, kind: BrowserAskStepKind? = nil) -> Category {
         resolveMeta(for: toolName, kind: kind).category
     }
 
-    static func actionLabel(for toolName: String, kind: String? = nil) -> String {
+    static func actionLabel(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
         resolveMeta(for: toolName, kind: kind).done
     }
 
-    static func activeActionLabel(for toolName: String, kind: String? = nil) -> String {
+    static func activeActionLabel(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
         resolveMeta(for: toolName, kind: kind).active
     }
 
-    static func symbol(for toolName: String, kind: String? = nil) -> String {
+    static func symbol(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
         let name = normalizedToolName(toolName)
         if name == "workspace_list" || name == "locate" || name == "workspace_locate" {
             return "magnifyingglass"
@@ -502,22 +502,21 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             .joined(separator: " ")
     }
 
-    private static func resolveMeta(for toolName: String, kind: String? = nil) -> ToolMeta {
+    private static func resolveMeta(for toolName: String, kind: BrowserAskStepKind? = nil) -> ToolMeta {
         let name = normalizedToolName(toolName)
         if let exact = exactTools[name] {
             return exact
         }
         if let kind {
             switch kind {
-            case "browser": return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
-            case "webSearch": return ToolMeta(category: .search, done: "Searched web", active: "Searching web")
-            case "codeSearch": return ToolMeta(category: .search, done: "Searched code", active: "Searching code")
-            case "fetch": return ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page")
-            case "memory": return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
-            case "read": return ToolMeta(category: .read, done: "Read file", active: "Reading")
-            case "edit": return ToolMeta(category: .edit, done: "Edited file", active: "Editing")
-            case "command": return ToolMeta(category: .command, done: "Ran command", active: "Running")
-            default: break
+            case .browser: return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
+            case .webSearch: return ToolMeta(category: .search, done: "Searched web", active: "Searching web")
+            case .fetch: return ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page")
+            case .memory: return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
+            case .read: return ToolMeta(category: .read, done: "Read file", active: "Reading")
+            case .edit: return ToolMeta(category: .edit, done: "Edited file", active: "Editing")
+            case .command: return ToolMeta(category: .command, done: "Ran command", active: "Running")
+            case .mcp, .other: break
             }
         }
         if name.hasPrefix("browser_") {

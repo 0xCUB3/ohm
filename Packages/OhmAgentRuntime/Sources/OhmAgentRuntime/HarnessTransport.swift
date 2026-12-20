@@ -696,8 +696,12 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return trimmed
     }
 
-    /// Returns whether `raw` names an Ohm MCP tool (by prefix or known Ohm tool family).
-    public static func isOhmToolName(_ raw: String) -> Bool {
+    /// Returns whether `raw` names an Ohm MCP tool. When `server` is non-nil and non-empty,
+    /// only tools served by `"ohm"` match.
+    public static func isOhmToolName(_ raw: String, server: String? = nil) -> Bool {
+        if let trimmedServer = server?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedServer.isEmpty {
+            return trimmedServer.lowercased() == "ohm"
+        }
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ohmToolPrefixes.contains(where: { lower.hasPrefix($0) }) { return true }
         return knownOhmFamilies.contains(where: { lower.hasPrefix($0) }) || lower == "computer"
@@ -706,8 +710,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     /// Maps an Ohm MCP tool name (with or without `mcp__ohm__`, `ohm/`, or `ohm__` prefix) to a canonical
     /// `HarnessToolKind` shared across Claude, Codex, and ACP. Returns `nil` for non-Ohm tools.
     public static func ohmToolKind(for rawToolName: String, server: String? = nil) -> HarnessToolKind? {
-        let isOhmServer = server?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "ohm"
-        guard isOhmServer || isOhmToolName(rawToolName) else { return nil }
+        guard isOhmToolName(rawToolName, server: server) else { return nil }
         let name = canonicalOhmToolName(rawToolName).lowercased()
         switch name {
         case "browser_search": return .webSearch

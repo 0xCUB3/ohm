@@ -598,7 +598,9 @@ public actor ACPHarness: HarnessTransport {
                 ?? (update["name"] as? String)
                 ?? (isStart ? (update["tool"] as? String) ?? (update["kind"] as? String) : toolNames[callID])
                 ?? "tool"
-            let name = HarnessToolKind.canonicalOhmToolName(rawName)
+            let isNonOhmMCP =
+                unwrappedMCP.map { !HarnessToolKind.isOhmToolName($0.toolName, server: $0.server) } ?? false
+            let name = isNonOhmMCP ? rawName : HarnessToolKind.canonicalOhmToolName(rawName)
             let hasDetailFields =
                 unwrappedMCP != nil
                 || update["kind"] != nil
@@ -700,7 +702,8 @@ public actor ACPHarness: HarnessTransport {
         }.first { !$0.isEmpty }
         let rawInput = (update["rawInput"] as? [String: Any]) ?? (update["arguments"] as? [String: Any])
 
-        if let ohmKind = HarnessToolKind.ohmToolKind(for: name) {
+        let explicitServer = mcpServerName(in: rawInput) ?? mcpServerName(in: update)
+        if let ohmKind = HarnessToolKind.ohmToolKind(for: name, server: explicitServer) {
             let target =
                 locationPath
                 ?? HarnessToolKind.extractTarget(

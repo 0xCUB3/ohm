@@ -560,6 +560,12 @@ final class BrowserDialogPresenter {
     /// Refusing is the default, and Ohm comes forward, since the person is
     /// likely in the agent's terminal when it asks.
     func approveAction(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async -> Bool {
+        await approveActionChoice(action, dismissal: dismissal).allows
+    }
+
+    func approveActionChoice(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async
+        -> BrowserAgentAnswer
+    {
         await withCheckedContinuation { continuation in
             let alert = NSAlert()
             alert.messageText = String(localized: "Let “\(Self.shown(action.agentName))” do this?")
@@ -570,19 +576,18 @@ final class BrowserDialogPresenter {
             alert.alertStyle = .warning
             alert.addButton(withTitle: String(localized: "Don’t Allow"))
             alert.addButton(withTitle: String(localized: "Allow"))
-            if action.isUndoable, !site.isEmpty {
+            let canAlwaysAllow = action.isUndoable && !action.site.isEmpty && !site.isEmpty
+            if canAlwaysAllow {
                 alert.showsSuppressionButton = true
                 alert.suppressionButton?.title = String(localized: "Always allow on \(site)")
             }
             if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
             present(alert, comesForward: true, dismissal: dismissal) { [weak alert] response in
-                let allowed = response == .alertSecondButtonReturn
-                if allowed, action.isUndoable, !site.isEmpty, alert?.suppressionButton?.state == .on {
-                    var trust = OhmAskTrust.saved
-                    trust.trust(site)
-                    trust.save()
+                guard response == .alertSecondButtonReturn else {
+                    return continuation.resume(returning: .declined)
                 }
-                continuation.resume(returning: allowed)
+                let alwaysAllow = canAlwaysAllow && alert?.suppressionButton?.state == .on
+                continuation.resume(returning: alwaysAllow ? .whileConnected : .once)
             }
         }
     }

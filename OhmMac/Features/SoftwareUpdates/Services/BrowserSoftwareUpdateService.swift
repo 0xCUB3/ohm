@@ -8,6 +8,35 @@ final class BrowserSoftwareUpdateService {
     // MARK: - Types
 
     @MainActor
+    private final class GuardedSparkleUserDriver: SPUStandardUserDriver {
+        private let isAcceptableUpdate: (SUAppcastItem) -> Bool
+
+        init(hostBundle: Bundle, isAcceptableUpdate: @escaping (SUAppcastItem) -> Bool) {
+            self.isAcceptableUpdate = isAcceptableUpdate
+            super.init(hostBundle: hostBundle, delegate: nil)
+        }
+
+        override func showUpdateFound(
+            with appcastItem: SUAppcastItem,
+            state: SPUUserUpdateState,
+            reply: @escaping (SPUUserUpdateChoice) -> Void
+        ) {
+            // Resumed updates bypass shouldProceedWithUpdate in SPUBasicUpdateDriver.m,
+            // so guard against downgrades here too. Skip cancels staged installs and
+            // clears stale downloads.
+            guard isAcceptableUpdate(appcastItem) else {
+                reply(.skip)
+                return
+            }
+            guard state.userInitiated else {
+                reply(.dismiss)
+                return
+            }
+            super.showUpdateFound(with: appcastItem, state: state, reply: reply)
+        }
+    }
+
+    @MainActor
     private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
         nonisolated static var bundleVersion: String? {
             Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -49,16 +78,6 @@ final class BrowserSoftwareUpdateService {
             updateCycleDidFinish?()
         }
 
-        func updater(
-            _ updater: SPUUpdater,
-            willInstallUpdateOnQuit item: SUAppcastItem,
-            immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
-        ) -> Bool {
-            // Returning false lets SPUStandardUserDriver handle normal install-on-quit prompts.
-            // Stale cached updates are refused in shouldProceedWithUpdate.
-            false
-        }
-
         /// Refuses cached updates older than the running build so Sparkle discards them
         /// instead of offering a downgrade.
         func updater(
@@ -78,7 +97,7 @@ final class BrowserSoftwareUpdateService {
             }
         }
 
-        private func isNewerThanRunning(_ item: SUAppcastItem) -> Bool {
+        func isNewerThanRunning(_ item: SUAppcastItem) -> Bool {
             if let runningBuild, let offeredBuild = Int64(item.versionString) {
                 let comparison = UpdateIsNewer(
                     platform: .desktop, runningBuild: runningBuild, runningVersion: runningVersion,
@@ -146,8 +165,10 @@ final class BrowserSoftwareUpdateService {
                 fallback: nil)
         )
         let channel = selection?.followed.flatMap(BrowserSoftwareUpdateChannel.init) ?? bundledDefaultChannel
-        let userDriver = SPUStandardUserDriver(hostBundle: .main, delegate: nil)
         let updaterDelegate = UpdaterDelegate(channel: channel, feedURLOverride: feedURLOverride)
+        let userDriver = GuardedSparkleUserDriver(hostBundle: .main) { [weak updaterDelegate] item in
+            updaterDelegate?.isNewerThanRunning(item) ?? false
+        }
         let updater = SPUUpdater(
             hostBundle: .main,
             applicationBundle: .main,

@@ -645,5 +645,52 @@ struct UnifiedGrammarTests {
             #expect(acpEvents.contains(.toolCallStarted(name: item.name, callID: callID)))
             #expect(acpEvents.contains(.toolCallDetail(callID: callID, kind: item.kind, target: nil, count: nil)))
         }
+
+        // Non-Ohm MCP servers sharing Ohm tool name prefixes must stay `.mcp`.
+        #expect(HarnessToolKind.ohmToolKind(for: "browser_navigate", server: "playwright") == nil)
+        #expect(HarnessToolKind.isOhmToolName("browser_navigate", server: "playwright") == false)
+        #expect(HarnessToolKind.ohmToolKind(for: "browser_navigate", server: "ohm") == .browser)
+
+        let playwrightCodexData = try JSONSerialization.data(withJSONObject: [
+            "type": "item.started",
+            "item": [
+                "id": "pw_1",
+                "type": "mcp_tool_call",
+                "server": "playwright",
+                "tool": "browser_navigate",
+                "arguments": ["url": "https://example.com"],
+            ],
+        ])
+        let playwrightCodexEvents = CodexHarness.parseJSONLEvents(playwrightCodexData, finalText: &finalText)
+        #expect(
+            playwrightCodexEvents == [
+                .toolCallStarted(name: "browser_navigate", callID: "pw_1"),
+                .toolCallDetail(callID: "pw_1", kind: .mcp, target: "https://example.com", count: nil),
+            ])
+
+        var pwToolNames: [String: String] = [:]
+        var pwToolKinds: [String: HarnessToolKind] = [:]
+        let playwrightACPPayload: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "pw_2",
+                    "name": "call_mcp_tool",
+                    "rawInput": [
+                        "ServerName": "playwright",
+                        "ToolName": "browser_navigate",
+                        "Arguments": ["url": "https://example.com"],
+                    ],
+                ]
+            ],
+        ]
+        let playwrightACPEvents = ACPHarness.parseSessionUpdates(
+            playwrightACPPayload, finalText: &finalText, toolNames: &pwToolNames, toolKinds: &pwToolKinds)
+        #expect(
+            playwrightACPEvents == [
+                .toolCallStarted(name: "browser_navigate", callID: "pw_2"),
+                .toolCallDetail(callID: "pw_2", kind: .mcp, target: "https://example.com", count: nil),
+            ])
     }
 }

@@ -1772,9 +1772,12 @@ public actor CodexHarness: HarnessTransport {
         case "mcp_tool_call", "mcpToolCall":
             let rawTool = (item["tool"] as? String) ?? (item["name"] as? String) ?? itemType
             let server = (item["server"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let tool = HarnessToolKind.canonicalOhmToolName(rawTool)
-            let isOhm = server?.lowercased() == "ohm" || HarnessToolKind.isOhmToolName(rawTool)
-            let kind = (isOhm ? HarnessToolKind.ohmToolKind(for: rawTool, server: server) : nil) ?? .mcp
+            let isOhm = HarnessToolKind.isOhmToolName(rawTool, server: server)
+            let tool =
+                isOhm
+                ? HarnessToolKind.canonicalOhmToolName(rawTool)
+                : rawTool.trimmingCharacters(in: .whitespacesAndNewlines)
+            let kind = HarnessToolKind.ohmToolKind(for: rawTool, server: server) ?? .mcp
             let arguments: [String: Any]? =
                 if let dict = item["arguments"] as? [String: Any] {
                     dict
