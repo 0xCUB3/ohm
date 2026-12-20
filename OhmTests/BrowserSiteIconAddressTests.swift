@@ -18,14 +18,27 @@ final class BrowserSiteIconAddressTests: XCTestCase {
         let loopback6 = [UInt8](repeating: 0, count: 15) + [1]
         let mappedPrivate: [UInt8] = [UInt8](repeating: 0, count: 10) + [0xff, 0xff, 192, 168, 1, 1]
         let mappedPublic: [UInt8] = [UInt8](repeating: 0, count: 10) + [0xff, 0xff, 93, 184, 216, 34]
+        let nat64Private: [UInt8] = [0x00, 0x64, 0xff, 0x9b] + [UInt8](repeating: 0, count: 8) + [10, 0, 0, 1]
+        let nat64Loopback: [UInt8] = [0x00, 0x64, 0xff, 0x9b] + [UInt8](repeating: 0, count: 8) + [127, 0, 0, 1]
+        let nat64Public: [UInt8] = [0x00, 0x64, 0xff, 0x9b] + [UInt8](repeating: 0, count: 8) + [93, 184, 216, 34]
+        let nat64LocalUse: [UInt8] =
+            [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01] + [UInt8](repeating: 0, count: 6) + [93, 184, 216, 34]
+        let sixToFourPrivate: [UInt8] = [0x20, 0x02, 192, 168, 1, 1] + [UInt8](repeating: 0, count: 10)
+        let sixToFourLoopback: [UInt8] = [0x20, 0x02, 127, 0, 0, 1] + [UInt8](repeating: 0, count: 10)
+        let sixToFourPublic: [UInt8] = [0x20, 0x02, 93, 184, 216, 34] + [UInt8](repeating: 0, count: 10)
         let uniqueLocal: [UInt8] = [0xfd] + [UInt8](repeating: 0, count: 14) + [1]
         let linkLocal: [UInt8] = [0xfe, 0x80] + [UInt8](repeating: 0, count: 13) + [1]
         let multicast: [UInt8] = [0xff, 0x02] + [UInt8](repeating: 0, count: 13) + [1]
         let global: [UInt8] = [0x26, 0x06, 0x28, 0x00] + [UInt8](repeating: 0, count: 11) + [1]
-        for local in [loopback6, mappedPrivate, uniqueLocal, linkLocal, multicast] {
+        for local in [
+            loopback6, mappedPrivate, nat64Private, nat64Loopback, nat64LocalUse, sixToFourPrivate,
+            sixToFourLoopback, uniqueLocal, linkLocal, multicast,
+        ] {
             XCTAssertFalse(BrowserSiteIconAddress.isPublicIPv6(local), "\(local)")
         }
         XCTAssertTrue(BrowserSiteIconAddress.isPublicIPv6(mappedPublic))
+        XCTAssertTrue(BrowserSiteIconAddress.isPublicIPv6(nat64Public))
+        XCTAssertTrue(BrowserSiteIconAddress.isPublicIPv6(sixToFourPublic))
         XCTAssertTrue(BrowserSiteIconAddress.isPublicIPv6(global))
 
         for host in ["192.168.1.1", "printer.local", "router.lan", "nas.home.arpa", "localhost", "[::1]", "intranet"] {

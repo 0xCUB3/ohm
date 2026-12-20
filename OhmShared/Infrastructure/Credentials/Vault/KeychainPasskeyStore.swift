@@ -75,6 +75,10 @@ actor KeychainPasskeyStore: VaultPasskeyStoring {
         try await store.delete(account: accountKey(for: id), in: service(for: spaceID))
     }
 
+    func deleteAll(in spaceID: UUID) async throws {
+        try await store.deleteAll(in: service(for: spaceID))
+    }
+
     // MARK: - Actions - Helpers
 
     private func service(for spaceID: UUID) -> String {

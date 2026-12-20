@@ -36,10 +36,10 @@ final class BrowserCredentialSession {
     private(set) var isEnabled: Bool
     @ObservationIgnored private let supportsAccess: Bool
     @ObservationIgnored private let httpAuthentication: BrowserHTTPAuthenticationSession
-    /// The request whose popup holds its field's keys, and where that field
-    /// is, kept until the popup gives them back: a closing popup's request
-    /// has already lost its fill target.
-    @ObservationIgnored private var heldKeys: (requestID: UUID, target: FillTarget)?
+    /// The request whose popup holds its field's keys, where that field is,
+    /// and its origin, kept until the popup gives them back: a closing
+    /// popup's request has already lost its fill target.
+    @ObservationIgnored private var heldKeys: (requestID: UUID, target: FillTarget, origin: CredentialOrigin)?
     /// The frame whose field the person focused last, which the phone's
     /// previous and next buttons move through.
     @ObservationIgnored private var focusedFrame: BrowserContentFrame?
@@ -99,6 +99,12 @@ final class BrowserCredentialSession {
             isMainFrame: frame.isMainFrame,
             fillTarget: message.formID.flatMap { formID in message.readingID.map { (formID, $0, frame) } }
         )
+        if message.key == .dismiss, state.keyPress?.key == .dismiss {
+            if let requestID = state.fillRequest?.id, heldKeys?.requestID == requestID {
+                heldKeys = nil
+            }
+            state.dismissFillRequest()
+        }
         // A password step that a login chosen on the username step waits for
         // takes it as soon as it shows, even where the page focuses nothing.
         if message.event == .documentState, message.hasVisiblePasswordField == true, state.fillRequest == nil,
@@ -126,7 +132,8 @@ final class BrowserCredentialSession {
             fields.username.map { ["index": $0, "value": credential.descriptor.username] as [String: Any] },
             fields.password.map { ["index": $0, "value": credential.password] as [String: Any] },
         ].compactMap { $0 }
-        try await fill(entries, generated: false, into: context.target, evaluate: evaluate)
+        try await fill(
+            entries, generated: false, into: context.target, expectedOrigin: context.request.origin, evaluate: evaluate)
         state.completeFill(
             username: credential.descriptor.username, requestID: requestID, credentialID: credential.descriptor.id)
     }
@@ -137,18 +144,23 @@ final class BrowserCredentialSession {
         }
         let context = try state.generatedPasswordFillContext(for: requestID)
         let entries = context.request.fields.newPasswords.map { ["index": $0, "value": password] as [String: Any] }
-        try await fill(entries, generated: true, into: context.target, evaluate: evaluate)
+        try await fill(
+            entries, generated: true, into: context.target, expectedOrigin: context.request.origin, evaluate: evaluate)
         state.completeGeneratedPasswordFill(requestID: requestID)
     }
 
     /// Fills the values the core planned for a code, an address or a card
     /// into the fields it named, by index.
     func fillValues(_ values: [BrowserAutofillValue], for requestID: UUID, evaluate: Evaluate) async throws {
-        guard isEnabled, let target = state.fillTarget(for: requestID) else {
+        guard isEnabled,
+            let request = state.fillRequest,
+            request.id == requestID,
+            let target = state.fillTarget(for: requestID)
+        else {
             throw BrowserCredentialFillError.staleOrMismatchedRequest
         }
         let entries = values.map { ["index": $0.field, "value": $0.value] as [String: Any] }
-        try await fill(entries, generated: false, into: target, evaluate: evaluate)
+        try await fill(entries, generated: false, into: target, expectedOrigin: request.origin, evaluate: evaluate)
         state.dismissFillRequest()
     }
 
@@ -160,8 +172,13 @@ final class BrowserCredentialSession {
             let index = context.request.fields.username
         else { return nil }
         return try? await evaluate(
-            "return globalThis.__ohmCredentialBridge?.valueOf(formID, readingID, index) ?? null;",
-            ["formID": context.target.formID, "readingID": context.target.readingID, "index": index],
+            "return globalThis.__ohmCredentialBridge?.valueOf(formID, readingID, index, expectedOrigin) ?? null;",
+            [
+                "formID": context.target.formID,
+                "readingID": context.target.readingID,
+                "index": index,
+                "expectedOrigin": context.request.origin.description,
+            ],
             context.target.frame) as? String
     }
 
@@ -174,18 +191,26 @@ final class BrowserCredentialSession {
     /// popup takes them while an agent's input is on its way.
     func holdKeys(_ hold: Bool, for requestID: UUID, evaluate: Evaluate) async {
         let target: FillTarget
+        let origin: CredentialOrigin
         if hold {
-            guard isEnabled, agentInputs.isEmpty, let current = state.fillTarget(for: requestID) else { return }
+            guard isEnabled,
+                agentInputs.isEmpty,
+                let request = state.fillRequest,
+                request.id == requestID,
+                let current = state.fillTarget(for: requestID)
+            else { return }
             target = current
-            heldKeys = (requestID, current)
+            origin = request.origin
+            heldKeys = (requestID, current, origin)
         } else {
             guard let held = heldKeys, held.requestID == requestID else { return }
             target = held.target
+            origin = held.origin
             heldKeys = nil
         }
         _ = try? await evaluate(
-            "return globalThis.__ohmCredentialBridge?.holdKeys(formID, hold) === true;",
-            ["formID": target.formID, "hold": hold], target.frame)
+            "return globalThis.__ohmCredentialBridge?.holdKeys(formID, hold, false, expectedOrigin) === true;",
+            ["formID": target.formID, "hold": hold, "expectedOrigin": origin.description], target.frame)
     }
 
     /// Moves focus to the form control before, -1, or after, 1, the focused
@@ -239,12 +264,22 @@ final class BrowserCredentialSession {
     }
 
     private func fill(
-        _ entries: [[String: Any]], generated: Bool, into target: FillTarget, evaluate: Evaluate
+        _ entries: [[String: Any]],
+        generated: Bool,
+        into target: FillTarget,
+        expectedOrigin: CredentialOrigin,
+        evaluate: Evaluate
     ) async throws {
         guard !entries.isEmpty else { throw BrowserCredentialFillError.formChanged }
         let result = try await evaluate(
-            "return globalThis.__ohmCredentialBridge?.fill(formID, readingID, entries, generated) === true;",
-            ["formID": target.formID, "readingID": target.readingID, "entries": entries, "generated": generated],
+            "return globalThis.__ohmCredentialBridge?.fill(formID, readingID, entries, generated, expectedOrigin) === true;",
+            [
+                "formID": target.formID,
+                "readingID": target.readingID,
+                "entries": entries,
+                "generated": generated,
+                "expectedOrigin": expectedOrigin.description,
+            ],
             target.frame
         )
         guard result as? Bool == true else {

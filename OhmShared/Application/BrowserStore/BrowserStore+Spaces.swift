@@ -10,6 +10,10 @@ extension BrowserStore {
         controller.attach(self)
     }
 
+    func attachAgentVault(_ controller: OhmAgentVaultController) {
+        agentVault = controller
+    }
+
     /// Adds a Space and shows it in this window, in a house's look, which the
     /// core gives it. Throws the rule that refused it, such as the Space limit.
     func addSpace() throws(Rejection) {
@@ -50,9 +54,11 @@ extension BrowserStore {
 
         if let successorID = deletion.successorID {
             try await credentialVault.copyAll(from: id, to: successorID)
+            try await agentVault?.copySpaceVault(from: id, to: successorID)
         }
         try await dataDeleter.deleteData(for: deletion)
         try await credentialVault.deleteAll(in: id)
+        try await agentVault?.deleteSpaceVault(in: id, successorID: deletion.successorID)
 
         try family.commit(
             FinishDeletingSpace(

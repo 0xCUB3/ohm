@@ -46,6 +46,18 @@ enum BrowserSiteIconAddress {
         if bytes[0..<10].allSatisfy({ $0 == 0 }) && bytes[10] == 0xff && bytes[11] == 0xff {
             return isPublicIPv4(Array(bytes[12..<16]))
         }
+        // Well-known NAT64 (64:ff9b::/96) embeds an IPv4 address in the last 32 bits.
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xff && bytes[3] == 0x9b {
+            if bytes[4..<12].allSatisfy({ $0 == 0 }) {
+                return isPublicIPv4(Array(bytes[12..<16]))
+            }
+            // Local-use NAT64 (64:ff9b:1::/48) is never public.
+            if bytes[4] == 0x00 && bytes[5] == 0x01 { return false }
+        }
+        // 6to4 (2002::/16) embeds an IPv4 address in bytes 2..<6.
+        if bytes[0] == 0x20 && bytes[1] == 0x02 {
+            return isPublicIPv4(Array(bytes[2..<6]))
+        }
         // Unique local, link-local and site-local, and multicast.
         if bytes[0] & 0xfe == 0xfc || bytes[0] == 0xff { return false }
         if bytes[0] == 0xfe && bytes[1] & 0x80 == 0x80 { return false }

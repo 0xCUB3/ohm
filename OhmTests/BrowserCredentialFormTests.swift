@@ -116,6 +116,8 @@ final class BrowserCredentialFormTests: XCTestCase {
         XCTAssertEqual(fields.compactMap { $0["entered"] as? Bool }, [false, false])
 
         let formID = try XCTUnwrap(inspection["formID"] as? String)
+        XCTAssertNotEqual(formID, "form-1")
+        XCTAssertTrue(formID.hasPrefix("form-"))
         let readingID = try XCTUnwrap(inspection["readingID"] as? Int)
         let didFill = try await fill(
             formID: formID,
@@ -141,6 +143,108 @@ final class BrowserCredentialFormTests: XCTestCase {
         let staleReading = try await fill(
             formID: formID, readingID: readingID + 100, entries: [["index": 0, "value": "x"]], in: webView)
         XCTAssertFalse(staleReading)
+    }
+
+    func testIsolatedBridgeRejectsOriginMismatchAndClearsOnPagehide() async throws {
+        var received: [[String: Any]] = []
+        let webView = try await credentialBridgeWebView(
+            html: """
+                <!doctype html>
+                <style>input { display: block; width: 220px; height: 32px; }</style>
+                <form id="login">
+                  <input id="login-user" autocomplete="username" value="person@example.com">
+                  <input id="login-password" type="password" autocomplete="current-password">
+                </form>
+                """,
+            receive: { message in
+                if let body = message.body as? [String: Any] {
+                    received.append(body)
+                }
+            }
+        )
+
+        // Trigger offerPasswordStep so `offeredForm` is set for the form (matching live runtime focus/offer).
+        let offered = try await webView.callAsyncJavaScript(
+            "return globalThis.__ohmCredentialBridge?.offerPasswordStep() === true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        XCTAssertEqual(offered as? Bool, true)
+
+        let focusMessage = try XCTUnwrap(received.last(where: { ($0["event"] as? String) == "focus" }))
+        let formID = try XCTUnwrap(focusMessage["formID"] as? String)
+        let readingID = try XCTUnwrap(focusMessage["readingID"] as? Int)
+
+        // Wrong expectedOrigin is refused on both fill and valueOf.
+        let wrongOriginFill = try await webView.callAsyncJavaScript(
+            "return globalThis.__ohmCredentialBridge?.fill(formID, readingID, entries, false, expectedOrigin) === true;",
+            arguments: [
+                "formID": formID,
+                "readingID": readingID,
+                "entries": [["index": 1, "value": "phished-secret"]],
+                "expectedOrigin": "https://attacker.example",
+            ],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        XCTAssertEqual(wrongOriginFill as? Bool, false)
+
+        let wrongOriginValue = try await webView.callAsyncJavaScript(
+            "return globalThis.__ohmCredentialBridge?.valueOf(formID, readingID, 0, expectedOrigin) ?? null;",
+            arguments: [
+                "formID": formID,
+                "readingID": readingID,
+                "expectedOrigin": "https://attacker.example",
+            ],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        XCTAssertTrue(wrongOriginValue == nil || wrongOriginValue is NSNull)
+
+        // Matching origin reads value and fills normally.
+        let rightOriginValue = try await webView.callAsyncJavaScript(
+            "return globalThis.__ohmCredentialBridge?.valueOf(formID, readingID, 0, expectedOrigin) ?? null;",
+            arguments: [
+                "formID": formID,
+                "readingID": readingID,
+                "expectedOrigin": "https://forms.ohm.test",
+            ],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        XCTAssertEqual(rightOriginValue as? String, "person@example.com")
+
+        // A synthetic untrusted pagehide event must not dismiss the offer or clear readings.
+        _ = try await webView.callAsyncJavaScript(
+            "window.dispatchEvent(new Event('pagehide')); return true;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        XCTAssertFalse(
+            received.contains(where: { ($0["event"] as? String) == "key" && ($0["key"] as? String) == "dismiss" }))
+
+        // Navigating away fires a trusted pagehide that dismisses the offer, and a stale fill fails.
+        let waiter = CredentialBridgeNavigationWaiter(webView: webView)
+        try await waiter.load(
+            simulatedRequest: URLRequest(url: URL(string: "https://other.ohm.test/")!),
+            responseHTML: "<!doctype html><html><body>navigated</body></html>"
+        )
+        let afterNavigationFill = try await webView.callAsyncJavaScript(
+            "return globalThis.__ohmCredentialBridge?.fill(formID, readingID, entries, false, expectedOrigin) === true;",
+            arguments: [
+                "formID": formID,
+                "readingID": readingID,
+                "entries": [["index": 1, "value": "late-secret"]],
+                "expectedOrigin": "https://forms.ohm.test",
+            ],
+            in: nil,
+            contentWorld: BrowserCredentialContentBridge.contentWorld
+        )
+        XCTAssertEqual(afterNavigationFill as? Bool, false)
+        XCTAssertTrue(
+            received.contains(where: { ($0["event"] as? String) == "key" && ($0["key"] as? String) == "dismiss" }))
     }
 
     private func credentialBridgeWebView(

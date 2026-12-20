@@ -98,16 +98,19 @@ public sealed partial class NativeSessionAuthority {
                 ulong revision = 0;
                 if (attempt < ConvergenceAttempts) {
                     SessionState basis;
+                    SyncRemovals pendingRemovals;
                     lock (Gate) {
                         journal = sync.Settled();
-                        superseded = SyncStager.Request.Covering(superseded, sync.Supersede());
+                        var (replaced, _, removals) = sync.SupersedeWithRemovals();
+                        superseded = SyncStager.Request.Covering(superseded, replaced);
+                        pendingRemovals = removals;
                         (basis, revision) = (IntentBasis(), Revision);
                     }
                     if (seedOnly && basis.DisposableSeedMarker is null) {
                         sync.Requeue(superseded);
                         return;
                     }
-                    computed = Converge(journal, superseded, basis, records, replacing, now, ids);
+                    computed = Converge(journal, pendingRemovals, basis, records, replacing, now, ids);
                 }
                 sync.RequireNoTransactionHeldHere();
                 lock (commitGate) {
@@ -117,14 +120,14 @@ public sealed partial class NativeSessionAuthority {
                     try {
                         lock (Gate) {
                             var covered = transaction.Superseded?.Sequence;
-                            Supersede(sync, transaction);
+                            var pendingRemovals = Supersede(sync, transaction);
                             if (computed is null) {
                                 var basis = IntentBasis();
                                 if (seedOnly && basis.DisposableSeedMarker is null) {
                                     transaction.Dispose();
                                     return;
                                 }
-                                computed = Converge(transaction.Journal, transaction.Superseded, basis, records, replacing, now, ids);
+                                computed = Converge(transaction.Journal, pendingRemovals, basis, records, replacing, now, ids);
                             } else if (Revision != revision || !ReferenceEquals(transaction.Journal, journal)
                                 || transaction.Superseded?.Sequence != covered) {
                                 superseded = transaction.Abandon();
@@ -162,20 +165,24 @@ public sealed partial class NativeSessionAuthority {
     }
 
     /// Makes `transaction` cover the stages queued since it last superseded
-    /// them. The caller holds the gate.
-    private static void Supersede(NativeSyncAuthority sync, NativeSyncTransaction transaction) =>
-        transaction.Superseded = SyncStager.Request.Covering(transaction.Superseded, sync.Supersede());
+    /// them and records the highest queued version and uncommitted removals
+    /// it now covers. The caller holds the gate.
+    private static SyncRemovals Supersede(NativeSyncAuthority sync, NativeSyncTransaction transaction) {
+        var (replaced, version, removals) = sync.SupersedeWithRemovals();
+        transaction.Superseded = SyncStager.Request.Covering(transaction.Superseded, replaced);
+        transaction.CoversVersion = version;
+        return removals;
+    }
 
     /// The journal and session `records` make of `basis` and `journal`, once
-    /// the edits of the stages `superseded` replaced are deleted for their
-    /// reasons, at `now`, with the tabs repair gave a new identity.
-    private Convergence Converge(NativeSyncJournal journal, SyncStager.Request? superseded, SessionState basis,
+    /// the edits in `pendingRemovals` are deleted for their reasons, at `now`,
+    /// with the tabs repair gave a new identity.
+    private Convergence Converge(NativeSyncJournal journal, SyncRemovals pendingRemovals, SessionState basis,
         IncomingSyncRecords records, bool replacing, DateTimeOffset now, IIdSource ids) {
         if (!replacing) records.RequireSameSpaces(journal);
         var emptySpace = SpaceTemplate.Ordinary.Make(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid, number: 1, now);
-        var superseding = superseded?.Removals ?? SyncRemovals.None;
         var result = NativeSyncSessionTransition.Prepare(journal, basis, records.Batch(), replacing, now, emptySpace, Access, ids,
-            superseding.Reasons(SyncDeletionReason.Superseded), superseding.Emptied);
+            pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied);
         _ = result.Journal.Read();
         return new(result.Journal, result.Session, new(Copies(basis, result.Session, result.Origins), Favicon: null));
     }
@@ -216,11 +223,12 @@ public sealed partial class NativeSessionAuthority {
         transaction.Superseded = superseded;
         try {
             SessionState basis;
+            SyncRemovals pendingRemovals;
             lock (Gate) {
-                Supersede(sync, transaction);
+                pendingRemovals = Supersede(sync, transaction);
                 basis = IntentBasis();
             }
-            var removals = (transaction.Superseded?.Removals ?? SyncRemovals.None).Reasons(SyncDeletionReason.Superseded);
+            var removals = pendingRemovals.Reasons(SyncDeletionReason.Superseded);
             transaction.Adopt(transaction.Journal.Overwrite(StoredSessionCodec.Encode(basis), records.Batch(),
                 StoredSessionCodec.Seconds(now), removals));
             _ = transaction.Seal();

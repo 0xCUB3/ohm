@@ -165,6 +165,7 @@ final class BrowserMacApplication {
         }
         browser.attachSpaceAccess(spaceAccess)
         privateBrowser.attachSpaceAccess(spaceAccess)
+        browser.attachAgentVault(vault)
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
         let hostedNotificationCenter = BrowserHostedWebNotificationSystemCenter()
