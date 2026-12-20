@@ -52,6 +52,7 @@ struct BrowserExtensionSpaceSelectionList: View {
                                     .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(.secondary)
                                     .frame(width: 24, height: 24)
+                                    .accessibilityHidden(true)
                                     Text(verbatim: space.name)
                                         .lineLimit(1)
                                 }
