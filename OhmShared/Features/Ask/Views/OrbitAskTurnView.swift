@@ -43,6 +43,8 @@ struct OrbitAskTurnView: View {
         #endif
     }
 
+    private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
+
     // MARK: - Body
 
     var body: some View {
@@ -57,7 +59,7 @@ struct OrbitAskTurnView: View {
                     isSteered: isSteered,
                     reduceMotion: reduceMotion
                 ) { detail in
-                    if !isRemoteHost, let onRevealPath, detail.hasPrefix("/") {
+                    if !isRemoteTurn, let onRevealPath, detail.hasPrefix("/") {
                         Button {
                             onRevealPath(detail)
                         } label: {
@@ -77,7 +79,7 @@ struct OrbitAskTurnView: View {
                     ForEach(turn.actionReceipts) { receipt in
                         OrbitAskReceiptRow(
                             receipt: receipt,
-                            onRevealPath: isRemoteHost ? nil : onRevealPath
+                            onRevealPath: isRemoteTurn ? nil : onRevealPath
                         )
                     }
                 }
@@ -316,7 +318,7 @@ struct OrbitAskTurnView: View {
         if !turn.memoryReceipts.isEmpty {
             OrbitAskMemoryRow(
                 turn: turn,
-                onRevealPath: isRemoteHost ? nil : onRevealMemoryPath,
+                onRevealPath: isRemoteTurn ? nil : onRevealMemoryPath,
                 onForgetMemory: onForgetMemory
             )
         }
