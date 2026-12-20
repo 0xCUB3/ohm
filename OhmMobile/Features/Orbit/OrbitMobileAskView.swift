@@ -657,7 +657,6 @@ private struct OrbitMobileAskContent: View {
                     .contentShape(Circle().inset(by: -8))
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(".", modifiers: .command)
             .accessibilityLabel(Text("Stop"))
         } else {
             Button(action: send) {
@@ -755,10 +754,10 @@ struct OrbitMobileAskPageChip: View {
             .padding(.horizontal, compact ? 8 : 9)
             .frame(height: compact ? 22 : 24)
             .background(isAttached ? palette.activeTabFill : palette.subtleControlFill, in: Capsule())
+            .contentShape(Capsule().inset(by: -8))
         }
         .toggleStyle(.button)
         .buttonStyle(.plain)
-        .contentShape(Capsule().inset(by: -8))
     }
 }
 
@@ -873,6 +872,7 @@ struct OrbitAskTurnContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var mathFontSize: CGFloat = 14.5
     @State private var showsMemory = false
+    @State private var copiedReply = false
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var hasStepDetails: Bool { !turn.steps.isEmpty || !turn.reasoning.isEmpty }
@@ -889,7 +889,6 @@ struct OrbitAskTurnContentView: View {
                         Text(turn.prompt)
                             .font(.subheadline)
                             .foregroundStyle(palette.primaryText)
-                            .textSelection(.enabled)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(
@@ -923,20 +922,46 @@ struct OrbitAskTurnContentView: View {
             }
 
             if !turn.reply.isEmpty {
-                OrbitAskMarkdownView(
-                    text: turn.reply,
-                    bodyFont: .subheadline,
-                    mathFontSize: mathFontSize
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = turn.reply
+                VStack(alignment: .leading, spacing: 6) {
+                    OrbitAskMarkdownView(
+                        text: turn.reply,
+                        bodyFont: .subheadline,
+                        mathFontSize: mathFontSize
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !turn.state.isRunning {
+                        HStack(spacing: 12) {
+                            Button {
+                                UIPasteboard.general.string = turn.reply
+                                copiedReply = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copiedReply = false
+                                }
+                            } label: {
+                                Label(
+                                    copiedReply ? "Copied" : "Copy",
+                                    systemImage: copiedReply ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                                .contentShape(Rectangle().inset(by: -6))
+                            }
+                            .buttonStyle(.plain)
+
+                            ShareLink(item: turn.reply) {
+                                Label("Share", systemImage: "square.and.arrow.up")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                                    .contentShape(Rectangle().inset(by: -6))
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.top, 2)
                     }
-                    ShareLink(item: turn.reply) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                    }
-                    .labelStyle(.titleAndIcon)
                 }
             }
 
@@ -947,6 +972,7 @@ struct OrbitAskTurnContentView: View {
                     errorMessage: approvalErrorsByID[approval.id],
                     onAnswer: onAnswerApproval
                 )
+                .id(approval.id)
             }
 
             if !turn.memoryReceipts.isEmpty {

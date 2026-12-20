@@ -15,9 +15,9 @@ struct OrbitSpacePickerButton: View {
 
     private var spaceSelection: Binding<UUID> {
         Binding(
-            get: { browser.selectedSpaceID },
+            get: { browser.shownSpace?.id ?? browser.selectedSpaceID },
             set: { id in
-                guard id != browser.selectedSpaceID else { return }
+                guard id != (browser.shownSpace?.id ?? browser.selectedSpaceID) else { return }
                 onSelectSpace(id)
             }
         )
@@ -98,13 +98,30 @@ struct OrbitMobileTabMenu: View {
     var onFindOnPage: (() -> Void)? = nil
     var onReloadOrStop: (() -> Void)? = nil
     var onSplitWithTab: (() -> Void)? = nil
-    let onToggleAdBlocker: () -> Void
+    let onToggleAdBlocker: (SiteContentBlockingSwitch) -> Void
     var onCloseTab: (() -> Void)? = nil
 
     private var resolvedPageURL: URL? {
+        guard tab.surface == .webPage else { return nil }
         if let pageURL { return pageURL }
         if tab.id == browser.shownTab?.id, let live = pages.activePage?.live.displayURL {
             return live
+        }
+        return tab.url.flatMap(URL.init(string:))
+    }
+
+    private var liveDocumentURL: URL? {
+        guard tab.surface == .webPage else { return nil }
+        if let page = pages.activePage, page.tabID == tab.id {
+            return page.live.documentURL
+        }
+        let assignment = BrowserTabRuntimeAssignment(
+            tabID: tab.id,
+            spaceID: space.id,
+            profileID: space.profileID
+        )
+        if let page = pages.residentPage(matching: assignment) {
+            return page.live.documentURL
         }
         return tab.url.flatMap(URL.init(string:))
     }
@@ -118,15 +135,15 @@ struct OrbitMobileTabMenu: View {
     }
 
     private var copiedLink: BrowserCopiedLink? {
-        guard let resolvedPageURL else { return nil }
+        guard tab.surface == .webPage, let resolvedPageURL else { return nil }
         return browser.core.linkToCopy(resolvedPageURL, title: resolvedPageTitle)
     }
 
     static func adBlockerAction(for blockingSwitch: SiteContentBlockingSwitch) -> (title: String, systemImage: String) {
         if blockingSwitch.blocks {
-            ("Pause Ad Blocker on \(blockingSwitch.origin.host)", "shield.slash")
+            (String(localized: "Pause Ad Blocker on \(blockingSwitch.origin.host)"), "shield.slash")
         } else {
-            ("Resume Ad Blocker on \(blockingSwitch.origin.host)", "shield.checkmark")
+            (String(localized: "Resume Ad Blocker on \(blockingSwitch.origin.host)"), "shield.checkmark")
         }
     }
 
@@ -145,7 +162,7 @@ struct OrbitMobileTabMenu: View {
             }
         }
 
-        if !browser.isPrivateBrowsing, resolvedPageURL != nil, let onAskAboutPage {
+        if tab.surface == .webPage, !browser.isPrivateBrowsing, resolvedPageURL != nil, let onAskAboutPage {
             Button("Ask about Page", systemImage: "sparkle", action: onAskAboutPage)
         }
 
@@ -158,11 +175,14 @@ struct OrbitMobileTabMenu: View {
             }
         }
 
-        if let resolvedPageURL,
-            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: resolvedPageURL)
+        if tab.surface == .webPage,
+            let liveDocumentURL,
+            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: liveDocumentURL)
         {
             let action = Self.adBlockerAction(for: blockingSwitch)
-            Button(action.title, systemImage: action.systemImage, action: onToggleAdBlocker)
+            Button(action.title, systemImage: action.systemImage) {
+                onToggleAdBlocker(blockingSwitch)
+            }
         }
 
         if tab.surface == .webPage, let onFindOnPage {
@@ -255,7 +275,7 @@ struct OrbitUnboxedTabListView: View {
     let onSplitWithTab: (UUID) -> Void
     var onAskAboutPage: ((TabStateModel) -> Void)? = nil
     var onFindOnPage: ((TabStateModel) -> Void)? = nil
-    let onToggleAdBlockerForTab: (TabStateModel) -> Void
+    let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -464,13 +484,19 @@ struct OrbitUnboxedTabListView: View {
             pages: pages,
             isLoading: isActive && pages.activePage?.live.isLoading == true,
             onAskAboutPage: onAskAboutPage.map { action in { action(tab) } },
-            onFindOnPage: onFindOnPage.map { action in { action(tab) } },
+            onFindOnPage: isActive ? onFindOnPage.map { action in { action(tab) } } : nil,
             onReloadOrStop: {
-                if !isActive { onSelectTab(tab.id) }
-                pages.activePage?.reloadOrStop()
+                if isActive {
+                    pages.activePage?.reloadOrStop()
+                } else {
+                    onSelectTab(tab.id)
+                    if pages.activePage?.tabID == tab.id {
+                        pages.activePage?.reload()
+                    }
+                }
             },
             onSplitWithTab: supportsSplit ? { onSplitWithTab(tab.id) } : nil,
-            onToggleAdBlocker: { onToggleAdBlockerForTab(tab) },
+            onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
             onCloseTab: { onCloseTab(tab.id) }
         )
     }

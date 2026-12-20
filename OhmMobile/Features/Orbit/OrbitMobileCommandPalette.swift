@@ -43,7 +43,7 @@ struct OrbitMobileCommandPalette: View {
     let onOpenDevicesSettings: () -> Void
     let onToggleLayout: (() -> Void)?
     let onTogglePrivateBrowsing: () -> Void
-    let onToggleAdBlocker: () async -> Void
+    let onToggleAdBlocker: (SiteContentBlockingSwitch) async -> Void
     let onDidNavigate: () -> Void
     let onPromoteAskToTab: () -> Void
     let onPromoteAskToSplit: () -> Void
@@ -274,7 +274,6 @@ struct OrbitMobileCommandPalette: View {
                         .contentShape(Circle().inset(by: -10))
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(".", modifiers: .command)
                 .accessibilityLabel(Text("Stop"))
             }
 
@@ -551,7 +550,10 @@ struct OrbitMobileCommandPalette: View {
         var commands: [SuggestionRow] = []
 
         if let space = browser.shownSpace,
-            let url = pages.activePage?.live.documentURL ?? browser.shownTab?.url.flatMap(URL.init(string:)),
+            browser.shownTab?.surface == .webPage,
+            let url = pages.activePage != nil
+                ? pages.activePage?.live.documentURL
+                : browser.shownTab?.url.flatMap(URL.init(string:)),
             let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url)
         {
             let title =
@@ -566,7 +568,7 @@ struct OrbitMobileCommandPalette: View {
                     tab: nil,
                     action: {
                         onDismiss()
-                        Task { await onToggleAdBlocker() }
+                        Task { await onToggleAdBlocker(blockingSwitch) }
                     }
                 )
             )

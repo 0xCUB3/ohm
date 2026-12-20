@@ -14,6 +14,7 @@ struct OrbitIPadShellView: View {
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let hasActiveDownloads: Bool
+    let isPalettePresented: Bool
     let layoutMode: OrbitMobileTokens.IPadLayoutMode
     let onToggleLayout: () -> Void
     let onOpenPalette: (OrbitCommandPaletteRequest) -> Void
@@ -21,7 +22,7 @@ struct OrbitIPadShellView: View {
     let onOpenDevicesSettings: () -> Void
     let onOpenDownloads: () -> Void
     let onTogglePrivateBrowsing: () -> Void
-    let onToggleAdBlockerForTab: (TabStateModel) -> Void
+    let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,6 +44,9 @@ struct OrbitIPadShellView: View {
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var activeSpace: SpaceModel? { browser.shownSpace }
     private var activePage: MobileBrowserPage? { model.selectedPage }
+    private var hasPeekOverlay: Bool {
+        transientBrowsing.peekRequests.contains { $0.isSelected(in: browser) }
+    }
 
     private var morphAnimation: Animation? {
         reduceMotion ? nil : OrbitMobileTokens.morphSpring
@@ -191,7 +195,7 @@ struct OrbitIPadShellView: View {
             // 6. Trailing controls: borderless-safe agent beads (0 px when idle), optional downloads, settings, and quiet `+`.
             HStack(spacing: 4) {
                 OrbitMobileAgentBeadsPill(ohm: ohm) {
-                    onOpenPalette(.ask(attachingPage: false))
+                    model.openAskTab()
                 }
                 .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
 
@@ -283,16 +287,19 @@ struct OrbitIPadShellView: View {
                     if !isActive { selectTab(tab.id) }
                     onOpenPalette(.ask(attachingPage: true))
                 },
-                onFindOnPage: {
-                    if !isActive { selectTab(tab.id) }
-                    pages.activePage?.presentFind()
-                },
+                onFindOnPage: isActive ? { pages.activePage?.presentFind() } : nil,
                 onReloadOrStop: {
-                    if !isActive { selectTab(tab.id) }
-                    pages.activePage?.reloadOrStop()
+                    if isActive {
+                        pages.activePage?.reloadOrStop()
+                    } else {
+                        selectTab(tab.id)
+                        if pages.activePage?.tabID == tab.id {
+                            pages.activePage?.reload()
+                        }
+                    }
                 },
                 onSplitWithTab: { splitWithTab(tab.id) },
-                onToggleAdBlocker: { onToggleAdBlockerForTab(tab) },
+                onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
                 onCloseTab: { closeTab(tab.id) }
             )
         }
@@ -422,7 +429,7 @@ struct OrbitIPadShellView: View {
             Spacer(minLength: 0)
 
             OrbitMobileAgentBeadsPill(ohm: ohm) {
-                onOpenPalette(.ask(attachingPage: false))
+                model.openAskTab()
             }
             .matchedGeometryEffect(id: "orbit-mobile-agent-beads", in: tabLayoutNamespace)
 
@@ -459,10 +466,13 @@ struct OrbitIPadShellView: View {
 
             // Minimal floating Find-in-Page pill tucked 8 pt from top-right of active WebView.
             if let page = activePage, page.isFindPresented {
-                OrbitMobileFindPill(page: page)
-                    .padding(.top, 8)
-                    .padding(.trailing, 8)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                OrbitMobileFindPill(
+                    page: page,
+                    isObscuredByOverlay: isPalettePresented || hasPeekOverlay
+                )
+                .padding(.top, 8)
+                .padding(.trailing, 8)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
             }
         }
     }
@@ -471,8 +481,14 @@ struct OrbitIPadShellView: View {
         GeometryReader { proxy in
             let gap = OrbitMobileTokens.ipadSplitGap
             let totalWidth = max(1, proxy.size.width - gap)
-            let leadingWidth = max(200, min(totalWidth - 200, totalWidth * clampedSplitRatio))
-            let trailingWidth = max(200, totalWidth - leadingWidth)
+            let minPaneWidth: CGFloat = 200
+            let leadingWidth = max(minPaneWidth, min(totalWidth - minPaneWidth, totalWidth * clampedSplitRatio))
+            let trailingWidth = max(minPaneWidth, totalWidth - leadingWidth)
+            let minEffectiveRatio: CGFloat =
+                totalWidth > minPaneWidth * 2 ? max(0.28, minPaneWidth / totalWidth) : 0.5
+            let maxEffectiveRatio: CGFloat =
+                totalWidth > minPaneWidth * 2 ? min(0.72, (totalWidth - minPaneWidth) / totalWidth) : 0.5
+            let effectiveRatio = leadingWidth / (leadingWidth + trailingWidth)
 
             HStack(spacing: 0) {
                 splitCard(for: members[0], in: space)
@@ -486,7 +502,7 @@ struct OrbitIPadShellView: View {
                     .zIndex(5)
                     .accessibilityElement()
                     .accessibilityLabel(Text("Resize Split Panes"))
-                    .accessibilityValue(Text("\(Int((clampedSplitRatio * 100).rounded()))%"))
+                    .accessibilityValue(Text("\(Int((effectiveRatio * 100).rounded()))%"))
                     .accessibilityAdjustableAction { direction in
                         let delta: Double
                         switch direction {
@@ -494,9 +510,12 @@ struct OrbitIPadShellView: View {
                         case .decrement: delta = -0.05
                         @unknown default: return
                         }
+                        let current = Double(effectiveRatio)
+                        let next = min(Double(maxEffectiveRatio), max(Double(minEffectiveRatio), current + delta))
+                        guard abs(next - current) > 0.001 else { return }
                         withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
                             liveSplitRatio = nil
-                            splitRatio = min(0.72, max(0.28, splitRatio + delta))
+                            splitRatio = next
                         }
                     }
                     .onTapGesture(count: 2) {

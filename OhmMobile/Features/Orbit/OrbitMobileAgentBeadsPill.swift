@@ -91,6 +91,7 @@ struct OrbitMobileAgentBeadsPill: View {
                                 ) { approvalID, allowed, chosenPath in
                                     ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: chosenPath)
                                 }
+                                .id(approval.id)
                             }
                         }
                         .padding(.vertical, 4)

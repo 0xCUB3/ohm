@@ -554,6 +554,7 @@ struct OrbitMobileLockedSpaceView: View {
 /// Minimal floating frosted Find-in-Page pill tucked 8 pt from top-right of the active WebView.
 struct OrbitMobileFindPill: View {
     let page: MobileBrowserPage
+    var isObscuredByOverlay: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var query = ""
@@ -588,7 +589,6 @@ struct OrbitMobileFindPill: View {
                     .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
-            .keyboardShortcut("g", modifiers: [.command, .shift])
             .accessibilityLabel(Text("Previous Match"))
 
             Button {
@@ -601,7 +601,6 @@ struct OrbitMobileFindPill: View {
                     .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
-            .keyboardShortcut("g", modifiers: .command)
             .accessibilityLabel(Text("Next Match"))
 
             Button {
@@ -614,7 +613,7 @@ struct OrbitMobileFindPill: View {
                     .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
+            .keyboardShortcut(isObscuredByOverlay ? nil : .cancelAction)
             .accessibilityLabel(Text("Close Find"))
         }
         .padding(.horizontal, 10)

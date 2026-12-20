@@ -19,7 +19,7 @@ struct OrbitIPhoneShellView: View {
     let onOpenDevicesSettings: () -> Void
     let onOpenDownloads: () -> Void
     let onTogglePrivateBrowsing: () -> Void
-    let onToggleAdBlockerForTab: (TabStateModel) -> Void
+    let onToggleAdBlockerForTab: (TabStateModel, SiteContentBlockingSwitch) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -38,6 +38,10 @@ struct OrbitIPhoneShellView: View {
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var activeSpace: SpaceModel? { browser.shownSpace }
     private var activePage: MobileBrowserPage? { model.selectedPage }
+
+    private var hasPeekOverlay: Bool {
+        transientBrowsing.peekRequests.contains { $0.isSelected(in: browser) }
+    }
 
     private var activePageURL: URL? {
         activePage?.live.displayURL ?? browser.shownTab?.url.flatMap(URL.init(string:))
@@ -86,11 +90,14 @@ struct OrbitIPhoneShellView: View {
 
             // Thumb-reachable Find-in-Page pill anchored at bottom above keyboard / home indicator.
             if let page = activePage, page.isFindPresented {
-                OrbitMobileFindPill(page: page)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .zIndex(12)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                OrbitMobileFindPill(
+                    page: page,
+                    isObscuredByOverlay: isPalettePresented || isTabDrawerPresented || hasPeekOverlay
+                )
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+                .zIndex(12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Floating bottom Orbit Liquid Glass Capsule (auto-tucks on scroll down).
@@ -191,10 +198,22 @@ struct OrbitIPhoneShellView: View {
             .contextMenu { capsuleContextMenu }
             .accessibilityLabel(Text(capsuleTitle))
             .accessibilityHint(Text("Opens the command palette"))
+            .accessibilityActions {
+                Button("Previous Tab") {
+                    if switchTabBySwipe(direction: -1) {
+                        capsuleHapticCount += 1
+                    }
+                }
+                Button("Next Tab") {
+                    if switchTabBySwipe(direction: 1) {
+                        capsuleHapticCount += 1
+                    }
+                }
+            }
 
             // Trailing: borderless-safe agent beads (0 px when idle) + quiet `+` button.
             OrbitMobileAgentBeadsPill(ohm: ohm) {
-                onOpenPalette(.ask(attachingPage: false))
+                model.openAskTab()
             }
 
             Button {
@@ -226,19 +245,6 @@ struct OrbitIPhoneShellView: View {
         .shadow(color: palette.paletteShadow.opacity(0.65), radius: 14, x: 0, y: 6)
         .offset(reduceMotion ? .zero : capsuleDragOffset)
         .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: capsuleDragOffset)
-        .sensoryFeedback(.selection, trigger: capsuleHapticCount)
-        .accessibilityActions {
-            Button("Previous Tab") {
-                if switchTabBySwipe(direction: -1) {
-                    capsuleHapticCount += 1
-                }
-            }
-            Button("Next Tab") {
-                if switchTabBySwipe(direction: 1) {
-                    capsuleHapticCount += 1
-                }
-            }
-        }
         .gesture(
             DragGesture(minimumDistance: 14)
                 .updating($capsuleDragOffset) { value, state, transaction in
@@ -285,7 +291,7 @@ struct OrbitIPhoneShellView: View {
                 onAskAboutPage: activePage != nil ? { onOpenPalette(.ask(attachingPage: true)) } : nil,
                 onFindOnPage: activePage.map { page in { page.presentFind() } },
                 onReloadOrStop: activePage.map { page in { page.reloadOrStop() } },
-                onToggleAdBlocker: { onToggleAdBlockerForTab(tab) },
+                onToggleAdBlocker: { blockingSwitch in onToggleAdBlockerForTab(tab, blockingSwitch) },
                 onCloseTab: {
                     _ = browser.closeTab(tab.id)
                     pages.select()
@@ -387,8 +393,8 @@ struct OrbitIPhoneShellView: View {
                                 isTabDrawerPresented = false
                                 pages.activePage?.presentFind()
                             },
-                            onToggleAdBlockerForTab: { tab in
-                                onToggleAdBlockerForTab(tab)
+                            onToggleAdBlockerForTab: { tab, blockingSwitch in
+                                onToggleAdBlockerForTab(tab, blockingSwitch)
                             }
                         )
                     }

@@ -71,7 +71,7 @@ struct OrbitSettingsView: View {
             case .aiAndMemory: Color(red: 0.44, green: 0.36, blue: 0.88)
             case .devices: Color(red: 0.14, green: 0.62, blue: 0.68)
             case .passwords: Color(red: 0.84, green: 0.60, blue: 0.16)
-            case .privacy: Color(red: 0.22, green: 0.46, blue: 0.88)
+            case .privacy: Color(red: 0.84, green: 0.27, blue: 0.38)
             }
         }
 
@@ -1079,29 +1079,31 @@ private struct OrbitSpacesSettingsPane: View {
                                 .background(.secondary.opacity(0.16), in: Capsule())
                         }
                         Spacer()
+                        #if os(macOS)
+                            Menu {
+                                spaceActionMenuItems(for: space)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Space Actions")
+                            .accessibilityLabel("Space Actions")
+                        #endif
                     }
                     .contentShape(Rectangle())
                     .contextMenu {
-                        Group {
-                            Button("Rename", systemImage: "pencil") {
-                                renamingSpace = space
-                                draftName = space.settings.name
-                            }
-                            if browser.spaceModels.count > 1 {
-                                Divider()
-                                Button("Delete Space", systemImage: "trash", role: .destructive) {
-                                    deletingSpace = space
-                                }
-                            }
-                        }
-                        .labelStyle(.titleAndIcon)
+                        spaceActionMenuItems(for: space)
                     }
                     #if os(iOS)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if browser.spaceModels.count > 1 {
-                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                Button("Delete", systemImage: "trash") {
                                     deletingSpace = space
                                 }
+                                .tint(.red)
                             }
                             Button("Rename", systemImage: "pencil") {
                                 renamingSpace = space
@@ -1179,6 +1181,23 @@ private struct OrbitSpacesSettingsPane: View {
         }
     }
 
+    @ViewBuilder
+    private func spaceActionMenuItems(for space: SpaceModel) -> some View {
+        Group {
+            Button("Rename", systemImage: "pencil") {
+                renamingSpace = space
+                draftName = space.settings.name
+            }
+            if browser.spaceModels.count > 1 {
+                Divider()
+                Button("Delete Space", systemImage: "trash", role: .destructive) {
+                    deletingSpace = space
+                }
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
     private func saveRenamedSpace(_ space: SpaceModel) {
         let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -1208,6 +1227,13 @@ private struct OrbitSpacesSettingsPane: View {
 // MARK: - AI & Memory
 
 private struct OrbitAIMemorySettingsPane: View {
+    private struct MemoryTaskKey: Equatable {
+        let spaceID: UUID?
+        let isPrivate: Bool
+        let query: String
+        let mutationGeneration: UInt64
+    }
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -1215,11 +1241,21 @@ private struct OrbitAIMemorySettingsPane: View {
 
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
+    @State private var memoryMutationGeneration: UInt64 = 0
     @State private var pendingForgetNote: BrowserMemoryBlockRow?
     #if os(iOS)
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
     #endif
+
+    private var memoryTaskKey: MemoryTaskKey {
+        MemoryTaskKey(
+            spaceID: browser.selectedSpaceID,
+            isPrivate: browser.isPrivateBrowsing,
+            query: memoryQuery,
+            mutationGeneration: memoryMutationGeneration
+        )
+    }
 
     // MARK: - Body
 
@@ -1254,14 +1290,8 @@ private struct OrbitAIMemorySettingsPane: View {
             }
         }
         .formStyle(.grouped)
-        .task {
-            await loadMemory()
-        }
-        .task(id: memoryQuery) {
-            guard let memory = ohm?.intelligence?.memory else { return }
-            let results = await memory.blocks(matching: memoryQuery)
-            guard !Task.isCancelled else { return }
-            memoryNotes = results
+        .task(id: memoryTaskKey) {
+            await loadMemory(for: memoryTaskKey)
         }
         .confirmationDialog(
             "Forget Memory Note?",
@@ -1272,11 +1302,14 @@ private struct OrbitAIMemorySettingsPane: View {
                 Button("Forget", role: .destructive) {
                     pendingForgetNote = nil
                     guard let memory = ohm?.intelligence?.memory else { return }
+                    let expectedAccess = BrowserMemoryAccess(
+                        spaceID: browser.selectedSpaceID,
+                        isPrivate: browser.isPrivateBrowsing
+                    )
                     Task {
+                        guard memory.access == expectedAccess else { return }
                         await memory.forget(blockID: note.id)
-                        let query = memoryQuery
-                        let results = await memory.blocks(matching: query)
-                        if query == memoryQuery { memoryNotes = results }
+                        memoryMutationGeneration &+= 1
                     }
                 }
             }
@@ -1290,16 +1323,20 @@ private struct OrbitAIMemorySettingsPane: View {
 
     // MARK: - Actions - Data
 
-    private func loadMemory() async {
+    private func loadMemory(for key: MemoryTaskKey) async {
         guard let intel = ohm?.activate() else { return }
-        intel.memory.access = BrowserMemoryAccess(
-            spaceID: browser.selectedSpaceID,
-            isPrivate: browser.isPrivateBrowsing
-        )
-        await intel.memory.refresh()
-        let query = memoryQuery
-        let results = await intel.memory.blocks(matching: query)
-        guard !Task.isCancelled, query == memoryQuery else { return }
+        let nextAccess = BrowserMemoryAccess(spaceID: key.spaceID, isPrivate: key.isPrivate)
+        let accessChanged = intel.memory.access != nextAccess
+        intel.memory.access = nextAccess
+        if accessChanged {
+            memoryNotes = []
+        }
+        if accessChanged || intel.memory.summary == nil {
+            await intel.memory.refresh()
+            guard !Task.isCancelled, key == memoryTaskKey else { return }
+        }
+        let results = await intel.memory.blocks(matching: key.query)
+        guard !Task.isCancelled, key == memoryTaskKey else { return }
         memoryNotes = results
     }
 
@@ -1419,9 +1456,10 @@ private struct OrbitAIMemorySettingsPane: View {
                     }
                     #if os(iOS)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("Forget", systemImage: "trash", role: .destructive) {
+                            Button("Forget", systemImage: "trash") {
                                 pendingForgetNote = note
                             }
+                            .tint(.red)
                         }
                     #endif
                 }
@@ -1760,9 +1798,10 @@ private struct OrbitDevicesSettingsPane: View {
                             }
                             #if os(iOS)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button("Remove", systemImage: "trash", role: .destructive) {
+                                    Button("Remove", systemImage: "trash") {
                                         pendingRemoveDevice = device
                                     }
+                                    .tint(.red)
                                 }
                             #endif
                         }
@@ -1885,20 +1924,13 @@ private struct OrbitPrivacySettingsPane: View {
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
 
-    private struct PendingClearData {
-        let space: SpaceModel
-        let range: BrowsingDataRange
-        let categories: [BrowsingDataCategory]
-        let delete: DeleteBrowsingData
-    }
-
     @State private var selectedSpaceID: UUID?
     @State private var range = BrowsingDataRange.lastHour
     @State private var categories = Set(BrowsingDataCategory.all)
     @State private var isClearing = false
     @State private var clearOutcome: String?
     @State private var websiteData: BrowserWebsiteDataList?
-    @State private var pendingClearData: PendingClearData?
+    @State private var pendingClearData: SettingsConfirmedCommit?
     @State private var pendingWebsiteDataRemoval: SettingsConfirmedCommit?
 
     private var selectedSpace: SpaceModel? {
@@ -1924,22 +1956,21 @@ private struct OrbitPrivacySettingsPane: View {
         }
         .formStyle(.grouped)
         .confirmationDialog(
-            "Clear Browsing Data?",
+            pendingClearData?.title ?? String(localized: "Clear Browsing Data?"),
             isPresented: Binding(get: { pendingClearData != nil }, set: { if !$0 { pendingClearData = nil } }),
             titleVisibility: .visible
         ) {
-            if let pending = pendingClearData {
-                Button("Clear Data", role: .destructive) {
+            if let confirmation = pendingClearData {
+                Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
                     pendingClearData = nil
-                    Task { await clearData(pending) }
+                    guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
+                    Task { await clearData(clear) }
                 }
             }
             Button("Cancel", role: .cancel) { pendingClearData = nil }
         } message: {
-            if let pending = pendingClearData {
-                Text(
-                    "Clears selected data from \(String(localized: pending.range.title).lowercased()) in “\(pending.space.settings.name)”."
-                )
+            if let confirmation = pendingClearData {
+                Text(confirmation.message)
             }
         }
         .confirmationDialog(
@@ -2018,18 +2049,20 @@ private struct OrbitPrivacySettingsPane: View {
                 Button("Clear Data", role: .destructive) {
                     let chosen = BrowsingDataCategory.all.filter(categories.contains)
                     guard !chosen.isEmpty, !isClearing else { return }
-                    pendingClearData = PendingClearData(
-                        space: space,
-                        range: range,
-                        categories: chosen,
-                        delete: DeleteBrowsingData(
-                            requestID: UUID(),
-                            profileID: space.profileID,
-                            ephemeral: browser.isPrivateBrowsing,
-                            range: range,
-                            categories: chosen
+                    do {
+                        pendingClearData = try browser.core.query(
+                            BrowsingDataClearing(
+                                workspaceID: browser.family.workspaceID,
+                                spaceID: space.id,
+                                requestID: UUID(),
+                                range: range,
+                                categories: chosen
+                            )
                         )
-                    )
+                        clearOutcome = nil
+                    } catch {
+                        clearOutcome = String(localized: "Couldn’t clear everything")
+                    }
                 }
                 .disabled(categories.isEmpty || isClearing)
             }
@@ -2075,16 +2108,35 @@ private struct OrbitPrivacySettingsPane: View {
         }
     }
 
-    private func clearData(_ pending: PendingClearData) async {
+    private func clearData(_ clear: ClearSpaceBrowsingData) async {
         guard !isClearing else { return }
         isClearing = true
         defer { isClearing = false }
-        var ok = true
-        if pending.categories.contains(where: \.clearsHistory) {
-            ok = browser.clearHistory(in: pending.space.id, range: pending.range)
+        guard let space = browser.spaceModel(clear.spaceID), !spaceAccess.isLocked(space) else {
+            clearOutcome = String(localized: "Couldn’t clear everything")
+            return
         }
-        let erased = await browser.core.deleteData(pending.delete)
-        clearOutcome = (ok && erased) ? String(localized: "Cleared") : String(localized: "Couldn’t clear everything")
+        if clear.categories.contains(where: \.clearsHistory) {
+            do {
+                try browser.family.commit(
+                    ClearHistory(workspaceID: clear.workspaceID, spaceID: clear.spaceID, range: clear.range),
+                    from: browser
+                )
+            } catch {
+                clearOutcome = String(localized: "Couldn’t clear everything")
+                return
+            }
+        }
+        let erased = await browser.core.deleteData(
+            DeleteBrowsingData(
+                requestID: clear.requestID,
+                profileID: space.profileID,
+                ephemeral: browser.isPrivateBrowsing,
+                range: clear.range,
+                categories: clear.categories
+            )
+        )
+        clearOutcome = erased ? String(localized: "Cleared") : String(localized: "Couldn’t clear everything")
         await websiteData?.read()
     }
 }
