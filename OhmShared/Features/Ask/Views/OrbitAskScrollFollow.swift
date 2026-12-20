@@ -150,19 +150,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     }
 
     #if os(macOS)
-        @ViewBuilder
         private func macJumpButtonSurface(icon: some View) -> some View {
-            if #available(macOS 26, *) {
-                icon
-                    .frame(width: 30, height: 30)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-            } else {
-                icon
-                    .frame(width: 30, height: 30)
-                    .background(.regularMaterial, in: Circle())
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-            }
+            icon
+                .frame(width: 30, height: 30)
+                .orbitGlassSurface(in: Circle(), interactive: true)
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
         }
     #endif
 

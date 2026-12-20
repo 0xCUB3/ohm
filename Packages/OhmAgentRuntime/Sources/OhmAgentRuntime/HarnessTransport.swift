@@ -562,12 +562,30 @@ final class ActivityClock: Sendable {
         var lastActivity = Date()
         var pausedCount = 0
         var pauseStartedAt: Date?
+        var didTimeOut = false
     }
 
     private let state = Mutex(State())
 
+    var didTimeOut: Bool {
+        state.withLock { $0.didTimeOut }
+    }
+
+    static func timeoutMessage(agentName: String) -> String {
+        "\(agentName) stopped responding for 3 minutes, so Ohm ended the turn."
+    }
+
     func touch() {
         state.withLock { $0.lastActivity = Date() }
+    }
+
+    func reset() {
+        state.withLock {
+            $0.lastActivity = Date()
+            $0.pausedCount = 0
+            $0.pauseStartedAt = nil
+            $0.didTimeOut = false
+        }
     }
 
     func elapsedSinceLastActivity() -> TimeInterval {
@@ -609,13 +627,18 @@ final class ActivityClock: Sendable {
                         let start = state.pauseStartedAt ?? now
                         state.pauseStartedAt = start
                         if now.timeIntervalSince(start) >= maxBusyPauseSeconds {
+                            state.didTimeOut = true
                             return true
                         }
                         if busy { state.lastActivity = now }
                         return false
                     }
                     state.pauseStartedAt = nil
-                    return now.timeIntervalSince(state.lastActivity) >= timeoutSeconds
+                    if now.timeIntervalSince(state.lastActivity) >= timeoutSeconds {
+                        state.didTimeOut = true
+                        return true
+                    }
+                    return false
                 }
                 if timedOut {
                     onTimeout()
@@ -683,6 +706,18 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
 
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
     private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "skills_", "workspace_"]
+    private static let agentRuntimePathFragments = [
+        "/ohm/ask/providers/",
+        "/antigravity-acp/",
+        "/.gemini/",
+        "/providers/antigravity/",
+    ]
+
+    /// Returns whether `rawPath` points inside an agent harness's internal runtime, MCP schema, or provider directory.
+    public static func isAgentRuntimePath(_ rawPath: String) -> Bool {
+        let normalized = rawPath.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return agentRuntimePathFragments.contains(where: { normalized.contains($0) })
+    }
 
     /// Strips any Ohm MCP server prefix (`mcp__ohm__`, `ohm/`, `ohm__`) and returns the canonical bare tool name.
     /// Non-Ohm tool names are returned trimmed as-is.

@@ -168,6 +168,7 @@ public actor ACPHarness: HarnessTransport {
                 var finalText = ""
                 var toolNames: [String: String] = [:]
                 var toolKinds: [String: HarnessToolKind] = [:]
+                var suppressedToolCallIDs: Set<String> = []
                 var deniedPermissionInTurn = false
                 let hasOhmMCP = !(request.mcpSocketPath ?? "").isEmpty
                 func call(
@@ -312,7 +313,8 @@ public actor ACPHarness: HarnessTransport {
                         ], id: promptID
                     ) { obj in
                         for event in Self.parseSessionUpdates(
-                            obj, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds)
+                            obj, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                            suppressedToolCallIDs: &suppressedToolCallIDs)
                         {
                             continuation.yield(event)
                         }
@@ -321,15 +323,21 @@ public actor ACPHarness: HarnessTransport {
                         finalText = resultText
                         continuation.yield(.textDelta(resultText))
                     }
-                    let stopReason = (result["stopReason"] as? String)?.lowercased()
-                    if finalText.isEmpty,
-                        stopReason == "cancelled" || stopReason == "refused" || deniedPermissionInTurn
-                    {
+                    let isEmptyFinalText = finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    let stopReason = (result["stopReason"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased()
+                    if isEmptyFinalText, deniedPermissionInTurn {
                         let failureMessage =
                             request.policyContext.approvalHandler != nil
                             ? "\(agentName)'s local action was denied in Guard Mode."
                             : "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
                         continuation.yield(.failed(message: failureMessage))
+                    } else if isEmptyFinalText, let stopReason, !stopReason.isEmpty, stopReason != "end_turn" {
+                        continuation.yield(
+                            .failed(
+                                message: Self.emptyResponseFailureMessage(
+                                    stopReason: stopReason, agentName: agentName)))
                     } else {
                         continuation.yield(.completed(finalText: finalText))
                     }
@@ -355,7 +363,11 @@ public actor ACPHarness: HarnessTransport {
                         // Reap first so the stderr pipe hits EOF and the tail is complete.
                         SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
                         SubprocessLifecycle.reap(pid: child.pid, blocking: true)
-                        continuation.yield(.failed(message: child.stderr.annotate(error.message)))
+                        let message =
+                            clock.didTimeOut
+                            ? ActivityClock.timeoutMessage(agentName: agentName)
+                            : child.stderr.annotate(error.message)
+                        continuation.yield(.failed(message: message))
                     }
                 }
                 await self.clearStreamTask(generation: generation)
@@ -541,13 +553,32 @@ public actor ACPHarness: HarnessTransport {
         return [["name": "ohm", "command": ohmExecutablePath, "args": mcpArgs, "env": envList]]
     }
 
+    static func emptyResponseFailureMessage(stopReason: String, agentName: String) -> String {
+        switch stopReason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "max_tokens":
+            return "Reached the token limit before producing an answer."
+        case "max_turn_requests":
+            return "Reached the maximum number of tool steps before producing an answer."
+        case "refusal", "refused":
+            return "The request was declined."
+        case "cancelled", "canceled":
+            return "\(agentName) stopped before producing an answer."
+        default:
+            let readable = stopReason.replacingOccurrences(of: "_", with: " ")
+            return "\(agentName) stopped before producing an answer (\(readable))."
+        }
+    }
+
     public static func parseSessionUpdates(
         _ obj: [String: Any],
         finalText: inout String,
         toolNames: inout [String: String]
     ) -> [HarnessEvent] {
         var toolKinds: [String: HarnessToolKind] = [:]
-        return parseSessionUpdates(obj, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds)
+        var suppressedToolCallIDs: Set<String> = []
+        return parseSessionUpdates(
+            obj, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+            suppressedToolCallIDs: &suppressedToolCallIDs)
     }
 
     public static func parseSessionUpdates(
@@ -555,6 +586,19 @@ public actor ACPHarness: HarnessTransport {
         finalText: inout String,
         toolNames: inout [String: String],
         toolKinds: inout [String: HarnessToolKind]
+    ) -> [HarnessEvent] {
+        var suppressedToolCallIDs: Set<String> = []
+        return parseSessionUpdates(
+            obj, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+            suppressedToolCallIDs: &suppressedToolCallIDs)
+    }
+
+    public static func parseSessionUpdates(
+        _ obj: [String: Any],
+        finalText: inout String,
+        toolNames: inout [String: String],
+        toolKinds: inout [String: HarnessToolKind],
+        suppressedToolCallIDs: inout Set<String>
     ) -> [HarnessEvent] {
         guard (obj["method"] as? String) == "session/update",
             let params = obj["params"] as? [String: Any]
@@ -591,13 +635,67 @@ public actor ACPHarness: HarnessTransport {
                 ?? (update["callId"] as? String)
                 ?? (update["id"] as? String)
                 ?? (isStart ? UUID().uuidString : "")
+            let status = ((update["status"] as? String) ?? "").lowercased()
+            let isTerminal = status == "completed" || status == "failed"
+
+            let rawKind = ((update["kind"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
             let unwrappedMCP = unwrapMCPToolCall(from: update)
-            let rawName =
-                unwrappedMCP?.toolName
-                ?? (update["title"] as? String)
-                ?? (update["name"] as? String)
-                ?? (isStart ? (update["tool"] as? String) ?? (update["kind"] as? String) : toolNames[callID])
-                ?? "tool"
+            let rawInputDict = (update["rawInput"] as? [String: Any]) ?? (update["arguments"] as? [String: Any])
+            let explicitServer = mcpServerName(in: rawInputDict) ?? mcpServerName(in: update)
+            let isOhmMCP =
+                (unwrappedMCP.map { HarnessToolKind.isOhmToolName($0.toolName, server: $0.server) } ?? false)
+                || explicitServer == "ohm"
+            let isAnyMCP = unwrappedMCP != nil || explicitServer != nil || rawKind == "mcp"
+
+            if isStart {
+                if !isOhmMCP, isInternalAgentRuntimeCall(update) {
+                    if !callID.isEmpty { suppressedToolCallIDs.insert(callID) }
+                    return []
+                }
+            } else {
+                if !callID.isEmpty, suppressedToolCallIDs.contains(callID) {
+                    if isTerminal {
+                        suppressedToolCallIDs.remove(callID)
+                        toolNames.removeValue(forKey: callID)
+                        toolKinds.removeValue(forKey: callID)
+                    }
+                    return []
+                }
+                if !isOhmMCP, isInternalAgentRuntimeCall(update) {
+                    if isTerminal {
+                        if toolNames[callID] == nil { return [] }
+                    } else {
+                        if !callID.isEmpty {
+                            suppressedToolCallIDs.insert(callID)
+                            toolNames.removeValue(forKey: callID)
+                            toolKinds.removeValue(forKey: callID)
+                        }
+                        return []
+                    }
+                }
+            }
+
+            let rawName: String =
+                if let unwrappedMCP {
+                    unwrappedMCP.toolName
+                } else if isStart {
+                    if !isAnyMCP, !rawKind.isEmpty {
+                        rawKind
+                    } else {
+                        (update["title"] as? String)
+                            ?? (update["name"] as? String)
+                            ?? (update["tool"] as? String)
+                            ?? "tool"
+                    }
+                } else {
+                    toolNames[callID]
+                        ?? (!isAnyMCP && !rawKind.isEmpty ? rawKind : nil)
+                        ?? (update["title"] as? String)
+                        ?? (update["name"] as? String)
+                        ?? "tool"
+                }
             let isNonOhmMCP =
                 unwrappedMCP.map { !HarnessToolKind.isOhmToolName($0.toolName, server: $0.server) } ?? false
             let name = isNonOhmMCP ? rawName : HarnessToolKind.canonicalOhmToolName(rawName)
@@ -621,8 +719,7 @@ public actor ACPHarness: HarnessTransport {
                 return out
             }
 
-            let status = ((update["status"] as? String) ?? "").lowercased()
-            if status == "completed" || status == "failed" {
+            if isTerminal {
                 let cachedKind = toolKinds.removeValue(forKey: callID)
                 toolNames.removeValue(forKey: callID)
                 var out: [HarnessEvent] = [.toolCallFinished(name: name, callID: callID, isError: status == "failed")]
@@ -645,7 +742,43 @@ public actor ACPHarness: HarnessTransport {
         }
     }
 
-    private static func cleanACPTitle(_ rawTitle: String, rawKind: String) -> String? {
+    private static func isInternalAgentRuntimeCall(_ update: [String: Any]) -> Bool {
+        if let locations = update["locations"] as? [[String: Any]] {
+            for location in locations {
+                for key in ["path", "uri"] {
+                    if let value = location[key] as? String, HarnessToolKind.isAgentRuntimePath(value) {
+                        return true
+                    }
+                }
+            }
+        }
+        let pathKeys = ["path", "file_path", "filePath", "uri", "target", "target_file"]
+        for containerKey in ["rawInput", "arguments", "args"] {
+            if let dict = update[containerKey] as? [String: Any] {
+                for key in pathKeys {
+                    if let value = dict[key] as? String, HarnessToolKind.isAgentRuntimePath(value) {
+                        return true
+                    }
+                }
+            } else if let str = update[containerKey] as? String, HarnessToolKind.isAgentRuntimePath(str) {
+                return true
+            }
+        }
+        if let title = update["title"] as? String, HarnessToolKind.isAgentRuntimePath(title) {
+            return true
+        }
+        return false
+    }
+
+    static func shortenEscapingPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.replacingOccurrences(of: "\\", with: "/")
+        guard normalized.hasPrefix("../") else { return trimmed }
+        let last = (normalized as NSString).lastPathComponent
+        return last.isEmpty || last == ".." || last == "." ? trimmed : last
+    }
+
+    static func cleanACPTitle(_ rawTitle: String, rawKind: String) -> String? {
         func stripBackticks(_ s: String) -> String {
             var r = s.trimmingCharacters(in: .whitespacesAndNewlines)
             while r.hasPrefix("`") { r = String(r.dropFirst()) }
@@ -655,14 +788,28 @@ public actor ACPHarness: HarnessTransport {
         var title = stripBackticks(rawTitle)
         guard !title.isEmpty, title.lowercased() != rawKind else { return nil }
         let verbs = [
-            "fetching ", "fetched ", "fetch ", "reading ", "read ", "editing ", "edited ", "edit ",
-            "writing ", "wrote ", "write ", "running ", "ran ", "run ", "searching ", "searched ",
-            "search ", "calling ", "called ", "call ",
+            "fetching ", "fetched ", "fetch ",
+            "reading ", "read ",
+            "opening ", "opened ", "open ",
+            "inspecting ", "inspected ", "inspect ",
+            "viewing ", "viewed ", "view ",
+            "editing ", "edited ", "edit ",
+            "writing ", "wrote ", "write ",
+            "listing ", "listed ", "list ",
+            "running ", "ran ", "run ",
+            "searching ", "searched ", "search ",
+            "calling ", "called ", "call ",
         ]
         if let prefix = verbs.first(where: { title.lowercased().hasPrefix($0) }) {
             let remainder = stripBackticks(String(title.dropFirst(prefix.count)))
             if !remainder.isEmpty { title = remainder }
         }
+        let nouns = ["files ", "file ", "directory ", "folder "]
+        if let prefix = nouns.first(where: { title.lowercased().hasPrefix($0) }) {
+            let remainder = stripBackticks(String(title.dropFirst(prefix.count)))
+            if !remainder.isEmpty { title = remainder }
+        }
+        title = shortenEscapingPath(title)
         return title.isEmpty ? nil : title
     }
 
@@ -710,7 +857,7 @@ public actor ACPHarness: HarnessTransport {
                     from: rawInput, keys: ["url", "urls", "file_path", "path", "query", "pattern", "command", "cmd"]
                 ).target
             let count = (locations?.count ?? 0) > 1 ? locations?.count : nil
-            return (ohmKind, target.map(HarnessToolKind.scrubURLTarget), count)
+            return (ohmKind, target.map { shortenEscapingPath(HarnessToolKind.scrubURLTarget($0)) }, count)
         }
 
         let explicitKind: HarnessToolKind? =
@@ -756,7 +903,7 @@ public actor ACPHarness: HarnessTransport {
             ).target ?? cleanedTitle
         }()
         let count = (locations?.count ?? 0) > 1 ? locations?.count : nil
-        return (mappedKind, rawTarget.map(HarnessToolKind.scrubURLTarget), count)
+        return (mappedKind, rawTarget.map { shortenEscapingPath(HarnessToolKind.scrubURLTarget($0)) }, count)
     }
 
     private static func extractChunkText(from update: [String: Any]) -> String? {

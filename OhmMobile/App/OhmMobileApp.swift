@@ -52,7 +52,7 @@ private final class BrowserMobileApplication {
     let permissionCenter: BrowserSitePermissionCenter
     let pageStoreRegistry: MobileBrowserPageStoreRegistry
     let mediaSessions: BrowserMediaSessionStore
-    let ohm = OhmIntelligenceHost { OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil }) }
+    let ohm: OhmIntelligenceHost
     let downloads: MobileBrowserDownloads
     let privateDownloads: MobileBrowserDownloads
     let downloadNotices: BrowserDownloadNotices
@@ -72,6 +72,24 @@ private final class BrowserMobileApplication {
         BrowserAutomaticQuoteSubstitutionPreference.registerDefault()
         presentsInstalledApplicationUI = launchEnvironment.presentsInstalledApplicationUI
         let core = try BrowserStore.launchCore(for: launchEnvironment)
+        let ohm = OhmIntelligenceHost { [weak core] in
+            let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
+            intelligence.ask.isSpaceLocked = { [weak core] spaceID in
+                guard let core else { return true }
+                for workspace in core.state.workspaces.values {
+                    if let space = workspace.spaces.model(spaceID) {
+                        return OrbitMobileTokens.isSpaceLocked(space, in: core)
+                    }
+                }
+                return true
+            }
+            intelligence.ask.spaceIDForTab = { [weak core] tabID in
+                guard let core else { return nil }
+                return OrbitMobileTokens.spaceID(forTab: tabID, in: core)
+            }
+            return intelligence
+        }
+        self.ohm = ohm
         core.engines.register(WebKitEngineBinding(keepsProfilesInMemory: usesIsolatedLaunch), isDefault: true)
         BrowserDeviceAppearanceStore.shared.adopt(into: core, environment: launchEnvironment)
         let legacyDevice = BrowserLegacyDeviceDefaults.read(for: launchEnvironment)

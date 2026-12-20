@@ -206,8 +206,8 @@ struct OrbitMobileCommandPalette: View {
                 unlockedPageContext: unlockedPageContext,
                 isPrivateBrowsing: browser.isPrivateBrowsing
             )
-            if session.isAskExpanded, let ask = ohm?.activate().ask {
-                installSpaceAuthorizationHooks(on: ask)
+            if session.isAskExpanded {
+                _ = ohm?.activate()
             }
             isInputFocused = true
             Task { @MainActor in
@@ -218,8 +218,23 @@ struct OrbitMobileCommandPalette: View {
         .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: isAskExpandedAndAllowed)
     }
 
+    @ViewBuilder
+    private var inlineQueuedFollowUps: some View {
+        if isAskExpandedAndAllowed,
+            let ask = ohm?.intelligence?.ask,
+            let threadID = session.askThreadID
+        {
+            OrbitAskQueuedFollowUpsStrip(items: ask.queuedFollowUps(in: threadID)) {
+                ask.removeQueuedFollowUp($0, in: threadID)
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+        }
+    }
+
     private var compactSheetContent: some View {
         VStack(alignment: .leading, spacing: 0) {
+            inlineQueuedFollowUps
             inputRow
                 .padding(.top, 8)
             expandedOrSuggestionsBody(maxAskHeight: .infinity)
@@ -245,6 +260,7 @@ struct OrbitMobileCommandPalette: View {
                     : max(16, min(proxy.size.height * 0.32, max(16, proxy.size.height - 260)))
 
                 VStack(alignment: .leading, spacing: 0) {
+                    inlineQueuedFollowUps
                     inputRow
                     expandedOrSuggestionsBody(maxAskHeight: maxAskHeight)
                 }
@@ -379,9 +395,7 @@ struct OrbitMobileCommandPalette: View {
                         if request.replacesCurrentTab, !initial.isEmpty, trimmedQuery == initial {
                             session.query = ""
                         }
-                        if let ask = ohm?.activate().ask {
-                            installSpaceAuthorizationHooks(on: ask)
-                        }
+                        _ = ohm?.activate()
                     }
                     isInputFocused = true
                 } label: {
@@ -479,21 +493,10 @@ struct OrbitMobileCommandPalette: View {
                         ForEach(thread.turns) { turn in
                             OrbitAskTurnView(
                                 turn: turn,
-                                isSteeredTurn: turn.isSteered,
-                                isRemoteHost: thread.hostDeviceID != nil,
-                                showsPrompt: thread.turns.count > 1,
+                                thread: thread,
+                                ask: ask,
+                                showsPrompt: true,
                                 isCompact: isCompact,
-                                resolvingApprovalIDs: ask.resolvingApprovalIDs,
-                                approvalErrorsByID: ask.approvalErrorsByID,
-                                pendingApprovalCount: turn.pendingApprovals.count,
-                                answer: { id, allowed, path in
-                                    ask.answer(id, allowed: allowed, chosenWorkspacePath: path)
-                                },
-                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
-                                retry: turn.id == thread.turns.last?.id
-                                    ? { ask.retry(turn.id, in: thread.id) } : nil,
-                                retryBlocker: ask.sendBlocker(in: thread),
-                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
                                 onEditAndResend: { prompt in
                                     session.query = prompt
                                     isInputFocused = true
@@ -930,9 +933,7 @@ struct OrbitMobileCommandPalette: View {
     private func launchInlineAsk(prompt: String) {
         guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
         session.isAskExpanded = true
-        if let ask = ohm?.activate().ask {
-            installSpaceAuthorizationHooks(on: ask)
-        }
+        _ = ohm?.activate()
         if !prompt.isEmpty {
             sendInlineAskPrompt(prompt)
         }
@@ -949,30 +950,12 @@ struct OrbitMobileCommandPalette: View {
         return String(localized: "this page")
     }
 
-    private func installSpaceAuthorizationHooks(on ask: AskSessionStore) {
-        let kernel = browser.core
-        ask.isSpaceLocked = { [weak kernel] spaceID in
-            guard let kernel else { return true }
-            for workspace in kernel.state.workspaces.values {
-                if let space = workspace.spaces.model(spaceID) {
-                    return OrbitMobileTokens.isSpaceLocked(space, in: kernel)
-                }
-            }
-            return true
-        }
-        ask.spaceIDForTab = { [weak kernel] tabID in
-            guard let kernel else { return nil }
-            return OrbitMobileTokens.spaceID(forTab: tabID, in: kernel)
-        }
-    }
-
     private func sendInlineAskPrompt(_ prompt: String) {
         guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let intelligence = ohm?.activate()
         guard let ask = intelligence?.ask, let deviceLink = intelligence?.deviceLink else { return }
-        installSpaceAuthorizationHooks(on: ask)
         let defaultMac =
             deviceLink.pairedMacs.first { $0.id == (session.selectedMacID ?? OrbitMobileAskView.defaultMacID) }?.id
             ?? deviceLink.pairedMacs.first(where: \.isReachable)?.id

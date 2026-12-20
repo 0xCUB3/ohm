@@ -47,6 +47,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private struct StreamState {
         var finalText = ""
         var toolNames: [String: String] = [:]
+        var suppressedToolUseIDs: Set<String> = []
         var sawThinkingDelta = false
         var lastResolvedModel: String?
         var sawFailure = false
@@ -235,6 +236,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                                             "claude output line exceeded \(LineBuffer.maxIncompleteLineBytes) bytes"))
                             } else if sawResult {
                                 continuation.yield(.completed(finalText: state.finalText))
+                            } else if lastActivity.didTimeOut {
+                                continuation.yield(
+                                    .failed(message: ActivityClock.timeoutMessage(agentName: "Claude Code")))
                             } else {
                                 let terminalMsg =
                                     state.rawTail.isEmpty
@@ -314,13 +318,14 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 if !Task.isCancelled, !state.sawFailure {
                     if let overflowBytes {
                         continuation.yield(.failed(message: "claude output line exceeded \(overflowBytes) bytes"))
+                    } else if sawResult {
+                        continuation.yield(.completed(finalText: state.finalText))
+                    } else if lastActivity.didTimeOut {
+                        continuation.yield(
+                            .failed(message: ActivityClock.timeoutMessage(agentName: "Claude Code")))
                     } else {
                         continuation.yield(
-                            sawResult
-                                ? .completed(finalText: state.finalText)
-                                : .failed(
-                                    message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail)
-                        )
+                            .failed(message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail))
                     }
                 }
                 continuation.finish()
@@ -498,7 +503,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
         for event in events(
             from: obj, finalText: &state.finalText, toolNames: &state.toolNames,
-            sawThinkingDelta: &state.sawThinkingDelta)
+            sawThinkingDelta: &state.sawThinkingDelta, suppressedToolUseIDs: &state.suppressedToolUseIDs)
         {
             switch event {
             case .usage(let input, let output, let sessionTotal):
@@ -640,7 +645,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
         toolNames: inout [String: String]
     ) -> [HarnessEvent] {
         var sawThinkingDelta = false
-        return events(from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta)
+        var suppressedToolUseIDs: Set<String> = []
+        return events(
+            from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta,
+            suppressedToolUseIDs: &suppressedToolUseIDs)
     }
 
     static func events(
@@ -648,6 +656,19 @@ public actor ClaudeCodeHarness: HarnessTransport {
         finalText: inout String,
         toolNames: inout [String: String],
         sawThinkingDelta: inout Bool
+    ) -> [HarnessEvent] {
+        var suppressedToolUseIDs: Set<String> = []
+        return events(
+            from: obj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinkingDelta,
+            suppressedToolUseIDs: &suppressedToolUseIDs)
+    }
+
+    static func events(
+        from obj: [String: Any],
+        finalText: inout String,
+        toolNames: inout [String: String],
+        sawThinkingDelta: inout Bool,
+        suppressedToolUseIDs: inout Set<String>
     ) -> [HarnessEvent] {
         let type = (obj["type"] as? String) ?? ""
 
@@ -706,13 +727,25 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 guard (item["type"] as? String) == "tool_use", let name = item["name"] as? String else { return nil }
                 return ((item["id"] as? String) ?? UUID().uuidString, name, item["input"] as? [String: Any])
             }
-            guard toolUses.isEmpty else {
+            var visibleToolUses: [(id: String, canonicalName: String, displayName: String, input: [String: Any]?)] = []
+            for call in toolUses {
+                let canonicalName = HarnessToolKind.canonicalOhmToolName(call.name)
+                let loweredName = canonicalName.lowercased()
+                if loweredName == "toolsearch" {
+                    suppressedToolUseIDs.insert(call.id)
+                } else {
+                    let displayName =
+                        (loweredName == "todowrite" || loweredName == "todo_write")
+                        ? "Updated plan" : canonicalName
+                    visibleToolUses.append((call.id, canonicalName, displayName, call.input))
+                }
+            }
+            guard visibleToolUses.isEmpty else {
                 finalText = ""
-                for call in toolUses {
-                    let canonicalName = HarnessToolKind.canonicalOhmToolName(call.name)
-                    toolNames[call.id] = canonicalName
-                    out.append(.toolCallStarted(name: canonicalName, callID: call.id))
-                    let detail = toolDetail(name: canonicalName, input: call.input)
+                for call in visibleToolUses {
+                    toolNames[call.id] = call.displayName
+                    out.append(.toolCallStarted(name: call.displayName, callID: call.id))
+                    let detail = toolDetail(name: call.canonicalName, input: call.input)
                     out.append(
                         .toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))
                 }
@@ -734,6 +767,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
             return content.compactMap { item in
                 guard (item["type"] as? String) == "tool_result" else { return nil }
                 let callID = (item["tool_use_id"] as? String) ?? ""
+                if suppressedToolUseIDs.remove(callID) != nil {
+                    return nil
+                }
                 let isError = (item["is_error"] as? Bool) ?? false
                 return .toolCallFinished(
                     name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError)
@@ -758,7 +794,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
             }
             if isError {
                 let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
-                let fallback = "Claude Code turn ended with \(obj["subtype"] as? String ?? "an error")"
+                let fallback = Self.resultErrorFallback(subtype: obj["subtype"] as? String)
                 events.append(.failed(message: [resultText, errors].first { !$0.isEmpty } ?? fallback))
             }
             return events
@@ -768,6 +804,23 @@ public actor ClaudeCodeHarness: HarnessTransport {
             return [.failed(message: msg)]
         }
         return []
+    }
+
+    static func resultErrorFallback(subtype: String?) -> String {
+        switch subtype?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "error_max_turns":
+            return "Claude Code reached the maximum number of tool steps before finishing."
+        case "error_during_execution":
+            return "Claude Code hit an error while running the turn."
+        case "error_max_budget_usd":
+            return "Claude Code reached the configured spending limit for this turn."
+        case "error_max_structured_output_retries":
+            return "Claude Code could not produce a valid structured response after retrying."
+        case let raw? where !raw.isEmpty:
+            return "Claude Code turn ended with \(raw.replacingOccurrences(of: "_", with: " "))."
+        default:
+            return "Claude Code turn ended with an error."
+        }
     }
 
     static func toolDetail(name: String, input: [String: Any]?) -> (kind: HarnessToolKind, target: String?, count: Int?)
@@ -817,6 +870,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
             return (.webSearch, HarnessToolKind.extractTarget(from: input, keys: ["query"]).target, nil)
         case "webfetch", "web_fetch", "read_url_content":
             return (.fetch, HarnessToolKind.extractTarget(from: input, keys: ["url"]).target, nil)
+        case "todowrite", "todo_write":
+            return (.reasoning, nil, nil)
         case "task", "agent", "invoke_subagent":
             return (
                 .agent,

@@ -165,4 +165,63 @@ final class BrowserAskMathRendererTests: XCTestCase {
             ]
         )
     }
+
+    func testInlineMathPreservesBoldAndLinkMarkdownAcrossMathSpans() {
+        let boldRuns = BrowserAskRichParagraph.inlineRuns(in: "**$x$ is prime**")
+        var sawBoldMath = false
+        var sawBoldText = false
+        for run in boldRuns {
+            switch run {
+            case .math(let latex, _, _):
+                XCTAssertEqual(latex, "x")
+                sawBoldMath = true
+            case .attributed(let attr):
+                let text = String(attr.characters)
+                XCTAssertFalse(text.contains("**"), "Unexpected literal ** in: \(text)")
+                if text.contains("is prime") {
+                    XCTAssertTrue(attr.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+                    sawBoldText = true
+                }
+            }
+        }
+        XCTAssertTrue(sawBoldMath)
+        XCTAssertTrue(sawBoldText)
+
+        let expectedURL = URL(string: "https://example.com")!
+        let linkRuns = BrowserAskRichParagraph.inlineRuns(in: "[see $f(x)$](https://example.com)")
+        var sawLinkedText = false
+        var sawLinkedMath = false
+        for run in linkRuns {
+            switch run {
+            case .attributed(let attr):
+                if String(attr.characters).contains("see") {
+                    XCTAssertEqual(attr.link, expectedURL)
+                    sawLinkedText = true
+                }
+            case .math(let latex, _, let link):
+                XCTAssertEqual(latex, "f(x)")
+                XCTAssertEqual(link, expectedURL)
+                sawLinkedMath = true
+            }
+        }
+        XCTAssertTrue(sawLinkedText)
+        XCTAssertTrue(sawLinkedMath)
+    }
+
+    func testAdjacentBlockquoteSplitsFromSurroundingParagraphs() {
+        let markdown = """
+            Intro paragraph
+            > Quoted line 1
+            > Quoted line 2
+            Following paragraph
+            """
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: markdown),
+            [
+                .paragraph("Intro paragraph"),
+                .paragraph("> Quoted line 1\n> Quoted line 2"),
+                .paragraph("Following paragraph"),
+            ]
+        )
+    }
 }

@@ -600,3 +600,54 @@ struct OrbitAskMemoryRow: View {
         }
     }
 }
+
+extension OrbitAskTurnView {
+    // MARK: - Initializers
+
+    @MainActor
+    init(
+        turn: BrowserAskTurn,
+        thread: BrowserAskThread,
+        ask: AskSessionStore,
+        showsPrompt: Bool = true,
+        isCompact: Bool = false,
+        bodyFontSize: CGFloat = 14,
+        onEditAndResend: ((String) -> Void)? = nil,
+        onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil,
+        onRevealPath: ((String) -> Void)? = nil,
+        onRevealMemoryPath: ((String) -> Void)? = nil,
+        onForgetMemory: ((String) -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil,
+        showsShareButton: Bool = false
+    ) {
+        let isRemoteHost = thread.hostDeviceID != nil
+        let isRemoteTurn = isRemoteHost || turn.remoteMessageID != nil
+        let threadID = thread.id
+        let turnID = turn.id
+        self.init(
+            turn: turn,
+            isSteeredTurn: turn.isSteered,
+            isRemoteHost: isRemoteHost,
+            showsPrompt: showsPrompt,
+            isCompact: isCompact,
+            bodyFontSize: bodyFontSize,
+            resolvingApprovalIDs: ask.resolvingApprovalIDs,
+            approvalErrorsByID: ask.approvalErrorsByID,
+            pendingApprovalCount: turn.pendingApprovals.count,
+            answer: { approvalID, allowed, path in
+                ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
+            },
+            takeOver: thread.boundTabID != nil ? { ask.takeOver(threadID) } : nil,
+            retry: turnID == thread.turns.last?.id ? { ask.retry(turnID, in: threadID) } : nil,
+            retryBlocker: ask.sendBlocker(in: thread),
+            allowAlways: isRemoteHost ? nil : { ask.allowAlways($0) },
+            onEditAndResend: onEditAndResend,
+            onPickLocalFolder: onPickLocalFolder,
+            onRevealPath: isRemoteTurn ? nil : onRevealPath,
+            onRevealMemoryPath: isRemoteTurn ? nil : onRevealMemoryPath,
+            onForgetMemory: turn.remoteMessageID == nil ? onForgetMemory : nil,
+            onOpenSettings: onOpenSettings,
+            showsShareButton: showsShareButton
+        )
+    }
+}

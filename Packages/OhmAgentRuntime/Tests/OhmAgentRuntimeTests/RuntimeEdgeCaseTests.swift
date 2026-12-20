@@ -42,7 +42,10 @@ struct RuntimeEdgeCaseTests {
         let limit = try await runFakeCLI([#"{"type":"result","subtype":"error_max_turns","is_error":true}"#]) {
             ClaudeCodeHarness(executablePath: $0)
         }
-        #expect(terminalEvents(limit) == [.failed(message: "Claude Code turn ended with error_max_turns")])
+        #expect(
+            terminalEvents(limit) == [
+                .failed(message: "Claude Code reached the maximum number of tool steps before finishing.")
+            ])
     }
 
     @Test("Claude: exiting without a result fails with the last stderr line instead of completing empty")
