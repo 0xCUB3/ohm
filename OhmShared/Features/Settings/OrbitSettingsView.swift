@@ -168,22 +168,17 @@ struct OrbitSettingsView: View {
 
         static func from(_ destination: BrowserSettingsDestination?) -> SectionID {
             guard let destination else { return .general }
-            switch destination.name {
-            case "adBlocking", "contentBlocking": return .adBlocker
-            case "spaces": return .spaces
+            switch destination {
+            case .adBlocking: return .adBlocker
+            case .spaces: return .spaces
             #if os(macOS)
-                case "shortcuts": return .shortcuts
+                case .shortcuts: return .shortcuts
+                case .extensions: return .extensions
             #endif
-            case "extensions":
-                #if os(macOS)
-                    return .extensions
-                #else
-                    return .general
-                #endif
-            case "ask", "memory", "agents": return .aiAndMemory
-            case "devices", "deviceLink": return .devices
-            case "passwords": return .passwords
-            case "privacy": return .privacy
+            case .ask, .memory, .agents: return .aiAndMemory
+            case .devices: return .devices
+            case .passwords: return .passwords
+            case .privacy: return .privacy
             default: return .general
             }
         }
@@ -293,6 +288,7 @@ struct OrbitSettingsView: View {
                     }
                 }
                 .navigationSplitViewColumnWidth(min: 196, ideal: 216, max: 260)
+                .toolbar(removing: .sidebarToggle)
             } detail: {
                 sectionView(for: sectionSelection)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

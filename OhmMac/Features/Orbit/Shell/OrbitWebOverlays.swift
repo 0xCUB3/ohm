@@ -99,7 +99,7 @@ private struct OrbitFloatingFindPill: View {
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(
                         page.findMatchState.readsAsFailure
-                            ? AnyShapeStyle(Color(nsColor: .systemRed).opacity(0.85))
+                            ? AnyShapeStyle(.red)
                             : AnyShapeStyle(.secondary)
                     )
             }

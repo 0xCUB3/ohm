@@ -20,9 +20,11 @@ struct OrbitSidebarView: View {
     let onOpenCommandPalette: () -> Void
     let agentBeads: OrbitAgentBeadsController
     var activeDrawerThreadID: UUID? = nil
+    var presentsDownloadsPopover: Bool = true
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var headerWidth: CGFloat = 0
 
     private var spaces: [SpaceModel] {
         model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
@@ -110,9 +112,7 @@ struct OrbitSidebarView: View {
 
                             // 0.5 pt subtle hairline divider separating Pinned/Saved from Daily Tabs.
                             if !pinnedTabs.isEmpty || !savedRows.isEmpty {
-                                Rectangle()
-                                    .fill(Color(nsColor: .separatorColor).opacity(0.6))
-                                    .frame(height: 0.5)
+                                Divider()
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                             }
@@ -158,15 +158,28 @@ struct OrbitSidebarView: View {
         }
         .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: showsAgentFooter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            headerWidth = $0
+        }
     }
 
     // MARK: - 40 pt Header Row
 
+    private var usesCompactHeaderControls: Bool {
+        !isFullScreen && !sidebarOnRight && headerWidth > 0 && headerWidth < 234
+    }
+
     private var headerRow: some View {
-        ZStack {
+        let isCompact = usesCompactHeaderControls
+        let controlSize: CGFloat = isCompact ? 22 : OrbitTokens.controlHeight
+        let controlIconSize: CGFloat = isCompact ? 12 : 13.5
+
+        return ZStack {
             OrbitWindowDragArea()
 
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 // Reserve traffic lights slot when they share the sidebar's top-left corner.
                 if !isFullScreen && !sidebarOnRight {
                     Color.clear
@@ -177,12 +190,28 @@ struct OrbitSidebarView: View {
                 OrbitButton(
                     systemImage: "sidebar.left",
                     accessibilityLabel: "Switch to Topbar",
+                    size: controlSize,
+                    iconSize: controlIconSize,
                     action: onToggleSidebar
                 )
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
 
-                OrbitNavigationControls(model: model, isLocked: isActiveSpaceLocked)
+                OrbitDownloadsButton(
+                    model: model,
+                    arrowEdge: .bottom,
+                    presentsPopover: presentsDownloadsPopover,
+                    size: controlSize,
+                    iconSize: controlIconSize
+                )
+
+                OrbitNavigationControls(
+                    model: model,
+                    isLocked: isActiveSpaceLocked,
+                    size: controlSize,
+                    iconSize: controlIconSize,
+                    spacing: isCompact ? 0 : 2
+                )
             }
             .padding(.horizontal, OrbitTokens.bezel)
         }

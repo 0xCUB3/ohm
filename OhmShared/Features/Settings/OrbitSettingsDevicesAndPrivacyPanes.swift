@@ -239,6 +239,11 @@ struct OrbitDevicesSettingsPane: View {
 // MARK: - Privacy & Website Data
 
 struct OrbitPrivacySettingsPane: View {
+    private struct SpaceReloadKey: Hashable {
+        let profileID: UUID?
+        let isLocked: Bool
+    }
+
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
 
@@ -311,7 +316,12 @@ struct OrbitPrivacySettingsPane: View {
         .onAppear {
             if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
         }
-        .task(id: selectedSpace?.profileID) {
+        .task(
+            id: SpaceReloadKey(
+                profileID: selectedSpace?.profileID,
+                isLocked: selectedSpace.map { spaceAccess.isLocked($0) } ?? false
+            )
+        ) {
             guard let space = selectedSpace, !spaceAccess.isLocked(space) else {
                 websiteData = nil
                 return

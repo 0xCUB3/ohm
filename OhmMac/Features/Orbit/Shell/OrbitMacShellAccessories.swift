@@ -20,16 +20,21 @@ extension BrowserRootModel {
 struct OrbitNavigationControls: View {
     let model: BrowserRootModel
     let isLocked: Bool
+    var size: CGFloat = OrbitTokens.controlHeight
+    var iconSize: CGFloat = 13.5
+    var spacing: CGFloat = 2
 
     var body: some View {
         let activePage = isLocked ? nil : model.pages.activePage
         let isLoading = activePage?.live.isLoading == true
 
-        HStack(spacing: 2) {
+        HStack(spacing: spacing) {
             OrbitButton(
                 systemImage: "arrow.left",
                 accessibilityLabel: "Back",
                 isEnabled: !isLocked && model.pages.canGoBack,
+                size: size,
+                iconSize: iconSize,
                 action: {
                     guard !isLocked else { return }
                     model.pages.goBack()
@@ -39,6 +44,8 @@ struct OrbitNavigationControls: View {
                 systemImage: "arrow.right",
                 accessibilityLabel: "Forward",
                 isEnabled: !isLocked && model.pages.canGoForward,
+                size: size,
+                iconSize: iconSize,
                 action: {
                     guard !isLocked else { return }
                     model.pages.goForward()
@@ -48,6 +55,8 @@ struct OrbitNavigationControls: View {
                 systemImage: isLoading ? "xmark" : "arrow.clockwise",
                 accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
                 isEnabled: activePage != nil,
+                size: size,
+                iconSize: iconSize,
                 action: {
                     guard !isLocked else { return }
                     if isLoading {

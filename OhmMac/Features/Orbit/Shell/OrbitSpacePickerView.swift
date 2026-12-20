@@ -66,7 +66,7 @@ struct OrbitSpacePickerView: View {
                         model.chrome.showNotice(.failure(error.localizedDescription))
                     }
                 } label: {
-                    Label("New Space…", systemImage: "plus")
+                    Label("New Space", systemImage: "plus")
                 }
 
                 Button {

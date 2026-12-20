@@ -58,6 +58,7 @@ struct OrbitMacShellView: View {
     @State private var isFullScreen = false
     /// Calm reading layout: chrome and bezel hidden, the active web card centered.
     @State private var isReaderFocusMode = false
+    @State private var deferredDownloadsTask: Task<Void, Never>?
     @State private var quickSwitcher = OrbitQuickTabSwitcherController()
 
     /// Single source of truth for sidebar visibility derived from `chrome.columnVisibility`.
@@ -326,11 +327,47 @@ struct OrbitMacShellView: View {
             }
             .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
             .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
-            .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
+            .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
+                    deferredDownloadsTask?.cancel()
+                    deferredDownloadsTask = nil
+                    model.chrome.isDownloadsPresented = false
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
+                }
+            }
+            .onChange(of: isContentFullscreen) { _, fullscreen in
+                if fullscreen {
+                    deferredDownloadsTask?.cancel()
+                    deferredDownloadsTask = nil
+                    model.chrome.isDownloadsPresented = false
+                }
+            }
+            .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
+                guard isPresented else { return }
+                guard !model.selectedSpaceIsLocked, !isContentFullscreen else {
+                    deferredDownloadsTask?.cancel()
+                    deferredDownloadsTask = nil
+                    model.chrome.isDownloadsPresented = false
+                    return
+                }
+                if isReaderFocusMode {
+                    deferredDownloadsTask?.cancel()
+                    model.chrome.isDownloadsPresented = false
+                    setReaderFocusMode(false)
+                    let targetSpaceID = model.browser.shownSpace?.id
+                    deferredDownloadsTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        guard !Task.isCancelled,
+                            !isReaderFocusMode,
+                            !isContentFullscreen,
+                            !model.selectedSpaceIsLocked,
+                            model.browser.shownSpace?.id == targetSpaceID
+                        else { return }
+                        model.chrome.isDownloadsPresented = true
+                        deferredDownloadsTask = nil
+                    }
                 }
             }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, lockedIDs in
@@ -403,6 +440,8 @@ struct OrbitMacShellView: View {
                 perform: handleOrderedEscape
             )
             .onDisappear {
+                deferredDownloadsTask?.cancel()
+                deferredDownloadsTask = nil
                 resetEdgePeekState()
                 agentBeads.onSelectThread = nil
                 agentBeads.onOpenInDrawer = nil
@@ -645,7 +684,8 @@ struct OrbitMacShellView: View {
                     onToggleSidebar: toggleSidebarLayout,
                     onOpenCommandPalette: { openUnifiedNewTab() },
                     agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
+                    activeDrawerThreadID: activeDrawerThreadID,
+                    presentsDownloadsPopover: showsSidebarChrome
                 )
                 .environment(\.orbitAgentBeadsHost, .dockedSidebar)
                 .frame(width: effectiveSidebarWidth)
@@ -892,7 +932,8 @@ struct OrbitMacShellView: View {
                         openUnifiedNewTab()
                     },
                     agentBeads: agentBeads,
-                    activeDrawerThreadID: activeDrawerThreadID
+                    activeDrawerThreadID: activeDrawerThreadID,
+                    presentsDownloadsPopover: false
                 )
                 .environment(\.orbitAgentBeadsHost, .edgePeekSidebar)
                 .frame(width: effectiveSidebarWidth)
@@ -1059,8 +1100,11 @@ struct OrbitMacShellView: View {
     private func setReaderFocusMode(_ isOn: Bool) {
         guard isOn != isReaderFocusMode else { return }
         if isOn {
+            deferredDownloadsTask?.cancel()
+            deferredDownloadsTask = nil
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
+            model.chrome.isDownloadsPresented = false
             agentBeads.closeCard()
             agentBeads.dismissUrgentPopover()
         }
