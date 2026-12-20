@@ -7,18 +7,39 @@ import Testing
 struct DeviceLinkCoreTests {
     @Test("ShareableTab structurally blocks Private Spaces and non-web schemes")
     func shareableTabBlocksPrivateAndNonHTTP() {
-        let profileID = UUID()
-        let regularSpace = BrowserSpace(profileID: profileID, name: "Work", kind: .everyday)
-        let privateSpace = BrowserSpace(profileID: profileID, name: "Private", kind: .private)
-        let webTab = BrowserTab(spaceID: regularSpace.id, title: "Stripe", urlString: "https://stripe.com/docs")
-        let privateTab = BrowserTab(spaceID: privateSpace.id, title: "Secret", urlString: "https://example.com/secret")
-        let fileTab = BrowserTab(spaceID: regularSpace.id, title: "Local", urlString: "file:///etc/hosts")
-        let blankTab = BrowserTab(spaceID: regularSpace.id, title: "New Tab", urlString: "about:blank")
+        let webTab = ShareableTab.validated(
+            spaceName: "Work",
+            title: "Stripe",
+            urlString: "https://stripe.com/docs"
+        )
+        let privateTab = ShareableTab.validated(
+            spaceName: "Private",
+            title: "Secret",
+            urlString: "https://example.com/secret",
+            isPrivateSpace: true
+        )
+        let fileTab = ShareableTab.validated(
+            spaceName: "Work",
+            title: "Local",
+            urlString: "file:///etc/hosts"
+        )
+        let blankTab = ShareableTab.validated(
+            spaceName: "Work",
+            title: "New Tab",
+            urlString: "about:blank"
+        )
+        let untitledTab = ShareableTab.validated(
+            spaceName: "Work",
+            title: "",
+            urlString: "  https://www.example.com/page  "
+        )
 
-        #expect(ShareableTab(tab: webTab, space: regularSpace) != nil)
-        #expect(ShareableTab(tab: privateTab, space: privateSpace) == nil)
-        #expect(ShareableTab(tab: fileTab, space: regularSpace) == nil)
-        #expect(ShareableTab(tab: blankTab, space: regularSpace) == nil)
+        #expect(webTab != nil)
+        #expect(privateTab == nil)
+        #expect(fileTab == nil)
+        #expect(blankTab == nil)
+        #expect(untitledTab?.title == "example.com")
+        #expect(untitledTab?.urlString == "https://www.example.com/page")
     }
 
     @Test("LinkedDevice JSON persistence round-trips identity, routes, granted scope, and ISO 8601 dates")

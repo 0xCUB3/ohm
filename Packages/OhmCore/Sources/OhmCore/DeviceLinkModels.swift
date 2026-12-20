@@ -167,8 +167,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     }
 }
 
-/// Structural Private Space wall: a tab cannot cross a device link unless constructed through this
-/// failable initializer, which refuses Private Spaces and non-web schemes at the type boundary.
+/// Structural Private Space wall: `validated(...)` refuses Private Spaces and non-web schemes at the boundary.
 public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
     public let id: UUID
     public let spaceName: String
@@ -177,16 +176,34 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
     public let isActive: Bool
     public let lastActiveAt: Date
 
-    public init?(tab: BrowserTab, space: BrowserSpace, isActive: Bool = false) {
-        guard space.kind != .private, tab.archivedAt == nil else { return nil }
-        let trimmedURL = tab.urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmedURL.hasPrefix("http://") || trimmedURL.hasPrefix("https://") else { return nil }
-        self.id = tab.id
-        self.spaceName = space.name
-        self.title = tab.title.isEmpty ? tab.hostDisplay : tab.title
-        self.urlString = trimmedURL
-        self.isActive = isActive
-        self.lastActiveAt = tab.lastActiveAt
+    public static func validated(
+        id: UUID = UUID(),
+        spaceName: String,
+        title: String,
+        urlString: String,
+        isPrivateSpace: Bool = false,
+        isActive: Bool = false,
+        lastActiveAt: Date = Date()
+    ) -> ShareableTab? {
+        guard !isPrivateSpace else { return nil }
+        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmedURL),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { return nil }
+        let resolvedTitle: String = {
+            guard title.isEmpty else { return title }
+            guard let host = url.host else { return trimmedURL }
+            return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }()
+        return ShareableTab(
+            id: id,
+            spaceName: spaceName,
+            title: resolvedTitle,
+            urlString: trimmedURL,
+            isActive: isActive,
+            lastActiveAt: lastActiveAt
+        )
     }
 
     public init(

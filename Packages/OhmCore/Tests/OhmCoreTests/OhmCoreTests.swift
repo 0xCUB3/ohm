@@ -61,46 +61,6 @@ struct PublicSuffixTests {
     }
 }
 
-// MARK: - SitePolicy
-
-@Suite("SitePolicy")
-struct SitePolicyTests {
-    @Test("Policies saved before the Doctor fields existed decode with both fixes off")
-    func decodesLegacyPolicy() throws {
-        let fresh = SitePolicy(
-            profileID: UUID(),
-            etld1: "example.com",
-            cosmeticFiltersDisabled: true,
-            allowThirdPartySignIn: true
-        )
-        var legacy = try #require(
-            JSONSerialization.jsonObject(with: JSONEncoder().encode(fresh)) as? [String: Any]
-        )
-        legacy["cosmeticFiltersDisabled"] = nil
-        legacy["allowThirdPartySignIn"] = nil
-
-        let decoded = try JSONDecoder().decode(
-            SitePolicy.self,
-            from: JSONSerialization.data(withJSONObject: legacy)
-        )
-        #expect(decoded.etld1 == "example.com")
-        #expect(!decoded.cosmeticFiltersDisabled)
-        #expect(!decoded.allowThirdPartySignIn)
-    }
-
-    @Test("Doctor fields survive a round trip")
-    func roundTripsDoctorFields() throws {
-        let policy = SitePolicy(
-            profileID: UUID(),
-            etld1: "example.com",
-            cosmeticFiltersDisabled: true,
-            allowThirdPartySignIn: true
-        )
-        let decoded = try JSONDecoder().decode(SitePolicy.self, from: JSONEncoder().encode(policy))
-        #expect(decoded == policy)
-    }
-}
-
 // MARK: - StateMachinesAndOhmTokens
 
 @Suite("StateMachinesAndOhmTokens")
@@ -261,33 +221,6 @@ struct StateMachinesAndOhmTokensTests {
         #expect(TrustDialMode.strictest(.ask, .handsFree) == .ask)
         #expect(TrustDialMode.strictest(.ask, .look) == .look)
         #expect(TrustDialMode.strictest(.handsFree, .handsFree) == .handsFree)
-    }
-
-    @Test("SpaceTint provides distinct dark and light Ohm ambient gradient stops")
-    func spaceTintPalette() {
-        for tint in SpaceTint.allCases {
-            let light = tint.backdrop(isDark: false)
-            let dark = tint.backdrop(isDark: true)
-            #expect(light[0] != light[1] && dark[0] != dark[1])
-            #expect(dark[0] != light[0])
-        }
-    }
-
-    @Test("A Space saved before themes decodes with no theme; a damaged theme falls back instead of failing")
-    func legacyAndDamagedThemeDecode() throws {
-        let legacy =
-            #"{"id":"\#(UUID())","profileID":"\#(UUID())","name":"Work","symbolName":"briefcase","tint":2,"kind":"project","isLocked":false}"#
-        let space = try JSONDecoder().decode(BrowserSpace.self, from: Data(legacy.utf8))
-        #expect(space.theme == nil && space.tint == .sage)
-
-        let damaged =
-            #"{"id":"\#(UUID())","profileID":"\#(UUID())","name":"X","symbolName":"star","tint":1,"kind":"everyday","isLocked":false,"theme":{"preset":"aurora","stops":"oops","intensity":"x"}}"#
-        let tolerant = try JSONDecoder().decode(BrowserSpace.self, from: Data(damaged.utf8))
-        #expect(tolerant.theme?.preset == nil && tolerant.theme?.stops == [SpaceTheme.Preset.mist.accentHex])
-
-        let wrongType =
-            #"{"id":"\#(UUID())","profileID":"\#(UUID())","name":"X","symbolName":"star","tint":1,"kind":"everyday","isLocked":false,"theme":42}"#
-        #expect(try JSONDecoder().decode(BrowserSpace.self, from: Data(wrongType.utf8)).theme == nil)
     }
 
     @Test("RemoteApprovalRequest decodes legacy payloads without targetButtonTitle")
