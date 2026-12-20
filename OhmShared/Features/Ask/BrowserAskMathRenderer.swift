@@ -50,7 +50,7 @@ enum BrowserAskMathParser {
     static func blocks(in text: String) -> [Block] {
         var result: [Block] = []
         var paragraph: [String] = []
-        var code: (language: String?, lines: [String])?
+        var code: (marker: Character, length: Int, language: String?, lines: [String])?
         var mathBlock: (closing: String, lines: [String])?
         let lines = text.components(separatedBy: "\n")
         var lineIndex = 0
@@ -72,7 +72,11 @@ enum BrowserAskMathParser {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             if let openCode = code {
-                if trimmed.hasPrefix("```") {
+                if let closeFence = codeFenceMarker(in: trimmed),
+                    closeFence.character == openCode.marker,
+                    closeFence.length >= openCode.length,
+                    trimmed.dropFirst(closeFence.length).trimmingCharacters(in: .whitespaces).isEmpty
+                {
                     result.append(.code(language: openCode.language, code: openCode.lines.joined(separator: "\n")))
                     code = nil
                 } else {
@@ -116,11 +120,17 @@ enum BrowserAskMathParser {
                 continue
             }
 
-            if trimmed.hasPrefix("```") {
-                endParagraph()
-                let language = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                code = (language.isEmpty ? nil : language, [])
-            } else if isHorizontalRule(trimmed) {
+            if let openFence = codeFenceMarker(in: trimmed) {
+                let info = trimmed.dropFirst(openFence.length).trimmingCharacters(in: .whitespaces)
+                if openFence.character != "`" || !info.contains("`") {
+                    endParagraph()
+                    code = (openFence.character, openFence.length, info.isEmpty ? nil : info, [])
+                    lineIndex += 1
+                    continue
+                }
+            }
+
+            if isHorizontalRule(trimmed) {
                 endParagraph()
                 result.append(.divider)
             } else if trimmed.hasPrefix("$$") {
@@ -194,6 +204,13 @@ enum BrowserAskMathParser {
         }
         endParagraph()
         return result
+    }
+
+    private static func codeFenceMarker(in trimmed: String) -> (character: Character, length: Int)? {
+        guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
+        let length = trimmed.prefix(while: { $0 == first }).count
+        guard length >= 3 else { return nil }
+        return (first, length)
     }
 
     private static func isHorizontalRule(_ trimmed: String) -> Bool {
@@ -1492,11 +1509,21 @@ final class BrowserAskInlineMathCache {
         }
     }
 
-    private let cache: NSCache<NSString, Entry> = {
-        let c = NSCache<NSString, Entry>()
+    private final class CachedEntry {
+        let entry: Entry?
+
+        init(_ entry: Entry?) {
+            self.entry = entry
+        }
+    }
+
+    private let cache: NSCache<NSString, CachedEntry> = {
+        let c = NSCache<NSString, CachedEntry>()
         c.countLimit = 256
         return c
     }()
+
+    private(set) var renderAttemptCount = 0
 
     func render(
         latex: String,
@@ -1510,15 +1537,20 @@ final class BrowserAskInlineMathCache {
             "\(latex)|\(Int((fontSize * 10).rounded()))|\(colorScheme == .dark ? "d" : "l")|\(tone)|\(Int(scale.rounded()))"
             as NSString
         if let hit = cache.object(forKey: key) {
-            return hit
+            return hit.entry
         }
+
+        renderAttemptCount += 1
 
         let normalized = BrowserAskDisplayMathBlock.prepareForSwiftUIMath(
             BrowserAskDisplayMathBlock.normalize(latex)
         )
         let mathFont = Math.Font(name: .latinModern, size: fontSize)
         let bounds = Math.typographicBounds(for: normalized, fitting: .unspecified, font: mathFont, style: .text)
-        guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
+        guard bounds.width > 0.5, bounds.size.height > 0.5 else {
+            cache.setObject(CachedEntry(nil), forKey: key)
+            return nil
+        }
 
         #if os(macOS)
             let secondaryColor = Color(nsColor: .secondaryLabelColor)
@@ -1536,9 +1568,12 @@ final class BrowserAskInlineMathCache {
 
         let renderer = ImageRenderer(content: view)
         renderer.scale = max(2.0, scale)
-        guard let image = Self.renderImage(from: renderer) else { return nil }
+        guard let image = Self.renderImage(from: renderer) else {
+            cache.setObject(CachedEntry(nil), forKey: key)
+            return nil
+        }
         let entry = Entry(image: image, descent: bounds.descent)
-        cache.setObject(entry, forKey: key)
+        cache.setObject(CachedEntry(entry), forKey: key)
         return entry
     }
 }

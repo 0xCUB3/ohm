@@ -271,4 +271,70 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertEqual(String(fallback.characters), "x^2")
         XCTAssertEqual(fallback.link, url)
     }
+
+    func testNestedBacktickCodeFenceDoesNotCloseEarlyOrParseMath() {
+        let markdown = [
+            "````markdown",
+            "```swift",
+            "let note = \"keep literal\"",
+            "```",
+            "Formula stays code: $x^2$",
+            "````",
+            "Outside $z$",
+        ].joined(separator: "\n")
+
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: markdown),
+            [
+                .code(
+                    language: "markdown",
+                    code: [
+                        "```swift",
+                        "let note = \"keep literal\"",
+                        "```",
+                        "Formula stays code: $x^2$",
+                    ].joined(separator: "\n")
+                ),
+                .paragraph("Outside $z$"),
+            ]
+        )
+    }
+
+    func testTildeCodeFenceDoesNotParseMathOrCloseOnBackticks() {
+        let markdown = [
+            "~~~tex",
+            "```",
+            "$y^2$",
+            "~~~",
+        ].joined(separator: "\n")
+
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: markdown),
+            [
+                .code(language: "tex", code: "```\n$y^2$")
+            ]
+        )
+    }
+
+    @MainActor
+    func testInlineMathCacheCachesFailedRenders() {
+        let cache = BrowserAskInlineMathCache()
+        let invalid = ""
+        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
+        XCTAssertEqual(cache.renderAttemptCount, 1)
+        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
+        XCTAssertEqual(cache.renderAttemptCount, 1)
+
+        let malformed = #"\frac{"#
+        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
+        XCTAssertEqual(cache.renderAttemptCount, 2)
+        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
+        XCTAssertEqual(cache.renderAttemptCount, 2)
+
+        let valid = cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0)
+        XCTAssertNotNil(valid)
+        XCTAssertEqual(cache.renderAttemptCount, 3)
+        XCTAssertTrue(valid === cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0))
+        XCTAssertEqual(cache.renderAttemptCount, 3)
+    }
 }

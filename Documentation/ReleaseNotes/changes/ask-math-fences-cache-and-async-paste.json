@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-math-nested-and-tilde-code-fences",
+      "category": "fixed",
+      "message": "Keep nested backtick and tilde code fences intact when rendering Ask replies with math.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-composer-async-image-paste",
+      "category": "improved",
+      "message": "Paste large screenshots into Ask without pausing the composer.",
+      "platforms": ["mac"]
+    }
+  ]
+}
