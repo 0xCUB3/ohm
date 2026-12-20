@@ -37,6 +37,74 @@ final class BrowserSpaceAccessTests: XCTestCase {
         XCTAssertEqual(access.failure, .authenticationDenied)
     }
 
+    func testUnattachedControllerFailsClosed() throws {
+        let (store, _, protectedSpace) = try guardedStore(
+            authenticator: BrowserDeviceAuthenticatorStub(results: []))
+        let unattached = BrowserSpaceAccessController(
+            authenticator: BrowserDeviceAuthenticatorStub(results: []))
+        let model = BrowserRootModel(
+            browser: store,
+            pages: BrowserPagePool(browser: store),
+            chrome: BrowserChromeState(),
+            spaceAccess: unattached,
+            windowState: nil,
+            startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+        )
+
+        XCTAssertFalse(unattached.isAttached)
+        XCTAssertTrue(unattached.isLocked(protectedSpace))
+        XCTAssertEqual(model.lockedSpaceIDs, Set(store.spaceModels.map(\.id)))
+        XCTAssertFalse(model.lockedSpaceIDs.isEmpty)
+    }
+
+    func testLockedSpaceIDsTracksProtectedSpacesAcrossWorkspaces() async throws {
+        let (firstStore, access, firstSpace) = try guardedStore(
+            authenticator: BrowserDeviceAuthenticatorStub(results: [.success(true)]))
+        let secondSpaceSeed = SpaceState.Seed(
+            name: "Second Vault",
+            symbol: "lock",
+            accent: .teal,
+            folders: [],
+            tabs: [TabState.Seed(title: "Secret", url: URL(string: "https://example.com"), placement: .current)],
+            accessPolicy: .deviceOwnerAuthentication
+        )
+        let secondStore = BrowserStore(
+            seed: SessionState.Seed(spaces: [secondSpaceSeed]),
+            core: firstStore.core
+        )
+        stores.append(secondStore)
+        secondStore.attachSpaceAccess(access)
+        let secondSpace = try XCTUnwrap(secondStore.spaceModels.first)
+        XCTAssertNotEqual(firstSpace.id, secondSpace.id)
+        XCTAssertTrue(secondSpace.settings.requiresAuthentication)
+
+        let unlockChanged = expectation(description: "lockedSpaceIDs changed after unlock")
+        let initial = withObservationTracking {
+            access.lockedSpaceIDs
+        } onChange: {
+            unlockChanged.fulfill()
+        }
+        XCTAssertEqual(initial, [firstSpace.id, secondSpace.id])
+
+        let unlocked = await access.unlock(secondSpace)
+        XCTAssertTrue(unlocked)
+        await fulfillment(of: [unlockChanged], timeout: 1)
+        XCTAssertEqual(access.lockedSpaceIDs, [firstSpace.id])
+
+        let relockChanged = expectation(description: "lockedSpaceIDs changed after lock")
+        let afterUnlock = withObservationTracking {
+            access.lockedSpaceIDs
+        } onChange: {
+            relockChanged.fulfill()
+        }
+        XCTAssertEqual(afterUnlock, [firstSpace.id])
+
+        access.lock(secondSpace.id)
+        await fulfillment(of: [relockChanged], timeout: 1)
+        XCTAssertEqual(access.lockedSpaceIDs, [firstSpace.id, secondSpace.id])
+    }
+
 }
 
 @MainActor

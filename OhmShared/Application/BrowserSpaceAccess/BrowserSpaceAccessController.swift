@@ -25,13 +25,28 @@ final class BrowserSpaceAccessController {
 
     @ObservationIgnored private let authenticator: any BrowserDeviceAuthenticating
     /// The core whose grants these are, once a store is attached.
-    @ObservationIgnored private var core: OhmKernel?
+    private var core: OhmKernel?
+    /// Whether this controller is attached to a store's core.
+    var isAttached: Bool { core != nil }
     /// The stores whose workspaces show the Spaces this controller unlocks.
     @ObservationIgnored private var stores: [WeakStore] = []
 
     /// The Space profile whose unlock is waiting on the device owner.
     var authenticatingAssignment: BrowserSpaceRuntimeAssignment? {
         core?.state.spaceAccess.first { $0.value.isAuthenticating }?.key
+    }
+
+    /// Every Space across all workspaces in the core that requires
+    /// authentication and currently holds no unlock grant.
+    var lockedSpaceIDs: Set<UUID> {
+        guard let core else { return [] }
+        var locked = Set<UUID>()
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where isLocked(space) {
+                locked.insert(space.id)
+            }
+        }
+        return locked
     }
 
     // MARK: - Initializers
@@ -46,7 +61,7 @@ final class BrowserSpaceAccessController {
 
     /// Unlocks Spaces the workspace of `store` shows, through its core.
     func attach(_ store: BrowserStore) {
-        core = store.core
+        if core !== store.core { core = store.core }
         stores.removeAll { $0.value == nil || $0.value === store }
         stores.append(WeakStore(value: store))
     }

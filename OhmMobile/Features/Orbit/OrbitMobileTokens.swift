@@ -57,15 +57,19 @@ enum OrbitMobileTokens {
 
     /// Unified display title for tabs across iPhone, iPad, and tab lists.
     @MainActor
-    static func title(for tab: TabStateModel, ohm: OhmIntelligenceHost?, core: OhmKernel) -> String {
+    static func title(
+        for tab: TabStateModel,
+        ohm: OhmIntelligenceHost?,
+        core: OhmKernel,
+        lockedSpaceIDs: Set<UUID>
+    ) -> String {
         if isStartSurface(tab) {
             return String(localized: "Start Page")
         }
         if tab.nativeView == .ask {
-            let locked = lockedSpaceIDs(in: core)
             return ohm?.intelligence?.ask.visibleSelectedThread(
-                isSpaceLocked: { locked.contains($0) },
-                spaceIDForTab: { spaceID(forTab: $0, in: core) }
+                isSpaceLocked: { lockedSpaceIDs.contains($0) },
+                spaceIDForTab: { core.state.spaceID(forTab: $0) }
             )?.title ?? String(localized: "Ask")
         }
         if tab.nativeView == .settings {
@@ -78,32 +82,6 @@ enum OrbitMobileTokens {
             return host
         }
         return String(localized: "New Tab")
-    }
-
-    /// Returns whether `space` requires authentication and lacks an unlock grant in `core`.
-    @MainActor
-    static func isSpaceLocked(_ space: SpaceModel, in core: OhmKernel) -> Bool {
-        guard space.settings.requiresAuthentication else { return false }
-        return core.state.spaceAccess.first { $0.key.spaceID == space.id }?.value.isUnlocked != true
-    }
-
-    /// Returns the set of Space IDs currently locked in `core`.
-    @MainActor
-    static func lockedSpaceIDs(in core: OhmKernel?) -> Set<UUID> {
-        guard let core else { return [] }
-        var locked = Set<UUID>()
-        for workspace in core.state.workspaces.values {
-            for space in workspace.spaces.models where isSpaceLocked(space, in: core) {
-                locked.insert(space.id)
-            }
-        }
-        return locked
-    }
-
-    /// Resolves the Space ID that currently owns `tabID` in `core`.
-    @MainActor
-    static func spaceID(forTab tabID: UUID, in core: OhmKernel?) -> UUID? {
-        core?.state.spaceID(forTab: tabID)
     }
 
     /// Clean host/domain string (stripping `www.`) for consistent iPhone capsule titles.
@@ -369,6 +347,7 @@ struct OrbitMobilePageCardView: View {
         case .ask?:
             OrbitMobileAskView(
                 space: space,
+                spaceAccess: spaceAccess,
                 isPrivateBrowsing: isPrivateBrowsing,
                 pageContext: isPrivateBrowsing ? nil : askPageContext,
                 bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,

@@ -72,20 +72,20 @@ private final class BrowserMobileApplication {
         BrowserAutomaticQuoteSubstitutionPreference.registerDefault()
         presentsInstalledApplicationUI = launchEnvironment.presentsInstalledApplicationUI
         let core = try BrowserStore.launchCore(for: launchEnvironment)
-        let ohm = OhmIntelligenceHost { [weak core] in
+        let spaceAccess = BrowserSpaceAccessController()
+        let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess] in
             let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
-            intelligence.ask.isSpaceLocked = { [weak core] spaceID in
-                guard let core else { return true }
+            intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
+                guard let core, let spaceAccess else { return true }
                 for workspace in core.state.workspaces.values {
                     if let space = workspace.spaces.model(spaceID) {
-                        return OrbitMobileTokens.isSpaceLocked(space, in: core)
+                        return spaceAccess.isLocked(space)
                     }
                 }
                 return true
             }
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
-                guard let core else { return nil }
-                return OrbitMobileTokens.spaceID(forTab: tabID, in: core)
+                core?.state.spaceID(forTab: tabID)
             }
             return intelligence
         }
@@ -108,7 +108,6 @@ private final class BrowserMobileApplication {
         core.syncJournalChangeHandler = { [weak cloudSync] in
             Task { await cloudSync?.localChangesDidStage() }
         }
-        let spaceAccess = BrowserSpaceAccessController()
         browser.attachSpaceAccess(spaceAccess)
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)

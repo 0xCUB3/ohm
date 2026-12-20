@@ -8,7 +8,7 @@ struct OrbitMobileEmptyView: View {
     // MARK: - Variables
 
     let space: SpaceModel?
-    var spaceAccess: BrowserSpaceAccessController? = nil
+    let spaceAccess: BrowserSpaceAccessController
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
     let emblemSize: CGFloat
@@ -33,11 +33,7 @@ struct OrbitMobileEmptyView: View {
 
     private var isSpaceLocked: Bool {
         guard let space else { return false }
-        if let spaceAccess {
-            return spaceAccess.isLocked(space)
-        }
-        guard let core else { return space.settings.requiresAuthentication }
-        return OrbitMobileTokens.isSpaceLocked(space, in: core)
+        return spaceAccess.isLocked(space)
     }
 
     private var favoriteTabs: [TabStateModel] {
