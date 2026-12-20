@@ -39903,6 +39903,7 @@ struct ShortcutCommand: Hashable, Sendable {
         case toggleAskPanel
         case openAsk
         case askAboutPage
+        case toggleCommandBar
     }
 
     let tag: Int
@@ -43063,7 +43064,13 @@ struct ShortcutCommand: Hashable, Sendable {
         requiredCapability: nil,
         selects: nil,
         number: nil,
-        defaultShortcuts: [],
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "a", isSpecialKey: false, modifiers: [.command, .option]),
+                yieldsToOverrides: true
+            )
+        ],
         paletteRest: nil,
         offersInPalette: true,
         isOptionAlternate: false,
@@ -43088,7 +43095,13 @@ struct ShortcutCommand: Hashable, Sendable {
         requiredCapability: nil,
         selects: nil,
         number: nil,
-        defaultShortcuts: [],
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "a", isSpecialKey: false, modifiers: [.command, .shift]),
+                yieldsToOverrides: true
+            )
+        ],
         paletteRest: nil,
         offersInPalette: true,
         isOptionAlternate: false,
@@ -43121,6 +43134,37 @@ struct ShortcutCommand: Hashable, Sendable {
         defaultPreference: ShortcutPreference.preferWebsite,
         actsOnPage: true,
         managesPalette: false,
+        waitsInPaletteUntilAvailable: false,
+        recentTabDirection: nil,
+        spaceDirection: nil,
+        runsWithoutWindow: false
+    )
+    static let toggleCommandBar = ShortcutCommand(
+        tag: 87,
+        kind: .toggleCommandBar,
+        name: "toggleCommandBar",
+        section: ShortcutSection.everyday,
+        title: LocalizedStringResource("Command Bar"),
+        searchTerms: LocalizedStringResource("command palette bar search ask quick switch"),
+        menuTitle: nil,
+        symbol: "magnifyingglass",
+        requiredCapability: nil,
+        selects: nil,
+        number: nil,
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "k", isSpecialKey: false, modifiers: [.command]),
+                yieldsToOverrides: true
+            )
+        ],
+        paletteRest: nil,
+        offersInPalette: false,
+        isOptionAlternate: false,
+        isReservedFromPages: false,
+        defaultPreference: ShortcutPreference.preferOhm,
+        actsOnPage: false,
+        managesPalette: true,
         waitsInPaletteUntilAvailable: false,
         recentTabDirection: nil,
         spaceDirection: nil,
@@ -43214,7 +43258,8 @@ struct ShortcutCommand: Hashable, Sendable {
         returnToSavedAddress,
         toggleAskPanel,
         openAsk,
-        askAboutPage
+        askAboutPage,
+        toggleCommandBar
     ]
 
     static func named(_ name: String?) -> ShortcutCommand? {
@@ -43357,7 +43402,7 @@ struct ShortcutMenu: Hashable, Sendable {
         title: LocalizedStringResource("Navigate"),
         symbol: "safari",
         groups: [
-            [ShortcutCommand.openLocation],
+            [ShortcutCommand.openLocation, ShortcutCommand.toggleCommandBar],
             [
                 ShortcutCommand.back,
                 ShortcutCommand.forward,

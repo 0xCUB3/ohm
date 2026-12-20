@@ -75,8 +75,12 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
 
         let hosting = NSHostingController(rootView: rootView)
         settingsWindow.contentViewController = hosting
-        settingsWindow.setContentSize(NSSize(width: 860, height: 620))
-        settingsWindow.center()
+        let autosaveName = NSWindow.FrameAutosaveName("orbit.settings")
+        if !settingsWindow.setFrameUsingName(autosaveName) {
+            settingsWindow.setContentSize(NSSize(width: 860, height: 620))
+            settingsWindow.center()
+        }
+        settingsWindow.setFrameAutosaveName(autosaveName)
 
         window = settingsWindow
         NSApp.activate()
@@ -87,6 +91,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         guard (notification.object as? NSWindow) === window else { return }
         let closing = window
         window = nil
+        closing?.setFrameAutosaveName("")
         Task { @MainActor [closing] in
             closing?.contentViewController = nil
         }

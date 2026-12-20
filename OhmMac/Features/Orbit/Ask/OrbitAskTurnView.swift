@@ -310,6 +310,7 @@ struct OrbitAskApprovalView: View {
     var takeOver: (() -> Void)? = nil
     var allowAlways: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showsDetail = false
     @State private var showsRemotePathEntry = false
     @State private var remoteFolderPath = ""
@@ -382,30 +383,26 @@ struct OrbitAskApprovalView: View {
             subtitle: subtitle,
             primaryTitle: primaryTitle,
             showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),
+            isResolving: isResolving,
+            errorMessage: errorMessage,
+            usesBuiltInSurface: false,
             accessibilityPrefix: "orbit-ask-approval",
             secondaryActions: secondaryActions,
             onPrimary: primaryAction,
             onSkip: { answer(false, nil) },
             accessory: { approvalAccessory }
         )
-        .disabled(isResolving)
+        .orbitFloatCard(
+            cornerRadius: OrbitApprovalCard<EmptyView>.cornerRadius,
+            colorScheme: colorScheme,
+            elevated: false
+        )
     }
 
     // MARK: - Actions - Approval
 
     @ViewBuilder
     private var approvalAccessory: some View {
-        if isResolving {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Waiting for Mac…").font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
-        } else if let errorMessage {
-            Label(errorMessage, systemImage: "exclamationmark.triangle")
-                .font(.system(size: 11.5))
-                .foregroundStyle(OhmStatusTone.danger.color)
-        }
-
         if showsDetail, let detail = approval.detail, !detail.isEmpty {
             Text(verbatim: detail)
                 .font(.system(size: 11.5))

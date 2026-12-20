@@ -326,7 +326,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private static func approval(_ approval: BrowserAskApproval) -> RemoteChatApproval {
         RemoteChatApproval(
             id: approval.id, summary: approval.summary, site: approval.site, toolName: approval.toolName,
-            kind: approval.kind.rawValue, candidatePath: approval.candidatePath, detail: approval.detail)
+            kind: approval.kind.rawValue, candidatePath: approval.candidatePath, detail: approval.detail,
+            fieldDiffs: approval.fieldDiffs.isEmpty ? nil : approval.fieldDiffs,
+            actionVerb: approval.actionVerb,
+            isUndoable: approval.isUndoable ? true : nil)
     }
 
     private static func actionReceipt(_ receipt: BrowserAskActionReceipt) -> RemoteChatActionReceipt {

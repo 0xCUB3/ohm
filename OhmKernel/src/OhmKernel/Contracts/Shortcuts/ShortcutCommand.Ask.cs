@@ -1,18 +1,23 @@
+using static OhmKernel.Contracts.ShortcutModifiers;
+
 namespace OhmKernel.Contracts;
 
-/// Ohm's Ask commands. None takes default keys yet: the Edit menu holds
-/// Command-J for Jump to Selection, and the person can bind any of them.
+/// Ohm's Ask commands. Desktop gives the panel and the full Ask tab yielding
+/// defaults so persisted custom chords keep their keys; Ask About This Page
+/// stays unbound until the person binds it.
 public sealed partial class ShortcutCommand {
     #region Static Variables
 
     public static readonly ShortcutCommand ToggleAskPanel = new(Kinds.ToggleAskPanel, name: "toggleAskPanel",
         ShortcutSection.View, title: "Show or Hide Ask", symbol: "bubble.left.and.text.bubble.right",
+        shortcuts: [new(DevicePlatform.Desktop, Character("a", Command | Option), YieldsToOverrides: true)],
         menuTitle: "Toggle Ask", searchTerms: "Ask AI assistant chat panel Claude Codex",
         supportedOn: platform => platform.OffersAsk, availableWhen: ShowingSpace,
         perform: run => run.Request(new ToggleAskPanel()));
 
     public static readonly ShortcutCommand OpenAsk = new(Kinds.OpenAsk, name: "openAsk", ShortcutSection.View,
         title: "Open Ask", symbol: "bubble.left.and.text.bubble.right.fill",
+        shortcuts: [new(DevicePlatform.Desktop, Character("a", Command | Shift), YieldsToOverrides: true)],
         searchTerms: "Ask AI assistant chat threads projects workbench", supportedOn: platform => platform.OffersAsk,
         availableWhen: ShowingSpace, perform: run => run.Request(new OpenAsk()));
 
