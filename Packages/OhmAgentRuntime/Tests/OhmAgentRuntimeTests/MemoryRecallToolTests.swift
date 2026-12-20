@@ -226,6 +226,40 @@ struct MemoryRecallToolTests {
         #expect(renamedPayload["id"] == "space-layout")
         #expect(renamedPayload["path"] == renamedRelativePath)
         #expect(renamedPayload["content"]?.contains("Space A workspace layout.") == true)
+
+        // Muting an approved note blocks both path and ID reads.
+        try await fixture.vault.setMuted(blockID: "space-layout", muted: true, context: spaceA)
+        let mutedByID = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_read", argumentsJSON: #"{"id":"space-layout"}"#),
+            context: Fixture.turn("space-a"))
+        #expect(mutedByID.isError)
+        let mutedByPath = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_read", argumentsJSON: #"{"path":"\#(renamedRelativePath)"}"#),
+            context: Fixture.turn("space-a"))
+        #expect(mutedByPath.isError)
+
+        // Oversized note forget requests `.irreversible` approval (never `.ohmCanUndo`) and reports `undoable: false`.
+        let bigBody = String(repeating: "Oversized audit note payload line.\n", count: 2_300)
+        _ = try await fixture.vault.rememberNote(
+            bigBody, kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "big-irreversible")
+        actor ApprovalRecorder {
+            var isIrreversible = false
+            func record(_ req: AgentApprovalRequest) { isIrreversible = (req.reversibility == .irreversible) }
+        }
+        let recorder = ApprovalRecorder()
+        let turnCtx = AgentPolicyContext(
+            memoryAccess: spaceA,
+            approvalHandler: { req in
+                await recorder.record(req)
+                return true
+            })
+        let forgetBig = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"big-irreversible"}"#),
+            context: turnCtx)
+        #expect(!forgetBig.isError)
+        #expect(await recorder.isIrreversible)
+        #expect(forgetBig.contentJSON.contains(#""undoable":false"#))
+        #expect(!forgetBig.contentJSON.contains("undoTransactionID"))
     }
 
     @Test("An agent's memory_remember is a proposal in its Space, and memory_forget waits for the person")

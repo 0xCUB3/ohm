@@ -532,9 +532,12 @@ struct OrbitAskMemoryFootnote: View {
                             Text(verbatim: receipt.title)
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.primary)
-                            Text(verbatim: "\(receipt.scopeLabel) · \(receipt.matchReason)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                            Text(
+                                verbatim: receipt.scopeLabel.isEmpty
+                                    ? receipt.matchReason : "\(receipt.scopeLabel) · \(receipt.matchReason)"
+                            )
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                             if let excerpt = receipt.excerpt, !excerpt.isEmpty {
                                 Text(verbatim: excerpt)
                                     .font(.system(size: 11.5))

@@ -267,7 +267,11 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
     /// path when a note is forgotten locally or scrubbed for paired-device
     /// archival/offline fallback.
     mutating func concealContent(remotePlaceholder: Bool = false) {
-        if !id.hasPrefix("concealed-") {
+        let isConcealedID =
+            id.hasPrefix("concealed-")
+            && id.count == 26
+            && id.dropFirst(10).allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+        if !isConcealedID {
             let hash = SHA256.hash(data: Data(id.utf8)).prefix(8)
                 .map { String(format: "%02x", $0) }.joined()
             id = "concealed-" + hash

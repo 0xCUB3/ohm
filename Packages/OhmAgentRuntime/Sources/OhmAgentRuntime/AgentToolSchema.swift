@@ -1556,11 +1556,13 @@ public actor AgentToolDispatcher {
         guard let note = try await memoryVault.readNote(blockID: id, context: access) else {
             throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
         }
+        let undoable = (try? await memoryVault.isForgetUndoable(blockID: id, context: access)) ?? false
         if !context.isHumanDirectAction {
             try await requireApproval(
                 AgentApprovalRequest(
                     toolName: "memory_forget", domain: "",
-                    actionSummary: "Forget “\(note.title)” from memory", reversibility: .ohmCanUndo),
+                    actionSummary: "Forget “\(note.title)” from memory",
+                    reversibility: undoable ? .ohmCanUndo : .irreversible),
                 context: context)
         }
         let outcome = try await memoryVault.forgetNote(blockID: id, context: access)
@@ -2106,12 +2108,14 @@ public actor AgentToolDispatcher {
     private func readApprovedNote(id: String, path: String?, vault: MemoryVault, access: MemoryAccessContext)
         async throws -> String
     {
-        guard let note = try await vault.readNote(blockID: id, context: access), note.isApproved,
-            path == nil || note.relativePath == path
+        guard let file = try await vault.readApprovedNote(blockID: id, context: access),
+            path == nil || file.path.relativePath == path
         else {
             throw AgentDispatchError.invalidArguments("No approved memory note \(path ?? id) in this Space")
         }
-        return encodeJSON(["id": id, "path": note.relativePath, "title": note.title, "content": note.body])
+        return encodeJSON([
+            "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
+        ])
     }
 
     private func settleAfterAction(mayNavigate: Bool, tabID: UUID, bridge: any OhmBrowserBridge) async {

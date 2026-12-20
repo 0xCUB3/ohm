@@ -113,15 +113,53 @@ extension MemoryVault {
             let notePath = MemoryNotePath(relativePath: relativePath),
             context.visibleOwners.contains(notePath.owner),
             let file = try loadNoteFile(notePath.relativePath),
-            file.path.owner == notePath.owner,
-            file.invalidReason == nil,
-            !file.metadata.muted,
-            !file.metadata.isExpired(at: nowProvider()),
-            try isApproved(file)
+            try isDeliverableApproved(file)
         else {
             return nil
         }
         return file
+    }
+
+    /// Reads a v2 note by block ID only when it satisfies every approval, visibility, and deliverability gate.
+    public func readApprovedNote(blockID: String, context: MemoryAccessContext) async throws -> MemoryNoteFile? {
+        guard !context.isPrivateSpace,
+            let file = try await locateNote(blockID: blockID, context: context),
+            try isDeliverableApproved(file)
+        else {
+            return nil
+        }
+        return file
+    }
+
+    private func isDeliverableApproved(_ file: MemoryNoteFile) throws -> Bool {
+        guard file.invalidReason == nil,
+            !file.metadata.muted,
+            !file.metadata.isExpired(at: nowProvider())
+        else {
+            return false
+        }
+        return try isApproved(file)
+    }
+
+    /// Whether forgetting `blockID` fits within the bounded undo journal (false for oversized notes).
+    public func isForgetUndoable(blockID: String, context: MemoryAccessContext) async throws -> Bool {
+        guard !context.isPrivateSpace,
+            let file = try await locateNote(blockID: blockID, context: context)
+        else {
+            return false
+        }
+        let id = MemoryTransactionID(rawValue: UUID().uuidString.lowercased())
+        let before = MemoryRiskScanner.scrubSecrets(String(decoding: file.data, as: UTF8.self)).scrubbed
+        let entry = MemoryJournalTransaction.Entry(
+            relativePath: file.path.relativePath,
+            before: before,
+            beforeDigest: Self.sha256Hex(Data(before.utf8)),
+            afterDigest: nil,
+            archivePath: "archive/\(id.rawValue.prefix(8))/\(file.path.relativePath)"
+        )
+        let tx = MemoryJournalTransaction(
+            id: id, label: "Forget \(file.title)", createdAt: nowProvider(), entries: [entry])
+        return ((try? MemoryChangeJournal.encode(tx).count) ?? Int.max) < journal.maxTransactionBytes
     }
 
     /// Visible notes whose current content is not approved: proposals, imported rules, and external edits.
