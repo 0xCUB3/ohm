@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import XCTest
 
 @testable import Ohm
@@ -115,5 +116,66 @@ final class BrowserAgentMutationTests: XCTestCase {
         XCTAssertNil(disconnectedLink.beginning)
         XCTAssertNil(disconnectedLink.sessionID)
         XCTAssertEqual(fixture.core.state.agentSessions.map(\.sessionID), sessionsBefore)
+    }
+
+    /// Only inputs that may start a navigation record `lastInput` for the
+    /// settled-page load grace window; hover, scroll, and single-line typing
+    /// or filling do not pay the delay.
+    func testOnlyLoadStartingInputRecordsLastInput() async throws {
+        let fixture = try BrowserAgentFixture()
+        let address = try XCTUnwrap(URL(string: "https://input.ohm.test/"))
+        let opening = try await fixture.invoke(
+            "open_tab", ["space": .string(fixture.space.id.uuidString), "url": .string(address.absoluteString)])
+        let tabID = try XCTUnwrap(opening["tab"]?["id"]?.string.flatMap(UUID.init(uuidString:)))
+        let page = try fixture.page(for: tabID)
+        let html = """
+            <!doctype html>
+            <style>body { height: 2000px; } input, button { display: block; width: 200px; height: 32px; margin: 12px; }</style>
+            <form onsubmit="event.preventDefault()">
+              <input id="name" aria-label="Name">
+              <button>Apply</button>
+            </form>
+            """
+        page.webView.loadSimulatedRequest(URLRequest(url: address), responseHTML: html)
+        try await waitUntil("the input page") {
+            let shown = try? await page.webView.evaluateJavaScript("document.getElementById('name') !== null")
+            return shown as? Bool == true && !page.live.isLoading
+        }
+        let tab: [String: AgentJSON] = ["tab": .string(tabID.uuidString)]
+        let outline = try await fixture.message("take_snapshot", tab)
+        let field = try XCTUnwrap(Self.uid(of: "Name", in: outline))
+        let button = try XCTUnwrap(Self.uid(of: "Apply", in: outline))
+
+        _ = try await fixture.message("hover", tab.merging(["uid": .string(field)]) { $1 })
+        XCTAssertNil(fixture.link.lastInput[tabID], "Hover must not trigger load grace.")
+        _ = try await fixture.message("scroll", tab.merging(["uid": .string(field), "dy": .number(40)]) { $1 })
+        XCTAssertNil(fixture.link.lastInput[tabID], "Scroll must not trigger load grace.")
+        _ = try await fixture.message(
+            "fill", tab.merging(["uid": .string(field), "value": .string("hello")]) { $1 })
+        XCTAssertNil(fixture.link.lastInput[tabID], "Filling without a newline must not trigger load grace.")
+        _ = try await fixture.message("type_text", tab.merging(["text": .string(" world")]) { $1 })
+        XCTAssertNil(fixture.link.lastInput[tabID], "Typing without a newline must not trigger load grace.")
+
+        _ = try await fixture.message("type_text", tab.merging(["text": .string("submit\n")]) { $1 })
+        XCTAssertNotNil(fixture.link.lastInput[tabID], "Typing a newline must record lastInput for load grace.")
+        fixture.link.lastInput[tabID] = nil
+
+        _ = try await fixture.message("click", tab.merging(["uid": .string(button)]) { $1 })
+        XCTAssertNotNil(fixture.link.lastInput[tabID], "Click must record lastInput for load grace.")
+        fixture.link.lastInput[tabID] = nil
+
+        _ = try await fixture.message("press_key", tab.merging(["key": .string("Enter")]) { $1 })
+        XCTAssertNotNil(fixture.link.lastInput[tabID], "Key press must record lastInput for load grace.")
+    }
+
+    // MARK: - Mutators
+
+    /// The uid the agent's outline gives the element named `name`.
+    private static func uid(of name: String, in outline: String) -> String? {
+        let marker = "\"\(name)\" [uid="
+        guard let start = outline.range(of: marker)?.upperBound,
+            let end = outline[start...].firstIndex(of: "]")
+        else { return nil }
+        return String(outline[start..<end])
     }
 }
