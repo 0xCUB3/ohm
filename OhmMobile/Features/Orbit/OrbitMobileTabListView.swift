@@ -604,13 +604,21 @@ private struct OrbitSwipeableTabRow: View {
                     }
                     .onEnded { value in
                         defer { didCrossCloseThreshold = false }
-                        guard let clamped = clampedLeftDrag(value), canClose, clamped <= Self.closeThreshold else {
+                        guard let clamped = clampedLeftDrag(value), canClose, closingOffset == 0,
+                            clamped <= Self.closeThreshold
+                        else {
                             return
                         }
-                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring) {
-                            closingOffset = -120
+                        if reduceMotion {
+                            onClose()
+                        } else {
+                            withAnimation(OrbitMobileTokens.drawerSpring, completionCriteria: .logicallyComplete) {
+                                closingOffset = -120
+                            } completion: {
+                                onClose()
+                                closingOffset = 0
+                            }
                         }
-                        onClose()
                     }
             )
             .sensoryFeedback(.impact(weight: .light), trigger: didCrossCloseThreshold) { _, crossed in
