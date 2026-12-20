@@ -497,6 +497,7 @@ public actor DeviceLinkHostServer {
     private var listenerTask: Task<Void, Never>?
     private var listenerTaskID: UUID?
     private var hostingGeneration: UInt64 = 0
+    private var authorizationGeneration: UInt64 = 0
     private var lookupPeer: @Sendable (String) async -> LinkedDevice?
     private var lookupTrustDial: @Sendable () async -> TrustDialMode
     private var onPeerPaired: @Sendable (LinkedDevice) async -> Void
@@ -578,6 +579,7 @@ public actor DeviceLinkHostServer {
     }
 
     public func revokePeer(id: UUID) async {
+        authorizationGeneration &+= 1
         let matching = activeSessions.values.filter { $0.peerID == id }
         for entry in matching {
             if let removed = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID) {
@@ -587,12 +589,14 @@ public actor DeviceLinkHostServer {
     }
 
     public func revokePeer(fingerprint: String) async {
+        authorizationGeneration &+= 1
         if let entry = activeSessions.removeValue(forKey: fingerprint) {
             await entry.session.revokeAndClose()
         }
     }
 
     public func updatePeerScope(id: UUID, scope: DeviceLinkScope, trustDial: TrustDialMode) async {
+        authorizationGeneration &+= 1
         let matching = activeSessions.values.filter { $0.peerID == id }
         for entry in matching {
             await entry.session.updateScope(scope, hostTrustDial: trustDial)
@@ -600,6 +604,7 @@ public actor DeviceLinkHostServer {
     }
 
     public func updateAllTrustDials(_ trustDial: TrustDialMode) async {
+        authorizationGeneration &+= 1
         let entries = Array(activeSessions.values)
         for entry in entries {
             if let existing = await lookupPeer(entry.fingerprint) {
@@ -827,6 +832,9 @@ public actor DeviceLinkHostServer {
 
             // Re-verify persisted pairing, live scope, and Trust Dial for both new pairings
             // (guarding failed `onPeerPaired` persistence) and reconnects before admitting the session.
+            // Any concurrent revoke or scope/Trust Dial update increments `authorizationGeneration`,
+            // invalidating this pending admission before installation.
+            let expectedAuthGeneration = authorizationGeneration
             let recheckedPeer = await lookupPeer(peer.fingerprint)
             let finalTrust = await lookupTrustDial()
             if let currentPeer = recheckedPeer {
@@ -835,6 +843,7 @@ public actor DeviceLinkHostServer {
 
             guard !Task.isCancelled,
                 hostingGeneration == expectedGeneration,
+                authorizationGeneration == expectedAuthGeneration,
                 listenerTask != nil,
                 let currentPeer = recheckedPeer
             else {

@@ -73,9 +73,10 @@ final class OhmDeviceLinkBridge {
     // MARK: - Actions - Paired Devices
 
     /// The paired device whose key has `fingerprint`, as the host asks of a
-    /// device that connects.
+    /// device that connects. Fails closed (returns `nil`) if the paired archive
+    /// cannot be reloaded so stale cached state never authorizes a peer.
     func device(fingerprint: String) -> LinkedDevice? {
-        reloadDevices()
+        guard reloadDevices() else { return nil }
         return devices.first { $0.publicKeyFingerprint == fingerprint }
     }
 
@@ -122,6 +123,7 @@ final class OhmDeviceLinkBridge {
             }
         } else {
             devices.removeAll { $0.id == id }
+            lastError = nil
         }
         onChange?()
         let pending = dials.removeValue(forKey: id)
@@ -460,15 +462,18 @@ final class OhmDeviceLinkBridge {
         }
     }
 
-    private func reloadDevices() {
+    @discardableResult
+    private func reloadDevices() -> Bool {
         guard FileManager.default.fileExists(atPath: archive.url.path) else {
             devices = []
-            return
+            return true
         }
         do {
             devices = try loadDevicesUnlocked()
+            return true
         } catch {
             recordPersistenceError(error, action: "reload")
+            return false
         }
     }
 
