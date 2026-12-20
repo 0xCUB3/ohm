@@ -470,8 +470,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     mainFrameOnly: true
                 )
             ) { [weak self] message in
-                let senderOrigin = Self.webAuthnOrigin(
-                    securityProtocol: message.frame.securityProtocol,
+                let senderOrigin = ProbeScript.originString(
+                    scheme: message.frame.securityProtocol,
                     host: message.frame.host,
                     port: message.frame.port
                 )
@@ -896,31 +896,19 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return false
     }
 
-    /// Canonical `scheme://host[:port]` origin from a frame's security origin, or nil if opaque/empty.
-    static func webAuthnOrigin(securityProtocol: String, host: String, port: Int) -> String? {
-        let scheme = securityProtocol.lowercased()
-        let normalizedHost = host.lowercased()
-        guard !scheme.isEmpty, scheme != "null", !normalizedHost.isEmpty else { return nil }
-        let renderedHost =
-            normalizedHost.contains(":") && !normalizedHost.hasPrefix("[") ? "[\(normalizedHost)]" : normalizedHost
-        if port != 0, !(scheme == "https" && port == 443), !(scheme == "http" && port == 80) {
-            return "\(scheme)://\(renderedHost):\(port)"
-        }
-        return "\(scheme)://\(renderedHost)"
-    }
-
     /// Routes an in-page WebAuthn (`navigator.credentials.get` / `.create`) request to Ohm Vault's
     /// local P-256 virtual passkey authenticator, resolving back into the page or falling back to
     /// macOS `ASAuthorization` (Apple Passkeys).
     func receiveWebAuthnMessage(_ body: Any, isMainFrame: Bool, senderOrigin: String?) {
+        guard isMainFrame else { return }
         guard let dict = body as? [String: Any], let requestID = dict["requestId"] as? String else { return }
-        guard isMainFrame,
-            let senderOrigin,
+        let expectedNavigationCount = committedNavigationCount
+        let expectedOrigin = ProbeScript.originString(for: live.documentURL)
+        guard let senderOrigin,
             !senderOrigin.isEmpty,
             senderOrigin != "null",
             !isWebAuthnRequestInFlight,
-            let documentOrigin = ProbeScript.originString(for: live.documentURL),
-            documentOrigin == senderOrigin
+            expectedOrigin == senderOrigin
         else {
             Task { @MainActor [weak self] in
                 await self?.sendWebAuthnFallback(requestID: requestID)
@@ -949,24 +937,41 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             } else {
                 response = ["fallback": true]
             }
-            await self.sendWebAuthnResponse(response, requestID: requestID)
+            guard self.committedNavigationCount == expectedNavigationCount,
+                ProbeScript.originString(for: self.live.documentURL) == senderOrigin,
+                !self.isPrivateBrowsing,
+                !self.isSpaceLockedForVault
+            else { return }
+            await self.sendWebAuthnResponse(response, requestID: requestID, expectedOrigin: senderOrigin)
         }
     }
 
     private func sendWebAuthnFallback(requestID: String) async {
-        await sendWebAuthnResponse(["fallback": true], requestID: requestID)
+        await sendWebAuthnResponse(["fallback": true], requestID: requestID, expectedOrigin: nil)
     }
 
-    private func sendWebAuthnResponse(_ response: [String: Any], requestID: String) async {
+    private func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
         guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
             let payloadJSON = String(data: payloadData, encoding: .utf8),
-            let idData = try? JSONSerialization.data(withJSONObject: [requestID]),
-            let idArray = String(data: idData, encoding: .utf8),
-            idArray.count >= 2
+            let idLiteral = Self.jsStringLiteral(requestID)
         else { return }
-        let idLiteral = String(idArray.dropFirst().dropLast())
-        let js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
+        let js: String
+        if let expectedOrigin {
+            guard let originLiteral = Self.jsStringLiteral(expectedOrigin) else { return }
+            js =
+                "if (window.location.origin === \(originLiteral)) { globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON)); }"
+        } else {
+            js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
+        }
         _ = await enginePage.evaluate(js, in: .page, timeout: .seconds(5))
+    }
+
+    private static func jsStringLiteral(_ value: String) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+            let array = String(data: data, encoding: .utf8),
+            array.count >= 2
+        else { return nil }
+        return String(array.dropFirst().dropLast())
     }
 
     /// Fills go back through the channel the credential bridge came in on.

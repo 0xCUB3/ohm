@@ -7,23 +7,35 @@ public enum ProbeScript {
     public static let redactedPlaceholder = "[REDACTED]"
 
     /// Canonical origin string (`scheme://host[:port]`) matching browser `location.origin`.
-    public static func originString(for url: URL?) -> String? {
-        guard let url,
-            let scheme = url.scheme?.lowercased(),
-            !scheme.isEmpty
-        else {
+    public static func originString(scheme rawScheme: String, host rawHost: String, port: Int?) -> String? {
+        let scheme = rawScheme.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !scheme.isEmpty, scheme != "null" else {
             return nil
         }
         if scheme == "about" || scheme == "data" || scheme == "javascript" {
             return "null"
         }
-        guard let host = url.host, !host.isEmpty else {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty else {
             return nil
         }
-        if let port = url.port {
-            return "\(scheme)://\(host):\(port)"
+        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        if let port,
+            port > 0,
+            !(scheme == "https" && port == 443),
+            !(scheme == "http" && port == 80)
+        {
+            return "\(scheme)://\(formattedHost):\(port)"
         }
-        return "\(scheme)://\(host)"
+        return "\(scheme)://\(formattedHost)"
+    }
+
+    /// Canonical origin string (`scheme://host[:port]`) matching browser `location.origin`.
+    public static func originString(for url: URL?) -> String? {
+        guard let url, let scheme = url.scheme else {
+            return nil
+        }
+        return originString(scheme: scheme, host: url.host ?? "", port: url.port)
     }
 
     /// Shared isolated-world helper identifying password, payment (`cc-*`), OTP, `otpauth://`, and sensitive fields.
@@ -72,9 +84,9 @@ public enum ProbeScript {
                     const nameAttr = el.getAttribute('name') || '';
                     const idAttr = el.id || '';
                     const isSensitiveIdentifier = (value) =>
-                      /(password|passcode|passwd|card.?number|card.?num|cvv|cvc|ssn)/i.test(value) ||
-                      /(?:^|[_\\-\\s.])(?:pwd|otp|pin|pass)(?:$|[_\\-\\s.\\d])/i.test(value) ||
-                      /(?:[a-z](?:Pwd|Pass|Pin|Otp)|^(?:[Pp]wd|[Pp]ass|[Pp]in|[Oo]tp)[A-Z])/.test(value);
+                      /(password|passcode|passwd|otp|card.?number|card.?num|cvv|cvc|ssn)/i.test(value) ||
+                      /(?:^|[_\\-\\s.])(?:pwd|pin|pass)(?:$|[_\\-\\s.\\d])/i.test(value) ||
+                      /(?:[a-z](?:Pwd|Pass|Pin)|^(?:[Pp]wd|[Pp]ass|[Pp]in)[A-Z])/.test(value);
                     if (isSensitiveIdentifier(nameAttr) || isSensitiveIdentifier(idAttr)) {
                       return true;
                     }
@@ -1075,7 +1087,7 @@ public enum ProbeScript {
                   }
                   const states = stateFlagsFor(el);
                   if (states.length) line += ' ' + states.join(' ');
-                  if (val !== null) line += ' value="' + val.replace(/"/g, '\\\\"') + '"';
+                  if (val !== null) line += ' value="' + sanitizeAttr(val) + '"';
                   if (tag === 'input' && ['date', 'time', 'datetime-local', 'month', 'week'].includes(typeLower)) line += ' type=' + typeLower;
                   if (tag === 'input' && ['range', 'number', 'date', 'time', 'datetime-local', 'month', 'week'].includes(typeLower)) {
                     const mn = sanitizeAttr(el.getAttribute('min')), mx = sanitizeAttr(el.getAttribute('max'));

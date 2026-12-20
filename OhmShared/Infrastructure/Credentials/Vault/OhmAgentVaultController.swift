@@ -400,6 +400,9 @@ final class OhmAgentVaultController {
                 policyOverride: { overrides[$0] },
                 actor: "webauthn-bridge",
                 isDeviceUnlocked: { Self.isSessionUnlocked() },
+                isSpaceLockedCheck: { [weak self] in
+                    await MainActor.run { self?.spaceLockChecker?(spaceID) ?? false }
+                },
                 requestConfirmation: { [weak self] requestedRPID, userName in
                     guard let self else { return false }
                     let approved = await self.confirmPasskeyRequest(rpId: requestedRPID, userName: userName)

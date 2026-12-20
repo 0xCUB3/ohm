@@ -160,17 +160,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
                 page?.receiveCredentialMessage(message)
             }
             let webAuthnProxy = BrowserScriptMessageProxy { [weak page] message in
-                let origin = message.frameInfo.securityOrigin
-                let senderOrigin = BrowserPage.webAuthnOrigin(
-                    securityProtocol: origin.protocol,
-                    host: origin.host,
-                    port: origin.port
-                )
-                page?.receiveWebAuthnMessage(
-                    message.body,
-                    isMainFrame: message.frameInfo.isMainFrame,
-                    senderOrigin: senderOrigin
-                )
+                page?.receiveWebAuthnScriptMessage(message)
             }
             controller.add(webAuthnProxy, contentWorld: .page, name: "ohmWebAuthn")
             controller.addUserScript(

@@ -88,6 +88,23 @@ public enum BrowserFetchService {
             }
             completionHandler(request)
         }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didFinishCollecting metrics: URLSessionTaskMetrics
+        ) {
+            for transaction in metrics.transactionMetrics {
+                guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty else {
+                    continue
+                }
+                if !WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL) {
+                    blocked.withLock { $0 = true }
+                    task.cancel()
+                    return
+                }
+            }
+        }
     }
 
     /// One ephemeral session for every fetch, so batches reuse its warm keep-alive and HTTP/2 connections.
@@ -233,7 +250,7 @@ public enum BrowserFetchService {
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Invalid http/https URL")
         }
-        if !WatchProbe.isResolvedTargetAllowed(initialURL: url, candidateURL: url) {
+        if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
             return FetchedPage(
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Blocked private or disallowed host")
@@ -246,15 +263,17 @@ public enum BrowserFetchService {
         let redirectGuard = FetchRedirectGuard(initialURL: url)
         do {
             let (data, response) = try await sharedSession.data(for: req, delegate: redirectGuard)
-            if redirectGuard.wasBlocked {
-                return FetchedPage(
-                    url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
-                    truncated: false, error: "Blocked redirect to disallowed host")
-            }
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 200
             let finalURL = http?.url ?? url
-            if !WatchProbe.isResolvedTargetAllowed(initialURL: url, candidateURL: finalURL) {
+            if redirectGuard.wasBlocked {
+                let errorMessage =
+                    finalURL == url ? "Blocked private or disallowed host" : "Blocked redirect to disallowed host"
+                return FetchedPage(
+                    url: rawURL, finalURL: finalURL.absoluteString, status: 0, contentType: "", title: "", text: "",
+                    links: [], truncated: false, error: errorMessage)
+            }
+            if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
                     text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")

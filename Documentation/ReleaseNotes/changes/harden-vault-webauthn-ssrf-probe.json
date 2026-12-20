@@ -15,8 +15,14 @@
     {
       "id": "harden-agent-fetch-ssrf-and-redaction",
       "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Hardened agent web fetching against DNS rebinding and redirect bypasses and redacted secrets before filtering browser console and network output."
+    },
+    {
+      "id": "harden-page-probe-redaction-and-ssrf",
+      "category": "fixed",
       "platforms": ["mac", "ios"],
-      "message": "Hardened agent web fetching against numeric IP, DNS, and redirect bypasses and redacted secrets from browser console, network, and page-action error outputs."
+      "message": "Hardened page snapshots, action error redaction, origin normalization, and Watch probe IP filtering against secret leaks, line forging, and private-network bypasses."
     }
   ]
 }

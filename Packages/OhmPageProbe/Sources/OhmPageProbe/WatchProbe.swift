@@ -300,7 +300,7 @@ public final class WatchProbe: Sendable {
     public static let maxResponseBodyBytes = 2 * 1024 * 1024
 
     public static func defaultHTTPFetcher(url: URL) async throws -> WatchHTTPResponse {
-        guard isResolvedTargetAllowed(initialURL: url, candidateURL: url) else {
+        guard await isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url) else {
             throw URLError(.unsupportedURL)
         }
         var request = URLRequest(url: url)
@@ -359,6 +359,55 @@ public final class WatchProbe: Sendable {
         return true
     }
 
+    public static func isAllowedResolvedIPAddress(_ rawIP: String, initialURL: URL) -> Bool {
+        guard let initScheme = initialURL.scheme?.lowercased(),
+            initScheme == "http" || initScheme == "https",
+            let initRawHost = initialURL.host,
+            let initHost = normalizeHostForScope(initRawHost),
+            let ip = normalizeHostForScope(rawIP)
+        else {
+            return false
+        }
+        let initIsLoopback = isLoopbackHost(initHost)
+        let ipv4Candidates = parseIPv4Candidates(ip)
+        if !ipv4Candidates.isEmpty {
+            return ipv4Candidates.allSatisfy { isAllowedIPv4($0, initIsLoopback: initIsLoopback) }
+        }
+        if let bytes = parseIPv6(ip) {
+            return isAllowedIPv6(bytes, initIsLoopback: initIsLoopback)
+        }
+        return false
+    }
+
+    public static func isResolvedTargetAllowedAsync(initialURL: URL, candidateURL: URL?) async -> Bool {
+        guard isTargetURLAllowed(initialURL: initialURL, candidateURL: candidateURL),
+            let candidateURL,
+            let candidateRawHost = candidateURL.host,
+            let candidateHost = normalizeHostForScope(candidateRawHost),
+            let initRawHost = initialURL.host,
+            let initHost = normalizeHostForScope(initRawHost)
+        else {
+            return false
+        }
+
+        if !parseIPv4Candidates(candidateHost).isEmpty || parseIPv6(candidateHost) != nil {
+            return true
+        }
+        if isLoopbackHost(initHost)
+            && (candidateHost == "localhost" || candidateHost.hasSuffix(".localhost")
+                || candidateHost == "localhost.localdomain")
+        {
+            return true
+        }
+
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(
+                    returning: isResolvedTargetAllowed(initialURL: initialURL, candidateURL: candidateURL))
+            }
+        }
+    }
+
     public static func isResolvedTargetAllowed(initialURL: URL, candidateURL: URL?) -> Bool {
         guard isTargetURLAllowed(initialURL: initialURL, candidateURL: candidateURL),
             let candidateURL,
@@ -400,28 +449,38 @@ public final class WatchProbe: Sendable {
                 let sin = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
                 let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
                 resolvedCount += 1
-                let isLoopback = isLoopbackIPv4(ip)
-                let isPrivate = isLinkLocalOrPrivateIPv4(ip)
-                if initIsLoopback {
-                    if isPrivate && !isLoopback { return false }
-                } else if isLoopback || isPrivate {
+                if !isAllowedIPv4(ip, initIsLoopback: initIsLoopback) {
                     return false
                 }
             } else if info.pointee.ai_family == AF_INET6, let addrPtr = info.pointee.ai_addr {
                 var sin6 = addrPtr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
                 let bytes = withUnsafeBytes(of: &sin6.sin6_addr) { Array($0) }
                 resolvedCount += 1
-                let isLoopback = isLoopbackIPv6(bytes)
-                let isPrivate = isLinkLocalOrPrivateIPv6(bytes)
-                if initIsLoopback {
-                    if isPrivate && !isLoopback { return false }
-                } else if isLoopback || isPrivate {
+                if !isAllowedIPv6(bytes, initIsLoopback: initIsLoopback) {
                     return false
                 }
             }
             current = info.pointee.ai_next
         }
         return resolvedCount > 0
+    }
+
+    private static func isAllowedIPv4(_ ip: UInt32, initIsLoopback: Bool) -> Bool {
+        let isLoopback = isLoopbackIPv4(ip)
+        let isPrivate = isLinkLocalOrPrivateIPv4(ip)
+        if initIsLoopback {
+            return !(isPrivate && !isLoopback)
+        }
+        return !(isLoopback || isPrivate)
+    }
+
+    private static func isAllowedIPv6(_ bytes: [UInt8], initIsLoopback: Bool) -> Bool {
+        let isLoopback = isLoopbackIPv6(bytes)
+        let isPrivate = isLinkLocalOrPrivateIPv6(bytes)
+        if initIsLoopback {
+            return !(isPrivate && !isLoopback)
+        }
+        return !(isLoopback || isPrivate)
     }
 
     public static func isLoopbackHost(_ rawHost: String) -> Bool {
@@ -898,16 +957,40 @@ private final class WatchHTTPDelegate: NSObject, URLSessionDataDelegate, @unchec
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-        let exceeded = state.withLock { s -> Bool in
+        let shouldCancel = state.withLock { s -> Bool in
+            if s.overrideError != nil {
+                return true
+            }
             if s.data.count + chunk.count > maxBytes {
                 s.overrideError = URLError(.dataLengthExceedsMaximum)
+                s.data.removeAll(keepingCapacity: false)
                 return true
             }
             s.data.append(chunk)
             return false
         }
-        if exceeded {
+        if shouldCancel {
             dataTask.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didFinishCollecting metrics: URLSessionTaskMetrics
+    ) {
+        for transaction in metrics.transactionMetrics {
+            guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty else {
+                continue
+            }
+            if !WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL) {
+                state.withLock {
+                    $0.overrideError = URLError(.noPermissionsToReadFile)
+                    $0.data.removeAll(keepingCapacity: false)
+                }
+                task.cancel()
+                return
+            }
         }
     }
 

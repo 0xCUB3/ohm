@@ -774,7 +774,7 @@ struct NewMCPToolTests {
         let browser = DevToolsBridge()
         let openAIKey = "sk-proj-1234567890abcdefghijklmnop"
         let bearerToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_token123"
-        let accessToken = "tok_live_secret_987654"
+        let accessToken = "secret-tok"
         let githubToken = "ghp_1234567890abcdefghij1234"
         await browser.setTelemetry(
             console: [
@@ -803,6 +803,10 @@ struct NewMCPToolTests {
         #expect(consoleOut.contains("[REDACTED]"))
         #expect(networkOut.contains("[REDACTED"))
         #expect(networkOut.contains("ok=1"))
+
+        let oracleCheck = OhmJSON.parseObject(
+            await call(dispatcher, "browser_network", ["urlContains": "secret-tok"]).contentJSON)
+        #expect((oracleCheck?["count"] as? Int) == 0)
 
         for blocked in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
             let result = await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false])

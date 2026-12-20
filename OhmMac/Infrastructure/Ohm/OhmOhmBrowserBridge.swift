@@ -51,6 +51,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The console and network sequence each tab's reads start after.
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
+    /// Per-tab document counters enforcing two-way Vault isolation against custom scripts.
+    private var customEvalDocumentByTab: [UUID: Int] = [:]
+    private var inFlightEvalCountByTab: [UUID: Int] = [:]
+    private var vaultFilledDocumentByTab: [UUID: Int] = [:]
     /// Ask's session in Ohm's agent badge, and the tabs it shows on.
     private var agentSessionID: UUID?
     private var badged: Set<UUID> = []
@@ -128,6 +132,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func closeTab(id: UUID) async -> Bool {
         guard locate(id) != nil else { return false }
         forget(id)
+        customEvalDocumentByTab[id] = nil
+        inFlightEvalCountByTab[id] = nil
+        vaultFilledDocumentByTab[id] = nil
         return browser.closeTab(id)
     }
 
@@ -238,6 +245,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return (space, page, committedURL, expectedOrigin)
     }
 
+    private func rejectIfCustomScriptRan(
+        tabID: UUID,
+        page: BrowserPage,
+        spaceID: UUID,
+        origin: String,
+        credentialID: UUID,
+        action: VaultAuditEntry.Action
+    ) async throws {
+        guard
+            (inFlightEvalCountByTab[tabID] ?? 0) > 0
+                || customEvalDocumentByTab[tabID] == page.committedNavigationCount
+        else { return }
+        await application.vault.auditLog.record(
+            VaultAuditEntry(
+                spaceID: spaceID,
+                origin: origin,
+                credentialID: credentialID,
+                actor: agentClient ?? agentName,
+                action: action,
+                outcome: .denied,
+                detail: "Custom script previously ran in document"
+            )
+        )
+        throw OhmVaultError.fillFailed(
+            "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+    }
+
     private func verifyVaultTargetAfterApproval(
         tabID: UUID,
         page: BrowserPage,
@@ -273,6 +307,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 expectedOrigin: expectedOrigin
             )
         }
+        try await rejectIfCustomScriptRan(
+            tabID: tabID,
+            page: page,
+            spaceID: spaceID,
+            origin: currentOrigin ?? "",
+            credentialID: credentialID,
+            action: action
+        )
     }
 
     func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
@@ -300,6 +342,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 expectedOrigin: credential.descriptor.origin.description
             )
         }
+        try await rejectIfCustomScriptRan(
+            tabID: tabID,
+            page: page,
+            spaceID: space.id,
+            origin: tabURL,
+            credentialID: credentialID,
+            action: .fillPassword
+        )
 
         try await application.vault.enforceAgentPolicy(
             credentialID: credentialID,
@@ -319,6 +369,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             action: .fillPassword
         )
 
+        vaultFilledDocumentByTab[tabID] = page.committedNavigationCount
         application.vault.trackFilledSecret(credential.password, forTab: tabID)
         let script = ProbeScript.vaultFillLoginScript(
             username: credential.descriptor.username,
@@ -393,6 +444,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         else {
             throw OhmVaultError.missingSecret("TOTP verification code")
         }
+        try await rejectIfCustomScriptRan(
+            tabID: tabID,
+            page: page,
+            spaceID: space.id,
+            origin: tabURL,
+            credentialID: credentialID,
+            action: .fillTOTP
+        )
 
         try await application.vault.enforceAgentPolicy(
             credentialID: credentialID,
@@ -414,6 +473,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
 
         let code = totpConfig.generateCode(at: Date())
+        vaultFilledDocumentByTab[tabID] = page.committedNavigationCount
         application.vault.trackFilledSecret(code, forTab: tabID)
         let raw =
             try await probe(page).evaluateJSON(
@@ -1019,7 +1079,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         let page = try page(tabID)
         if page.committedNavigationCount == 0 { await settle(page) }
-        return try await probe(page).evaluate(safe)
+        let raw = try await probe(page).evaluate(safe)
+        return SecretRedactor.redact(raw, knownSecrets: application.vault.recentSecrets(forTab: tabID))
     }
 
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
@@ -1031,9 +1092,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
         if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
         let targetPage = try page(tabID)
+        if vaultFilledDocumentByTab[tabID] == targetPage.committedNavigationCount { throw blocked }
         let hasVaultFilledField =
             (try await probe(targetPage, world: .agent).evaluateJSON(Self.vaultFilledDOMCheckScript)) as? Bool
-        if hasVaultFilledField != false || application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
+        if hasVaultFilledField != false
+            || vaultFilledDocumentByTab[tabID] == targetPage.committedNavigationCount
+            || application.vault.hasTrackedSecrets(forTab: tabID)
+        {
+            throw blocked
+        }
+        inFlightEvalCountByTab[tabID, default: 0] += 1
+        defer { inFlightEvalCountByTab[tabID] = max(0, (inFlightEvalCountByTab[tabID] ?? 1) - 1) }
+        customEvalDocumentByTab[tabID] = targetPage.committedNavigationCount
         let wrapped = ProbeScript.redactedEvaluateScript(expression)
         let raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluate(wrapped)
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1132,10 +1202,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     {
         let log = try page(tabID).enginePage.console(after: consoleRead[tabID] ?? 0)
         if clear, let last = log.messages.last { consoleRead[tabID] = last.sequence }
+        let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         return log.messages.map { message in
-            AgentConsoleEntry(
-                level: Self.level(message.level), message: message.text,
-                source: message.source.map { message.line > 0 ? "\($0):\(message.line)" : $0 },
+            let source = message.source.map { message.line > 0 ? "\($0):\(message.line)" : $0 }
+            return AgentConsoleEntry(
+                level: Self.level(message.level),
+                message: SecretRedactor.redact(message.text, knownSecrets: knownSecrets),
+                source: source.map { SecretRedactor.redact($0, knownSecrets: knownSecrets) },
                 timestampMs: message.at.timeIntervalSince1970 * 1000)
         }
     }
@@ -1145,12 +1218,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     {
         let log = try page(tabID).enginePage.network(after: networkRead[tabID] ?? 0)
         if clear, let last = log.requests.last { networkRead[tabID] = last.sequence }
+        let knownSecrets = application.vault.recentSecrets(forTab: tabID)
         return log.requests.map { request in
             AgentNetworkEntry(
-                method: request.method.isEmpty ? "GET" : request.method, url: request.url,
-                status: request.status == 0 ? nil : request.status, resourceType: request.resourceType,
-                mimeType: request.mimeType, durationMs: request.duration, transferSize: Int(request.bytes),
-                errorText: request.failure, timestampMs: request.started.timeIntervalSince1970 * 1000)
+                method: request.method.isEmpty ? "GET" : request.method,
+                url: SecretRedactor.redact(request.url, knownSecrets: knownSecrets),
+                status: request.status == 0 ? nil : request.status,
+                resourceType: request.resourceType,
+                mimeType: request.mimeType,
+                durationMs: request.duration,
+                transferSize: Int(request.bytes),
+                errorText: request.failure.map { SecretRedactor.redact($0, knownSecrets: knownSecrets) },
+                timestampMs: request.started.timeIntervalSince1970 * 1000)
         }
     }
 
@@ -1462,7 +1541,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Checks whether the document or any open shadow root holds a Vault-filled input.
+    /// Checks whether the document, any open shadow root, or any same-origin iframe holds a Vault-filled input.
     private static let vaultFilledDOMCheckScript = """
         (() => {
           const hasFilled = (root) => {
@@ -1470,6 +1549,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             if (root.querySelector('[data-ohm-vault-filled]')) return true;
             for (const node of root.querySelectorAll('*')) {
               if (node.shadowRoot && hasFilled(node.shadowRoot)) return true;
+              if (node.tagName === 'IFRAME') {
+                try {
+                  if (node.contentDocument && hasFilled(node.contentDocument)) return true;
+                } catch (_) {}
+              }
             }
             return false;
           };

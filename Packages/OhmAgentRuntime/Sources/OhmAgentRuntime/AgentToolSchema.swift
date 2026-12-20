@@ -1004,14 +1004,10 @@ public actor AgentToolDispatcher {
             let urlContains = (args["urlContains"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let limit = Self.listLimit(args["limit"])
             let entries = try await bridge.networkEntries(
-                tabID: tabID, statusMin: statusMin, urlContains: urlContains, limit: limit,
+                tabID: tabID, statusMin: statusMin, urlContains: nil,
+                limit: urlContains == nil ? limit : 500,
                 clear: (args["clear"] as? Bool) ?? false
             )
-            .filter { entry in
-                let statusOK = statusMin.map { min in entry.errorText != nil || (entry.status ?? 0) >= min } ?? true
-                return statusOK && (urlContains.map { entry.url.localizedCaseInsensitiveContains($0) } ?? true)
-            }
-            .suffix(limit)
             .map { entry in
                 AgentNetworkEntry(
                     method: entry.method,
@@ -1025,6 +1021,11 @@ public actor AgentToolDispatcher {
                     timestampMs: entry.timestampMs
                 )
             }
+            .filter { entry in
+                let statusOK = statusMin.map { min in entry.errorText != nil || (entry.status ?? 0) >= min } ?? true
+                return statusOK && (urlContains.map { entry.url.localizedCaseInsensitiveContains($0) } ?? true)
+            }
+            .suffix(limit)
             scopeTaintGate.markReadUntrusted()
             return encodeJSON([
                 "tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries)),
