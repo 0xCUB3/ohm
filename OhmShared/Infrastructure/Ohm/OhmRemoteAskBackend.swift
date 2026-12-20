@@ -190,8 +190,10 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 try Task.checkCancellation()
                 return try await $0.sendChatMessage(send)
             }
+        } catch is CancellationError {
+            return
         } catch {
-            continuation.yield(.failed(Self.userFacingErrorMessage(for: error)))
+            continuation.yield(.failed(error.localizedDescription))
             return
         }
         var detailEpoch = sendStartEpoch
@@ -303,9 +305,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 }
                 detailEpoch = pollStartEpoch
                 lastAnswer = .now
+            } catch is CancellationError {
+                return
             } catch {
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
-                continuation.yield(.failed(Self.userFacingErrorMessage(for: error)))
+                continuation.yield(.failed(error.localizedDescription))
                 return
             }
         }
@@ -397,34 +401,6 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     private static func outcome(of reply: RemoteChatMessage) -> BrowserAskEvent {
         if let message = reply.errorMessage { return .failed(message) }
         return reply.wasStopped == true ? .stopped : .completed(nil)
-    }
-
-    private static func userFacingErrorMessage(for error: any Error) -> String {
-        guard let linkError = error as? DeviceLinkError else {
-            return error.localizedDescription
-        }
-        switch linkError {
-        case .transportClosed:
-            return String(
-                localized:
-                    "Lost connection to the linked Mac. Make sure Ohm is open on that Mac and both devices are on the same network."
-            )
-        case .timeout:
-            return String(
-                localized: "The linked Mac didn’t respond in time. Check that it’s awake and Ohm is running.")
-        case .unauthorizedScope:
-            return String(
-                localized:
-                    "This Mac isn’t allowed to run Ask on the host Mac. In Ohm Settings → Devices on the host Mac, set this device’s access to Ask & Tabs."
-            )
-        case .peerRevoked:
-            return String(
-                localized:
-                    "This device link was revoked on the host Mac. Pair the device again in Ohm Settings → Devices."
-            )
-        default:
-            return linkError.localizedDescription
-        }
     }
 
     /// A memory note the Mac's agent received. Its Space is the Mac's, so

@@ -6,54 +6,61 @@ import SwiftUI
 struct OrbitDevicesSettingsPane: View {
     // MARK: - Types
 
-    private enum CloudSyncAction: Identifiable {
-        case replaceCloud
-        case replaceDevice
-        case pullFromICloud
+    private struct CloudSyncConfirmation: Equatable {
+        enum Operation: Equatable {
+            case replaceCloud(token: UUID)
+            case replaceDevice(token: UUID)
+            case pullFromICloud
 
-        var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .replaceCloud: String(localized: "Replace the iCloud Copy?")
-            case .replaceDevice: String(localized: "Replace This Device’s Copy?")
-            case .pullFromICloud: String(localized: "Pull from iCloud?")
+            @MainActor
+            func perform(on cloudSync: BrowserCloudSyncController) async {
+                switch self {
+                case .replaceCloud(let token): await cloudSync.resolveUsingThisDevice(matching: token)
+                case .replaceDevice(let token): await cloudSync.resolveUsingICloud(matching: token)
+                case .pullFromICloud: await cloudSync.pullFromICloud()
+                }
             }
         }
 
-        var message: String {
-            switch self {
-            case .replaceCloud:
-                String(localized: "Replace Ohm’s iCloud data with the copy on this device.")
-            case .replaceDevice:
-                String(localized: "Replace Ohm’s data on this device with the copy in iCloud.")
-            case .pullFromICloud:
-                String(localized: "Pull from iCloud to recover an incomplete download.")
-            }
+        let title: LocalizedStringKey
+        let message: LocalizedStringKey
+        let confirmTitle: LocalizedStringKey
+        let isDestructive: Bool
+        let operation: Operation
+
+        static func replaceCloud(token: UUID) -> Self {
+            Self(
+                title: "Replace the iCloud Copy?",
+                message: "Replace Ohm’s iCloud data with the copy on this device.",
+                confirmTitle: "Keep This Device",
+                isDestructive: true,
+                operation: .replaceCloud(token: token)
+            )
         }
 
-        var confirmTitle: String {
-            switch self {
-            case .replaceCloud: String(localized: "Keep This Device")
-            case .replaceDevice: String(localized: "Replace This Device")
-            case .pullFromICloud: String(localized: "Pull from iCloud")
-            }
+        static func replaceDevice(token: UUID) -> Self {
+            Self(
+                title: "Replace This Device’s Copy?",
+                message: "Replace Ohm’s data on this device with the copy in iCloud.",
+                confirmTitle: "Replace This Device",
+                isDestructive: true,
+                operation: .replaceDevice(token: token)
+            )
         }
 
-        var role: ButtonRole? {
-            switch self {
-            case .replaceCloud, .replaceDevice: .destructive
-            case .pullFromICloud: nil
-            }
+        static var pullFromICloud: Self {
+            Self(
+                title: "Pull from iCloud?",
+                message: "Pull from iCloud to recover an incomplete download.",
+                confirmTitle: "Pull from iCloud",
+                isDestructive: false,
+                operation: .pullFromICloud
+            )
         }
 
         @MainActor
         func perform(on cloudSync: BrowserCloudSyncController) async {
-            switch self {
-            case .replaceCloud: await cloudSync.resolveUsingThisDevice()
-            case .replaceDevice: await cloudSync.resolveUsingICloud()
-            case .pullFromICloud: await cloudSync.pullFromICloud()
-            }
+            await operation.perform(on: cloudSync)
         }
     }
 
@@ -62,10 +69,11 @@ struct OrbitDevicesSettingsPane: View {
     let ohm: OhmIntelligenceHost?
 
     @Environment(BrowserCloudSyncController.self) private var cloudSync: BrowserCloudSyncController?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var pairingNearbyMac: BrowserNearbyDevice?
     @State private var pairingCode = ""
     @State private var pendingRemoveDevice: BrowserLinkedDevice?
-    @State private var pendingCloudSyncAction: CloudSyncAction?
+    @State private var pendingCloudSyncAction: CloudSyncConfirmation?
 
     private var sanitizedPairingCode: String {
         pairingCode.filter(\.isNumber)
@@ -172,7 +180,7 @@ struct OrbitDevicesSettingsPane: View {
                     #endif
                 }
 
-                Section("Linked Devices") {
+                Section {
                     if deviceLink.paired.isEmpty {
                         Text("No linked devices")
                             .foregroundStyle(.secondary)
@@ -185,10 +193,6 @@ struct OrbitDevicesSettingsPane: View {
                                         Text("Online")
                                             .font(.caption)
                                             .foregroundStyle(OhmStatusTone.success.color)
-                                    } else if device.lastSeenAt == .distantPast {
-                                        Text("Offline")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
                                     } else {
                                         Text(
                                             "Offline · Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))"
@@ -232,6 +236,14 @@ struct OrbitDevicesSettingsPane: View {
                             #endif
                         }
                     }
+                } header: {
+                    Text("Linked Devices")
+                } footer: {
+                    if deviceLink.canHost {
+                        Text(
+                            "Tabs & Read Ask shares tabs and lets linked devices view Ask threads without running prompts. Run Ask & Tabs also lets them run Ask and approve actions on this Mac."
+                        )
+                    }
                 }
             } else {
                 Section("Devices") {
@@ -244,12 +256,12 @@ struct OrbitDevicesSettingsPane: View {
             nearbyPairingSheet(for: mac)
         }
         .confirmationDialog(
-            pendingCloudSyncAction?.title ?? "",
+            pendingCloudSyncAction?.title ?? "Confirm iCloud Sync",
             isPresented: .isPresent($pendingCloudSyncAction),
             titleVisibility: .visible
         ) {
             if let action = pendingCloudSyncAction {
-                Button(action.confirmTitle, role: action.role) {
+                Button(action.confirmTitle, role: action.isDestructive ? .destructive : nil) {
                     pendingCloudSyncAction = nil
                     guard let cloudSync else { return }
                     Task { await action.perform(on: cloudSync) }
@@ -260,6 +272,12 @@ struct OrbitDevicesSettingsPane: View {
             if let action = pendingCloudSyncAction {
                 Text(action.message)
             }
+        }
+        .onChange(of: cloudSync?.reconciliationToken) { _, _ in
+            pendingCloudSyncAction = nil
+        }
+        .onChange(of: cloudSync?.isEnabled) { _, _ in
+            pendingCloudSyncAction = nil
         }
         .confirmationDialog(
             "Remove Linked Device?",
@@ -345,17 +363,17 @@ struct OrbitDevicesSettingsPane: View {
 
             if let conflict = cloudSync.conflict {
                 Text(
-                    "This device has \(conflict.localSpaceCount) Spaces (\(conflict.localRecordCount) items) and iCloud has \(conflict.cloudSpaceCount) Spaces (\(conflict.cloudRecordCount) items)."
+                    "This device has ^[\(conflict.localSpaceCount) Space](inflect: true) (^[\(conflict.localRecordCount) item](inflect: true)) and iCloud has ^[\(conflict.cloudSpaceCount) Space](inflect: true) (^[\(conflict.cloudRecordCount) item](inflect: true))."
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
                 Button("Keep This Device") {
-                    pendingCloudSyncAction = .replaceCloud
+                    pendingCloudSyncAction = .replaceCloud(token: cloudSync.reconciliationToken)
                 }
 
                 Button("Replace This Device with iCloud", role: .destructive) {
-                    pendingCloudSyncAction = .replaceDevice
+                    pendingCloudSyncAction = .replaceDevice(token: cloudSync.reconciliationToken)
                 }
             } else if cloudSync.isEnabled {
                 let isBusy = cloudSync.phase == .syncing || cloudSync.phase == .checking
@@ -370,7 +388,7 @@ struct OrbitDevicesSettingsPane: View {
                         pendingCloudSyncAction = .pullFromICloud
                     }
                     .buttonStyle(.borderless)
-                    .disabled(isBusy)
+                    .disabled(isBusy || cloudSync.phase.keepsCloudOutOfReach)
                 }
             }
         }
@@ -378,13 +396,13 @@ struct OrbitDevicesSettingsPane: View {
 
     private func statusColor(for tone: StatusTone?) -> Color {
         guard let tone else { return .secondary }
-        switch tone {
-        case .success: return OhmStatusTone.success.color
-        case .warning: return OhmStatusTone.warning.color
-        case .danger: return OhmStatusTone.danger.color
-        case .info: return OhmStatusTone.info.color
-        default: return .secondary
-        }
+        let rgb = colorScheme == .dark ? tone.dark : tone.light
+        return Color(
+            .sRGB,
+            red: Double(rgb.red) / 255,
+            green: Double(rgb.green) / 255,
+            blue: Double(rgb.blue) / 255
+        )
     }
 
     @ViewBuilder
@@ -521,6 +539,7 @@ struct OrbitPrivacySettingsPane: View {
                         spaceAccess: spaceAccess,
                         description: "Unlock \(space.settings.name) to view or clear browsing data."
                     )
+                    .id(space.id)
                 } else {
                     clearDataSection(for: space)
                     websiteDataSection

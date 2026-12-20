@@ -333,15 +333,6 @@ struct OrbitGeneralSettingsPane: View {
 // MARK: - Ad Blocker
 
 struct OrbitAdBlockerSettingsPane: View {
-    // MARK: - Types
-
-    private struct PausedSiteRow: Identifiable {
-        let site: SiteContentBlocking
-        let spaceName: String
-
-        var id: String { "\(site.spaceID.uuidString)|\(site.origin.displayName)" }
-    }
-
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -355,23 +346,12 @@ struct OrbitAdBlockerSettingsPane: View {
     @State private var newExceptionDomain = ""
     @State private var exceptionError: String?
 
-    private var pausedSiteRows: [PausedSiteRow] {
-        var seen = Set<String>()
+    private var blockingSites: [SiteContentBlocking] {
+        var seen = Set<SiteOrigin>()
         return core.state.blockingSites
-            .compactMap { site -> PausedSiteRow? in
-                guard let space = browser.spaceModel(site.spaceID), !spaceAccess.isLocked(space) else {
-                    return nil
-                }
-                let row = PausedSiteRow(site: site, spaceName: space.settings.name)
-                guard seen.insert(row.id).inserted else { return nil }
-                return row
-            }
-            .sorted { lhs, rhs in
-                if lhs.site.origin.displayName != rhs.site.origin.displayName {
-                    return lhs.site.origin.displayName.localizedStandardCompare(rhs.site.origin.displayName)
-                        == .orderedAscending
-                }
-                return lhs.spaceName.localizedStandardCompare(rhs.spaceName) == .orderedAscending
+            .filter { seen.insert($0.origin).inserted }
+            .sorted {
+                $0.origin.displayName.localizedCaseInsensitiveCompare($1.origin.displayName) == .orderedAscending
             }
     }
 
@@ -464,25 +444,18 @@ struct OrbitAdBlockerSettingsPane: View {
                         .foregroundStyle(.red)
                 }
 
-                if pausedSiteRows.isEmpty {
+                if blockingSites.isEmpty {
                     Text("No site exceptions")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(pausedSiteRows) { row in
+                    ForEach(blockingSites, id: \.origin) { site in
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.site.origin.displayName)
-                                if browser.spaceModels.count > 1 {
-                                    Text(row.spaceName)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                            Text(site.origin.displayName)
                             Spacer()
                             Button("Enable Blocking", systemImage: "shield") {
                                 _ = try? core.send(
                                     SetSiteContentBlocking(
-                                        spaceID: row.site.spaceID, origin: row.site.origin, blocks: true)
+                                        spaceID: site.spaceID, origin: site.origin, blocks: true)
                                 )
                             }
                             .buttonStyle(.borderless)
@@ -735,26 +708,26 @@ struct OrbitSpacesSettingsPane: View {
     private func saveRenamedSpace(_ space: SpaceModel) {
         let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if trimmed == space.settings.name {
+        let current = browser.spaceModel(space.id) ?? space
+        if trimmed == current.settings.name {
             renameError = nil
             renamingSpace = nil
             return
         }
-        guard !spaceAccess.isLocked(space) else {
+        guard !spaceAccess.isLocked(current) else {
             renameError = String(localized: "Unlock this Space before renaming it.")
             return
         }
-        let updated = browser.updateSpaceIdentity(
-            space.id,
+        if let rejection = browser.updateSpaceIdentity(
+            current.id,
             name: trimmed,
-            symbol: space.settings.symbol,
-            accent: space.settings.accent
-        )
-        if updated {
+            symbol: current.settings.symbol,
+            accent: current.settings.accent
+        ) {
+            renameError = rejection.localizedDescription
+        } else {
             renameError = nil
             renamingSpace = nil
-        } else {
-            renameError = String(localized: "Couldn’t rename this Space.")
         }
     }
 }

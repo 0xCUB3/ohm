@@ -2,17 +2,17 @@ import Foundation
 
 /// What a paired device may ask this one to do.
 enum BrowserDeviceLinkAccess: String, CaseIterable, Identifiable, Hashable, Sendable {
-    /// See and send tabs.
+    /// See and send tabs, and view Ask threads without running prompts.
     case tabsOnly
-    /// See and send tabs, and run Ask threads on this Mac.
+    /// See and send tabs, run Ask threads, and approve actions on this Mac.
     case askAndTabs
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .tabsOnly: String(localized: "Tabs Only")
-        case .askAndTabs: String(localized: "Ask & Tabs")
+        case .tabsOnly: String(localized: "Tabs & Read Ask")
+        case .askAndTabs: String(localized: "Run Ask & Tabs")
         }
     }
 

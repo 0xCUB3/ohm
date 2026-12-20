@@ -21,19 +21,35 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .handshakeFailed(let msg): return "Could not verify device identity: \(msg)"
+        case .handshakeFailed(let msg):
+            if msg.hasPrefix("Requires ") && msg.contains(" access") {
+                if msg.contains("Ohm Settings") {
+                    return msg
+                }
+                return
+                    "\(msg). In Ohm Settings → Devices on the host Mac, set this device’s access to Run Ask & Tabs."
+            }
+            if msg.hasPrefix("This device ") {
+                return msg
+            }
+            return "Could not verify device identity: \(msg)"
         case .unauthorizedScope(let req, let granted):
-            return "Requires \(req.title) access (currently \(granted.title))"
-        case .peerRevoked: return "This device link was revoked"
+            return
+                "Requires \(req.title) access (currently \(granted.title)). In Ohm Settings → Devices on the host Mac, set this device’s access to Run Ask & Tabs."
+        case .peerRevoked:
+            return "This device link was revoked on the host Mac. Pair the device again in Ohm Settings → Devices."
         case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
         case .pairingExpired: return "Pairing code expired — generate a fresh code"
         case .pairingLockedOut: return "Too many wrong codes — generate a new pairing code"
         case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
-        case .transportClosed: return "Connection closed"
+        case .transportClosed:
+            return
+                "Lost connection to the linked Mac. Make sure Ohm is open on that Mac and both devices are on the same network."
         case .invalidFrame(let msg): return "Corrupted frame: \(msg)"
         case .frameTooLarge(let size, let max): return "Frame size \(size) bytes exceeds limit of \(max) bytes"
-        case .timeout: return "Device did not answer in time"
+        case .timeout:
+            return "The linked Mac didn’t respond in time. Check that it’s awake and Ohm is running."
         }
     }
 }

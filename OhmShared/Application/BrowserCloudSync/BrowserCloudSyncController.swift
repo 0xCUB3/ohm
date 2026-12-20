@@ -25,10 +25,18 @@ final class BrowserCloudSyncController {
     /// iCloud sync's status, as the core last answered it.
     private(set) var status: CloudSyncStatus
 
+    /// Rotates whenever the active conflict or enablement changes so stale
+    /// confirmation dialogs cannot resolve a different reconciliation.
+    private(set) var reconciliationToken = UUID()
+
     var isEnabled: Bool {
         get { status.isEnabled }
         set {
             guard newValue != status.isEnabled else { return }
+            if !newValue {
+                accountGeneration += 1
+                reconciliationToken = UUID()
+            }
             let steps = advance(SetCloudSyncEnabled(isEnabled: newValue))
             Task { await take(steps) }
         }
@@ -77,6 +85,11 @@ final class BrowserCloudSyncController {
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
     /// Whether the core opened the transport's state in this process.
     @ObservationIgnored private var isTransportStateOpen = false
+    /// Monotonic counter incremented when sync is disabled or account
+    /// availability changes, preventing in-flight snapshots from overwriting
+    /// a different account's data.
+    @ObservationIgnored private var accountGeneration = 0
+    @ObservationIgnored private var latestAttempt: Int64 = 0
 
     // MARK: - Initializers
 
@@ -124,11 +137,17 @@ final class BrowserCloudSyncController {
         await run(RequestCloudPull())
     }
 
-    func resolveUsingThisDevice() async {
+    func resolveUsingThisDevice(matching token: UUID? = nil) async {
+        if let token {
+            guard token == reconciliationToken, conflict != nil, status.isEnabled else { return }
+        }
         await run(ChooseCloudCopy(usesCloud: false))
     }
 
-    func resolveUsingICloud() async {
+    func resolveUsingICloud(matching token: UUID? = nil) async {
+        if let token {
+            guard token == reconciliationToken, conflict != nil, status.isEnabled else { return }
+        }
         await run(ChooseCloudCopy(usesCloud: true))
     }
 
@@ -151,6 +170,8 @@ final class BrowserCloudSyncController {
 
     /// Starts sync again against whichever account is signed in now.
     func accountAvailabilityDidChange() async {
+        accountGeneration += 1
+        reconciliationToken = UUID()
         await run(ObserveCloudAccountAvailability())
     }
 
@@ -225,7 +246,15 @@ final class BrowserCloudSyncController {
     /// steps to take.
     private func advance(_ intent: some CloudSyncControlIntent) -> [CloudSyncStep] {
         guard let advanced = (try? core.send(intent))?.compactMap(\.cloudSyncAdvanced).first else { return [] }
+        let previousConflict = status.conflict
+        let previousEnabled = status.isEnabled
         status = advanced.status
+        if let maxAttempt = advanced.steps.map(\.attempt).max() {
+            latestAttempt = max(latestAttempt, maxAttempt)
+        }
+        if status.conflict != previousConflict || status.isEnabled != previousEnabled {
+            reconciliationToken = UUID()
+        }
         return advanced.steps
     }
 
@@ -315,15 +344,23 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     }
 
     func applyChosenCopy(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { observed in
-            let records = try await self.remote().loadSnapshot()
+        let capturedGeneration = accountGeneration
+        var observed: Int?
+        do {
+            let records = try await remote().loadSnapshot()
             observed = records.count
-            if step.usesCloud {
-                try await self.deliver(ReplaceWithCloudRecords(records: records))
-            } else {
-                try await self.deliver(OverwriteCloud(records: records))
+            guard capturedGeneration == accountGeneration, step.attempt >= latestAttempt, status.isEnabled else {
+                return []
             }
-            return CloudCopyApplied(attempt: step.attempt, usesCloud: step.usesCloud, cloudRecords: records.count)
+            if step.usesCloud {
+                try await deliver(ReplaceWithCloudRecords(records: records))
+            } else {
+                try await deliver(OverwriteCloud(records: records))
+            }
+            return advance(
+                CloudCopyApplied(attempt: step.attempt, usesCloud: step.usesCloud, cloudRecords: records.count))
+        } catch {
+            return failed(step, error, observed: observed)
         }
     }
 
