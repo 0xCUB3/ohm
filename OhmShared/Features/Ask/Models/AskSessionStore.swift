@@ -129,6 +129,7 @@ final class AskSessionStore {
         self.remote = remote
         self.deviceLink = deviceLink
         self.archive = archive
+        Self.migrateWorkingShelfPreferenceIfNeeded()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
         // any remote memory receipts and legacy forgotten local receipts left
         // in an older archive so note identifiers, titles, scopes, paths, or
@@ -790,22 +791,36 @@ final class AskSessionStore {
     /// Returns whether a queued follow-up may auto-dispatch when the active turn completes.
     func canAutoDispatchQueued(_ queued: QueuedAskFollowUp, in thread: BrowserAskThread) -> Bool {
         guard sendBlocker(in: thread) == nil else { return false }
-        guard let isSpaceLocked else { return true }
         let tabLookup = spaceIDForTab ?? { _ in nil }
-        guard isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: tabLookup) else {
-            return false
-        }
+        let ownership = thread.spaceOwnership(spaceIDForTab: tabLookup)
+        guard !ownership.hasUnresolvedReference else { return false }
+        var spaceIDs = ownership.spaceIDs
         if let page = queued.page {
-            if let spaceID = page.spaceID, isSpaceLocked(spaceID) { return false }
-            if let tabID = page.tabID, let spaceID = tabLookup(tabID), isSpaceLocked(spaceID) { return false }
+            if let spaceID = page.spaceID { spaceIDs.insert(spaceID) }
+            if let tabID = page.tabID {
+                if let resolved = tabLookup(tabID) {
+                    spaceIDs.insert(resolved)
+                } else if page.spaceID == nil {
+                    return false
+                }
+            }
             if let sources = page.sources {
                 for source in sources {
-                    if let spaceID = source.spaceID, isSpaceLocked(spaceID) { return false }
-                    if let spaceID = tabLookup(source.id), isSpaceLocked(spaceID) { return false }
+                    if let spaceID = source.spaceID { spaceIDs.insert(spaceID) }
+                    if let resolved = tabLookup(source.id) {
+                        spaceIDs.insert(resolved)
+                    } else if source.spaceID == nil {
+                        return false
+                    }
                 }
             }
         }
-        return true
+        guard let isSpaceLocked else { return spaceIDs.isEmpty }
+        return spaceIDs.allSatisfy { !isSpaceLocked($0) }
+    }
+
+    private static func migrateWorkingShelfPreferenceIfNeeded() {
+        _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
     }
 
     private func dequeueNextFollowUp(in threadID: UUID) -> QueuedAskFollowUp? {

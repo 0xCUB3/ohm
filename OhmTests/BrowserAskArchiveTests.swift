@@ -726,6 +726,16 @@ final class BrowserAskArchiveTests: XCTestCase {
         await waitUntil { store.queuedFollowUps(in: tabThread.id).isEmpty }
         XCTAssertEqual(store.thread(tabThread.id)?.turns.count, 1)
         XCTAssertTrue(store.queuedFollowUps(in: tabThread.id).isEmpty)
+
+        // Unresolved queued tab/source reference fails closed even when lock hook returns unlocked.
+        let unresolvedPage = BrowserAskPageContext(link: nil, title: "Closed Tab", tabID: UUID())
+        let unresolvedItem = QueuedAskFollowUp(prompt: "Read closed tab", page: unresolvedPage, attachments: [])
+        XCTAssertFalse(store.canAutoDispatchQueued(unresolvedItem, in: tabThread))
+
+        // Absent lock hook fails closed for any Space-scoped thread or page.
+        store.isSpaceLocked = nil
+        let spaceScopedItem = QueuedAskFollowUp(prompt: "Scoped", page: page, attachments: [])
+        XCTAssertFalse(store.canAutoDispatchQueued(spaceScopedItem, in: globalThread))
     }
 
     @MainActor
