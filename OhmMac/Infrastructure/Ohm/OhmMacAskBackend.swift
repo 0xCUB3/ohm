@@ -49,6 +49,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     // MARK: - Static Variables
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "MacAskBackend")
+    static let maxWarmIdleTransports = 2
 
     // MARK: - Variables
 
@@ -78,6 +79,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     /// Each thread's active agent, kept so its session stays warm between turns.
     private var transports: [UUID: ThreadTransport] = [:]
+    /// Maximum number of idle warm agent transports kept resident across threads.
+    private let maxWarmIdleTransports: Int
+    /// Monotonic usage counter for LRU hibernation of idle warm transports.
+    private var transportUseSequence: UInt64 = 0
+    /// Last-used sequence number per thread whose transport may hold a warm subprocess.
+    private var transportLastUsed: [UUID: UInt64] = [:]
+    /// In-flight LRU hibernation stop tasks so a reactivated thread waits cleanly.
+    private var hibernatingTasks: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     /// Persisted ACP `sessionId` values per thread for `session/load` reconnects.
     private let acpSessionArchive = OhmLocalArchive<[UUID: SavedACPSession]>("Ask", "acp-sessions.json")
     private var acpSessions: [UUID: SavedACPSession] = [:]
@@ -115,9 +124,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     // MARK: - Initializers
 
-    init(browser: OhmOhmBrowserBridge, memory: OhmLocalMemoryBackend) {
+    init(
+        browser: OhmOhmBrowserBridge,
+        memory: OhmLocalMemoryBackend,
+        maxWarmIdleTransports: Int = OhmMacAskBackend.maxWarmIdleTransports
+    ) {
         self.browser = browser
         self.memory = memory
+        self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.acpSessions = acpSessionArchive.read() ?? [:]
         browser.onPersonStopped = { [weak self] in self?.stopRunningTurns() }
         credentialsObserver = NotificationCenter.default.addObserver(
@@ -271,6 +285,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             }
             pendingEvictions.remove(threadID)
             transports.removeValue(forKey: threadID)
+            transportLastUsed.removeValue(forKey: threadID)
+            hibernatingTasks.removeValue(forKey: threadID)?.task.cancel()
             await entry.transport.stop()
         }
     }
@@ -314,11 +330,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     self.pendingEvictions.remove(request.threadID) != nil,
                     let evicted = self.transports.removeValue(forKey: request.threadID)
                 {
+                    self.transportLastUsed.removeValue(forKey: request.threadID)
+                    self.hibernatingTasks.removeValue(forKey: request.threadID)?.task.cancel()
                     await evicted.transport.stop()
                 }
                 if self.turnTasks[request.threadID]?.turnID == request.turnID {
+                    if self.transportLastUsed[request.threadID] != nil {
+                        self.markTransportUsed(request.threadID)
+                    }
                     self.turnTasks[request.threadID] = nil
                 }
+                self.hibernateIdleTransports(excluding: [])
                 continuation.finish()
             }
             self.turnTasks[request.threadID] = (request.turnID, task, false)
@@ -354,7 +376,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if harnesses.isEmpty {
             _ = await providers()
         }
-        guard let origin = recheckOrigin(),
+        guard recheckOrigin() != nil,
             let resolvedProviderID = providerID ?? preferredProviderID(),
             let harness = harnesses[resolvedProviderID],
             harness.authStatus == .authenticated || harness.authStatus == .configured
@@ -380,6 +402,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let active = transport(
                 for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
         else { return }
+        while let pendingStop = hibernatingTasks[threadID] {
+            await pendingStop.task.value
+        }
+        guard recheckOrigin() != nil else { return }
+        markTransportUsed(threadID)
+        hibernateIdleTransports(excluding: [threadID])
+        guard recheckOrigin() != nil else { return }
         let trustDialMode: TrustDialMode = OhmAskTrust.saved.dial == .look ? .look : .ask
         // Keep `approvalHandler` presence identical to `run(...)` so Codex's WarmKey.approvalPolicy matches.
         let prewarmHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
@@ -408,7 +437,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
             resumeSessionID: savedACP,
             server: host.server)
         await active.transport.prewarm(request: harnessRequest)
-        _ = origin
+        if !hasActiveTurn(for: threadID) {
+            hibernateIdleTransports(excluding: [])
+        }
     }
 
     private func preferredProviderID() -> String? {
@@ -442,6 +473,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if pendingEvictions.remove(request.threadID) != nil,
             let evicted = transports.removeValue(forKey: request.threadID)
         {
+            transportLastUsed.removeValue(forKey: request.threadID)
+            hibernatingTasks.removeValue(forKey: request.threadID)?.task.cancel()
             await evicted.transport.stop()
         }
         guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
@@ -500,6 +533,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
         else {
             sawTerminal = true
             continuation.yield(.failed(String(localized: "Install Claude Code or Codex to use Ask on this Mac.")))
+            return
+        }
+        while let pendingStop = hibernatingTasks[request.threadID] {
+            await pendingStop.task.value
+        }
+        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
+            turns.isActive(threadID: request.threadID, turnID: request.turnID)
+        else {
+            return
+        }
+        markTransportUsed(request.threadID)
+        hibernateIdleTransports(excluding: [request.threadID])
+        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
+            turns.isActive(threadID: request.threadID, turnID: request.turnID)
+        else {
             return
         }
         let savedACP = acpResumeID(
@@ -752,6 +800,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             turns.revoke(threadID: threadID)
             threadHosts[threadID]?.activeTurn = nil
             guard let transport = transports[threadID]?.transport else { continue }
+            transportLastUsed.removeValue(forKey: threadID)
             if !Self.resumesNatively(transport.kind) {
                 transports[threadID]?.handoffDelivered = false
                 transports[threadID]?.lastPrefetchedPage = nil
@@ -765,6 +814,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// context without duplicating prior turns on Claude Code or Codex.
     private func stopCachedTransport(for threadID: UUID, matching expected: (any HarnessTransport)? = nil) async {
         guard let entry = transports[threadID], expected == nil || entry.transport === expected else { return }
+        transportLastUsed.removeValue(forKey: threadID)
         if !Self.resumesNatively(entry.transport.kind) {
             transports[threadID]?.handoffDelivered = false
             transports[threadID]?.lastPrefetchedPage = nil
@@ -796,6 +846,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             acpSessionArchive.write(acpSessions)
         }
         let evicted = transports.removeValue(forKey: threadID)
+        transportLastUsed.removeValue(forKey: threadID)
+        hibernatingTasks.removeValue(forKey: threadID)?.task.cancel()
         let host = threadHosts.removeValue(forKey: threadID)
         if !hasActiveTurns { browser.release() }
         if evicted != nil || host != nil {
@@ -814,6 +866,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
         openingHosts.removeAll()
         for (_, entry) in transports { await entry.transport.stop() }
         transports.removeAll()
+        transportLastUsed.removeAll()
+        let pendingHibernations = hibernatingTasks.values.map(\.task)
+        hibernatingTasks.removeAll()
+        for task in pendingHibernations { await task.value }
         pendingEvictions.removeAll()
         let hosts = threadHosts.values
         threadHosts.removeAll()
@@ -823,6 +879,44 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     // MARK: - Actions - Agents
+
+    private func markTransportUsed(_ threadID: UUID) {
+        transportUseSequence &+= 1
+        transportLastUsed[threadID] = transportUseSequence
+    }
+
+    /// Stops the oldest idle warm agent subprocesses beyond `maxWarmIdleTransports`
+    /// while preserving persisted session state so hibernated threads resume transparently.
+    private func hibernateIdleTransports(excluding protectedIDs: Set<UUID>) {
+        let activeIDs = Set(transports.keys.filter { hasActiveTurn(for: $0) })
+        let tracked = transportLastUsed.filter { transports[$0.key] != nil }
+        let toHibernate = SubprocessLifecycle.idleIDsToHibernate(
+            lastUsed: tracked,
+            activeIDs: activeIDs,
+            protectedIDs: protectedIDs,
+            maxIdle: maxWarmIdleTransports
+        )
+        for threadID in toHibernate {
+            guard !hasActiveTurn(for: threadID),
+                !protectedIDs.contains(threadID),
+                let entry = transports[threadID]
+            else { continue }
+            transportLastUsed.removeValue(forKey: threadID)
+            if !Self.resumesNatively(entry.transport.kind), acpSessions[threadID] == nil {
+                transports[threadID]?.handoffDelivered = false
+                transports[threadID]?.lastPrefetchedPage = nil
+            }
+            let token = UUID()
+            let priorStop = hibernatingTasks[threadID]?.task
+            let stopTask = Task { @MainActor [weak self] in
+                await priorStop?.value
+                await entry.transport.stop()
+                guard let self, self.hibernatingTasks[threadID]?.token == token else { return }
+                self.hibernatingTasks.removeValue(forKey: threadID)
+            }
+            hibernatingTasks[threadID] = (token, stopTask)
+        }
+    }
 
     private func transport(
         for threadID: UUID, providerID: String, spawnDirectoryPath: String
@@ -839,7 +933,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return (kept.transport, kept.sessionID, !kept.handoffDelivered)
         }
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
-        if let replaced = transports[threadID]?.transport { Task { await replaced.stop() } }
+        if let replaced = transports[threadID]?.transport {
+            transportLastUsed.removeValue(forKey: threadID)
+            Task { await replaced.stop() }
+        }
         let entry = ThreadTransport(
             providerID: providerID, sessionID: UUID(), fingerprint: fingerprint,
             spawnDirectoryPath: spawnDirectoryPath, transport: transport,

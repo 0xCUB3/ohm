@@ -252,7 +252,6 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     || request.resumeSessionID == request.sessionID.uuidString)
             {
                 await pending.value
-                cancelIdleReap()
                 guard generation == turnGeneration, !Task.isCancelled else {
                     return AsyncStream { $0.finish() }
                 }
@@ -406,7 +405,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                             }
                             await self.clearStreamTask(generation: generation)
                             if !Task.isCancelled {
-                                continuation.yield(.failed(message: failureMessage ?? candidateMsg))
+                                continuation.yield(
+                                    .failed(message: Self.formatErrorMessage(failureMessage ?? candidateMsg)))
                             }
                             continuation.finish()
                             return
@@ -452,7 +452,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                                 {
                                     await self.markSessionStarted(request.sessionID)
                                 }
-                                continuation.yield(.failed(message: terminalMsg))
+                                continuation.yield(.failed(message: Self.formatErrorMessage(terminalMsg)))
                             }
                         }
                         continuation.finish()
@@ -529,8 +529,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                                 message: ActivityClock.timeoutMessage(
                                     agentName: "Claude Code", reason: timeoutReason)))
                     } else {
-                        continuation.yield(
-                            .failed(message: state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail))
+                        let terminalMsg = state.rawTail.isEmpty ? "claude exited without a result" : state.rawTail
+                        continuation.yield(.failed(message: Self.formatErrorMessage(terminalMsg)))
                     }
                 }
                 continuation.finish()
@@ -1070,15 +1070,39 @@ public actor ClaudeCodeHarness: HarnessTransport {
             if isError {
                 let errors = (obj["errors"] as? [String] ?? []).joined(separator: "; ")
                 let fallback = Self.resultErrorFallback(subtype: obj["subtype"] as? String)
-                events.append(.failed(message: [resultText, errors].first { !$0.isEmpty } ?? fallback))
+                let raw = [resultText, errors].first { !$0.isEmpty } ?? fallback
+                events.append(.failed(message: Self.formatErrorMessage(raw)))
             }
             return events
         }
 
         if type == "error", let msg = (obj["error"] as? [String: Any])?["message"] as? String {
-            return [.failed(message: msg)]
+            return [.failed(message: Self.formatErrorMessage(msg))]
         }
         return []
+    }
+
+    static func isAuthError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("please run /login")
+            || lower.contains("not logged in")
+            || lower.contains("invalid api key")
+            || lower.contains("api key is invalid")
+            || lower.contains("invalid x-api-key")
+            || lower.contains("authentication_error")
+            || lower.contains("authentication required")
+            || lower.contains("not authenticated")
+            || lower.contains("unauthenticated")
+            || lower.contains("oauth token has expired")
+            || lower.contains("oauth token revoked")
+            || lower.contains("failed to refresh oauth token")
+    }
+
+    static func formatErrorMessage(_ message: String) -> String {
+        if isAuthError(message) {
+            return "Sign in to Claude Code with `claude auth login` or check Settings → Providers."
+        }
+        return message
     }
 
     static func resultErrorFallback(subtype: String?) -> String {

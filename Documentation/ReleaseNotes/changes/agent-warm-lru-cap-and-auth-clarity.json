@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "ask-warm-agent-ram-cap",
+      "category": "improved",
+      "message": "Ask now caps background warm agent processes to save memory, automatically resuming older threads when you return to them.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-claude-codex-auth-errors",
+      "category": "fixed",
+      "message": "Claude Code and Codex sign-in and startup failures now show clear, actionable messages instead of raw CLI prompts or silent fallbacks.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

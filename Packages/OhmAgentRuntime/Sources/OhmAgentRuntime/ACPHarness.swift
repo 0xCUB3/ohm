@@ -303,7 +303,6 @@ public actor ACPHarness: HarnessTransport {
         if let pending = prewarmTask {
             if prewarmKey == requestedKey {
                 await pending.value
-                cancelIdleReap()
                 guard generation == turnGeneration, !Task.isCancelled else {
                     return AsyncStream { $0.finish() }
                 }
@@ -971,7 +970,7 @@ public actor ACPHarness: HarnessTransport {
 
     private static func formatCallError(_ error: CallError, displayName: String) -> String {
         if isAuthError(error) {
-            return "Authentication required. Sign in to \(displayName) in Settings → Ask → Providers."
+            return "Authentication required. Sign in to \(displayName) in Settings → Providers."
         }
         return error.message
     }

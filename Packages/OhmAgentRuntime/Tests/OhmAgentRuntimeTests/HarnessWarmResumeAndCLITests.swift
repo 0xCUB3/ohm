@@ -256,7 +256,7 @@ struct ACPAuthAndEnvironmentTests {
         }
         await harness.stop()
         #expect(
-            failure?.contains("Authentication required. Sign in to Antigravity in Settings → Ask → Providers.") == true)
+            failure?.contains("Authentication required. Sign in to Antigravity in Settings → Providers.") == true)
     }
 
     @Test("extractClaudeAuthURL requires oauth, authorize, or login path on allowed host")

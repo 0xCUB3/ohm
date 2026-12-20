@@ -54,8 +54,198 @@ struct RuntimeEdgeCaseTests {
 
     @Test("Claude: exiting without a result fails with the last stderr line instead of completing empty")
     func claudeExitWithoutResultFails() async throws {
-        let events = try await runFakeCLI(["Error: Invalid API key"]) { ClaudeCodeHarness(executablePath: $0) }
-        #expect(terminalEvents(events) == [.failed(message: "Error: Invalid API key")])
+        let events = try await runFakeCLI(["Error: connection reset"]) { ClaudeCodeHarness(executablePath: $0) }
+        #expect(terminalEvents(events) == [.failed(message: "Error: connection reset")])
+    }
+
+    @Test("Claude: auth and /login errors rewrite to a friendly sign-in message")
+    func claudeAuthErrorsRewriteCleanly() async throws {
+        for raw in [
+            "Invalid API key · Please run /login",
+            "Not logged in · Please run /login",
+            "Error: Invalid API key",
+            #"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+            "invalid x-api-key",
+        ] {
+            let formatted = ClaudeCodeHarness.formatErrorMessage(raw)
+            #expect(formatted.contains("claude auth login"))
+            #expect(formatted.contains("Settings → Providers"))
+            #expect(!formatted.contains("/login"))
+        }
+        #expect(ClaudeCodeHarness.formatErrorMessage("API Error: 529 overloaded") == "API Error: 529 overloaded")
+
+        let events = try await runFakeCLI(["Not logged in · Please run /login"]) {
+            ClaudeCodeHarness(executablePath: $0)
+        }
+        #expect(
+            terminalEvents(events) == [
+                .failed(message: "Sign in to Claude Code with `claude auth login` or check Settings → Providers.")
+            ])
+    }
+
+    @Test("Codex: app-server handshake error surfaces directly instead of falling back to exec")
+    func codexAppServerHandshakeFailureDoesNotFallback() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-codex-handshake-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("calls.log")
+        let script = dir.appendingPathComponent("mock-codex-auth-fail.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        with open(\(String(reflecting: logURL.path)), "a") as f:
+            f.write(" ".join(sys.argv[1:]) + "\\n")
+        if "features" in sys.argv:
+            sys.exit(1)
+        if "exec" in sys.argv:
+            sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "unexpected exec fallback"}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
+            sys.stdout.flush()
+            sys.exit(0)
+        for raw in sys.stdin:
+            msg = json.loads(raw)
+            if msg.get("method") == "initialize":
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "Not logged in"}}) + "\\n")
+                sys.stdout.flush()
+                sys.exit(1)
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let policy = AgentPolicyContext(
+            isPrivateSpace: false,
+            trustDialMode: .ask,
+            approvalHandler: { @Sendable _ in false }
+        )
+        let harness = CodexHarness(executablePath: script.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        var events: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi", policyContext: policy)) {
+            events.append(event)
+        }
+        await harness.stop()
+
+        #expect(
+            terminalEvents(events) == [
+                .failed(message: "Sign in to Codex with `codex login` or check Settings → Providers.")
+            ])
+        #expect(!CodexHarness.isAppServerUnavailable(forExecutable: script.path))
+        let logged = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        #expect(!logged.contains("exec"))
+
+        let mcp401 =
+            "codex app-server exited before initialize response. stderr: MCP server 'linear' returned 401 Unauthorized"
+        #expect(!CodexHarness.isAuthError(mcp401))
+        #expect(CodexHarness.formatAppServerFailureMessage(mcp401) == mcp401)
+        #expect(CodexHarness.isAuthError("Unauthorized"))
+        #expect(
+            CodexHarness.isAuthError("codex app-server exited before initialize response. stderr: Run `codex login`"))
+    }
+
+    @Test("Codex: unsupported app-server blocks approval-required turns and falls back when approvals are off")
+    func codexUnsupportedAppServerRespectsApprovalPolicy() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-codex-legacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let script = dir.appendingPathComponent("mock-codex-legacy.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        if "features" in sys.argv:
+            sys.exit(1)
+        if "app-server" in sys.argv:
+            sys.stderr.write("error: unrecognized subcommand 'app-server'\\n")
+            sys.stderr.flush()
+            sys.exit(2)
+        if "exec" in sys.argv:
+            sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "legacy ok"}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
+            sys.stdout.flush()
+            sys.exit(0)
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let harness = CodexHarness(executablePath: script.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        let askPolicy = AgentPolicyContext(
+            isPrivateSpace: false,
+            trustDialMode: .ask,
+            approvalHandler: { @Sendable _ in false }
+        )
+        var askEvents: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi", policyContext: askPolicy)) {
+            askEvents.append(event)
+        }
+        #expect(terminalEvents(askEvents) == [.failed(message: CodexHarness.unsupportedApprovalsMessage)])
+        #expect(CodexHarness.isAppServerUnavailable(forExecutable: script.path))
+
+        let lookPolicy = AgentPolicyContext(isPrivateSpace: false, trustDialMode: .look, approvalHandler: nil)
+        var lookEvents: [HarnessEvent] = []
+        for await event in await harness.start(request: HarnessRequest(prompt: "hi", policyContext: lookPolicy)) {
+            lookEvents.append(event)
+        }
+        await harness.stop()
+        #expect(terminalEvents(lookEvents) == [.completed(finalText: "legacy ok")])
+
+        // Older builds with `app-server` but no `--listen` flag also fall back when approvals are off.
+        let listenScript = dir.appendingPathComponent("mock-codex-no-listen.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        if "features" in sys.argv:
+            sys.exit(1)
+        if "app-server" in sys.argv:
+            sys.stderr.write("error: unexpected argument '--listen' found\\n")
+            sys.stderr.flush()
+            sys.exit(2)
+        if "exec" in sys.argv:
+            sys.stdout.write(json.dumps({"type": "item.completed", "item": {"id": "i1", "type": "agent_message", "text": "no-listen ok"}}) + "\\n")
+            sys.stdout.write(json.dumps({"type": "turn.completed"}) + "\\n")
+            sys.stdout.flush()
+            sys.exit(0)
+        """.write(to: listenScript, atomically: true, encoding: .utf8)
+        chmod(listenScript.path, 0o755)
+
+        let listenHarness = CodexHarness(executablePath: listenScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        var listenEvents: [HarnessEvent] = []
+        for await event in await listenHarness.start(request: HarnessRequest(prompt: "hi", policyContext: lookPolicy)) {
+            listenEvents.append(event)
+        }
+        await listenHarness.stop()
+        #expect(terminalEvents(listenEvents) == [.completed(finalText: "no-listen ok")])
+        #expect(CodexHarness.isAppServerUnavailable(forExecutable: listenScript.path))
+    }
+
+    @Test("Warm transport LRU selects oldest idle threads while sparing active and protected ones")
+    func warmTransportLRUEvictionOrder() {
+        let a = UUID()
+        let b = UUID()
+        let c = UUID()
+        let d = UUID()
+        let e = UUID()
+        let lastUsed: [UUID: UInt64] = [a: 1, b: 2, c: 3, d: 4, e: 5]
+
+        #expect(
+            SubprocessLifecycle.idleIDsToHibernate(
+                lastUsed: lastUsed, activeIDs: [a], protectedIDs: [b], maxIdle: 2
+            ) == [c]
+        )
+        #expect(
+            SubprocessLifecycle.idleIDsToHibernate(
+                lastUsed: lastUsed, activeIDs: [a, b], protectedIDs: [c], maxIdle: 2
+            ).isEmpty
+        )
+        #expect(
+            SubprocessLifecycle.idleIDsToHibernate(
+                lastUsed: lastUsed, activeIDs: [], protectedIDs: [e], maxIdle: 2
+            ) == [a, b]
+        )
+        #expect(
+            SubprocessLifecycle.idleIDsToHibernate(
+                lastUsed: lastUsed, activeIDs: [d], protectedIDs: [e], maxIdle: 0
+            ) == [a, b, c]
+        )
     }
 
     @Test("Codex: turn.failed after partial text ends the turn once, with no trailing completion")

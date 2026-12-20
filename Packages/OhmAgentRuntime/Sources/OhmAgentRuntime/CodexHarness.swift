@@ -94,7 +94,8 @@ public actor CodexHarness: HarnessTransport {
     private enum AppServerStartResult: Sendable {
         case started(WarmAppServerSession)
         case resumeFailed(String)
-        case failed
+        case unsupported(String)
+        case failed(String)
     }
 
     private final class ActiveTurnBox: Sendable {
@@ -150,6 +151,8 @@ public actor CodexHarness: HarnessTransport {
     }
 
     static let appServerFailureTTL: TimeInterval = 30.0
+    static let unsupportedApprovalsMessage =
+        "This version of Codex does not support interactive approvals via app-server. Update Codex CLI or switch Ask to Read only or Full Access."
     private static let interruptSettleTimeout: Duration = .seconds(2)
     private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
@@ -323,6 +326,9 @@ public actor CodexHarness: HarnessTransport {
                 await self.incrementSpawnCount()
                 await self.finishPrewarm(generation: generation, session: session)
             } else {
+                if case .unsupported = result, !Task.isCancelled {
+                    Self.markAppServerUnavailable(forExecutable: execPath)
+                }
                 await self.finishPrewarm(generation: generation, session: nil)
             }
         }
@@ -366,7 +372,6 @@ public actor CodexHarness: HarnessTransport {
         if let pending = prewarmTask {
             if prewarmKey == requestedKey {
                 await pending.value
-                cancelIdleReap()
                 guard generation == turnGeneration, !Task.isCancelled else {
                     return AsyncStream { $0.finish() }
                 }
@@ -420,29 +425,20 @@ public actor CodexHarness: HarnessTransport {
                 var attemptResumeID = effectiveResumeID
                 var activeRequest =
                     (resumed?.didFallbackFromResume == true) ? request.withPrompt(request.fallbackPrompt) : request
-                if activeWarm == nil,
-                    transportMode == .appServer,
-                    !Self.isAppServerUnavailable(forExecutable: execPath)
-                {
-                    var startResult = Self.spawnAndStartAppServer(
-                        executablePath: execPath,
-                        packageRoot: packageRoot,
-                        extraEnvironment: extraEnv,
-                        codexHome: codexHome,
-                        ohmBinaryPath: ohmPath,
-                        ohmMCPBaseArgs: baseMCPArgs,
-                        request: activeRequest,
-                        key: requestedKey,
-                        resumeThreadID: attemptResumeID,
-                        timeoutSeconds: min(idleTimeout, 20.0),
-                        initialUsage: usageBaseline,
-                        handshakePIDBox: self.liveHandshakePID
-                    )
-                    if case .resumeFailed = startResult, attemptResumeID != nil, !Task.isCancelled {
-                        attemptResumeID = nil
-                        activeRequest = request.withPrompt(request.fallbackPrompt)
-                        await self.clearThreadID(for: request.sessionID)
-                        startResult = Self.spawnAndStartAppServer(
+                let approvalsRequired = Self.desiredApprovalPolicy(for: activeRequest) == "on-request"
+                if activeWarm == nil, transportMode == .appServer {
+                    if Self.isAppServerUnavailable(forExecutable: execPath) {
+                        if approvalsRequired {
+                            if !Task.isCancelled {
+                                continuation.yield(.failed(message: Self.unsupportedApprovalsMessage))
+                            }
+                            await self.clearProcessState(ifPID: nil)
+                            await self.clearStreamTask(generation: generation)
+                            continuation.finish()
+                            return
+                        }
+                    } else {
+                        var startResult = Self.spawnAndStartAppServer(
                             executablePath: execPath,
                             packageRoot: packageRoot,
                             extraEnvironment: extraEnv,
@@ -451,17 +447,56 @@ public actor CodexHarness: HarnessTransport {
                             ohmMCPBaseArgs: baseMCPArgs,
                             request: activeRequest,
                             key: requestedKey,
-                            resumeThreadID: nil,
+                            resumeThreadID: attemptResumeID,
                             timeoutSeconds: min(idleTimeout, 20.0),
-                            initialUsage: nil,
+                            initialUsage: usageBaseline,
                             handshakePIDBox: self.liveHandshakePID
                         )
-                    }
-                    if case .started(let session) = startResult {
-                        activeWarm = session
-                        await self.incrementSpawnCount()
-                    } else if !Task.isCancelled {
-                        Self.markAppServerUnavailable(forExecutable: execPath)
+                        if case .resumeFailed = startResult, attemptResumeID != nil, !Task.isCancelled {
+                            attemptResumeID = nil
+                            activeRequest = request.withPrompt(request.fallbackPrompt)
+                            await self.clearThreadID(for: request.sessionID)
+                            startResult = Self.spawnAndStartAppServer(
+                                executablePath: execPath,
+                                packageRoot: packageRoot,
+                                extraEnvironment: extraEnv,
+                                codexHome: codexHome,
+                                ohmBinaryPath: ohmPath,
+                                ohmMCPBaseArgs: baseMCPArgs,
+                                request: activeRequest,
+                                key: requestedKey,
+                                resumeThreadID: nil,
+                                timeoutSeconds: min(idleTimeout, 20.0),
+                                initialUsage: nil,
+                                handshakePIDBox: self.liveHandshakePID
+                            )
+                        }
+                        switch startResult {
+                        case .started(let session):
+                            activeWarm = session
+                            await self.incrementSpawnCount()
+                        case .unsupported:
+                            if !Task.isCancelled {
+                                Self.markAppServerUnavailable(forExecutable: execPath)
+                            }
+                            if approvalsRequired {
+                                if !Task.isCancelled {
+                                    continuation.yield(.failed(message: Self.unsupportedApprovalsMessage))
+                                }
+                                await self.clearProcessState(ifPID: nil)
+                                await self.clearStreamTask(generation: generation)
+                                continuation.finish()
+                                return
+                            }
+                        case .failed(let message), .resumeFailed(let message):
+                            if !Task.isCancelled {
+                                continuation.yield(.failed(message: Self.formatAppServerFailureMessage(message)))
+                            }
+                            await self.clearProcessState(ifPID: nil)
+                            await self.clearStreamTask(generation: generation)
+                            continuation.finish()
+                            return
+                        }
                     }
                 }
 
@@ -501,6 +536,16 @@ public actor CodexHarness: HarnessTransport {
                     }
                     Self.cleanupWarm(warm)
                     await self.clearProcessState(ifPID: warm.child.pid)
+                    if transportMode == .appServer {
+                        if !Task.isCancelled {
+                            let message = warm.child.stderr.annotate(
+                                "Codex app-server exited before starting the turn")
+                            continuation.yield(.failed(message: Self.formatAppServerFailureMessage(message)))
+                        }
+                        await self.clearStreamTask(generation: generation)
+                        continuation.finish()
+                        return
+                    }
                 }
 
                 // 2. One-shot `codex exec --json` path (also serves as seamless fallback).
@@ -946,6 +991,54 @@ public actor CodexHarness: HarnessTransport {
         return envPairs
     }
 
+    static func isUnsupportedAppServerError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        let hasAppServer = lower.contains("app-server")
+        guard hasAppServer else { return false }
+        return lower.contains("unrecognized subcommand")
+            || lower.contains("unknown subcommand")
+            || lower.contains("unknown command")
+            || lower.contains("invalid choice")
+            || lower.contains("invalid subcommand")
+            || lower.contains("no such subcommand")
+            || lower.contains("unexpected argument")
+    }
+
+    static func isAuthError(_ message: String) -> Bool {
+        let primary: String
+        let stderr: String?
+        if let marker = message.range(of: ". stderr: ") {
+            primary = String(message[..<marker.lowerBound]).lowercased()
+            stderr = String(message[marker.upperBound...]).lowercased()
+        } else {
+            primary = message.lowercased()
+            stderr = nil
+        }
+        if primary.contains("not logged in")
+            || primary.contains("authentication required")
+            || primary.contains("not authenticated")
+            || primary.contains("unauthenticated")
+            || primary.contains("invalid api key")
+            || primary.contains("api key is invalid")
+            || primary.contains("unauthorized")
+        {
+            return true
+        }
+        guard let stderr else { return false }
+        return stderr.contains("codex login")
+            || stderr.contains("not logged in")
+            || stderr.contains("invalid openai api key")
+            || stderr.contains("invalid api key")
+            || stderr.contains("api key is invalid")
+    }
+
+    static func formatAppServerFailureMessage(_ message: String) -> String {
+        if isAuthError(message) {
+            return "Sign in to Codex with `codex login` or check Settings → Providers."
+        }
+        return message
+    }
+
     private static func spawnAndStartAppServer(
         executablePath: String,
         packageRoot: String?,
@@ -984,18 +1077,34 @@ public actor CodexHarness: HarnessTransport {
         case .success(let spawned):
             child = spawned
             handshakePIDBox?.set(spawned.pid)
-        case .failure:
+        case .failure(let error):
             cleanupProfileDir()
-            return .failed
+            return .failed("posix_spawn failed for codex (\(error.status))")
         }
         defer { handshakePIDBox?.clear(ifMatching: child.pid) }
 
-        func abortHandshake(_ result: AppServerStartResult = .failed) -> AppServerStartResult {
+        func abortHandshake(_ result: AppServerStartResult) -> AppServerStartResult {
             SubprocessLifecycle.closeAndReap(child)
             cleanupProfileDir()
             return result
         }
-        if Task.isCancelled { return abortHandshake() }
+        func abortWithStderr(
+            _ fallback: String,
+            clock: ActivityClock,
+            classifyUnsupported: Bool = false
+        ) -> AppServerStartResult {
+            SubprocessLifecycle.closeAndReap(child)
+            cleanupProfileDir()
+            if let timeoutReason = clock.timeoutReason {
+                return .failed(ActivityClock.timeoutMessage(agentName: "Codex", reason: timeoutReason))
+            }
+            let message = child.stderr.annotate(fallback)
+            if classifyUnsupported && isUnsupportedAppServerError(message) {
+                return .unsupported(message)
+            }
+            return .failed(message)
+        }
+        if Task.isCancelled { return abortHandshake(.failed("Cancelled")) }
 
         var buffer = LineBuffer()
         let clock = ActivityClock()
@@ -1013,21 +1122,37 @@ public actor CodexHarness: HarnessTransport {
                         "capabilities": ["experimentalApi": true],
                     ],
                 ], to: child.inWriteFD)
-        else { return abortHandshake() }
+        else {
+            return abortWithStderr(
+                "codex app-server exited before initialize response", clock: clock, classifyUnsupported: true)
+        }
 
         var initialized = false
         while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let id = obj["id"] as? Int, id == 1 {
-                if obj["error"] != nil { return abortHandshake() }
+                if let err = obj["error"] as? [String: Any] {
+                    let message = (err["message"] as? String) ?? "codex app-server initialize failed"
+                    return abortWithStderr(message, clock: clock, classifyUnsupported: true)
+                }
+                if obj["error"] != nil {
+                    return abortWithStderr(
+                        "codex app-server initialize failed", clock: clock, classifyUnsupported: true)
+                }
                 initialized = true
                 break
             }
         }
-        guard initialized,
+        guard initialized else {
+            return abortWithStderr(
+                "codex app-server exited before initialize response", clock: clock, classifyUnsupported: true)
+        }
+        guard
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "method": "initialized", "params": [:]], to: child.inWriteFD)
-        else { return abortHandshake() }
+        else {
+            return abortWithStderr("codex app-server exited after initialize", clock: clock)
+        }
 
         let (threadMethod, threadParams) = appServerThreadParams(
             request: request,
@@ -1038,7 +1163,9 @@ public actor CodexHarness: HarnessTransport {
         guard
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "id": 2, "method": threadMethod, "params": threadParams], to: child.inWriteFD)
-        else { return abortHandshake() }
+        else {
+            return abortWithStderr("codex app-server exited before \(threadMethod) response", clock: clock)
+        }
 
         var threadID = ""
         var resolvedModel: String?
@@ -1046,11 +1173,11 @@ public actor CodexHarness: HarnessTransport {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let id = obj["id"] as? Int, id == 2 {
                 if let err = obj["error"] as? [String: Any] {
+                    let message = (err["message"] as? String) ?? "\(threadMethod) failed"
                     if threadMethod == "thread/resume" {
-                        let message = (err["message"] as? String) ?? "thread/resume failed"
                         return abortHandshake(.resumeFailed(message))
                     }
-                    return abortHandshake()
+                    return abortWithStderr(message, clock: clock)
                 }
                 let result = obj["result"] as? [String: Any]
                 let thread = result?["thread"] as? [String: Any]
@@ -1060,7 +1187,9 @@ public actor CodexHarness: HarnessTransport {
                 break
             }
         }
-        guard !threadID.isEmpty else { return abortHandshake() }
+        guard !threadID.isEmpty else {
+            return abortWithStderr("codex app-server exited before \(threadMethod) response", clock: clock)
+        }
 
         return .started(
             WarmAppServerSession(
