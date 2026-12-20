@@ -11,17 +11,42 @@ else
   mkdir -p "$derived_data"
 fi
 
+log_dir="$(mktemp -d /private/tmp/ohm-validation-logs.XXXXXX)"
+track_labels=()
+track_pids=()
+track_logs=()
+
 cleanup() {
+  local pid
+  if (( ${#track_pids[@]} > 0 )); then
+    for pid in "${track_pids[@]}"; do
+      kill "$pid" 2>/dev/null || true
+    done
+  fi
+  if [[ -n "${log_dir:-}" && -d "$log_dir" ]]; then
+    rm -rf "$log_dir"
+  fi
   if (( owns_derived_data )) && [[ -n "${derived_data:-}" && -d "$derived_data" ]]; then
     find "$derived_data" -depth -delete
   fi
 }
 trap cleanup EXIT INT TERM HUP
 
+start_track() {
+  local label="$1"
+  local log_name="$2"
+  shift 2
+  local log_file="$log_dir/$log_name.log"
+  "$@" >"$log_file" 2>&1 &
+  track_labels+=("$label")
+  track_pids+=($!)
+  track_logs+=("$log_file")
+}
+
 cd "$repository_root"
 # The script tests need Python 3.11 or newer; Xcode's own python3 is older.
 python=""
-for candidate in python3.13 python3.12 python3.11 python3; do
+for candidate in python3.14 python3.13 python3.12 python3.11 python3; do
   if command -v "$candidate" >/dev/null \
     && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
     python="$candidate"
@@ -29,21 +54,49 @@ for candidate in python3.13 python3.12 python3.11 python3; do
   fi
 done
 [[ -n "$python" ]] || { print -u2 "error: the script tests need Python 3.11 or newer on PATH."; exit 69; }
-"$python" -m unittest discover -s Scripts/Tests
+
 Scripts/bootstrap.sh
 
-xcodebuild \
-  -project Ohm.xcodeproj \
-  -scheme Ohm \
-  -destination 'platform=macOS,arch=arm64' \
-  -derivedDataPath "$derived_data" \
-  test
-
+macos_derived_data="$derived_data/macos"
+ios_derived_data="$derived_data/ios"
+mkdir -p "$macos_derived_data" "$ios_derived_data"
 ios_destination="${OHM_IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro,OS=latest}"
-xcodebuild \
-  -project Ohm.xcodeproj \
-  -scheme OhmMobile \
-  -destination "$ios_destination" \
-  -derivedDataPath "$derived_data" \
-  -only-testing:OhmMobileTests \
-  test
+
+start_track "script tests" script-tests \
+  "$python" -m unittest discover -s Scripts/Tests
+
+start_track "macOS tests" macos-tests \
+  xcodebuild \
+    -project Ohm.xcodeproj \
+    -scheme Ohm \
+    -destination 'platform=macOS,arch=arm64' \
+    -derivedDataPath "$macos_derived_data" \
+    test
+
+start_track "iOS tests" ios-tests \
+  xcodebuild \
+    -project Ohm.xcodeproj \
+    -scheme OhmMobile \
+    -destination "$ios_destination" \
+    -derivedDataPath "$ios_derived_data" \
+    -only-testing:OhmMobileTests \
+    test
+
+exit_code=0
+for i in {1..${#track_pids[@]}}; do
+  track_status=0
+  wait "${track_pids[$i]}" || track_status=$?
+  label="${track_labels[$i]}"
+  log_file="${track_logs[$i]}"
+  if (( track_status == 0 )); then
+    print "=== $label (passed) ==="
+    cat "$log_file"
+  else
+    print -u2 "=== $label (failed, exit $track_status) ==="
+    cat "$log_file" >&2
+    (( exit_code != 0 )) || exit_code="$track_status"
+  fi
+done
+track_pids=()
+
+exit "$exit_code"
