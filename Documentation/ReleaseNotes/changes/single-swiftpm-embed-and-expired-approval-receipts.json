@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "expired-approval-receipts",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Show a timed-out receipt when an Ask action approval expires instead of letting the card disappear silently."
+    },
+    {
+      "id": "ios-ask-failure-open-settings",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Offer Open Settings on failed Ask turns on iPhone and iPad."
+    },
+    {
+      "id": "single-swiftpm-embed-graph",
+      "category": "internal",
+      "platforms": ["mac"],
+      "message": "Build embedded ohm and ohmd helper tools from a single SwiftPM build graph."
+    }
+  ]
+}

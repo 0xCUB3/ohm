@@ -300,6 +300,7 @@ private struct OrbitMobileAskContent: View {
                                     ask.setDraft(prompt, for: thread.id)
                                     isComposerFocused = true
                                 },
+                                onOpenSettings: onOpenDevicesSettings,
                                 showsShareButton: true
                             )
                         }

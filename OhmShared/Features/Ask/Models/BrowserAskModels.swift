@@ -954,6 +954,8 @@ enum BrowserAskEvent: Sendable {
     case approval(BrowserAskApproval)
     /// Removes a pending approval that was cancelled or settled on the host.
     case approvalResolved(UUID)
+    /// Removes a pending approval that timed out on the host without an answer.
+    case approvalExpired(UUID)
     /// Replaces the turn's pending approval queue with the paired Mac's live queue.
     case approvalsSynced([BrowserAskApproval])
     /// Syncs confirmed action receipts from a paired Mac.

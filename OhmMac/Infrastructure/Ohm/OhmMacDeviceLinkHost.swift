@@ -355,7 +355,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return .completed(finalText: wireFinalText)
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
-        case .reply, .approvalResolved, .approvalsSynced, .actionReceiptsSynced,
+        case .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
             .workspacePathSynced, .workspaceBound, .memoryUsed, .remoteSession:
             return nil
         }

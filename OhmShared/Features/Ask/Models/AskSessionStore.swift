@@ -1496,6 +1496,20 @@ final class AskSessionStore {
             setTurn(turnID, in: id) { turn in
                 turn.pendingApprovals.removeAll { $0.id == approvalID }
             }
+        case .approvalExpired(let approvalID):
+            let receipt = thread(id)?.turns.first(where: { $0.id == turnID })?
+                .pendingApprovals.first(where: { $0.id == approvalID })
+                .map { approval in
+                    BrowserAskActionReceipt(
+                        id: approvalID,
+                        outcome: .skipped,
+                        summary: String(localized: "Timed out: \(approval.summary)"),
+                        detail: approval.site.isEmpty
+                            ? approval.candidatePath.map(Self.abbreviateHome)
+                            : approval.site
+                    )
+                }
+            commitApprovalRemoval(approvalID, turnID: turnID, threadID: id, receipt: receipt)
         case .approvalsSynced(let approvals):
             let activeIDs = Set(approvals.map(\.id))
             setTurn(turnID, in: id) { turn in

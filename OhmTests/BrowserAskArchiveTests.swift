@@ -1354,6 +1354,38 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testApprovalExpiredRemovesPendingAndRecordsTimedOutReceipt() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let approval = BrowserAskApproval(
+            id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
+        )
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let thread = store.startThread()
+        store.send("Submit", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.approval(approval))
+        await waitUntil { store.thread(thread.id)?.turns.last?.pendingApprovals == [approval] }
+
+        backend.emit(.approvalExpired(approval.id))
+        await waitUntil { store.thread(thread.id)?.turns.last?.pendingApprovals.isEmpty == true }
+
+        let receipt = try XCTUnwrap(store.thread(thread.id)?.turns.last?.actionReceipts.first)
+        XCTAssertEqual(receipt.id, approval.id)
+        XCTAssertEqual(receipt.outcome, .skipped)
+        XCTAssertEqual(receipt.summary, String(localized: "Timed out: \(approval.summary)"))
+        XCTAssertEqual(receipt.detail, approval.site)
+        backend.finishStream()
+    }
+
+    @MainActor
     func testHostTurnPreservesRequestedTurnIDInTurnAndEvents() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
