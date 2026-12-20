@@ -24,6 +24,9 @@ struct BrowserMacCommand {
     static let openLocation = BrowserMacCommand(
         .openLocation, actsOnPage: true, withoutWindow: .opensLocationInKeyQuickWindow, managesPalette: true,
         run: { $0.openLocation() })
+    static let toggleCommandBar = BrowserMacCommand(.toggleCommandBar, managesPalette: true) {
+        $0.chrome.toggleCommandBar()
+    }
     static let openFile = BrowserMacCommand(
         .openFile, isAvailable: { $0.supportsEngineCapability(.localFiles) },
         run: { $0.openFile() })
@@ -209,7 +212,8 @@ struct BrowserMacCommand {
 
     /// Every command the Mac shell runs, one for each kind the core names.
     static let all = [
-        newWindow, newBlankWindow, newTab, openLocation, openFile, newQuickWindow, newPrivateWindow, closeTabOrWindow,
+        newWindow, newBlankWindow, newTab, openLocation, toggleCommandBar, openFile, newQuickWindow, newPrivateWindow,
+        closeTabOrWindow,
         closeWindow,
         back, forward, reloadPage, stopLoading, reloadFromOrigin, toggleSelectedTabPinned, toggleSelectedTabSaved,
         returnToSavedAddress, duplicateTab,

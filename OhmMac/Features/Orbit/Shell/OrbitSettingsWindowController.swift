@@ -91,6 +91,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate {
         guard (notification.object as? NSWindow) === window else { return }
         let closing = window
         window = nil
+        closing?.setFrameAutosaveName("")
         Task { @MainActor [closing] in
             closing?.contentViewController = nil
         }

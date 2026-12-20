@@ -213,6 +213,15 @@ struct OrbitMacShellView: View {
                             canUseAsk: canUseAsk,
                             opensInNewTab: true
                         )
+                    case .commandBar:
+                        let resolved = BrowserDeviceAppearanceStore.shared.defaultCommandBarMode
+                        model.chrome.setPaletteAskMode(resolved == .ask && canUseAsk)
+                        paletteController.open(
+                            mode: nil,
+                            canUseAsk: canUseAsk,
+                            opensInNewTab: false,
+                            attachPage: model.pages.activePage != nil
+                        )
                     case .editLocation(let text):
                         paletteController.open(
                             mode: .search,

@@ -3,7 +3,7 @@
     {
       "id": "orbit-native-menu-bar-shortcuts",
       "category": "improved",
-      "message": "Command Bar (⌘K), Open Ask (⇧⌘A), and Toggle Ask (⌥⌘A) now route through the native menu bar and Shortcuts settings, yielding to custom bindings and focused web pages.",
+      "message": "Command Bar (⌘K), Open Ask (⇧⌘A), and Toggle Ask (⌥⌘A) are now customizable core commands in the native menu bar and Shortcuts settings, yielding to existing custom bindings.",
       "platforms": ["mac"]
     },
     {

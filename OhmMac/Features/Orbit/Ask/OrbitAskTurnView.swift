@@ -310,6 +310,7 @@ struct OrbitAskApprovalView: View {
     var takeOver: (() -> Void)? = nil
     var allowAlways: (() -> Void)? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showsDetail = false
     @State private var showsRemotePathEntry = false
     @State private var remoteFolderPath = ""
@@ -384,11 +385,17 @@ struct OrbitAskApprovalView: View {
             showsPrimary: !(approval.kind == .workspaceMissing && isRemoteHost),
             isResolving: isResolving,
             errorMessage: errorMessage,
+            usesBuiltInSurface: false,
             accessibilityPrefix: "orbit-ask-approval",
             secondaryActions: secondaryActions,
             onPrimary: primaryAction,
             onSkip: { answer(false, nil) },
             accessory: { approvalAccessory }
+        )
+        .orbitFloatCard(
+            cornerRadius: OrbitApprovalCard<EmptyView>.cornerRadius,
+            colorScheme: colorScheme,
+            elevated: false
         )
     }
 

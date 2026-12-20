@@ -24,6 +24,29 @@ struct OrbitApprovalCard<Accessory: View>: View {
         var id: String { field }
     }
 
+    private struct DismissButtonStyle: ButtonStyle {
+        let isHovered: Bool
+        let isDark: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(isHovered || configuration.isPressed ? Color.primary : Color.secondary)
+                .background {
+                    Circle()
+                        .fill(
+                            Color.primary.opacity(
+                                configuration.isPressed
+                                    ? (isDark ? 0.16 : 0.12)
+                                    : (isHovered ? (isDark ? 0.10 : 0.07) : 0)
+                            )
+                        )
+                }
+                .scaleEffect(configuration.isPressed ? 0.92 : 1)
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+        }
+    }
+
     // MARK: - Static Variables
 
     static var cornerRadius: CGFloat { 12 }
@@ -44,9 +67,10 @@ struct OrbitApprovalCard<Accessory: View>: View {
     var showsPrimary: Bool = true
     var primaryDisabled: Bool = false
     var isResolving: Bool = false
-    var resolvingMessage: String = String(localized: "Waiting for Mac…")
+    var resolvingMessage: String = String(localized: "Sending…")
     var errorMessage: String? = nil
     var isElevated: Bool = false
+    var usesBuiltInSurface: Bool = true
     var accessibilityPrefix: String = "orbit-approval"
     var secondaryActions: [SecondaryAction] = []
     let onPrimary: () -> Void
@@ -55,6 +79,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
     @ViewBuilder var accessory: () -> Accessory
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isDismissHovered = false
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -73,7 +98,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     private var buttonHitShape: some Shape {
         #if os(iOS)
-            Rectangle().inset(by: -8)
+            Rectangle().inset(by: -9)
         #else
             RoundedRectangle(cornerRadius: 6, style: .continuous)
         #endif
@@ -83,8 +108,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-
-        VStack(alignment: .leading, spacing: 8) {
+        let card = VStack(alignment: .leading, spacing: 8) {
             if threadTag != nil || onDismiss != nil {
                 headerRow
             }
@@ -128,13 +152,25 @@ struct OrbitApprovalCard<Accessory: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { cardBackground(in: shape) }
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09), lineWidth: 0.5) }
-        .shadow(
-            color: isElevated ? Color.black.opacity(isDark ? 0.42 : 0.14) : .clear, radius: isElevated ? 20 : 0,
-            y: isElevated ? 8 : 0
-        )
+
+        Group {
+            if usesBuiltInSurface {
+                card
+                    .background { cardBackground(in: shape) }
+                    .clipShape(shape)
+                    .overlay {
+                        shape.strokeBorder(
+                            isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09), lineWidth: 0.5)
+                    }
+                    .shadow(
+                        color: isElevated ? Color.black.opacity(isDark ? 0.42 : 0.14) : .clear,
+                        radius: isElevated ? 20 : 0,
+                        y: isElevated ? 8 : 0
+                    )
+            } else {
+                card
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityPrefix)
     }
@@ -156,11 +192,11 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
                         .frame(width: 20, height: 20)
                         .contentShape(buttonHitShape)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DismissButtonStyle(isHovered: isDismissHovered, isDark: isDark))
+                .onHover { isDismissHovered = $0 }
                 .accessibilityLabel(String(localized: "Dismiss"))
                 .help(String(localized: "Dismiss"))
                 .accessibilityIdentifier("\(accessibilityPrefix)-dismiss")
@@ -178,6 +214,9 @@ struct OrbitApprovalCard<Accessory: View>: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 4.5)
+                        #if os(iOS)
+                            .frame(minHeight: 26)
+                        #endif
                         .background(
                             Color.accentColor,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -263,6 +302,9 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4.5)
+                #if os(iOS)
+                    .frame(minHeight: 26)
+                #endif
                 .background(
                     Color.primary.opacity(0.07),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -279,8 +321,9 @@ extension OrbitApprovalCard where Accessory == EmptyView {
     init(
         approval: BrowserAskApproval, threadTag: String? = nil, prompt: String? = nil, subtitle: String? = nil,
         primaryTitle: String? = nil, showsPrimary: Bool = true, primaryDisabled: Bool = false,
-        isResolving: Bool = false, resolvingMessage: String = String(localized: "Waiting for Mac…"),
-        errorMessage: String? = nil, isElevated: Bool = false, accessibilityPrefix: String = "orbit-approval",
+        isResolving: Bool = false, resolvingMessage: String = String(localized: "Sending…"),
+        errorMessage: String? = nil, isElevated: Bool = false, usesBuiltInSurface: Bool = true,
+        accessibilityPrefix: String = "orbit-approval",
         secondaryActions: [SecondaryAction] = [], onPrimary: @escaping () -> Void, onSkip: @escaping () -> Void,
         onDismiss: (() -> Void)? = nil
     ) {
@@ -288,7 +331,8 @@ extension OrbitApprovalCard where Accessory == EmptyView {
             approval: approval, threadTag: threadTag, prompt: prompt, subtitle: subtitle, primaryTitle: primaryTitle,
             showsPrimary: showsPrimary, primaryDisabled: primaryDisabled, isResolving: isResolving,
             resolvingMessage: resolvingMessage, errorMessage: errorMessage, isElevated: isElevated,
-            accessibilityPrefix: accessibilityPrefix, secondaryActions: secondaryActions, onPrimary: onPrimary,
+            usesBuiltInSurface: usesBuiltInSurface, accessibilityPrefix: accessibilityPrefix,
+            secondaryActions: secondaryActions, onPrimary: onPrimary,
             onSkip: onSkip, onDismiss: onDismiss, accessory: { EmptyView() })
     }
 }

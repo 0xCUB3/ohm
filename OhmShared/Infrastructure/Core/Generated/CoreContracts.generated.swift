@@ -39903,6 +39903,7 @@ struct ShortcutCommand: Hashable, Sendable {
         case toggleAskPanel
         case openAsk
         case askAboutPage
+        case toggleCommandBar
     }
 
     let tag: Int
@@ -43138,6 +43139,37 @@ struct ShortcutCommand: Hashable, Sendable {
         spaceDirection: nil,
         runsWithoutWindow: false
     )
+    static let toggleCommandBar = ShortcutCommand(
+        tag: 87,
+        kind: .toggleCommandBar,
+        name: "toggleCommandBar",
+        section: ShortcutSection.everyday,
+        title: LocalizedStringResource("Command Bar"),
+        searchTerms: LocalizedStringResource("command palette bar search ask quick switch"),
+        menuTitle: nil,
+        symbol: "magnifyingglass",
+        requiredCapability: nil,
+        selects: nil,
+        number: nil,
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "k", isSpecialKey: false, modifiers: [.command]),
+                yieldsToOverrides: true
+            )
+        ],
+        paletteRest: nil,
+        offersInPalette: false,
+        isOptionAlternate: false,
+        isReservedFromPages: false,
+        defaultPreference: ShortcutPreference.preferOhm,
+        actsOnPage: false,
+        managesPalette: true,
+        waitsInPaletteUntilAvailable: false,
+        recentTabDirection: nil,
+        spaceDirection: nil,
+        runsWithoutWindow: false
+    )
 
     static let all: [ShortcutCommand] = [
         newWindow,
@@ -43226,7 +43258,8 @@ struct ShortcutCommand: Hashable, Sendable {
         returnToSavedAddress,
         toggleAskPanel,
         openAsk,
-        askAboutPage
+        askAboutPage,
+        toggleCommandBar
     ]
 
     static func named(_ name: String?) -> ShortcutCommand? {
@@ -43369,7 +43402,7 @@ struct ShortcutMenu: Hashable, Sendable {
         title: LocalizedStringResource("Navigate"),
         symbol: "safari",
         groups: [
-            [ShortcutCommand.openLocation],
+            [ShortcutCommand.openLocation, ShortcutCommand.toggleCommandBar],
             [
                 ShortcutCommand.back,
                 ShortcutCommand.forward,

@@ -709,9 +709,9 @@ private struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
+    @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
     @State private var engineFailure: String?
     #if os(macOS)
-        @State private var sidebarLayoutStore = AskSidebarRowLayoutStore.shared
         @State private var showsSidebarRowCustomizer = false
         @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
     #endif
@@ -768,16 +768,16 @@ private struct OrbitGeneralSettingsPane: View {
                         Text("Sidebar Thread Rows")
                         Text("Choose what Ask thread cards show, and where.")
                     }
-                    Toggle(
-                        isOn: Binding(
-                            get: { sidebarLayoutStore.layout.workingShelfEnabled },
-                            set: { sidebarLayoutStore.layout.workingShelfEnabled = $0 }
-                        )
-                    ) {
-                        Text("Working section")
-                        Text("Group background running threads into a collapsible Working shelf at the bottom.")
-                    }
                 #endif
+                Toggle(
+                    isOn: Binding(
+                        get: { sidebarLayoutStore.layout.workingShelfEnabled },
+                        set: { sidebarLayoutStore.layout.workingShelfEnabled = $0 }
+                    )
+                ) {
+                    Text("Working section")
+                    Text("Group background running threads into a collapsible Working shelf at the bottom.")
+                }
             }
             #if os(macOS)
                 .sheet(isPresented: $showsSidebarRowCustomizer) {

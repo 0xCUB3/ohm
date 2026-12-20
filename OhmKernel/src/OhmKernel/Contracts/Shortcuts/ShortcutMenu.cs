@@ -23,7 +23,7 @@ public sealed class ShortcutMenu {
         [ShortcutCommand.ToggleAskPanel, ShortcutCommand.OpenAsk, ShortcutCommand.AskAboutPage]
     ]);
     public static readonly ShortcutMenu Navigate = new(name: "navigate", title: "Navigate", symbol: "safari", groups: [
-        [ShortcutCommand.OpenLocation],
+        [ShortcutCommand.OpenLocation, ShortcutCommand.ToggleCommandBar],
         [ShortcutCommand.Back, ShortcutCommand.Forward, ShortcutCommand.ReloadPage, ShortcutCommand.StopLoading,
             ShortcutCommand.ReloadFromOrigin]
     ]);

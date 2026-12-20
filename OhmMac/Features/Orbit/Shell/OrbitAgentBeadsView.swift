@@ -243,6 +243,8 @@ struct OrbitAgentBeadsCardOverlay: View {
                 OrbitAgentBeadsPopover(
                     threads: statusThreads,
                     focusedThreadID: controller.focusedThreadID,
+                    resolvingApprovalIDs: ask?.resolvingApprovalIDs ?? [],
+                    approvalErrorsByID: ask?.approvalErrorsByID ?? [:],
                     onFocusThread: { id in controller.focusedThreadID = id },
                     onAnswerApproval: { thread, approval, allowed in
                         ask?.answer(
@@ -304,6 +306,8 @@ struct OrbitAgentBeadsCardOverlay: View {
                     thread: thread,
                     approval: approval,
                     maxWidth: showsSidebar ? (sidebarWidth - 20) : 304,
+                    isResolving: ask?.resolvingApprovalIDs.contains(approval.id) ?? false,
+                    errorMessage: ask?.approvalErrorsByID[approval.id],
                     onAllow: {
                         OrbitHaptics.tick()
                         ask?.answer(
@@ -408,9 +412,13 @@ private struct OrbitNeedsYouPopover: View {
     let thread: BrowserAskThread
     let approval: BrowserAskApproval
     let maxWidth: CGFloat
+    var isResolving: Bool = false
+    var errorMessage: String? = nil
     let onAllow: () -> Void
     let onSkip: () -> Void
     let onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     private static let cachedHomePaths: [String] = {
         [
@@ -438,11 +446,19 @@ private struct OrbitNeedsYouPopover: View {
             approval: approval,
             threadTag: OrbitAgentBeadsController.taskTag(for: thread),
             prompt: promptCopy,
+            isResolving: isResolving,
+            errorMessage: errorMessage,
             isElevated: true,
+            usesBuiltInSurface: false,
             accessibilityPrefix: "orbit-needs-you",
             onPrimary: onAllow,
             onSkip: onSkip,
             onDismiss: onDismiss
+        )
+        .orbitFloatCard(
+            cornerRadius: OrbitApprovalCard<EmptyView>.cornerRadius,
+            colorScheme: colorScheme,
+            elevated: true
         )
         .frame(width: maxWidth)
     }
@@ -452,6 +468,8 @@ private struct OrbitNeedsYouPopover: View {
 private struct OrbitAgentBeadsPopover: View {
     let threads: [BrowserAskThread]
     let focusedThreadID: UUID?
+    var resolvingApprovalIDs: Set<UUID> = []
+    var approvalErrorsByID: [UUID: String] = [:]
     let onFocusThread: (UUID) -> Void
     let onAnswerApproval: (BrowserAskThread, BrowserAskApproval, Bool) -> Void
     let onStopThread: (UUID) -> Void
@@ -600,9 +618,17 @@ private struct OrbitAgentBeadsPopover: View {
                     approval: approval,
                     prompt: approval.kind != .action
                         ? thread.workspaceName.map { "Allow access to ~/…/\($0)?" } : nil,
+                    isResolving: resolvingApprovalIDs.contains(approval.id),
+                    errorMessage: approvalErrorsByID[approval.id],
+                    usesBuiltInSurface: false,
                     accessibilityPrefix: "orbit-agent-approval",
                     onPrimary: { onAnswerApproval(thread, approval, true) },
                     onSkip: { onAnswerApproval(thread, approval, false) }
+                )
+                .orbitFloatCard(
+                    cornerRadius: OrbitApprovalCard<EmptyView>.cornerRadius,
+                    colorScheme: colorScheme,
+                    elevated: false
                 )
                 .padding(.top, 1)
             } else if thread.isRunning {

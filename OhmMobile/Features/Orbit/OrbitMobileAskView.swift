@@ -991,6 +991,7 @@ private struct OrbitMobileApprovalCard: View {
             subtitle: subtitle,
             primaryDisabled: needsFolderInput && !trimmedPath.hasPrefix("/"),
             isResolving: isResolving,
+            resolvingMessage: String(localized: "Waiting for Mac…"),
             errorMessage: errorMessage,
             accessibilityPrefix: "orbit-ask-approval",
             secondaryActions: secondaryActions,
@@ -1005,9 +1006,7 @@ private struct OrbitMobileApprovalCard: View {
             accessory: {
                 if needsFolderInput {
                     TextField("/Users/you/Projects/app", text: $folderPath)
-                        #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                        #endif
+                        .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(size: 12, design: .monospaced))
                         .padding(.horizontal, 8)
