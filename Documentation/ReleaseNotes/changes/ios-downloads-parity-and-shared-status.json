@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-downloads-parity-and-shared-status",
+      "category": "improved",
+      "message": "Show live download progress, cancellation, Share, Save to Files, failure reasons, and Clear controls in Downloads.",
+      "platforms": ["ios"]
+    }
+  ]
+}

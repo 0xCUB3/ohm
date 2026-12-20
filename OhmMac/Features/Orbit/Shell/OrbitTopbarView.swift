@@ -565,14 +565,14 @@ private struct OrbitDownloadRow: View {
                             ProgressView(value: item.progress)
                                 .progressViewStyle(.linear)
                                 .controlSize(.mini)
-                            if let summary = liveStatusSummary {
+                            if let summary = item.liveStatusSummary {
                                 Text(verbatim: summary)
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
                         } else {
-                            Text(verbatim: statusSummary)
+                            Text(verbatim: item.statusSummary)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -721,30 +721,6 @@ private struct OrbitDownloadRow: View {
             }
             .labelStyle(.titleAndIcon)
         }
-    }
-
-    private var liveStatusSummary: String? {
-        let received = item.telemetry.bytesReceived.formatted(.byteCount(style: .file))
-        if let total = item.telemetry.totalBytes, total > 0 {
-            let totalText = total.formatted(.byteCount(style: .file))
-            if let eta = item.telemetry.estimatedTimeRemaining, eta.isFinite, eta >= 1 {
-                let remaining = Duration.seconds(Int64(eta.rounded()))
-                    .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
-                return String(localized: "\(received) of \(totalText) · \(remaining)")
-            }
-            return String(localized: "\(received) of \(totalText)")
-        }
-        return item.telemetry.bytesReceived > 0 ? received : nil
-    }
-
-    private var statusSummary: String {
-        if item.phase.isComplete {
-            if let total = item.telemetry.totalBytes, total > 0 {
-                return total.formatted(.byteCount(style: .file))
-            }
-            return String(localized: "Downloaded")
-        }
-        return item.message ?? String(localized: "Stopped")
     }
 }
 
