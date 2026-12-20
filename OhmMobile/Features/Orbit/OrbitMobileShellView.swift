@@ -165,8 +165,8 @@ struct OrbitMobileShellView: View {
                     onOpenDownloads: { presentDownloads() },
                     onPresentAgents: { presentAgents() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { _, blockingSwitch in
-                        Task { await model.toggleAdBlocker(blockingSwitch) }
+                    onToggleAdBlockerForTab: { tab, blockingSwitch in
+                        Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
                     }
                 )
             } else {
@@ -183,8 +183,8 @@ struct OrbitMobileShellView: View {
                     onOpenDownloads: { presentDownloads() },
                     onPresentAgents: { presentAgents() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { _, blockingSwitch in
-                        Task { await model.toggleAdBlocker(blockingSwitch) }
+                    onToggleAdBlockerForTab: { tab, blockingSwitch in
+                        Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
                     }
                 )
             }
