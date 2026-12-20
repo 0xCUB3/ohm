@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-visual-cards-block-page-scripts",
+      "category": "fixed",
+      "message": "Ask visual cards no longer run scripts from the reply or prefetch DNS.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ask-tilde-code-fences",
+      "category": "fixed",
+      "message": "Ask replies render visuals in tilde code fences and no longer turn fenced examples into live cards.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

@@ -147,11 +147,25 @@ enum OrbitAskRichSegment: Equatable, Sendable {
 /// Splits Markdown containing fenced `ohm-chart`, `ohm-visual`, `svg`, or `mermaid` blocks into
 /// ordered segments without disturbing normal Markdown prose, math, tables, or code fences.
 enum OrbitAskRichBlockParser {
+    // MARK: - Static Variables
+
     private static let visualLanguages: Set<String> = ["ohm-chart", "ohm-visual", "svg", "mermaid"]
 
+    // MARK: - Actions
+
     static func containsRichVisual(_ text: String) -> Bool {
-        text.contains("```ohm-chart") || text.contains("```ohm-visual") || text.contains("```svg")
-            || text.contains("```mermaid")
+        guard text.contains("```") || text.contains("~~~") else { return false }
+        guard visualLanguages.contains(where: { text.range(of: $0, options: .caseInsensitive) != nil }) else {
+            return false
+        }
+        return text.split(separator: "\n").contains { rawLine in
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            guard let fence = codeFenceMarker(in: trimmed) else { return false }
+            let info = trimmed.dropFirst(fence.length).trimmingCharacters(in: .whitespaces).lowercased()
+            if fence.character == "`", info.contains("`") { return false }
+            let langToken = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+            return visualLanguages.contains(langToken)
+        }
     }
 
     static func parse(_ markdown: String) -> [OrbitAskRichSegment] {
@@ -162,11 +176,8 @@ enum OrbitAskRichBlockParser {
         let lines = markdown.components(separatedBy: "\n")
         var segments: [OrbitAskRichSegment] = []
         var markdownBuffer: [String] = []
-        var activeFenceLang: String?
-        var activeFenceBackticks = 3
-        var activeFenceLines: [String] = []
-        var inRegularFence = false
-        var regularFenceBackticks = 3
+        var activeFence: (marker: Character, length: Int, language: String, lines: [String])?
+        var regularFence: (marker: Character, length: Int)?
 
         func flushMarkdown() {
             let joined = markdownBuffer.joined(separator: "\n").trimmingCharacters(in: .newlines)
@@ -181,57 +192,59 @@ enum OrbitAskRichBlockParser {
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let leadingTicks = trimmed.prefix(while: { $0 == "`" }).count
 
-            if let lang = activeFenceLang {
-                if leadingTicks >= activeFenceBackticks
-                    && trimmed.dropFirst(leadingTicks).trimmingCharacters(in: .whitespaces).isEmpty
+            if let openFence = activeFence {
+                if let closeFence = codeFenceMarker(in: trimmed),
+                    closeFence.character == openFence.marker,
+                    closeFence.length >= openFence.length,
+                    trimmed.dropFirst(closeFence.length).trimmingCharacters(in: .whitespaces).isEmpty
                 {
-                    let body = activeFenceLines.joined(separator: "\n")
-                    activeFenceLang = nil
-                    activeFenceLines.removeAll()
+                    let body = openFence.lines.joined(separator: "\n")
+                    activeFence = nil
 
-                    if lang == "ohm-chart" {
+                    if openFence.language == "ohm-chart" {
                         if let spec = OrbitAskChartSpec.parse(json: body) {
                             segments.append(.chart(spec, rawJSON: body))
                         } else {
                             // Malformed JSON falls back gracefully to a readable code fence.
                             markdownBuffer.append("```json\n\(body)\n```")
                         }
-                    } else if let kind = OrbitAskVisualKind(rawValue: lang) {
+                    } else if let kind = OrbitAskVisualKind(rawValue: openFence.language) {
                         let clean = body.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !clean.isEmpty {
                             segments.append(.visual(kind: kind, source: clean))
                         }
                     }
                 } else {
-                    activeFenceLines.append(line)
+                    activeFence?.lines.append(line)
                 }
                 continue
             }
 
-            if inRegularFence {
+            if let openRegular = regularFence {
                 markdownBuffer.append(line)
-                if leadingTicks >= regularFenceBackticks
-                    && trimmed.dropFirst(leadingTicks).trimmingCharacters(in: .whitespaces).isEmpty
+                if let closeFence = codeFenceMarker(in: trimmed),
+                    closeFence.character == openRegular.marker,
+                    closeFence.length >= openRegular.length,
+                    trimmed.dropFirst(closeFence.length).trimmingCharacters(in: .whitespaces).isEmpty
                 {
-                    inRegularFence = false
+                    regularFence = nil
                 }
                 continue
             }
 
-            if leadingTicks >= 3 {
-                let info = trimmed.dropFirst(leadingTicks).trimmingCharacters(in: .whitespaces).lowercased()
-                let langToken = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-                if visualLanguages.contains(langToken) {
-                    flushMarkdown()
-                    activeFenceLang = langToken
-                    activeFenceBackticks = leadingTicks
-                    activeFenceLines = []
-                    continue
-                } else {
-                    inRegularFence = true
-                    regularFenceBackticks = leadingTicks
+            if let openFence = codeFenceMarker(in: trimmed) {
+                let info = trimmed.dropFirst(openFence.length).trimmingCharacters(in: .whitespaces)
+                if openFence.character != "`" || !info.contains("`") {
+                    let langToken =
+                        info.lowercased().split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+                    if visualLanguages.contains(langToken) {
+                        flushMarkdown()
+                        activeFence = (openFence.character, openFence.length, langToken, [])
+                        continue
+                    } else {
+                        regularFence = (openFence.character, openFence.length)
+                    }
                 }
             }
 
@@ -239,14 +252,21 @@ enum OrbitAskRichBlockParser {
         }
 
         // Unclosed fence while streaming: keep as normal markdown code block until complete.
-        if let unclosedLang = activeFenceLang {
-            let fence = String(repeating: "`", count: activeFenceBackticks)
-            markdownBuffer.append("\(fence)\(unclosedLang)")
-            markdownBuffer.append(contentsOf: activeFenceLines)
+        if let unclosed = activeFence {
+            let fence = String(repeating: unclosed.marker, count: unclosed.length)
+            markdownBuffer.append("\(fence)\(unclosed.language)")
+            markdownBuffer.append(contentsOf: unclosed.lines)
         }
 
         flushMarkdown()
         return segments
+    }
+
+    private static func codeFenceMarker(in trimmed: String) -> (character: Character, length: Int)? {
+        guard let first = trimmed.first, first == "`" || first == "~" else { return nil }
+        let length = trimmed.prefix(while: { $0 == first }).count
+        guard length >= 3 else { return nil }
+        return (first, length)
     }
 }
 
@@ -567,7 +587,8 @@ struct OrbitAskVisualCard: View {
             <html>
             <head>
             <meta charset="utf-8">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;">
+            <meta http-equiv="x-dns-prefetch-control" content="off">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; img-src data: blob:; font-src data:;">
             <style>
               :root {
                 color-scheme: \(isDark ? "dark" : "light");
@@ -607,23 +628,6 @@ struct OrbitAskVisualCard: View {
             </head>
             <body>
             <div id="ohm-root">\(bodyContent)</div>
-            <script>
-              (function() {
-                function report() {
-                  var root = document.getElementById('ohm-root');
-                  if (!root) return;
-                  var h = Math.ceil(root.getBoundingClientRect().height);
-                  if (h > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ohmVisualHeight) {
-                    window.webkit.messageHandlers.ohmVisualHeight.postMessage(h);
-                  }
-                }
-                window.addEventListener('load', report);
-                if (typeof ResizeObserver !== 'undefined') {
-                  new ResizeObserver(report).observe(document.getElementById('ohm-root'));
-                }
-                setTimeout(report, 60);
-              })();
-            </script>
             </body>
             </html>
             """
