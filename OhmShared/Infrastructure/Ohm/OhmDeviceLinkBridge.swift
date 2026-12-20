@@ -315,9 +315,9 @@ final class OhmDeviceLinkBridge {
         if device.routes.isEmpty {
             let trimmedName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
             routes =
-                trimmedName.isEmpty
-                ? []
-                : [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: trimmedName, serviceName: trimmedName)]
+                device.kind.isMac && !trimmedName.isEmpty
+                ? [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: trimmedName, serviceName: trimmedName)]
+                : []
         } else {
             routes = device.routes.sorted(by: { Self.rank($0.kind) < Self.rank($1.kind) })
         }

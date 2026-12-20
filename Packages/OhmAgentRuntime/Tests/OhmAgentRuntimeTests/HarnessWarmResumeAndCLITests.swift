@@ -315,11 +315,15 @@ struct ACPAuthAndEnvironmentTests {
         let storageURL = root.appendingPathComponent("providers.json")
         let agProfilesDir = root.appendingPathComponent("ag-profiles", isDirectory: true)
         let secretStore = InMemoryProviderSecretStore()
+        let noScan: @Sendable ([String: String], Bool) -> HarnessDiscoveryReport = { _, _ in
+            HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: [])
+        }
         let service = LocalProviderSettingsService(
             storageURL: storageURL,
             antigravityBaseDirectory: agProfilesDir,
             userHomeDirectory: root,
-            secretStore: secretStore
+            secretStore: secretStore,
+            scanOverride: noScan
         )
         let secret = "sk-test-key-never-on-disk-98765"
 
@@ -339,7 +343,8 @@ struct ACPAuthAndEnvironmentTests {
             storageURL: storageURL,
             antigravityBaseDirectory: agProfilesDir,
             userHomeDirectory: root,
-            secretStore: secretStore
+            secretStore: secretStore,
+            scanOverride: noScan
         )
         #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
 
@@ -354,7 +359,8 @@ struct ACPAuthAndEnvironmentTests {
             storageURL: storageURL,
             antigravityBaseDirectory: agProfilesDir,
             userHomeDirectory: root,
-            secretStore: freshStore
+            secretStore: freshStore,
+            scanOverride: noScan
         )
         #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
         #expect(freshStore.read(for: "antigravity") == legacySecret)
@@ -372,7 +378,8 @@ struct ACPAuthAndEnvironmentTests {
             storageURL: fileAsDir.appendingPathComponent("providers.json"),
             antigravityBaseDirectory: agProfilesDir,
             userHomeDirectory: root,
-            secretStore: InMemoryProviderSecretStore()
+            secretStore: InMemoryProviderSecretStore(),
+            scanOverride: noScan
         )
         #expect(throws: (any Error).self) {
             try failing.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
@@ -884,17 +891,16 @@ struct OhmCLIErgonomicsTests {
         #expect(result?.output.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
         #expect(elapsed < .seconds(2))
 
-        if let rawPID = try? String(contentsOf: pidFile, encoding: .utf8)
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            let childPID = pid_t(rawPID), childPID > 0
-        {
-            // Allow launchd a brief moment to reap the reparented descendant after SIGKILL.
-            let reapDeadline = clock.now.advanced(by: .milliseconds(500))
-            while kill(childPID, 0) == 0 && clock.now < reapDeadline {
-                usleep(10_000)
-            }
-            #expect(kill(childPID, 0) != 0)
+        let rawPID = try String(contentsOf: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let childPID = pid_t(rawPID)
+        try #require(childPID != nil && childPID! > 0)
+        // Allow launchd a brief moment to reap the reparented descendant after SIGKILL.
+        let reapDeadline = clock.now.advanced(by: .seconds(2))
+        while kill(childPID!, 0) == 0 && clock.now < reapDeadline {
+            usleep(10_000)
         }
+        #expect(kill(childPID!, 0) != 0)
     }
 
     @Test(
@@ -911,10 +917,25 @@ struct OhmCLIErgonomicsTests {
         let (gen1, _) = box.beginGeneration()
         #expect(box.attach(pid: 0, stdinFD: fds1[1], generation: gen1))
 
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
         let writeTask = Task.detached {
-            box.writeLine(payload, expectedGeneration: gen1, timeoutSeconds: 5.0)
+            enteredContinuation.finish()
+            return box.writeLine(payload, expectedGeneration: gen1, timeoutSeconds: 5.0)
         }
-        try await Task.sleep(for: .milliseconds(50))
+        for await _ in enteredStream {}
+        // Wait until writeLine has saturated the pipe buffer so detach() runs mid-write.
+        let saturateDeadline = clock.now.advanced(by: .seconds(1))
+        var pipeSaturated = false
+        while clock.now < saturateDeadline {
+            var pfd = pollfd(fd: fds1[1], events: Int16(POLLOUT), revents: 0)
+            let ready = Darwin.poll(&pfd, 1, 0)
+            if ready == 0 {
+                pipeSaturated = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(pipeSaturated)
 
         let detachStart = clock.now
         let detached = box.detach(ifGeneration: gen1)
@@ -942,5 +963,93 @@ struct OhmCLIErgonomicsTests {
         if let old = box.detach(ifGeneration: gen2), old.stdinFD >= 0 { close(old.stdinFD) }
         #expect(!deadlineResult)
         #expect(deadlineElapsed < .seconds(1))
+    }
+
+    @Test("ProviderAuthController.submitInput ignores duplicates while verifying and fails fast on closed stdin")
+    @MainActor
+    func submitInputGuardsDuplicatesAndHandlesClosedStdin() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-codex-auth-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Duplicate submitInput calls while !acceptsInput are ignored and never restart the flow.
+        let logURL = dir.appendingPathComponent("api-keys.log")
+        let mockCodex = dir.appendingPathComponent("mock-codex.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, time
+        for raw in sys.stdin:
+            req = json.loads(raw)
+            method, rid = req.get("method"), req.get("id")
+            if method == "initialize":
+                print(json.dumps({"id": rid, "result": {}}), flush=True)
+            elif method == "account/login/start":
+                key = req.get("params", {}).get("apiKey", "")
+                with open(\(String(reflecting: logURL.path)), "a") as f:
+                    f.write(key + "\\n")
+                time.sleep(0.05)
+                print(json.dumps({"id": rid, "result": {}}), flush=True)
+            elif method == "account/read":
+                print(json.dumps({"id": rid, "result": {"account": {}}}), flush=True)
+                break
+        """.write(to: mockCodex, atomically: true, encoding: .utf8)
+        chmod(mockCodex.path, 0o755)
+
+        let controller = ProviderAuthController()
+        let okRequest = ProviderAuthController.SignInRequest(
+            providerID: "codex-dup-test",
+            baseKindID: "codex",
+            executablePath: mockCodex.path,
+            method: "apiKey"
+        )
+        controller.startSignIn(okRequest) {}
+        try #require(controller.acceptsInput)
+
+        controller.submitInput("sk-first-key")
+        #expect(!controller.acceptsInput)
+        #expect(controller.phase == .verifying)
+        controller.submitInput("sk-second-key")
+
+        let clock = ContinuousClock()
+        let okDeadline = clock.now.advanced(by: .seconds(5))
+        while controller.isBusy && clock.now < okDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.phase == .succeeded)
+        #expect(try String(contentsOf: logURL, encoding: .utf8) == "sk-first-key\n")
+
+        // 2. Closed stdin during Codex handshake fails immediately instead of hanging for the 20s timeout.
+        let closedCodex = dir.appendingPathComponent("closed-codex.py")
+        try """
+        #!/usr/bin/env python3
+        import json, os, sys, time
+        raw = sys.stdin.readline()
+        req = json.loads(raw)
+        print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
+        os.close(0)
+        time.sleep(30)
+        """.write(to: closedCodex, atomically: true, encoding: .utf8)
+        chmod(closedCodex.path, 0o755)
+
+        let closedRequest = ProviderAuthController.SignInRequest(
+            providerID: "codex-closed-test",
+            baseKindID: "codex",
+            executablePath: closedCodex.path,
+            method: "apiKey"
+        )
+        let failStart = clock.now
+        controller.startSignIn(closedRequest) {}
+        try #require(controller.acceptsInput)
+        controller.submitInput("sk-into-closed-stdin")
+
+        let failDeadline = clock.now.advanced(by: .seconds(5))
+        while controller.isBusy && clock.now < failDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let failElapsed = failStart.duration(to: clock.now)
+        #expect(controller.phase == .failed)
+        #expect(controller.errorMessage == "Codex sign-in process stopped accepting input.")
+        #expect(failElapsed < .seconds(3))
     }
 }

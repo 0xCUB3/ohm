@@ -39,15 +39,17 @@ public final class BonjourLinkDiscovery: LinkDiscovery, @unchecked Sendable {
                     }
                     if peerIDString == ownID { continue }
                     let route = LinkRoute(kind: .bonjourLAN, endpoint: name, port: nil, serviceName: name)
-                    list.append(LinkCandidate(
-                        id: peerIDString ?? name,
-                        name: name,
-                        kind: kind,
-                        route: route,
-                        fingerprintPrefix: fpPrefix
-                    ))
+                    list.append(
+                        LinkCandidate(
+                            id: peerIDString ?? name,
+                            name: name,
+                            kind: kind,
+                            route: route,
+                            fingerprintPrefix: fpPrefix
+                        ))
                 }
-                continuation.yield(list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
+                continuation.yield(
+                    list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
             }
 
             continuation.onTermination = { _ in
@@ -104,10 +106,11 @@ public actor NWConnectionPipe: LinkPipe {
         var framed = Data(bytes: &length, count: 4)
         framed.append(data)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            connection.send(content: framed, completion: .contentProcessed { error in
-                if let error { cont.resume(throwing: error) }
-                else { cont.resume() }
-            })
+            connection.send(
+                content: framed,
+                completion: .contentProcessed { error in
+                    if let error { cont.resume(throwing: error) } else { cont.resume() }
+                })
         }
     }
 
@@ -161,7 +164,8 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         params.includePeerToPeer = true
         let endpoint: NWEndpoint
         if let serviceName = route.serviceName, !serviceName.isEmpty {
-            endpoint = .service(name: serviceName, type: BonjourLinkDiscovery.serviceType, domain: "local.", interface: nil)
+            endpoint = .service(
+                name: serviceName, type: BonjourLinkDiscovery.serviceType, domain: "local.", interface: nil)
         } else {
             let port = NWEndpoint.Port(integerLiteral: UInt16(clamping: route.port ?? 48_921))
             endpoint = .hostPort(host: NWEndpoint.Host(route.endpoint), port: port)
@@ -172,7 +176,9 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         return pipe
     }
 
-    public func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<any LinkPipe, Error> {
+    public func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
+        any LinkPipe, Error
+    > {
         let ownID = localDeviceID.uuidString
         return AsyncThrowingStream { continuation in
             do {
@@ -183,7 +189,8 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
                 txt["id"] = ownID
                 txt["kind"] = deviceKind.rawValue
                 txt["fp"] = fingerprintPrefix
-                listener.service = NWListener.Service(name: serviceName, type: BonjourLinkDiscovery.serviceType, txtRecord: txt)
+                listener.service = NWListener.Service(
+                    name: serviceName, type: BonjourLinkDiscovery.serviceType, txtRecord: txt)
                 listener.newConnectionHandler = { [queue] conn in
                     let pipe = NWConnectionPipe(connection: conn, routeKind: .bonjourLAN, queue: queue)
                     Task {
@@ -236,6 +243,7 @@ public actor WebSocketLinkPipe: LinkPipe {
         self.routeKind = routeKind
         let session = URLSession(configuration: .ephemeral)
         self.task = session.webSocketTask(with: url)
+        self.task.maximumMessageSize = 4 * 1024 * 1024
         self.task.resume()
     }
 

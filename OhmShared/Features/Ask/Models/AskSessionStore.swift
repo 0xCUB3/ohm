@@ -959,6 +959,7 @@ final class AskSessionStore {
         }
         for turn in threads[index].turns.indices where !threads[index].turns[turn].state.isRunning {
             guard let message = threads[index].turns[turn].remoteMessageID, let receipts = latest[message] else {
+                threads[index].turns[turn].memoryReceipts = []
                 continue
             }
             threads[index].turns[turn].memoryReceipts = receipts

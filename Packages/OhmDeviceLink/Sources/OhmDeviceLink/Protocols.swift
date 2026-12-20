@@ -16,6 +16,7 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     case invalidInvite(String)
     case transportClosed
     case invalidFrame(String)
+    case frameTooLarge(size: Int, max: Int)
     case timeout
 
     public var errorDescription: String? {
@@ -31,6 +32,7 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
         case .transportClosed: return "Connection closed"
         case .invalidFrame(let msg): return "Corrupted frame: \(msg)"
+        case .frameTooLarge(let size, let max): return "Frame size \(size) bytes exceeds limit of \(max) bytes"
         case .timeout: return "Device did not answer in time"
         }
     }

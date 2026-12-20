@@ -602,7 +602,7 @@ private actor HeadlessAgentRunner {
             id: sessionID,
             title: state.summary.title,
             spaceName: state.summary.spaceName,
-            preview: state.summary.preview,
+            preview: String(state.summary.preview.prefix(160)),
             modelLabel: selected.displayName,
             workspaceName: validatedWorkspace.map { URL(fileURLWithPath: $0).lastPathComponent },
             workspacePath: validatedWorkspace,
@@ -662,7 +662,7 @@ private actor HeadlessAgentRunner {
         }
         state.summary = RemoteChatSessionSummary(
             id: state.summary.id, title: state.summary.title, spaceName: state.summary.spaceName,
-            preview: state.messages.last?.text ?? "", modelLabel: state.summary.modelLabel,
+            preview: String((state.messages.last?.text ?? "").prefix(160)), modelLabel: state.summary.modelLabel,
             workspaceName: state.summary.workspaceName, workspacePath: state.summary.workspacePath,
             updatedAt: Date(), isRunning: false, messageCount: state.messages.count)
         sessions[id] = state
@@ -759,7 +759,10 @@ private actor HeadlessAgentRunner {
             case .completed(let finalText):
                 let text = finalText.isEmpty ? accumulated : finalText
                 updateAssistant(sessionID: sessionID, messageID: assistantMessageID, text: text, isStreaming: false)
-                await emit(.completed(finalText: text), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+                let wireFinalText = text.utf8.count > 256_000 ? nil : text
+                await emit(
+                    .completed(finalText: wireFinalText), sessionID: sessionID, turnID: turnID,
+                    turnWireID: turnWireID)
             case .failed(let message):
                 updateAssistant(
                     sessionID: sessionID, messageID: assistantMessageID, text: accumulated, isStreaming: false,

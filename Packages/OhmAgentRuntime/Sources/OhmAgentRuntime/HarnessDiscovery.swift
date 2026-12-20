@@ -1108,6 +1108,20 @@ public enum HarnessDiscovery {
         }
     }
 
+    private static func setNonBlocking(fd: Int32) -> Bool {
+        var flags: Int32
+        repeat {
+            flags = fcntl(fd, F_GETFL)
+        } while flags == -1 && errno == EINTR
+        guard flags != -1 else { return false }
+        if (flags & O_NONBLOCK) != 0 { return true }
+        var result: Int32
+        repeat {
+            result = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        } while result == -1 && errno == EINTR
+        return result != -1
+    }
+
     private static func runProbe(
         executable: String,
         arguments: [String],
@@ -1138,9 +1152,10 @@ public enum HarnessDiscovery {
         let outFD = child.stdout
         defer { close(outFD) }
 
-        let flags = fcntl(outFD, F_GETFL)
-        if flags >= 0 {
-            _ = fcntl(outFD, F_SETFL, flags | O_NONBLOCK)
+        guard Self.setNonBlocking(fd: outFD) else {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+            SubprocessLifecycle.reap(pid: pid, blocking: true)
+            return nil
         }
 
         let maxOutputBytes = 256 * 1024

@@ -223,14 +223,11 @@ public final class ProviderAuthController {
             guard let data = (line + "\n").data(using: .utf8) else { return false }
             let dupFD = state.withLock { s -> Int32 in
                 guard s.generation == expectedGeneration, s.stdinFD >= 0 else { return -1 }
-                let copy = dup(s.stdinFD)
-                if copy >= 0 {
-                    Self.configureNonBlockingWrite(fd: copy)
-                }
-                return copy
+                return dup(s.stdinFD)
             }
             guard dupFD >= 0 else { return false }
             defer { close(dupFD) }
+            guard Self.configureNonBlockingWrite(fd: dupFD) else { return false }
             return Self.writeAllNonBlocking(
                 fd: dupFD,
                 data: data,
@@ -251,13 +248,23 @@ public final class ProviderAuthController {
             return writeLine(line, expectedGeneration: expectedGeneration, timeoutSeconds: timeoutSeconds)
         }
 
-        private static func configureNonBlockingWrite(fd: Int32) {
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            SubprocessLifecycle.disableSigpipe(fd: fd)
-            let flags = fcntl(fd, F_GETFL)
-            if flags >= 0, (flags & O_NONBLOCK) == 0 {
-                _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        fileprivate static func configureNonBlockingWrite(fd: Int32) -> Bool {
+            guard fd >= 0 else { return false }
+            func call(_ cmd: Int32, _ arg: Int32? = nil) -> Int32 {
+                var result: Int32
+                repeat {
+                    result = arg.map { fcntl(fd, cmd, $0) } ?? fcntl(fd, cmd)
+                } while result == -1 && errno == EINTR
+                return result
             }
+            guard call(F_SETFD, FD_CLOEXEC) != -1 else { return false }
+            guard call(F_SETNOSIGPIPE, 1) != -1 else { return false }
+            let flags = call(F_GETFL)
+            guard flags != -1 else { return false }
+            if (flags & O_NONBLOCK) == 0 {
+                guard call(F_SETFL, flags | O_NONBLOCK) != -1 else { return false }
+            }
+            return true
         }
 
         @discardableResult
@@ -267,7 +274,6 @@ public final class ProviderAuthController {
             timeoutSeconds: TimeInterval = 2.0,
             shouldContinue: () -> Bool = { true }
         ) -> Bool {
-            configureNonBlockingWrite(fd: fd)
             let clock = ContinuousClock()
             let clamped = max(0, timeoutSeconds)
             let wholeSeconds = Int64(clamped)
@@ -431,6 +437,7 @@ public final class ProviderAuthController {
     }
 
     public func submitInput(_ raw: String) {
+        guard acceptsInput else { return }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, isBusy, !isSigningOut, let request = activeRequest else { return }
 
@@ -470,8 +477,14 @@ public final class ProviderAuthController {
         resetUI(phase: .verifying, status: "Completing sign-in…")
         let box = processBox
         let generation = flowGeneration
-        Task.detached(priority: .userInitiated) {
-            box.writeLine(payload, expectedGeneration: generation)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let wrote = box.writeLine(payload, expectedGeneration: generation)
+            guard !wrote else { return }
+            await MainActor.run {
+                guard let self, self.flowGeneration == generation else { return }
+                box.detachAndTerminateAsync(ifGeneration: generation)
+                self.fail("Sign-in session stopped responding.")
+            }
         }
     }
 
@@ -498,7 +511,9 @@ public final class ProviderAuthController {
                     )
                     if var data = try? JSONEncoder().encode(cancelReq) {
                         data.append(0x0A)
-                        ProcessBox.writeAllNonBlocking(fd: detached.stdinFD, data: data, timeoutSeconds: 0.5)
+                        if ProcessBox.configureNonBlockingWrite(fd: detached.stdinFD) {
+                            ProcessBox.writeAllNonBlocking(fd: detached.stdinFD, data: data, timeoutSeconds: 0.5)
+                        }
                     }
                 }
                 if detached.stdinFD >= 0 { close(detached.stdinFD) }
@@ -793,9 +808,15 @@ public final class ProviderAuthController {
                 clientInfo: CodexClientInfo(name: "ohm", title: "Ohm", version: "1.0.0")
             )
         )
-        await Task.detached(priority: .userInitiated) {
-            _ = box.writeEncodableLine(initRequest, expectedGeneration: generation)
+        let initWrote = await Task.detached(priority: .userInitiated) {
+            box.writeEncodableLine(initRequest, expectedGeneration: generation)
         }.value
+        guard initWrote else {
+            close(child.stdout)
+            box.detachAndTerminateAsync(ifGeneration: generation)
+            if flowGeneration == generation { fail("Could not communicate with Codex.") }
+            return
+        }
 
         let state = Mutex(CodexStreamResult())
         _ = await Self.streamLines(
@@ -810,14 +831,19 @@ public final class ProviderAuthController {
                 let params =
                     apiKey.map { CodexLoginStartParams(type: "apiKey", apiKey: $0) }
                     ?? CodexLoginStartParams(type: "chatgpt", apiKey: nil)
-                box.writeEncodableLine(
-                    JSONRPCRequest(method: "initialized", params: CodexEmptyParams()),
-                    expectedGeneration: generation
-                )
-                box.writeEncodableLine(
-                    JSONRPCRequest(id: "login-2", method: "account/login/start", params: params),
-                    expectedGeneration: generation
-                )
+                guard
+                    box.writeEncodableLine(
+                        JSONRPCRequest(method: "initialized", params: CodexEmptyParams()),
+                        expectedGeneration: generation
+                    ),
+                    box.writeEncodableLine(
+                        JSONRPCRequest(id: "login-2", method: "account/login/start", params: params),
+                        expectedGeneration: generation
+                    )
+                else {
+                    state.withLock { $0.failureMessage = "Codex sign-in process stopped accepting input." }
+                    return true
+                }
             } else if envelope.idString == "login-2" {
                 if let rpcError = envelope.error {
                     let fallback = isAPIKey ? "Codex did not accept the API key." : "Codex sign-in did not complete."
@@ -825,14 +851,19 @@ public final class ProviderAuthController {
                     return true
                 }
                 if isAPIKey {
-                    box.writeEncodableLine(
-                        JSONRPCRequest(
-                            id: "read-3",
-                            method: "account/read",
-                            params: CodexAccountReadParams(refreshToken: false)
-                        ),
-                        expectedGeneration: generation
-                    )
+                    guard
+                        box.writeEncodableLine(
+                            JSONRPCRequest(
+                                id: "read-3",
+                                method: "account/read",
+                                params: CodexAccountReadParams(refreshToken: false)
+                            ),
+                            expectedGeneration: generation
+                        )
+                    else {
+                        state.withLock { $0.failureMessage = "Codex sign-in process stopped accepting input." }
+                        return true
+                    }
                 } else if let result = envelope.loginResult,
                     let id = result.loginId, !id.isEmpty,
                     let urlString = result.authUrl
@@ -866,14 +897,19 @@ public final class ProviderAuthController {
                         self.phase = .verifying
                         self.statusMessage = "Confirming Codex account…"
                     }
-                    box.writeEncodableLine(
-                        JSONRPCRequest(
-                            id: "read-3",
-                            method: "account/read",
-                            params: CodexAccountReadParams(refreshToken: false)
-                        ),
-                        expectedGeneration: generation
-                    )
+                    guard
+                        box.writeEncodableLine(
+                            JSONRPCRequest(
+                                id: "read-3",
+                                method: "account/read",
+                                params: CodexAccountReadParams(refreshToken: false)
+                            ),
+                            expectedGeneration: generation
+                        )
+                    else {
+                        state.withLock { $0.failureMessage = "Codex sign-in process stopped accepting input." }
+                        return true
+                    }
                 } else {
                     let msg = params.error ?? "ChatGPT sign-in did not complete."
                     state.withLock { $0.failureMessage = msg }

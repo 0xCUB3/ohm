@@ -223,8 +223,7 @@ public actor SecureChannel {
         // oversized reply fails cleanly without desynchronizing the AEAD counter or reusing a nonce.
         let projectedFrameBytes = 8 + 12 + plaintext.count + 16
         guard projectedFrameBytes <= pipe.maxFrameBytes else {
-            throw DeviceLinkError.invalidFrame(
-                "frame size \(projectedFrameBytes) exceeds max \(pipe.maxFrameBytes)")
+            throw DeviceLinkError.frameTooLarge(size: projectedFrameBytes, max: pipe.maxFrameBytes)
         }
         let counter = sendCounter
         sendCounter += 1

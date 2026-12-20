@@ -151,7 +151,7 @@ public actor LinkSession {
                     let reply = await handleIncomingCall(call)
                     do {
                         try await channel.send(.reply(reply))
-                    } catch DeviceLinkError.invalidFrame {
+                    } catch DeviceLinkError.frameTooLarge {
                         try await channel.send(
                             .reply(.failure(callID: call.callID, message: "Response exceeded transport frame limit.")))
                     }
@@ -459,35 +459,52 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
         func encodedSize(_ value: RemoteChatSessionDetail) -> Int {
             (try? encoder.encode(value).count) ?? Int.max
         }
-        guard maxEncodedBytes > 0, !messages.isEmpty, encodedSize(self) > maxEncodedBytes else {
+        guard maxEncodedBytes > 0, encodedSize(self) > maxEncodedBytes else {
             return self
         }
 
-        let last = messages[messages.count - 1]
-        let singleLast = RemoteChatSessionDetail(session: session, messages: [last])
+        let boundedSession =
+            session.preview.count > 160
+            ? Self.summary(session, preview: String(session.preview.prefix(160)))
+            : session
+        let clampedSelf = RemoteChatSessionDetail(session: boundedSession, messages: messages)
+        if encodedSize(clampedSelf) <= maxEncodedBytes {
+            return clampedSelf
+        }
+
+        guard let last = messages.last else {
+            return RemoteChatSessionDetail(session: Self.summary(boundedSession, preview: ""), messages: [])
+        }
+
+        let singleLast = RemoteChatSessionDetail(session: boundedSession, messages: [last])
         if encodedSize(singleLast) <= maxEncodedBytes {
             var low = 1
             var high = messages.count
             while low < high {
                 let mid = (low + high + 1) / 2
-                let candidate = RemoteChatSessionDetail(session: session, messages: Array(messages.suffix(mid)))
+                let candidate = RemoteChatSessionDetail(
+                    session: boundedSession, messages: Array(messages.suffix(mid)))
                 if encodedSize(candidate) <= maxEncodedBytes {
                     low = mid
                 } else {
                     high = mid - 1
                 }
             }
-            return RemoteChatSessionDetail(session: session, messages: Array(messages.suffix(low)))
+            return RemoteChatSessionDetail(session: boundedSession, messages: Array(messages.suffix(low)))
         }
 
         let originalText = last.text
-        var text = originalText
         var memoryReceipts = last.memoryReceipts
         var pendingApprovals = last.pendingApprovals
         var actionReceipts = last.actionReceipts
-        func current() -> RemoteChatSessionDetail {
+        func build(
+            session targetSession: RemoteChatSessionSummary = boundedSession,
+            text: String,
+            routeLabel: String? = last.routeLabel,
+            errorMessage: String? = last.errorMessage
+        ) -> RemoteChatSessionDetail {
             RemoteChatSessionDetail(
-                session: session,
+                session: targetSession,
                 messages: [
                     RemoteChatMessage(
                         id: last.id,
@@ -495,8 +512,8 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                         text: text,
                         timestamp: last.timestamp,
                         isStreaming: last.isStreaming,
-                        routeLabel: last.routeLabel,
-                        errorMessage: last.errorMessage,
+                        routeLabel: routeLabel,
+                        errorMessage: errorMessage,
                         wasStopped: last.wasStopped,
                         memoryReceipts: memoryReceipts,
                         pendingApprovals: pendingApprovals,
@@ -506,10 +523,37 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
             )
         }
 
+        let marker = Self.truncationMarker
+        func fittedTruncatedText() -> RemoteChatSessionDetail? {
+            let full = build(text: originalText)
+            if encodedSize(full) <= maxEncodedBytes {
+                return full
+            }
+            if encodedSize(build(text: marker)) > maxEncodedBytes {
+                return nil
+            }
+            let utf8 = originalText.utf8
+            var low = 0
+            var high = utf8.count
+            while low < high {
+                let mid = (low + high + 1) / 2
+                let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: mid)
+                if encodedSize(build(text: String(originalText[..<end]) + marker)) <= maxEncodedBytes {
+                    low = mid
+                } else {
+                    high = mid - 1
+                }
+            }
+            let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: low)
+            return build(text: String(originalText[..<end]) + marker)
+        }
+
+        // Truncate reply text first so pending approval details and diffs survive whenever possible.
+        if let fitted = fittedTruncatedText() { return fitted }
+
         if memoryReceipts != nil {
             memoryReceipts = nil
-            let candidate = current()
-            if encodedSize(candidate) <= maxEncodedBytes { return candidate }
+            if let fitted = fittedTruncatedText() { return fitted }
         }
         if let receipts = actionReceipts {
             actionReceipts = receipts.map {
@@ -518,8 +562,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                     detail: nil, folderPath: $0.folderPath, timestamp: $0.timestamp
                 )
             }
-            let candidate = current()
-            if encodedSize(candidate) <= maxEncodedBytes { return candidate }
+            if let fitted = fittedTruncatedText() { return fitted }
         }
         if let approvals = pendingApprovals {
             pendingApprovals = approvals.map {
@@ -529,54 +572,37 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                     fieldDiffs: nil, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable
                 )
             }
-            let candidate = current()
-            if encodedSize(candidate) <= maxEncodedBytes { return candidate }
+            if let fitted = fittedTruncatedText() { return fitted }
         }
 
-        let marker = Self.truncationMarker
-        text = marker
-        if encodedSize(current()) <= maxEncodedBytes {
-            let utf8 = originalText.utf8
-            var low = 0
-            var high = utf8.count
-            while low < high {
-                let mid = (low + high + 1) / 2
-                let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: mid)
-                text = String(originalText[..<end]) + marker
-                if encodedSize(current()) <= maxEncodedBytes {
-                    low = mid
-                } else {
-                    high = mid - 1
-                }
-            }
-            let end = Self.unicodeScalarBoundary(in: originalText, utf8Offset: low)
-            text = String(originalText[..<end]) + marker
-            return current()
-        }
-
-        text = ""
-        let emptyTextCandidate = current()
+        let emptyTextCandidate = build(text: "")
         if encodedSize(emptyTextCandidate) <= maxEncodedBytes { return emptyTextCandidate }
 
         actionReceipts = nil
         pendingApprovals = nil
-        return RemoteChatSessionDetail(
-            session: session,
-            messages: [
-                RemoteChatMessage(
-                    id: last.id,
-                    role: last.role,
-                    text: "",
-                    timestamp: last.timestamp,
-                    isStreaming: last.isStreaming,
-                    routeLabel: nil,
-                    errorMessage: nil,
-                    wasStopped: last.wasStopped,
-                    memoryReceipts: nil,
-                    pendingApprovals: nil,
-                    actionReceipts: nil
-                )
-            ]
+        let stripped = build(text: "", routeLabel: nil, errorMessage: nil)
+        if encodedSize(stripped) <= maxEncodedBytes { return stripped }
+
+        return build(
+            session: Self.summary(boundedSession, preview: ""),
+            text: "",
+            routeLabel: nil,
+            errorMessage: nil
+        )
+    }
+
+    private static func summary(_ session: RemoteChatSessionSummary, preview: String) -> RemoteChatSessionSummary {
+        RemoteChatSessionSummary(
+            id: session.id,
+            title: session.title,
+            spaceName: session.spaceName,
+            preview: preview,
+            modelLabel: session.modelLabel,
+            workspaceName: session.workspaceName,
+            workspacePath: session.workspacePath,
+            updatedAt: session.updatedAt,
+            isRunning: session.isRunning,
+            messageCount: session.messageCount
         )
     }
 
