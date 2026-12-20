@@ -984,6 +984,14 @@ public actor AgentToolDispatcher {
             )
             .filter { level == nil || $0.level == level }
             .suffix(limit)
+            .map { entry in
+                AgentConsoleEntry(
+                    level: entry.level,
+                    message: Self.redactTelemetry(entry.message),
+                    source: entry.source.map(Self.redactTelemetry),
+                    timestampMs: entry.timestampMs
+                )
+            }
             scopeTaintGate.markReadUntrusted()
             return encodeJSON([
                 "tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries)),
@@ -996,9 +1004,23 @@ public actor AgentToolDispatcher {
             let urlContains = (args["urlContains"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let limit = Self.listLimit(args["limit"])
             let entries = try await bridge.networkEntries(
-                tabID: tabID, statusMin: statusMin, urlContains: urlContains, limit: limit,
+                tabID: tabID, statusMin: statusMin, urlContains: nil,
+                limit: urlContains == nil ? limit : 500,
                 clear: (args["clear"] as? Bool) ?? false
             )
+            .map { entry in
+                AgentNetworkEntry(
+                    method: entry.method,
+                    url: Self.redactTelemetry(entry.url),
+                    status: entry.status,
+                    resourceType: entry.resourceType,
+                    mimeType: entry.mimeType,
+                    durationMs: entry.durationMs,
+                    transferSize: entry.transferSize,
+                    errorText: entry.errorText.map(Self.redactTelemetry),
+                    timestampMs: entry.timestampMs
+                )
+            }
             .filter { entry in
                 let statusOK = statusMin.map { min in entry.errorText != nil || (entry.status ?? 0) >= min } ?? true
                 return statusOK && (urlContains.map { entry.url.localizedCaseInsensitiveContains($0) } ?? true)
@@ -1885,6 +1907,9 @@ public actor AgentToolDispatcher {
         guard let rawURL, let url = URL(string: rawURL) else {
             throw AgentDispatchError.invalidArguments("Invalid or missing 'url'")
         }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw AgentDispatchError.invalidArguments("browser_open requires an http or https URL")
+        }
         let targetOrigin = Self.canonicalOrigin(for: url) ?? url.absoluteString.lowercased()
         try await authorizeOpening(url, toolName: "browser_open", context: context)
         let tab =
@@ -2225,6 +2250,10 @@ public actor AgentToolDispatcher {
         if combined.contains(ProbeScript.redactedPlaceholder.lowercased()) { return true }
         return ["password", "one-time-code", "cc-number", "bearer ", "api_key", "secret_key", "session_token"].contains
         { combined.contains($0) }
+    }
+
+    private static func redactTelemetry(_ text: String) -> String {
+        MemoryRiskScanner.scrubSecrets(SecretRedactor.redact(text)).scrubbed
     }
 
     private static func canonicalOrigin(for url: URL) -> String? {

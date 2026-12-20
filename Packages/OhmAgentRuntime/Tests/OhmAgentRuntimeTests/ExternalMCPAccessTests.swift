@@ -22,6 +22,8 @@ private actor DevToolsBridge: OhmBrowserBridge {
     var spaceRequests: [AgentSpaceRequest] = []
     var pickResult: AgentPickedElement?
     var consoleClears = 0
+    var consoleOverride: [AgentConsoleEntry]?
+    var networkOverride: [AgentNetworkEntry]?
     var screenshotPNG = Data()
     var slowScreenshots = false
     var screenshotStarted = false
@@ -36,6 +38,10 @@ private actor DevToolsBridge: OhmBrowserBridge {
     }
 
     func setPickResult(_ value: AgentPickedElement?) { pickResult = value }
+    func setTelemetry(console: [AgentConsoleEntry], network: [AgentNetworkEntry]) {
+        consoleOverride = console
+        networkOverride = network
+    }
     func setScreenshot(_ data: Data, slow: Bool = false) {
         screenshotPNG = data
         slowScreenshots = slow
@@ -88,6 +94,7 @@ private actor DevToolsBridge: OhmBrowserBridge {
         -> [AgentConsoleEntry]
     {
         if clear { consoleClears += 1 }
+        if let consoleOverride { return consoleOverride }
         // Deliberately unfiltered: the dispatcher must enforce `level` and `limit` itself.
         return [
             AgentConsoleEntry(level: .log, message: "booted", timestampMs: 1),
@@ -101,7 +108,8 @@ private actor DevToolsBridge: OhmBrowserBridge {
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
     {
-        [
+        if let networkOverride { return networkOverride }
+        return [
             AgentNetworkEntry(
                 method: "GET", url: "http://localhost:3000/", status: 200, resourceType: "document", timestampMs: 1),
             AgentNetworkEntry(
@@ -759,6 +767,53 @@ struct NewMCPToolTests {
         // A bridge that hasn't wired the hook reports it instead of pretending the log is empty.
         let unwired = await call(AgentToolDispatcher(bridge: MockBrowserBridge()), "browser_console", [:])
         #expect(unwired.isError && unwired.contentJSON.contains("unsupportedAction"))
+    }
+
+    @Test("browser_console and browser_network redact secrets and browser_open restricts schemes")
+    func telemetryRedactionAndOpenSchemes() async throws {
+        let browser = DevToolsBridge()
+        let openAIKey = "sk-proj-1234567890abcdefghijklmnop"
+        let bearerToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9_token123"
+        let accessToken = "secret-tok"
+        let githubToken = "ghp_1234567890abcdefghij1234"
+        await browser.setTelemetry(
+            console: [
+                AgentConsoleEntry(
+                    level: .error,
+                    message:
+                        "auth failed \(openAIKey) Bearer \(bearerToken) \(githubToken) access_token=\(accessToken)",
+                    source: "http://localhost:3000/auth.js?access_token=\(accessToken):12:4",
+                    timestampMs: 1)
+            ],
+            network: [
+                AgentNetworkEntry(
+                    method: "GET",
+                    url: "https://api.example.com/callback?access_token=\(accessToken)&token=\(githubToken)&ok=1",
+                    status: 401,
+                    errorText: "Authorization: Bearer \(bearerToken) key=\(openAIKey)",
+                    timestampMs: 2)
+            ])
+        let dispatcher = AgentToolDispatcher(bridge: browser)
+        let consoleOut = await call(dispatcher, "browser_console", [:]).contentJSON
+        let networkOut = await call(dispatcher, "browser_network", [:]).contentJSON
+        for secret in [openAIKey, bearerToken, accessToken, githubToken] {
+            #expect(!consoleOut.contains(secret), "console leaked \(secret)")
+            #expect(!networkOut.contains(secret), "network leaked \(secret)")
+        }
+        #expect(consoleOut.contains("[REDACTED]"))
+        #expect(networkOut.contains("[REDACTED"))
+        #expect(networkOut.contains("ok=1"))
+
+        let oracleCheck = OhmJSON.parseObject(
+            await call(dispatcher, "browser_network", ["urlContains": "secret-tok"]).contentJSON)
+        #expect((oracleCheck?["count"] as? Int) == 0)
+
+        for blocked in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
+            let result = await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false])
+            #expect(result.isError && result.contentJSON.contains("http or https"), "\(blocked)")
+        }
+        let allowed = await call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false])
+        #expect(!allowed.isError)
     }
 
     @Test("resources/read serves tabs, spaces, tab text, and skills, and never a Private Space tab")

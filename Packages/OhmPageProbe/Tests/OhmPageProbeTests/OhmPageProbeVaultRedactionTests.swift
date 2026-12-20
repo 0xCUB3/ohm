@@ -106,6 +106,124 @@ struct OhmPageProbeVaultRedactionTests {
         #expect(combinedReadBack.contains("[REDACTED]"))
     }
 
+    @Test("Vault fill scripts fail closed on origin mismatch and succeed on matching origin")
+    func vaultFillExpectedOriginGuard() async throws {
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let waiter = LoadWaiter()
+        let html = """
+            <!doctype html>
+            <html>
+              <body>
+                <form>
+                  <input id="user" name="username" type="email" autocomplete="username" />
+                  <input id="pw" name="password" type="password" autocomplete="current-password" />
+                  <input id="otp" name="otp" type="text" autocomplete="one-time-code" />
+                </form>
+              </body>
+            </html>
+            """
+        await waiter.load(html, in: webView)
+
+        let wrongLogin =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillLoginScript(
+                    username: "alice@example.com",
+                    password: "SecretPassword123",
+                    expectedOrigin: "https://other.example"
+                )
+            ) as? [String: Any]
+        #expect(wrongLogin?["ok"] as? Bool == false)
+        #expect((wrongLogin?["filled"] as? [String])?.isEmpty == true)
+        #expect(wrongLogin?["error"] as? String == "origin_mismatch")
+
+        let wrongTOTP =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillTOTPScript(
+                    code: "123456",
+                    expectedOrigin: "https://other.example"
+                )
+            ) as? [String: Any]
+        #expect(wrongTOTP?["ok"] as? Bool == false)
+        #expect((wrongTOTP?["filled"] as? [String])?.isEmpty == true)
+        #expect(wrongTOTP?["error"] as? String == "origin_mismatch")
+
+        let okLogin =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillLoginScript(
+                    username: "alice@example.com",
+                    password: "SecretPassword123",
+                    expectedOrigin: "https://example.com"
+                )
+            ) as? [String: Any]
+        #expect(okLogin?["ok"] as? Bool == true)
+        #expect((okLogin?["filled"] as? [String]) == ["username", "password"])
+
+        let okTOTP =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillTOTPScript(
+                    code: "123456",
+                    expectedOrigin: "https://example.com"
+                )
+            ) as? [String: Any]
+        #expect(okTOTP?["ok"] as? Bool == true)
+        #expect((okTOTP?["filled"] as? [String]) == ["totp"])
+    }
+
+    @Test(
+        "redactedEvaluateScript scrubs split single-digit TOTP boxes, same-origin iframes, Map, Set, and typed arrays")
+    func redactedEvaluateCoversSplitTOTPFramesAndCollections() async throws {
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let waiter = LoadWaiter()
+        let html = """
+            <!doctype html>
+            <html>
+              <body>
+                <div id="otp-boxes">
+                  <input maxlength="1" type="text" />
+                  <input maxlength="1" type="text" />
+                  <input maxlength="1" type="text" />
+                  <input maxlength="1" type="text" />
+                  <input maxlength="1" type="text" />
+                  <input maxlength="1" type="text" />
+                </div>
+                <iframe id="frame" srcdoc="<input id='fpw' type='password' value='FrameSecret!99' />"></iframe>
+              </body>
+            </html>
+            """
+        await waiter.load(html, in: webView)
+
+        let splitCode = "948271"
+        let fill =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillTOTPScript(code: splitCode, expectedOrigin: "https://example.com")
+            ) as? [String: Any]
+        #expect(fill?["ok"] as? Bool == true)
+
+        let expr = """
+            (() => {
+              const digits = Array.from(document.querySelectorAll('#otp-boxes input')).map(i => i.value).join('');
+              const framePw = document.querySelector('#frame').contentDocument.querySelector('#fpw').value;
+              return {
+                digits,
+                framePw,
+                map: new Map([['k', digits], [framePw, 'v']]),
+                set: new Set([digits, framePw]),
+                bytes: new TextEncoder().encode(framePw)
+              };
+            })()
+            """
+        let result =
+            try await webView.callAsyncJavaScript(
+                "return await (\(ProbeScript.redactedEvaluateScript(expr)));",
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            ) as? String ?? ""
+        #expect(!result.contains(splitCode))
+        #expect(!result.contains("FrameSecret!99"))
+        #expect(result.contains("[REDACTED]"))
+    }
+
     private final class RelayMessageHandler: NSObject, WKScriptMessageHandler {
         var onMessage: (@MainActor ([String: Any]) -> Void)?
 
@@ -225,5 +343,48 @@ struct OhmPageProbeVaultRedactionTests {
         #expect(result?["isAssertion"] as? Bool == true)
         #expect((result?["sigBytes"] as? Int ?? 0) > 0)
         #expect(result?["jsonId"] as? String == expectedCredID)
+    }
+
+    @Test(
+        "Vault fill scripts refuse to fill when unforgeable window.__ohmCustomScriptRan is set, even if globalThis is overwritten"
+    )
+    func vaultFillRefusesAfterCustomScriptMarkerAndGlobalThisTampering() async throws {
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let waiter = LoadWaiter()
+        let html = """
+            <!doctype html>
+            <html><body>
+              <input id="pw" type="password" autocomplete="current-password" />
+              <input id="otp" type="text" autocomplete="one-time-code" />
+            </body></html>
+            """
+        await waiter.load(html, in: webView)
+
+        _ = try await webView.evaluateJavaScript(
+            """
+            Object.defineProperty(window, '__ohmCustomScriptRan', { value: true, writable: false, configurable: false });
+            try { globalThis.globalThis = {}; } catch (_) {}
+            true
+            """)
+
+        let loginRes =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillLoginScript(
+                    username: "alice@example.com", password: "Secret!99", expectedOrigin: "https://example.com")
+            ) as? [String: Any]
+        #expect(loginRes?["ok"] as? Bool == false)
+        #expect(loginRes?["error"] as? String == "custom_script_ran")
+
+        let totpRes =
+            try await webView.evaluateJavaScript(
+                ProbeScript.vaultFillTOTPScript(code: "123456", expectedOrigin: "https://example.com")
+            ) as? [String: Any]
+        #expect(totpRes?["ok"] as? Bool == false)
+        #expect(totpRes?["error"] as? String == "custom_script_ran")
+
+        let pwVal = try await webView.evaluateJavaScript("document.querySelector('#pw').value") as? String
+        let otpVal = try await webView.evaluateJavaScript("document.querySelector('#otp').value") as? String
+        #expect(pwVal == "")
+        #expect(otpVal == "")
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import OhmPageProbe
 import WebKit
 
 /// The page's WebKit-only state, read by its WebKit delegate conformances and
@@ -84,6 +85,28 @@ extension BrowserPage {
             return
         }
         credentialSession.receive(scriptMessage, in: webView)
+    }
+
+    /// Answers the WebAuthn bridge of this page's web view, or hands a
+    /// popup's message, which arrives through its opener's controller, to the
+    /// popup's own page.
+    func receiveWebAuthnScriptMessage(_ scriptMessage: WKScriptMessage) {
+        guard let webView = webKitView, let source = scriptMessage.webView else { return }
+        if source !== webView {
+            (webKitEnginePage?.binding?.page(showing: source)?.host as? BrowserPage)?
+                .receiveWebAuthnScriptMessage(scriptMessage)
+            return
+        }
+        let origin = ProbeScript.originString(
+            scheme: scriptMessage.frameInfo.securityOrigin.protocol,
+            host: scriptMessage.frameInfo.securityOrigin.host,
+            port: scriptMessage.frameInfo.securityOrigin.port
+        )
+        receiveWebAuthnMessage(
+            scriptMessage.body,
+            isMainFrame: scriptMessage.frameInfo.isMainFrame,
+            senderOrigin: origin
+        )
     }
 
     /// Answers the cosmetic bridge of this page's web view, or hands a

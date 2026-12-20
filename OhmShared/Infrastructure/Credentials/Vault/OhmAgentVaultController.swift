@@ -49,6 +49,11 @@ final class OhmAgentVaultController {
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var recentSecretsByTab: [UUID: [TrackedSecret]] = [:]
     @ObservationIgnored private var armedPasskeysByTab: [UUID: ArmedPasskeyRequest] = [:]
+    /// Shared across all browser-agent bridges (Ask and every external MCP client) so two-way
+    /// custom-script / Vault isolation cannot be bypassed across separate connections.
+    @ObservationIgnored private var customEvalDocumentByTab: [UUID: Int] = [:]
+    @ObservationIgnored private var inFlightEvalCountByTab: [UUID: Int] = [:]
+    @ObservationIgnored private var vaultFilledDocumentByTab: [UUID: Int] = [:]
 
     /// Incoming Apple Passwords / FIDO CXF import awaiting user review in Settings.
     var pendingCXFPlan: CXFImportPlan?
@@ -150,13 +155,45 @@ final class OhmAgentVaultController {
         return active.map(\.value)
     }
 
+    func hasTrackedSecrets(forTab tabID: UUID) -> Bool {
+        !recentSecrets(forTab: tabID).isEmpty
+    }
+
+    func beginCustomEvaluation(forTab tabID: UUID, documentToken: Int) {
+        inFlightEvalCountByTab[tabID, default: 0] += 1
+        customEvalDocumentByTab[tabID] = documentToken
+    }
+
+    func endCustomEvaluation(forTab tabID: UUID) {
+        let remaining = max(0, (inFlightEvalCountByTab[tabID] ?? 1) - 1)
+        inFlightEvalCountByTab[tabID] = remaining == 0 ? nil : remaining
+    }
+
+    func hasCustomEvaluationConflict(forTab tabID: UUID, documentToken: Int) -> Bool {
+        (inFlightEvalCountByTab[tabID] ?? 0) > 0 || customEvalDocumentByTab[tabID] == documentToken
+    }
+
+    func markVaultFilled(forTab tabID: UUID, documentToken: Int) {
+        vaultFilledDocumentByTab[tabID] = documentToken
+    }
+
+    func isVaultFilledDocument(forTab tabID: UUID, documentToken: Int) -> Bool {
+        vaultFilledDocumentByTab[tabID] == documentToken
+    }
+
     func clearTrackedSecrets(forTab tabID: UUID? = nil) {
         if let tabID {
             recentSecretsByTab[tabID] = nil
             armedPasskeysByTab[tabID] = nil
+            customEvalDocumentByTab[tabID] = nil
+            inFlightEvalCountByTab[tabID] = nil
+            vaultFilledDocumentByTab[tabID] = nil
         } else {
             recentSecretsByTab.removeAll()
             armedPasskeysByTab.removeAll()
+            customEvalDocumentByTab.removeAll()
+            inFlightEvalCountByTab.removeAll()
+            vaultFilledDocumentByTab.removeAll()
         }
     }
 
@@ -315,8 +352,26 @@ final class OhmAgentVaultController {
         tabOrigin: String?,
         spaceID: UUID,
         isPrivate: Bool,
-        isLocked: Bool
+        isLocked: Bool,
+        isMainFrame: Bool = true
     ) async -> [String: Any] {
+        if !isMainFrame {
+            let dict = body as? [String: Any]
+            let rpId = (dict?["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            await auditLog.record(
+                VaultAuditEntry(
+                    spaceID: spaceID,
+                    origin: tabOrigin ?? "",
+                    rpId: rpId?.isEmpty == false ? rpId : nil,
+                    actor: "webauthn-bridge",
+                    action: .signPasskey,
+                    outcome: .denied,
+                    detail: "Subframe WebAuthn blocked"
+                )
+            )
+            return ["fallback": true]
+        }
+
         let effectiveLocked = isLocked || (spaceLockChecker?(spaceID) ?? false)
         guard let dict = body as? [String: Any],
             let kind = dict["kind"] as? String,
@@ -355,6 +410,20 @@ final class OhmAgentVaultController {
             // Only intercept when Ohm Vault actually holds a matching passkey; otherwise fall back to Apple Passkeys.
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId.lowercased(), in: spaceID)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
+            if isPrivate || (spaceLockChecker?(spaceID) ?? false) {
+                await auditLog.record(
+                    VaultAuditEntry(
+                        spaceID: spaceID,
+                        origin: verifiedOrigin,
+                        rpId: rpId,
+                        actor: "webauthn-bridge",
+                        action: .signPasskey,
+                        outcome: .denied,
+                        detail: isPrivate ? "Private Space blocked" : "Locked Space blocked"
+                    )
+                )
+                return ["fallback": true]
+            }
             let overrides = policyOverridesSnapshot(for: candidates.map(\.id))
             let context = VirtualAuthenticatorContext(
                 spaceID: spaceID,
@@ -364,8 +433,14 @@ final class OhmAgentVaultController {
                 policyOverride: { overrides[$0] },
                 actor: "webauthn-bridge",
                 isDeviceUnlocked: { Self.isSessionUnlocked() },
+                isSpaceLockedCheck: { [weak self] in
+                    await MainActor.run { self?.spaceLockChecker?(spaceID) ?? false }
+                },
                 requestConfirmation: { [weak self] requestedRPID, userName in
-                    await self?.confirmPasskeyRequest(rpId: requestedRPID, userName: userName) ?? false
+                    guard let self else { return false }
+                    let approved = await self.confirmPasskeyRequest(rpId: requestedRPID, userName: userName)
+                    guard approved else { return false }
+                    return await MainActor.run { !(self.spaceLockChecker?(spaceID) ?? false) }
                 }
             )
             do {

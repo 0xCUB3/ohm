@@ -51,6 +51,7 @@ public struct VirtualAuthenticatorContext: Sendable {
     public let policyOverride: (@Sendable (UUID) -> VaultAgentPolicy?)?
     public let actor: String
     public let isDeviceUnlocked: @Sendable () -> Bool
+    public let isSpaceLockedCheck: (@Sendable () async -> Bool)?
     public let requestConfirmation: @Sendable (_ rpId: String, _ userName: String) async -> Bool
 
     public init(
@@ -61,6 +62,7 @@ public struct VirtualAuthenticatorContext: Sendable {
         policyOverride: (@Sendable (UUID) -> VaultAgentPolicy?)? = nil,
         actor: String = "agent",
         isDeviceUnlocked: @escaping @Sendable () -> Bool = { true },
+        isSpaceLockedCheck: (@Sendable () async -> Bool)? = nil,
         requestConfirmation: @escaping @Sendable (_ rpId: String, _ userName: String) async -> Bool = { _, _ in false }
     ) {
         self.spaceID = spaceID
@@ -70,6 +72,7 @@ public struct VirtualAuthenticatorContext: Sendable {
         self.policyOverride = policyOverride
         self.actor = actor
         self.isDeviceUnlocked = isDeviceUnlocked
+        self.isSpaceLockedCheck = isSpaceLockedCheck
         self.requestConfirmation = requestConfirmation
     }
 }
@@ -216,6 +219,13 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
                 context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
                 action: .signPasskey, outcome: .denied, detail: error.localizedDescription)
             throw error
+        }
+
+        if let check = context.isSpaceLockedCheck, await check() {
+            await recordAudit(
+                context: context, origin: tabOrigin, rpId: rpId, credentialID: record.metadata.id,
+                action: .signPasskey, outcome: .denied, detail: "Locked Space blocked")
+            throw OhmVaultError.lockedSpaceBlocked
         }
 
         let privateKey = try Self.importP256PrivateKey(from: record.privateKeyData)

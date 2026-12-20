@@ -77,6 +77,58 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(auth.callCount, 0)
     }
 
+    func testHandleWebAuthnMessageBlocksSubframe() async throws {
+        let spaceID = UUID()
+        let store = InMemoryVaultPasskeyStore()
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { _ in false }
+
+        let privateKey = P256.Signing.PrivateKey()
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: spaceID,
+                credentialID: Data([5, 6, 7, 8]),
+                rpId: "github.com",
+                userHandle: Data("alice".utf8),
+                userName: "alice",
+                userDisplayName: "Alice",
+                signCount: 3,
+                agentPolicy: .always
+            ),
+            privateKeyData: privateKey.derRepresentation
+        )
+        await store.savePasskey(record, in: spaceID)
+
+        let res = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "github.com",
+                "challenge": VaultBase64URL.encode(Data("subframe-challenge".utf8)),
+            ],
+            tabID: UUID(),
+            tabOrigin: "https://github.com",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false,
+            isMainFrame: false
+        )
+        XCTAssertEqual(res["fallback"] as? Bool, true)
+        XCTAssertEqual(auth.callCount, 0)
+
+        let after = await store.passkeyRecord(id: record.metadata.id, in: spaceID)
+        XCTAssertEqual(after?.metadata.signCount, 3)
+
+        let entries = await controller.auditLog.recent()
+        XCTAssertEqual(entries.last?.action, .signPasskey)
+        XCTAssertEqual(entries.last?.outcome, .denied)
+        XCTAssertEqual(entries.last?.detail, "Subframe WebAuthn blocked")
+    }
+
     func testArmedPreAuthorizedPasskeyPromptsOnceAndIncrementsSignCountOnce() async throws {
         let spaceID = UUID()
         let tabID = UUID()
@@ -255,5 +307,149 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         )
         XCTAssertNil(resumedYoloRes["fallback"])
         XCTAssertEqual(resumedYoloRes["credentialID"] as? String, metadata.credentialIDBase64URL)
+    }
+
+    func testSpaceLockFlipBeforeSigningBlocksAlwaysAndPreAuthorizedAssertion() async throws {
+        actor LockFlippingStore: VaultPasskeyStoring {
+            private let base = InMemoryVaultPasskeyStore()
+            private let onRecordRead: @Sendable () async -> Void
+            private var didFlip = false
+
+            init(onRecordRead: @escaping @Sendable () async -> Void) {
+                self.onRecordRead = onRecordRead
+            }
+
+            func passkeys(in spaceID: UUID) async -> [VaultPasskeyMetadata] {
+                await base.passkeys(in: spaceID)
+            }
+
+            func passkeys(matchingRPID rpId: String, in spaceID: UUID) async -> [VaultPasskeyMetadata] {
+                await base.passkeys(matchingRPID: rpId, in: spaceID)
+            }
+
+            func passkeyRecord(id: UUID, in spaceID: UUID) async -> VaultPasskeyRecord? {
+                if !didFlip {
+                    didFlip = true
+                    await onRecordRead()
+                }
+                return await base.passkeyRecord(id: id, in: spaceID)
+            }
+
+            func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async {
+                await base.savePasskey(record, in: spaceID)
+            }
+
+            func deletePasskey(id: UUID, in spaceID: UUID) async {
+                await base.deletePasskey(id: id, in: spaceID)
+            }
+        }
+
+        @MainActor final class LockState {
+            var isLocked = false
+        }
+
+        let spaceID = UUID()
+        let tabID = UUID()
+        let lockState = LockState()
+        let store = LockFlippingStore {
+            await MainActor.run { lockState.isLocked = true }
+        }
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { id in id == spaceID && lockState.isLocked }
+
+        let privateKey = P256.Signing.PrivateKey()
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: spaceID,
+                credentialID: Data([1, 3, 5, 7]),
+                rpId: "github.com",
+                userHandle: Data("alice".utf8),
+                userName: "alice",
+                userDisplayName: "Alice",
+                signCount: 6,
+                agentPolicy: .always
+            ),
+            privateKeyData: privateKey.derRepresentation
+        )
+        await store.savePasskey(record, in: spaceID)
+        controller.armPasskeyAssertion(tabID: tabID, credentialID: record.metadata.id, rpId: "github.com")
+
+        // 1. Through `handleWebAuthnMessage`: Space locks after initial checks and before signing.
+        let bridgeRes = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "github.com",
+                "challenge": VaultBase64URL.encode(Data("race-challenge".utf8)),
+            ],
+            tabID: tabID,
+            tabOrigin: "https://github.com/login",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false
+        )
+        XCTAssertEqual(bridgeRes["fallback"] as? Bool, true)
+        XCTAssertTrue(lockState.isLocked)
+
+        // 2. Directly through `authenticator.assert`: `.always` + `preAuthorized: true` still throws
+        // `lockedSpaceBlocked` when `isSpaceLockedCheck` returns true right before signing.
+        let directContext = VirtualAuthenticatorContext(
+            spaceID: spaceID,
+            isPrivateSpace: false,
+            isSpaceLocked: false,
+            spaceDefaultPolicy: .always,
+            actor: "test",
+            isSpaceLockedCheck: { true }
+        )
+        do {
+            _ = try await controller.authenticator.assert(
+                rpId: "github.com",
+                tabOrigin: "https://github.com/login",
+                challenge: Data("direct-race-challenge".utf8),
+                preferredRecordID: record.metadata.id,
+                preAuthorized: true,
+                context: directContext
+            )
+            XCTFail("Expected OhmVaultError.lockedSpaceBlocked")
+        } catch let error as OhmVaultError {
+            XCTAssertEqual(error, .lockedSpaceBlocked)
+        }
+
+        let after = await store.passkeyRecord(id: record.metadata.id, in: spaceID)
+        XCTAssertEqual(after?.metadata.signCount, 6)
+        XCTAssertEqual(auth.callCount, 0)
+
+        let entries = await controller.auditLog.recent()
+        XCTAssertEqual(entries.last?.action, .signPasskey)
+        XCTAssertEqual(entries.last?.outcome, .denied)
+        XCTAssertEqual(entries.last?.detail, "Locked Space blocked")
+    }
+
+    func testSharedVaultControllerEnforcesCrossConnectionDocumentIsolation() {
+        let controller = OhmAgentVaultController(isolated: true)
+        let tabID = UUID()
+
+        // Connection A starts a custom script on document 3; Connection B sees conflict both while
+        // in flight (even on another token) and after completion on document 3.
+        controller.beginCustomEvaluation(forTab: tabID, documentToken: 3)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 4))
+
+        controller.endCustomEvaluation(forTab: tabID)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 4))
+
+        // Connection A marks document 4 as Vault-filled; Connection B sees it until navigation or tab close.
+        controller.markVaultFilled(forTab: tabID, documentToken: 4)
+        XCTAssertTrue(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
+        XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 5))
+
+        controller.clearTrackedSecrets(forTab: tabID)
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
     }
 }
