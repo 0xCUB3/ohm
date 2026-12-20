@@ -972,6 +972,27 @@ struct UnifiedGrammarTests {
                     .toolCallDetail(callID: "esc_1", kind: .read, target: "foo.swift", count: nil),
                 ])
 
+        // Non-exact-label calls whose title includes an internal runtime path stay visible without leaking the path.
+        let otherInternalStart: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "oth_1",
+                    "kind": "other",
+                    "title": "Delete /Users/dev/.gemini/antigravity/brain/plan.md",
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                otherInternalStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallStarted(name: "other", callID: "oth_1"),
+                    .toolCallDetail(callID: "oth_1", kind: .other, target: nil, count: nil),
+                ])
+        #expect(toolNames["oth_1"] == "other")
+
         // Empty non-end_turn stop reasons produce non-empty readable messages without raw RPC identifiers.
         for stopReason in ["max_tokens", "max_turn_requests", "refusal", "cancelled"] {
             let msg = ACPHarness.emptyResponseFailureMessage(stopReason: stopReason, agentName: "Antigravity")

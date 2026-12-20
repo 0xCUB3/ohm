@@ -725,7 +725,11 @@ public actor ACPHarness: HarnessTransport {
                 }
             let isNonOhmMCP =
                 unwrappedMCP.map { !HarnessToolKind.isOhmToolName($0.toolName, server: $0.server) } ?? false
-            let name = isNonOhmMCP ? rawName : HarnessToolKind.canonicalOhmToolName(rawName)
+            let sanitizedRawName =
+                (!isAnyMCP && HarnessToolKind.isAgentRuntimePath(rawName))
+                ? (!rawKind.isEmpty ? rawKind : "tool")
+                : rawName
+            let name = isNonOhmMCP ? sanitizedRawName : HarnessToolKind.canonicalOhmToolName(sanitizedRawName)
             let hasDetailFields =
                 unwrappedMCP != nil
                 || update["kind"] != nil
