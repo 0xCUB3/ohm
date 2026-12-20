@@ -771,6 +771,9 @@ final class AskSessionStore {
 
     /// Unified prompt submission used by both macOS and iOS composers.
     /// Queues follow-ups when a turn is already running unless `steer` is true.
+    /// Returns `false` without mutating bindings, sending, or queueing when
+    /// the prompt is empty or Space authorization fails closed.
+    @discardableResult
     func submit(
         prompt: String,
         steer: Bool = false,
@@ -779,16 +782,32 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = [],
         boundTabID: UUID? = nil,
         spaceID: UUID? = nil
-    ) {
-        guard let existing = thread(threadID) else { return }
+    ) -> Bool {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+            let existing = thread(threadID),
+            canSubmit(in: existing, page: page, boundTabID: boundTabID, spaceID: spaceID)
+        else { return false }
         if boundTabID != nil || spaceID != nil {
             bindThread(threadID, toTab: boundTabID ?? existing.boundTabID, spaceID: spaceID)
         }
         if existing.isRunning && !steer {
-            enqueue(prompt, in: threadID, page: page, attachments: attachments)
-        } else {
-            send(prompt, in: threadID, page: page, attachments: attachments)
+            return enqueue(trimmed, in: threadID, page: page, attachments: attachments)
         }
+        send(trimmed, in: threadID, page: page, attachments: attachments)
+        return true
+    }
+
+    /// Returns whether a prompt targeting `thread`, `page`, `boundTabID`, and `spaceID`
+    /// is authorized under the installed Space-lock hooks. Fails closed when any
+    /// referenced Space is locked or unresolved.
+    func canSubmit(
+        in thread: BrowserAskThread,
+        page: BrowserAskPageContext? = nil,
+        boundTabID: UUID? = nil,
+        spaceID: UUID? = nil
+    ) -> Bool {
+        hasAuthorizedSpaces(for: thread, page: page, boundTabID: boundTabID, spaceID: spaceID)
     }
 
     /// Queues `prompt` while `threadID` is running, or sends it immediately when idle.
@@ -823,14 +842,31 @@ final class AskSessionStore {
     /// Returns whether a queued follow-up may auto-dispatch when the active turn completes.
     func canAutoDispatchQueued(_ queued: QueuedAskFollowUp, in thread: BrowserAskThread) -> Bool {
         guard sendBlocker(in: thread) == nil else { return false }
+        return hasAuthorizedSpaces(for: thread, page: queued.page)
+    }
+
+    private func hasAuthorizedSpaces(
+        for thread: BrowserAskThread,
+        page: BrowserAskPageContext?,
+        boundTabID: UUID? = nil,
+        spaceID: UUID? = nil
+    ) -> Bool {
         let tabLookup = spaceIDForTab ?? { _ in nil }
         let ownership = thread.spaceOwnership(spaceIDForTab: tabLookup)
         guard !ownership.hasUnresolvedReference else { return false }
         var spaceIDs = ownership.spaceIDs
-        if let page = queued.page {
-            if let spaceID = page.spaceID { spaceIDs.insert(spaceID) }
-            if let tabID = page.tabID {
-                if let resolved = tabLookup(tabID) {
+        if let spaceID { spaceIDs.insert(spaceID) }
+        if let boundTabID {
+            if let resolved = tabLookup(boundTabID) {
+                spaceIDs.insert(resolved)
+            } else if spaceID == nil && thread.spaceID == nil {
+                return false
+            }
+        }
+        if let page {
+            if let pageSpaceID = page.spaceID { spaceIDs.insert(pageSpaceID) }
+            if let pageTabID = page.tabID {
+                if let resolved = tabLookup(pageTabID) {
                     spaceIDs.insert(resolved)
                 } else if page.spaceID == nil {
                     return false
@@ -838,7 +874,7 @@ final class AskSessionStore {
             }
             if let sources = page.sources {
                 for source in sources {
-                    if let spaceID = source.spaceID { spaceIDs.insert(spaceID) }
+                    if let sourceSpaceID = source.spaceID { spaceIDs.insert(sourceSpaceID) }
                     if let resolved = tabLookup(source.id) {
                         spaceIDs.insert(resolved)
                     } else if source.spaceID == nil {
@@ -1318,8 +1354,18 @@ final class AskSessionStore {
             setTurn(turnID, in: id) { turn in
                 let narration = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !narration.isEmpty {
-                    let existing = turn.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
-                    turn.reasoning = existing.isEmpty ? narration : existing + "\n\n" + narration
+                    let hasRecordedOffset = turn.steps.contains { ($0.reasoningOffset ?? 0) > 0 }
+                    if turn.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if hasRecordedOffset {
+                            turn.reasoning += narration
+                        } else {
+                            turn.reasoning = narration
+                        }
+                    } else {
+                        let separator =
+                            turn.reasoning.hasSuffix("\n\n") ? "" : (turn.reasoning.hasSuffix("\n") ? "\n" : "\n\n")
+                        turn.reasoning += separator + narration
+                    }
                     turn.reply = ""
                 }
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {

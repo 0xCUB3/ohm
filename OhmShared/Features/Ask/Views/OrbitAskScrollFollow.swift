@@ -5,36 +5,36 @@ import SwiftUI
 /// the bottom, stays pinned across streaming deltas, math layout growth, and approval
 /// cards, and shows a minimal circular jump-to-bottom button while scrolled up.
 struct OrbitAskTranscriptScrollView<Content: View>: View {
-    // MARK: - Static Variables
-
-    private static var bottomSentinelID: String { "ask-transcript-bottom" }
-    private static var pinThreshold: CGFloat { 24 }
-
     // MARK: - Types
 
     private struct ScrollMetrics: Equatable {
         let contentOffsetY: CGFloat
         let contentHeight: CGFloat
-        let containerHeight: CGFloat
+        let viewportHeight: CGFloat
         let bottomInset: CGFloat
 
         var distanceFromBottom: CGFloat {
-            max(0, (contentHeight + bottomInset) - (contentOffsetY + containerHeight))
+            max(0, (contentHeight + bottomInset) - (contentOffsetY + viewportHeight))
         }
     }
+
+    // MARK: - Static Variables
+
+    private static var bottomSentinelID: String { "ask-transcript-bottom" }
+    private static var pinThreshold: CGFloat { 24 }
 
     // MARK: - Variables
 
     let scrollIdentity: AnyHashable
     let isRunning: Bool
     var bottomInset: CGFloat = 12
+    var scrollToBottomTrigger: Int = 0
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isFollowing = true
     @State private var hasUnseenUpdates = false
-    @State private var lastContentHeight: CGFloat = 0
-    @State private var lastDistanceFromBottom: CGFloat = 0
+    @State private var scrollPhase: ScrollPhase = .idle
     @State private var jumpToBottomRequest = 0
 
     // MARK: - Body
@@ -52,30 +52,30 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             .id(scrollIdentity)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onScrollPhaseChange { _, newPhase in
-                if newPhase == .interacting, lastDistanceFromBottom > Self.pinThreshold {
-                    isFollowing = false
-                }
+                scrollPhase = newPhase
             }
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
                 ScrollMetrics(
                     contentOffsetY: geometry.contentOffset.y,
                     contentHeight: geometry.contentSize.height,
-                    containerHeight: geometry.containerSize.height,
+                    viewportHeight: geometry.containerSize.height,
                     bottomInset: geometry.contentInsets.bottom
                 )
-            } action: { _, metrics in
-                let distance = metrics.distanceFromBottom
-                let grew = metrics.contentHeight > lastContentHeight + 0.5
-                lastDistanceFromBottom = distance
-                lastContentHeight = metrics.contentHeight
+            } action: { oldMetrics, newMetrics in
+                let distance = newMetrics.distanceFromBottom
+                let grew = newMetrics.contentHeight > oldMetrics.contentHeight + 0.5
+                let shrankViewport = newMetrics.viewportHeight < oldMetrics.viewportHeight - 0.5
 
                 if distance <= Self.pinThreshold {
                     isFollowing = true
                     hasUnseenUpdates = false
-                } else if grew {
-                    if isFollowing {
+                } else {
+                    if scrollPhase == .interacting || scrollPhase == .decelerating {
+                        isFollowing = false
+                    }
+                    if isFollowing, grew || shrankViewport {
                         scrollToBottom(proxy: proxy, animated: false)
-                    } else if isRunning {
+                    } else if !isFollowing, grew, isRunning {
                         hasUnseenUpdates = true
                     }
                 }
@@ -83,9 +83,12 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             .onChange(of: scrollIdentity) { _, _ in
                 isFollowing = true
                 hasUnseenUpdates = false
-                lastContentHeight = 0
-                lastDistanceFromBottom = 0
                 scrollToBottom(proxy: proxy, animated: false)
+            }
+            .onChange(of: scrollToBottomTrigger) { _, _ in
+                isFollowing = true
+                hasUnseenUpdates = false
+                scrollToBottom(proxy: proxy, animated: !reduceMotion)
             }
             .onChange(of: jumpToBottomRequest) { _, _ in
                 isFollowing = true
@@ -100,7 +103,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                         .transition(
                             reduceMotion
                                 ? .opacity
-                                : .opacity.combined(with: .scale(scale: 0.8))
+                                : .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale)))
                         )
                 }
             }

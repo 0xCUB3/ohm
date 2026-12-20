@@ -121,9 +121,11 @@ enum BrowserAskMathParser {
             } else if trimmed.hasPrefix("$$") {
                 endParagraph()
                 let afterOpen = String(trimmed.dropFirst(2))
-                if afterOpen.hasSuffix("$$"), afterOpen.count >= 2 {
-                    let inner = String(afterOpen.dropLast(2)).trimmingCharacters(in: .whitespaces)
+                if let closeRange = afterOpen.range(of: "$$"), closeRange.upperBound == afterOpen.endIndex {
+                    let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty { result.append(.displayMath(inner)) }
+                } else if afterOpen.contains("$$"), let inlineSplit = splitInlineDisplayMath(line) {
+                    result.append(contentsOf: inlineSplit)
                 } else {
                     var mathLines: [String] = []
                     let first = afterOpen.trimmingCharacters(in: .whitespaces)
@@ -133,9 +135,11 @@ enum BrowserAskMathParser {
             } else if trimmed.hasPrefix("\\[") {
                 endParagraph()
                 let afterOpen = String(trimmed.dropFirst(2))
-                if afterOpen.hasSuffix("\\]") {
-                    let inner = String(afterOpen.dropLast(2)).trimmingCharacters(in: .whitespaces)
+                if let closeRange = afterOpen.range(of: "\\]"), closeRange.upperBound == afterOpen.endIndex {
+                    let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty { result.append(.displayMath(inner)) }
+                } else if afterOpen.contains("\\]"), let inlineSplit = splitInlineDisplayMath(line) {
+                    result.append(contentsOf: inlineSplit)
                 } else {
                     var mathLines: [String] = []
                     let first = afterOpen.trimmingCharacters(in: .whitespaces)
@@ -313,8 +317,61 @@ enum BrowserAskMathParser {
         var cells: [String] = []
         var current = ""
         let chars = Array(trimmed)
+        var openBacktickCount = 0
+        var inInlineMath = false
         var i = 0
         while i < chars.count {
+            if openBacktickCount > 0 {
+                if chars[i] == "`" {
+                    var ticks = 0
+                    while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
+                    current.append(contentsOf: chars[i..<(i + ticks)])
+                    i += ticks
+                    if ticks == openBacktickCount {
+                        openBacktickCount = 0
+                    }
+                } else {
+                    current.append(chars[i])
+                    i += 1
+                }
+                continue
+            }
+
+            if inInlineMath {
+                if chars[i] == "\\", i + 1 < chars.count {
+                    current.append(chars[i])
+                    current.append(chars[i + 1])
+                    i += 2
+                    continue
+                }
+                current.append(chars[i])
+                if chars[i] == "$" {
+                    inInlineMath = false
+                }
+                i += 1
+                continue
+            }
+
+            if chars[i] == "`" {
+                var ticks = 0
+                while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
+                if hasClosingBackticks(ticks, in: chars, from: i + ticks) {
+                    openBacktickCount = ticks
+                }
+                current.append(contentsOf: chars[i..<(i + ticks)])
+                i += ticks
+                continue
+            }
+
+            if chars[i] == "$", i + 1 < chars.count, chars[i + 1] != "$",
+                findClosingDollarMath(in: chars, from: i + 1) != nil
+            {
+                inInlineMath = true
+                current.append("$")
+                i += 1
+                continue
+            }
+
             if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
                 current.append("|")
                 i += 2
@@ -337,6 +394,21 @@ enum BrowserAskMathParser {
             cells.removeLast()
         }
         return cells.isEmpty ? nil : cells
+    }
+
+    private static func hasClosingBackticks(_ count: Int, in chars: [Character], from start: Int) -> Bool {
+        var j = start
+        while j < chars.count {
+            if chars[j] == "`" {
+                var run = 0
+                while j + run < chars.count, chars[j + run] == "`" { run += 1 }
+                if run == count { return true }
+                j += run
+            } else {
+                j += 1
+            }
+        }
+        return false
     }
 
     private static func parseTableAlignments(_ line: String) -> [TableAlignment]? {
@@ -467,7 +539,7 @@ enum BrowserAskMathParser {
                 continue
             }
             if chars[j] == "$" {
-                if j > start, !chars[j - 1].isWhitespace {
+                if j > start, !chars[j - 1].isWhitespace, j + 1 >= chars.count || !chars[j + 1].isNumber {
                     return j
                 }
                 return nil
@@ -601,7 +673,7 @@ struct BrowserAskDisplayMathBlock: View {
     }
 
     /// Extracts an outer `\boxed{...}` frame and optional `\tag{...}` label so
-    /// native SwiftUIMath renders them cleanly with T3/KaTeX visual parity.
+    /// native SwiftUIMath renders them cleanly with standard LaTeX display math styling.
     static func extractDisplayDecorations(_ raw: String) -> DisplayDecorations {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var tag: String?

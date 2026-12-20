@@ -123,4 +123,46 @@ final class BrowserAskMathRendererTests: XCTestCase {
             XCTAssertFalse(lines.isEmpty, "Failed to typeset LaTeX natively: \(sample)")
         }
     }
+
+    func testParsesLeadingDisplayMathWithTrailingTextAndPreservesCurrencyAndTablePipes() {
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: "$$E = mc^2$$ where $E$ is energy."),
+            [
+                .displayMath("E = mc^2"),
+                .paragraph("where $E$ is energy."),
+            ]
+        )
+
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: #"\[x + 1\] and more"#),
+            [
+                .displayMath("x + 1"),
+                .paragraph("and more"),
+            ]
+        )
+
+        let currencySegments = BrowserAskMathParser.inlineSegments(in: "costs $5-$10 and $100k–$200k")
+        XCTAssertFalse(
+            currencySegments.contains { segment in
+                if case .math = segment { return true }
+                return false
+            }
+        )
+
+        let pipeTable = """
+            | Label | Vector | Scalar |
+            | --- | --- | --- |
+            | Norm | $\\|v\\|$ | $|x|$ |
+            """
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: pipeTable),
+            [
+                .table(
+                    headers: ["Label", "Vector", "Scalar"],
+                    alignments: [.leading, .leading, .leading],
+                    rows: [["Norm", "$\\|v\\|$", "$|x|$"]]
+                )
+            ]
+        )
+    }
 }

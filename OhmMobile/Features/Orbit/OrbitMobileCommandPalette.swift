@@ -59,6 +59,7 @@ struct OrbitMobileCommandPalette: View {
     @State private var attachesPage = true
     @State private var selectedMacID: UUID?
     @State private var selectedIndex: Int?
+    @State private var scrollToBottomTrigger = 0
     @GestureState private var compactDismissDragY: CGFloat = 0
     @FocusState private var isInputFocused: Bool
 
@@ -222,7 +223,9 @@ struct OrbitMobileCommandPalette: View {
             }
             if request.startsInAsk, !browser.isPrivateBrowsing {
                 isAskExpanded = true
-                ohm?.activate()
+                if let ask = ohm?.activate().ask {
+                    installSpaceAuthorizationHooks(on: ask)
+                }
             }
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(40))
@@ -385,7 +388,9 @@ struct OrbitMobileCommandPalette: View {
                         if request.replacesCurrentTab, !initial.isEmpty, trimmedQuery == initial {
                             query = ""
                         }
-                        ohm?.activate()
+                        if let ask = ohm?.activate().ask {
+                            installSpaceAuthorizationHooks(on: ask)
+                        }
                     }
                     isInputFocused = true
                 } label: {
@@ -477,7 +482,8 @@ struct OrbitMobileCommandPalette: View {
                 OrbitAskTranscriptScrollView(
                     scrollIdentity: thread.id,
                     isRunning: thread.isRunning,
-                    bottomInset: 12
+                    bottomInset: 12,
+                    scrollToBottomTrigger: scrollToBottomTrigger
                 ) {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(thread.turns) { turn in
@@ -497,7 +503,7 @@ struct OrbitMobileCommandPalette: View {
                                 retry: turn.id == thread.turns.last?.id
                                     ? { ask.retry(turn.id, in: thread.id) } : nil,
                                 retryBlocker: ask.sendBlocker(in: thread),
-                                allowAlways: { ask.allowAlways($0) },
+                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
                                 onEditAndResend: { prompt in
                                     query = prompt
                                     isInputFocused = true
@@ -952,9 +958,10 @@ struct OrbitMobileCommandPalette: View {
     private func launchInlineAsk(prompt: String) {
         guard !browser.isPrivateBrowsing, !isActiveSpaceLocked else { return }
         isAskExpanded = true
-        ohm?.activate()
+        if let ask = ohm?.activate().ask {
+            installSpaceAuthorizationHooks(on: ask)
+        }
         if !prompt.isEmpty {
-            query = ""
             sendInlineAskPrompt(prompt)
         }
     }
@@ -968,12 +975,30 @@ struct OrbitMobileCommandPalette: View {
         return String(localized: "this page")
     }
 
+    private func installSpaceAuthorizationHooks(on ask: AskSessionStore) {
+        let kernel = browser.core
+        ask.isSpaceLocked = { [weak kernel] spaceID in
+            guard let kernel else { return true }
+            for workspace in kernel.state.workspaces.values {
+                if let space = workspace.spaces.model(spaceID) {
+                    return OrbitMobileTokens.isSpaceLocked(space, in: kernel)
+                }
+            }
+            return true
+        }
+        ask.spaceIDForTab = { [weak kernel] tabID in
+            guard let kernel else { return nil }
+            return OrbitMobileTokens.spaceID(forTab: tabID, in: kernel)
+        }
+    }
+
     private func sendInlineAskPrompt(_ prompt: String) {
         guard !browser.isPrivateBrowsing, !isActiveSpaceLocked else { return }
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let intelligence = ohm?.activate()
         guard let ask = intelligence?.ask, let deviceLink = intelligence?.deviceLink else { return }
+        installSpaceAuthorizationHooks(on: ask)
         let defaultMac =
             deviceLink.pairedMacs.first { $0.id == (selectedMacID ?? OrbitMobileAskView.defaultMacID) }?.id
             ?? deviceLink.pairedMacs.first(where: \.isReachable)?.id
@@ -983,19 +1008,21 @@ struct OrbitMobileCommandPalette: View {
         if let existing = askThreadID, ask.thread(existing) != nil {
             threadID = existing
         } else {
-            let started = ask.startTask(
-                prompt: trimmed,
-                page: attachedPage,
-                tabID: browser.shownTab?.id,
-                spaceID: browser.shownSpace?.id,
-                hostDeviceID: defaultMac
-            )
+            let started = ask.startThread(on: defaultMac, select: true)
             askThreadID = started.id
-            query = ""
-            return
+            threadID = started.id
         }
-        ask.send(trimmed, in: threadID, page: attachedPage)
-        query = ""
+        if ask.submit(
+            prompt: trimmed,
+            steer: false,
+            in: threadID,
+            page: attachedPage,
+            boundTabID: browser.shownTab?.id,
+            spaceID: browser.shownSpace?.id
+        ) {
+            query = ""
+            scrollToBottomTrigger &+= 1
+        }
     }
 
     private func selectTab(_ tabID: UUID) {

@@ -5,15 +5,16 @@ struct OrbitCopyButton: View {
     // MARK: - Variables
 
     let text: String
-    var label: String = "Copy"
-    var copiedLabel: String = "Copied"
+    var label: LocalizedStringKey = "Copy"
+    var copiedLabel: LocalizedStringKey = "Copied"
     var compact: Bool = false
     var onCopied: (() -> Void)? = nil
 
     @State private var copied = false
+    @State private var isHovering = false
     @State private var resetTask: Task<Void, Never>?
 
-    private var activeLabel: String {
+    private var activeLabel: LocalizedStringKey {
         copied ? copiedLabel : label
     }
 
@@ -25,17 +26,20 @@ struct OrbitCopyButton: View {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.system(size: compact ? 10 : 11, weight: .medium))
                 if !compact || copied {
-                    Text(verbatim: activeLabel)
+                    Text(activeLabel)
                         .font(.system(size: compact ? 11 : 11.5, weight: .medium))
                 }
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(isHovering ? .primary : .secondary)
             .padding(.horizontal, compact ? 4 : 6)
             .frame(minHeight: compact ? 18 : 22)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(verbatim: activeLabel))
+        .accessibilityLabel(Text(activeLabel))
+        #if os(macOS)
+            .onHover { isHovering = $0 }
+        #endif
         .onDisappear {
             resetTask?.cancel()
             resetTask = nil

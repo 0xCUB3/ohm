@@ -154,8 +154,9 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var detail: String?
     var isFinished = false
     var isError = false
-    /// Character offset into `BrowserAskTurn.reasoning` when this step began.
-    var reasoningOffset: Int = 0
+    /// Character offset into `BrowserAskTurn.reasoning` when this step began,
+    /// or `nil` for legacy steps persisted before offsets were recorded.
+    var reasoningOffset: Int? = nil
 
     init(
         id: String,
@@ -163,7 +164,7 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         detail: String? = nil,
         isFinished: Bool = false,
         isError: Bool = false,
-        reasoningOffset: Int = 0
+        reasoningOffset: Int? = nil
     ) {
         self.id = id
         self.toolName = toolName
@@ -180,7 +181,7 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         detail = try values.decodeIfPresent(String.self, forKey: .detail)
         isFinished = try values.decodeIfPresent(Bool.self, forKey: .isFinished) ?? false
         isError = try values.decodeIfPresent(Bool.self, forKey: .isError) ?? false
-        reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset) ?? 0
+        reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset)
     }
 }
 

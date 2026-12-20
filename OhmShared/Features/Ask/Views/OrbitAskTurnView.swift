@@ -23,6 +23,7 @@ struct OrbitAskTurnView: View {
     var onEditAndResend: ((String) -> Void)? = nil
     var onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil
     var onRevealPath: ((String) -> Void)? = nil
+    var onRevealMemoryPath: ((String) -> Void)? = nil
     var onForgetMemory: ((String) -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
     var showsShareButton: Bool = false
@@ -56,7 +57,7 @@ struct OrbitAskTurnView: View {
                     isSteered: isSteered,
                     reduceMotion: reduceMotion
                 ) { detail in
-                    if let onRevealPath, detail.hasPrefix("/") {
+                    if !isRemoteHost, let onRevealPath, detail.hasPrefix("/") {
                         Button {
                             onRevealPath(detail)
                         } label: {
@@ -254,19 +255,6 @@ struct OrbitAskTurnView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let retry {
-                Button(action: retry) {
-                    Image(systemName: "arrow.uturn.left")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .disabled(retryBlocker != nil)
-                .accessibilityLabel("Retry")
-                .help(retryBlocker ?? String(localized: "Retry turn"))
-            }
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
@@ -306,7 +294,20 @@ struct OrbitAskTurnView: View {
                     }
                 }
             }
-        case .stopped, .redirected:
+        case .stopped:
+            HStack(spacing: 8) {
+                Text(verbatim: turn.state.title)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+                if let retry {
+                    Button("Retry", action: retry)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(retryBlocker != nil)
+                        .help(retryBlocker ?? "")
+                }
+            }
+        case .redirected:
             Text(verbatim: turn.state.title)
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
@@ -315,7 +316,7 @@ struct OrbitAskTurnView: View {
         if !turn.memoryReceipts.isEmpty {
             OrbitAskMemoryRow(
                 turn: turn,
-                onRevealPath: isRemoteHost ? nil : onRevealPath,
+                onRevealPath: isRemoteHost ? nil : onRevealMemoryPath,
                 onForgetMemory: onForgetMemory
             )
         }

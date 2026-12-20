@@ -144,6 +144,17 @@ private struct OrbitAskTabContent: View {
     @State private var surfaceID = UUID()
     @State private var emptyComposerBottomY: CGFloat = 0
     @State private var threadPendingDeletion: BrowserAskThread?
+    @State private var scrollToBottomTrigger = 0
+    @State private var lastObservedTurnState = TurnScrollKey(threadID: nil, turnCount: 0)
+
+    private struct TurnScrollKey: Equatable {
+        let threadID: UUID?
+        let turnCount: Int
+    }
+
+    private var activeTurnStateKey: TurnScrollKey {
+        TurnScrollKey(threadID: thread?.id, turnCount: thread?.turns.count ?? 0)
+    }
 
     private var isDrawer: Bool { onCloseDrawer != nil }
     private var lockedSpaceIDs: Set<UUID> {
@@ -346,6 +357,14 @@ private struct OrbitAskTabContent: View {
         }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)
+        }
+        .onChange(of: activeTurnStateKey, initial: true) { _, next in
+            if let id = next.threadID, id == lastObservedTurnState.threadID,
+                next.turnCount > lastObservedTurnState.turnCount
+            {
+                scrollToBottomTrigger &+= 1
+            }
+            lastObservedTurnState = next
         }
         .onChange(of: lockedSpaceIDs) { _, locked in
             let lockedCheck: (UUID) -> Bool = { locked.contains($0) }
@@ -643,7 +662,11 @@ private struct OrbitAskTabContent: View {
     private var threadSwitcherMenu: some View {
         Menu {
             OrbitAskThreadMenuContent(
-                threads: ask.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab),
+                buckets: ask.triageBuckets(
+                    workingShelfEnabled: workingShelfEnabled,
+                    isSpaceLocked: isSpaceLocked,
+                    spaceIDForTab: spaceIDForTab
+                ),
                 selectedThreadID: thread?.id,
                 onSelect: { selectThread($0) },
                 onNewThread: {
@@ -760,7 +783,8 @@ private struct OrbitAskTabContent: View {
             OrbitAskTranscriptScrollView(
                 scrollIdentity: thread.id,
                 isRunning: thread.isRunning,
-                bottomInset: isDrawer ? 12 : 16
+                bottomInset: isDrawer ? 12 : 16,
+                scrollToBottomTrigger: scrollToBottomTrigger
             ) {
                 LazyVStack(alignment: .leading, spacing: isDrawer ? 20 : 28) {
                     ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
@@ -805,10 +829,22 @@ private struct OrbitAskTabContent: View {
                                     Self.pickLocalFolder(completion: completion)
                                 },
                                 onRevealPath: { path in
-                                    let url =
-                                        path.hasPrefix("/")
-                                        ? URL(fileURLWithPath: path)
-                                        : MemoryVault.defaultRootDirectory.appending(path: path)
+                                    guard path.hasPrefix("/") else { return }
+                                    let url = URL(fileURLWithPath: path)
+                                    if FileManager.default.fileExists(atPath: url.path) {
+                                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                                    }
+                                },
+                                onRevealMemoryPath: { relativePath in
+                                    let root = MemoryVault.defaultRootDirectory
+                                    let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else {
+                                        return
+                                    }
+                                    let url = root.appending(path: trimmed).standardizedFileURL
+                                    guard (try? MemoryVault.assertNoSymlinks(under: root, to: url)) != nil else {
+                                        return
+                                    }
                                     if FileManager.default.fileExists(atPath: url.path) {
                                         NSWorkspace.shared.activateFileViewerSelecting([url])
                                     }

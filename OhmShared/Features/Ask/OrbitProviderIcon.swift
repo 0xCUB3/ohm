@@ -210,14 +210,19 @@ struct OrbitProviderIcon: View {
             default:
                 Canvas { ctx, canvasSize in
                     let rect = CGRect(origin: .zero, size: canvasSize)
+                    #if os(macOS)
+                        let mutedColor = Color.black
+                    #else
+                        let mutedColor = Color.secondary
+                    #endif
                     switch kind {
                     case "claude":
-                        let color = muted ? Color.secondary : Color(red: 0.85, green: 0.47, blue: 0.34)
+                        let color = muted ? mutedColor : Color(red: 0.85, green: 0.47, blue: 0.34)
                         for cgPath in Self.claudeStarburstPaths(in: rect) {
                             ctx.fill(Path(cgPath), with: .color(color))
                         }
                     case "codex":
-                        let color = muted ? Color.secondary : Color.primary.opacity(0.86)
+                        let color = muted ? mutedColor : Color.primary.opacity(0.86)
                         let strokeWidth = max(1.15, size * 0.095)
                         for cgPath in Self.codexRosettePaths(in: rect) {
                             ctx.stroke(Path(cgPath), with: .color(color), lineWidth: strokeWidth)
@@ -225,7 +230,7 @@ struct OrbitProviderIcon: View {
                     case "antigravity":
                         let path = Path(Self.antigravityArchPath(in: rect))
                         if muted {
-                            ctx.fill(path, with: .color(.secondary))
+                            ctx.fill(path, with: .color(mutedColor))
                         } else {
                             let gradient = Gradient(colors: [
                                 Color(red: 0.20, green: 0.71, blue: 0.36),
@@ -260,8 +265,13 @@ private struct MonogramBadgeIcon: View {
     let muted: Bool
 
     var body: some View {
+        #if os(macOS)
+            let mutedColor = Color.black
+        #else
+            let mutedColor = Color.secondary
+        #endif
         Text(verbatim: text)
             .font(.system(size: size * 0.76, weight: .bold, design: .rounded))
-            .foregroundStyle(muted ? Color.secondary : Color.primary)
+            .foregroundStyle(muted ? mutedColor : Color.primary)
     }
 }

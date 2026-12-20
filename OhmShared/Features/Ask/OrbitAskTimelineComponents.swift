@@ -605,8 +605,8 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
             return thoughtEntries(from: reasoning, prefix: "thought-0")
         }
 
-        // Legacy turns persisted before `reasoningOffset` have all offsets at 0.
-        if steps.allSatisfy({ $0.reasoningOffset == 0 }) {
+        // Legacy turns persisted before `reasoningOffset` have all offsets at nil.
+        if steps.allSatisfy({ $0.reasoningOffset == nil }) {
             var entries = thoughtEntries(from: reasoning, prefix: "legacy-thought")
             if let summary = OrbitAskWorkSummary.describe(steps: steps) {
                 entries.append(.burst(ToolBurst(id: "finished-all", steps: steps, summary: summary)))
@@ -630,7 +630,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         }
 
         for step in steps {
-            let stepOffset = min(max(cursor, step.reasoningOffset), totalLength)
+            let stepOffset = min(max(cursor, step.reasoningOffset ?? cursor), totalLength)
             if stepOffset > cursor {
                 flushBurst()
                 let chunk = slice(of: reasoning, from: cursor, to: stepOffset)
@@ -794,7 +794,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
                             ? "exclamationmark.triangle" : "wrench.and.screwdriver"
                     )
                     .font(.orbitAsk(11.5, iOS: .caption))
-                    .foregroundStyle(burst.summary.failedCount > 0 ? Color.red : Color.secondary)
+                    .foregroundStyle(burst.summary.failedCount > 0 ? OhmStatusTone.danger.color : Color.secondary)
                     .frame(width: 20, alignment: .center)
                     Text(verbatim: burst.summary.text)
                         .font(.orbitAsk(12.5, iOS: .caption))
@@ -881,7 +881,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
             if step.isError {
                 Image(systemName: "xmark")
                     .font(.orbitAsk(9, weight: .semibold, iOS: .caption2))
-                    .foregroundStyle(Color.red)
+                    .foregroundStyle(OhmStatusTone.danger.color)
                     .frame(width: 14, height: 14)
             } else if step.isFinished {
                 Image(systemName: "checkmark")

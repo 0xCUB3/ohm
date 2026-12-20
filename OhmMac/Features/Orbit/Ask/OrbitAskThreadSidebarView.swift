@@ -29,17 +29,6 @@ struct OrbitAskThreadSidebar: View {
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
     private var showHost: Bool { ask.hosts.count > 1 }
-    private var buckets: AskSessionStore.TriageBuckets {
-        ask.triageBuckets(
-            workingShelfEnabled: workingShelfEnabled,
-            query: searchText,
-            isSpaceLocked: isSpaceLocked,
-            spaceIDForTab: spaceIDForTab
-        )
-    }
-    private var isEmpty: Bool {
-        buckets.pinned.isEmpty && buckets.active.isEmpty && buckets.working.isEmpty && buckets.settled.isEmpty
-    }
     private var selectionBinding: Binding<UUID?> {
         Binding(
             get: { selectedThreadID },
@@ -52,40 +41,46 @@ struct OrbitAskThreadSidebar: View {
     // MARK: - Body
 
     var body: some View {
+        let currentBuckets = ask.triageBuckets(
+            workingShelfEnabled: workingShelfEnabled,
+            query: searchText,
+            isSpaceLocked: isSpaceLocked,
+            spaceIDForTab: spaceIDForTab
+        )
         VStack(spacing: 0) {
             sidebarHeader
             Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
             searchField
 
             ZStack(alignment: .bottom) {
-                if isEmpty {
+                if currentBuckets.isEmpty {
                     Text(searchText.isEmpty ? "No threads yet" : "No matching threads")
                         .font(.system(size: 12))
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(selection: selectionBinding) {
-                        if !buckets.pinned.isEmpty {
+                        if !currentBuckets.pinned.isEmpty {
                             Section("Pinned", isExpanded: $pinnedExpanded) {
-                                ForEach(buckets.pinned) { threadRow($0) }
+                                ForEach(currentBuckets.pinned) { threadRow($0) }
                             }
                         }
-                        if !buckets.active.isEmpty {
+                        if !currentBuckets.active.isEmpty {
                             Section("Active", isExpanded: $activeExpanded) {
-                                ForEach(buckets.active) { threadRow($0) }
+                                ForEach(currentBuckets.active) { threadRow($0) }
                             }
                         }
-                        if !buckets.working.isEmpty {
-                            Section("Working (\(buckets.working.count))", isExpanded: $workingExpanded) {
-                                ForEach(buckets.working) { threadRow($0) }
+                        if !currentBuckets.working.isEmpty {
+                            Section("Working (\(currentBuckets.working.count))", isExpanded: $workingExpanded) {
+                                ForEach(currentBuckets.working) { threadRow($0) }
                             }
                         }
-                        if !buckets.settled.isEmpty {
+                        if !currentBuckets.settled.isEmpty {
                             Section(
-                                "Done (\(buckets.settled.count))",
+                                "Done (\(currentBuckets.settled.count))",
                                 isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true)
                             ) {
-                                ForEach(buckets.settled) { threadRow($0) }
+                                ForEach(currentBuckets.settled) { threadRow($0) }
                             }
                         }
                     }
