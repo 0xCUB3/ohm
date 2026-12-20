@@ -301,23 +301,27 @@ private struct OrbitPageFailureView: View {
     let page: BrowserPage
 
     var body: some View {
-        ContentUnavailableView {
-            Label(
-                page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"),
-                systemImage: "wifi.exclamationmark"
+        if let message = page.webContentFailureMessage {
+            OrbitPageFailureCardView(
+                title: page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"),
+                symbol: "exclamationmark.triangle",
+                message: message,
+                onRetry: { page.retryAfterProcessFailure() }
             )
-        } description: {
-            if let message = page.webContentFailureMessage {
-                Text(verbatim: message)
-            }
-        } actions: {
-            Button("Try Again") {
-                page.performReload(.standard)
-            }
-            .buttonStyle(.bordered)
+        } else if let failure = page.live.failure {
+            OrbitPageFailureCardView(
+                failure: failure,
+                onRetry: { page.retryAfterNavigationFailure() },
+                onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil
+            )
+        } else {
+            OrbitPageFailureCardView(
+                title: page.live.displayURL?.host() ?? String(localized: "Page Couldn’t Load"),
+                symbol: "wifi.exclamationmark",
+                message: nil,
+                onRetry: { page.performReload(.standard) }
+            )
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 

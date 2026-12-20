@@ -68,6 +68,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var findQuery: String { findSession.query }
     var findMatchState: FindBarStatus { findSession.matchState }
     var findFocusRequest: Int { findSession.focusRequest }
+    var findFocusesQueryField: Bool { findSession.focusesQueryField }
     var pageZoom: CGFloat { zoomSession.factor }
     /// The page's zoom: its site's in the page's profile, or the default.
     let zoomSession: BrowserPageZoomSession
@@ -704,6 +705,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func find(_ query: String, direction: BrowserFindDirection = .forward) {
         findSession.find(query, direction: direction, using: enginePage)
+    }
+
+    func findAgain(_ direction: BrowserFindDirection) {
+        findSession.findAgain(direction, hasLoadedPage: webView.url != nil, using: enginePage)
     }
 
     func refreshReaderModeAvailability() async {

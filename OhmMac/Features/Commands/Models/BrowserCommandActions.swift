@@ -134,9 +134,18 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         return browser.spaceModel(matching: assignment)
     }
 
+    /// Whether the page the page commands act on supports finding text.
+    var canFind: Bool {
+        commandPageSupports(.find)
+    }
+
     /// Whether the page the page commands act on has a search to find again.
     var canFindAgain: Bool {
         commandPageSupports(.find) && commandPage?.canFindAgain == true
+    }
+
+    func presentFind() {
+        commandPage?.presentFind()
     }
 
     /// Whether the page the page commands act on has loaded a document.

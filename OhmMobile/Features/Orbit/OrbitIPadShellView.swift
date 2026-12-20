@@ -417,7 +417,8 @@ struct OrbitIPadShellView: View {
                 )
                 .padding(.top, 8)
                 .padding(.trailing, 8)
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
+                .transition(
+                    .opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .topTrailing)))
             }
         }
     }

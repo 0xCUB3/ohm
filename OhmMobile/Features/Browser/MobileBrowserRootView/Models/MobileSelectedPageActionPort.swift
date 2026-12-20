@@ -134,6 +134,10 @@ struct MobileSelectedPageActionPort {
         activePage?.presentFind()
     }
 
+    func findAgain(_ direction: BrowserFindDirection) {
+        activePage?.findAgain(direction)
+    }
+
     func zoomIn() {
         guard activePage != nil else { return }
         pages.zoomIn()
