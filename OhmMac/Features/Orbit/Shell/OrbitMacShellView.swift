@@ -1328,10 +1328,8 @@ private struct OrbitEdgePeekHysteresisMonitor: NSViewRepresentable {
             localMonitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.mouseMoved, .leftMouseDragged, .mouseExited]
             ) { [weak self] event in
-                let windowNumber = event.windowNumber
                 MainActor.assumeIsolated {
-                    guard let self, self.observedWindow?.windowNumber == windowNumber else { return }
-                    self.evaluateCurrentPointer()
+                    self?.evaluateCurrentPointer()
                 }
                 return event
             }

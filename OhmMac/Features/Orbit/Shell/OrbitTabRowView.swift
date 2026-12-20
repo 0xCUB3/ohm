@@ -511,7 +511,7 @@ struct OrbitTabRowView: View {
 
     @MainActor
     private func commitDrop(of item: BrowserTabDragItem, edge: OrbitTabDropEdge) -> Bool {
-        if layoutMode == .sidebar, item.spaceID == space.id, tab.placement.holdsFolders {
+        if layoutMode == .sidebar, item.spaceAssignment == spaceAssignment, tab.placement.holdsFolders {
             let location: BrowserFolderLocation = tab.placement == .saved ? .saved : .current
             let anchor = sidebarAnchor(for: edge, dragging: item.tabID)
             return model.browser.fileTabs(
