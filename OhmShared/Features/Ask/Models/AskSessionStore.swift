@@ -83,9 +83,6 @@ final class AskSessionStore {
     /// Threads currently visible on screen per Ask surface (full tab, drawer), so
     /// completions mark unread iff no surface is showing the thread.
     @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
-    /// Turn IDs sent while another turn was active (steered continuations).
-    /// Moves onto `BrowserAskTurn` once persisted model ownership expands.
-    private(set) var steeredTurnIDs: Set<UUID> = []
     /// Approval IDs currently awaiting remote host confirmation.
     private(set) var resolvingApprovalIDs: Set<UUID> = []
     /// Concise inline delivery error messages for failed remote approval responses, by approval ID.
@@ -470,10 +467,10 @@ final class AskSessionStore {
     }
 
     func deleteThread(_ id: UUID) {
-        if let existing = thread(id) {
+        let existing = thread(id)
+        if let existing {
             if let turn = existing.runningTurn { stop(id, turn: turn.id) }
             for turn in existing.turns {
-                steeredTurnIDs.remove(turn.id)
                 for approval in turn.pendingApprovals {
                     resolvingApprovalIDs.remove(approval.id)
                     approvalErrorsByID.removeValue(forKey: approval.id)
@@ -484,6 +481,11 @@ final class AskSessionStore {
         draftsByThreadID[id] = nil
         attachedPagesByThreadID[id] = nil
         attachmentsByThreadID[id] = nil
+        clearedWorkspaces.remove(id)
+        leaseGates.removeValue(forKey: id)
+        if let existing {
+            backend(for: existing.hostDeviceID).forget(threadID: id)
+        }
         if selectedThreadID == id { selectedThreadID = threads.first?.id }
         save()
     }
@@ -541,11 +543,6 @@ final class AskSessionStore {
         defaultEffortID = effortID
     }
 
-    /// Whether `turnID` was sent as a steered continuation while another turn was running.
-    func isSteered(_ turnID: UUID) -> Bool {
-        steeredTurnIDs.contains(turnID)
-    }
-
     // MARK: - Actions - Turns
 
     /// Sends `prompt` in thread `id`, about `page` when given. While a turn
@@ -576,9 +573,6 @@ final class AskSessionStore {
         let turn = BrowserAskTurn(
             id: turnID ?? UUID(), prompt: prompt, providerID: turnProviderID, modelID: turnModelID,
             modelTitle: turnModelTitle, attachedPage: page, isSteered: replaced != nil, attachments: attachments)
-        if replaced != nil {
-            steeredTurnIDs.insert(turn.id)
-        }
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         update(id) {
             if $0.turns.isEmpty { $0.title = Self.title(for: prompt) }
@@ -598,10 +592,6 @@ final class AskSessionStore {
             remoteSessionID: thread.remoteSessionID, page: page, boundTabID: thread.boundTabID,
             spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns)
         let backend = backend(for: thread.hostDeviceID)
-        if let replaced, thread.hostDeviceID == nil {
-            // A local agent takes one turn at a time; the remote host steers.
-            Task { await backend.stop(threadID: id, turnID: replaced.id, remoteSessionID: nil, hostDeviceID: nil) }
-        }
         let events = backend.run(request)
         running[turn.id] = Task { [weak self] in
             for await event in events {

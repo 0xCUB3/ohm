@@ -18,19 +18,11 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     // MARK: - Variables
 
-    /// Optional callback invoked when sending an approval decision to the remote Mac fails.
-    var onApprovalError: ((UUID, Error) -> Void)?
-    /// Most recent approval-response failure recorded by this backend.
-    private(set) var lastApprovalError: (approvalID: UUID, message: String)?
-
     private let bridge: OhmDeviceLinkBridge
     /// Tracks the latest owning turn per remote session so delayed completion frames
     /// from an earlier turn never terminate a replacement turn after steering.
     private var activeTurnsBySession: [UUID: UUID] = [:]
     private var activeSubscriptionsBySession: [UUID: (turnID: UUID, task: Task<Void, Never>)] = [:]
-    private var activeContinuationsBySession:
-        [UUID: (turnID: UUID, continuation: AsyncStream<BrowserAskEvent>.Continuation)] = [:]
-    private var approvalOwners: [UUID: (sessionID: UUID, turnID: UUID)] = [:]
 
     // MARK: - Initializers
 
@@ -58,16 +50,18 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             continuation.yield(.failed(String(localized: "Pair a Mac to use Ask on this device.")))
             return
         }
-        // Generate or reuse the session ID up front and subscribe BEFORE sending so early deltas are never missed.
+        // Generate or reuse the session ID up front, report it immediately so Stop or Redirect
+        // on turn 1 has a session ID before the first await, and subscribe BEFORE sending so early
+        // deltas are never missed.
         let plannedSessionID = request.remoteSessionID ?? UUID()
         let turnID = request.turnID
+        continuation.yield(.remoteSession(plannedSessionID))
         // Claim ownership of this session synchronously so any delayed frame from a prior turn
         // is ignored immediately during steering.
         activeTurnsBySession[plannedSessionID] = turnID
         if let previousSub = activeSubscriptionsBySession.removeValue(forKey: plannedSessionID) {
             previousSub.task.cancel()
         }
-        activeContinuationsBySession[plannedSessionID] = (turnID, continuation)
         defer {
             if activeTurnsBySession[plannedSessionID] == turnID {
                 activeTurnsBySession.removeValue(forKey: plannedSessionID)
@@ -75,10 +69,6 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             if activeSubscriptionsBySession[plannedSessionID]?.turnID == turnID {
                 activeSubscriptionsBySession.removeValue(forKey: plannedSessionID)
             }
-            if activeContinuationsBySession[plannedSessionID]?.turnID == turnID {
-                activeContinuationsBySession.removeValue(forKey: plannedSessionID)
-            }
-            approvalOwners = approvalOwners.filter { $0.value.turnID != turnID }
         }
 
         var reply = ""
@@ -90,7 +80,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var sawLiveFrame = false
         var liveStreamActive = false
         var liveTerminalEvent: BrowserAskEvent?
-        var resolvedSessionID = plannedSessionID
+        var pollSleepTask: Task<Void, Never>?
+        defer { pollSleepTask?.cancel() }
 
         let liveTask: Task<Void, Never>?
         if let frameStream = await bridge.subscribeAgentFrames(host, sessionID: plannedSessionID) {
@@ -121,27 +112,33 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     case .toolCallFinished(let id, let isError):
                         continuation.yield(.stepFinished(id: id, isError: isError))
                     case .approvalRequired(let approval):
-                        self.approvalOwners[approval.id] = (resolvedSessionID, turnID)
+                        if !pendingApprovals.contains(where: { $0.id == approval.id }) {
+                            pendingApprovals.append(approval)
+                        }
                         continuation.yield(.approval(Self.approval(approval)))
                     case .completed(let finalText):
                         guard self.activeTurnsBySession[plannedSessionID] == turnID else { return }
                         liveTerminalEvent = .completed(finalText)
                         liveStreamActive = false
+                        pollSleepTask?.cancel()
                         return
                     case .failed(let message):
                         guard self.activeTurnsBySession[plannedSessionID] == turnID else { return }
                         liveTerminalEvent = .failed(message)
                         liveStreamActive = false
+                        pollSleepTask?.cancel()
                         return
                     case .stopped:
                         guard self.activeTurnsBySession[plannedSessionID] == turnID else { return }
                         liveTerminalEvent = .stopped
                         liveStreamActive = false
+                        pollSleepTask?.cancel()
                         return
                     }
                 }
                 if self.activeTurnsBySession[plannedSessionID] == turnID {
                     liveStreamActive = false
+                    pollSleepTask?.cancel()
                 }
             }
             liveTask = task
@@ -159,28 +156,24 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             turnID: turnID.uuidString)
         var detail: RemoteChatSessionDetail
         do {
-            detail = try await bridge.call(host) { try await $0.sendChatMessage(send) }
+            detail = try await bridge.call(host) {
+                try Task.checkCancellation()
+                return try await $0.sendChatMessage(send)
+            }
         } catch {
             continuation.yield(.failed(error.localizedDescription))
             return
         }
         let sessionID = detail.session.id
-        resolvedSessionID = sessionID
         if sessionID != plannedSessionID {
             activeTurnsBySession[sessionID] = turnID
-            activeContinuationsBySession[sessionID] = (turnID, continuation)
+            continuation.yield(.remoteSession(sessionID))
         }
         defer {
-            if sessionID != plannedSessionID {
-                if activeTurnsBySession[sessionID] == turnID {
-                    activeTurnsBySession.removeValue(forKey: sessionID)
-                }
-                if activeContinuationsBySession[sessionID]?.turnID == turnID {
-                    activeContinuationsBySession.removeValue(forKey: sessionID)
-                }
+            if sessionID != plannedSessionID, activeTurnsBySession[sessionID] == turnID {
+                activeTurnsBySession.removeValue(forKey: sessionID)
             }
         }
-        continuation.yield(.remoteSession(sessionID))
 
         func reconcile(_ snapshot: RemoteChatSessionDetail, includeReply: Bool) -> (RemoteChatMessage?, Bool) {
             let (text, last, isStreaming) = Self.reply(to: sentPrompt, in: snapshot)
@@ -195,9 +188,6 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             let currentApprovals = last?.pendingApprovals ?? []
             if currentApprovals != pendingApprovals {
                 pendingApprovals = currentApprovals
-                for item in currentApprovals {
-                    self.approvalOwners[item.id] = (sessionID, turnID)
-                }
                 continuation.yield(.approvalsSynced(currentApprovals.map(Self.approval)))
             }
             let currentActionReceipts = last?.actionReceipts ?? []
@@ -214,7 +204,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
         while !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID {
             if let terminal = liveTerminalEvent {
-                if let finalSnapshot = try? await bridge.call(host, { try await $0.fetchChatSession(sessionID) }) {
+                if let finalSnapshot = try? await bridge.call(
+                    host, retryOnTransportError: true, { try await $0.fetchChatSession(sessionID) }
+                ) {
                     _ = reconcile(finalSnapshot, includeReply: true)
                 }
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
@@ -227,18 +219,21 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 continuation.yield(Self.outcome(of: last))
                 return
             }
-            try? await Task.sleep(for: (sawLiveFrame && liveStreamActive) ? .seconds(2) : Self.pollInterval)
-            guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
-            if let terminal = liveTerminalEvent {
-                if let finalSnapshot = try? await bridge.call(host, { try await $0.fetchChatSession(sessionID) }) {
-                    _ = reconcile(finalSnapshot, includeReply: true)
-                }
-                guard activeTurnsBySession[plannedSessionID] == turnID else { return }
-                continuation.yield(terminal)
-                return
+            let duration: Duration = (sawLiveFrame && liveStreamActive) ? .seconds(2) : Self.pollInterval
+            let sleeper = Task<Void, Never> { try? await Task.sleep(for: duration) }
+            pollSleepTask = sleeper
+            await withTaskCancellationHandler {
+                await sleeper.value
+            } onCancel: {
+                sleeper.cancel()
             }
+            pollSleepTask = nil
+            guard !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID else { return }
+            if liveTerminalEvent != nil { continue }
             do {
-                detail = try await bridge.call(host) { try await $0.fetchChatSession(sessionID) }
+                detail = try await bridge.call(host, retryOnTransportError: true) {
+                    try await $0.fetchChatSession(sessionID)
+                }
                 lastAnswer = .now
             } catch {
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
@@ -268,8 +263,6 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         guard let host = hostDeviceID else { return false }
         do {
             try await bridge.call(host) { try await $0.respondApproval(approvalID: approvalID, approved: allowed) }
-            approvalOwners.removeValue(forKey: approvalID)
-            if lastApprovalError?.approvalID == approvalID { lastApprovalError = nil }
             return true
         } catch {
             recordApprovalFailure(approvalID: approvalID, error: error)
@@ -287,8 +280,6 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 try await $0.respondApproval(
                     approvalID: approvalID, approved: allowed, chosenWorkspacePath: chosenWorkspacePath)
             }
-            approvalOwners.removeValue(forKey: approvalID)
-            if lastApprovalError?.approvalID == approvalID { lastApprovalError = nil }
             return true
         } catch {
             recordApprovalFailure(approvalID: approvalID, error: error)
@@ -297,12 +288,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     private func recordApprovalFailure(approvalID: UUID, error: Error) {
-        let message = String(localized: "Could not deliver approval decision: \(error.localizedDescription)")
-        lastApprovalError = (approvalID: approvalID, message: message)
         Self.logger.error(
             "Failed to deliver approval \(approvalID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
         )
-        onApprovalError?(approvalID, error)
     }
 
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {

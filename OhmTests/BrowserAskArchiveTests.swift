@@ -405,10 +405,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.emit(.stepStarted(id: "call-run", toolName: "bash"))
         await waitUntil { store.thread(thread.id)?.turns.first { $0.id == originalTurnID }?.steps.count == 1 }
         store.send("Redirect now", in: thread.id)
-        let steeredTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        XCTAssertTrue(store.isSteered(steeredTurnID))
-        XCTAssertFalse(store.isSteered(originalTurnID))
+        let steeredTurn = try XCTUnwrap(store.thread(thread.id)?.turns.last)
+        XCTAssertTrue(steeredTurn.isSteered)
         let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == originalTurnID })
+        XCTAssertFalse(redirectedTurn.isSteered)
+        let decodedSteered = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(steeredTurn))
+        XCTAssertTrue(decodedSteered.isSteered)
         XCTAssertEqual(redirectedTurn.steps.count, 1)
         XCTAssertTrue(redirectedTurn.steps[0].isFinished)
         XCTAssertTrue(redirectedTurn.steps[0].isError)
@@ -511,6 +513,34 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(emittedTurnIDs.isEmpty)
         XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
     }
+
+    @MainActor
+    func testDeleteThreadForgetsBackendAndClearsPerThreadState() {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let thread = store.startThread()
+        store.setDraft("Unsent prompt", for: thread.id)
+        store.setAttachedPage(BrowserAskPageContext(link: nil, title: "Example"), for: thread.id)
+        store.setAttachments([BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/note.txt"))], for: thread.id)
+        store.setWorkspace("/tmp/work", for: thread.id)
+        store.setWorkspace(nil, for: thread.id)
+
+        store.deleteThread(thread.id)
+
+        XCTAssertNil(store.thread(thread.id))
+        XCTAssertEqual(store.draft(for: thread.id), "")
+        XCTAssertNil(store.attachedPage(for: thread.id))
+        XCTAssertTrue(store.attachments(for: thread.id).isEmpty)
+        XCTAssertEqual(backend.forgottenThreadIDs, [thread.id])
+    }
 }
 
 @MainActor
@@ -519,6 +549,7 @@ private final class StubEventStreamBackend: BrowserAskBackend {
     private var runCount = 0
     private var consumedRuns = 0
     private var runWaiter: CheckedContinuation<Void, Never>?
+    private(set) var forgottenThreadIDs: [UUID] = []
 
     func providers() async -> [BrowserAskProvider] { [] }
     func run(_ _: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
@@ -548,6 +579,7 @@ private final class StubEventStreamBackend: BrowserAskBackend {
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
     func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
+    func forget(threadID: UUID) { forgottenThreadIDs.append(threadID) }
     func shutdown() async {}
 }
 

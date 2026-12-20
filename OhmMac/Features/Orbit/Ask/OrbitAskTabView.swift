@@ -838,7 +838,7 @@ private struct OrbitAskTabContent: View {
                                 }
                                 OrbitAskTurnView(
                                     turn: turn,
-                                    isSteeredTurn: ask.isSteered(turn.id),
+                                    isSteeredTurn: turn.isSteered,
                                     isRemoteHost: thread.hostDeviceID != nil,
                                     isCompact: isDrawer,
                                     bodyFontSize: bodySize,

@@ -222,11 +222,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return nil
         }
         // Bump credential epoch and drop cached transports if any runtime, credential, or enablement field changed.
-        if let providerID = patch.providerID,
-            patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
-                || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil || patch.gcpLocation != nil
-                || patch.resetProvider == true || patch.isEnabled == false
-        {
+        if let providerID = patch.providerID, patch.affectsRuntime {
             ProviderAuthController.recordCredentialChange(for: providerID)
             await invalidateCachedTransports(for: providerID)
         }
@@ -264,9 +260,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pendingEvictions.remove(threadID)
             transports.removeValue(forKey: threadID)
             await entry.transport.stop()
-            if transports[threadID]?.transport === entry.transport {
-                transports.removeValue(forKey: threadID)
-            }
         }
     }
 
@@ -302,6 +295,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     }
                 }
                 await self.run(request, continuation)
+                if self.turnTasks[request.threadID]?.turnID == request.turnID,
+                    self.pendingEvictions.remove(request.threadID) != nil,
+                    let evicted = self.transports.removeValue(forKey: request.threadID)
+                {
+                    await evicted.transport.stop()
+                }
+                if self.turnTasks[request.threadID]?.turnID == request.turnID {
+                    self.turnTasks[request.threadID] = nil
+                }
                 continuation.finish()
             }
             self.turnTasks[request.threadID] = (request.turnID, task, false)
@@ -311,6 +313,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     private func run(_ request: BrowserAskTurnRequest, _ continuation: AsyncStream<BrowserAskEvent>.Continuation) async
     {
+        var sawTerminal = false
+        defer {
+            if !sawTerminal && !Task.isCancelled {
+                continuation.yield(.stopped)
+            }
+            finish(threadID: request.threadID, turnID: request.turnID)
+        }
         guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
             return
         }
@@ -329,17 +338,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
             ?? HarnessProviderDescriptor.builtIn.first(where: { harnesses[$0.id] != nil })?.id
             ?? harnesses.keys.sorted().first
         if pendingEvictions.remove(request.threadID) != nil,
-            let evicted = transports[request.threadID]
+            let evicted = transports.removeValue(forKey: request.threadID)
         {
-            transports.removeValue(forKey: request.threadID)
             await evicted.transport.stop()
-            if transports[request.threadID]?.transport === evicted.transport {
-                transports.removeValue(forKey: request.threadID)
-            }
         }
         guard let providerID = request.providerID ?? preferredProviderID,
             let active = transport(for: request.threadID, providerID: providerID)
         else {
+            sawTerminal = true
             continuation.yield(.failed(String(localized: "Install Claude Code or Codex to use Ask on this Mac.")))
             return
         }
@@ -350,30 +356,27 @@ final class OhmMacAskBackend: BrowserAskBackend {
         do {
             host = try await openHost(for: request.threadID)
         } catch {
+            sawTerminal = true
             continuation.yield(.failed(error.localizedDescription))
             return
         }
         guard !Task.isCancelled, turns.activate(threadID: request.threadID, turnID: request.turnID) else {
-            approvals.deny(turnID: request.turnID)
             return
         }
         host.activeTurn = (request.turnID, policy)
         await prepareDispatcher(host.dispatcher, for: request.boundTabID)
         let validatedWorkspace = await host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            finish(threadID: request.threadID, turnID: request.turnID)
             return
         }
         let bundle = await memory.assembleContext(for: origin.access, query: request.prompt)
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            finish(threadID: request.threadID, turnID: request.turnID)
             return
         }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
         let mcpSocketPath = await host.server.socketURL.path
         let mcpNonce = await host.server.sessionNonce
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            finish(threadID: request.threadID, turnID: request.turnID)
             return
         }
         var prompt = await Self.prompt(for: request)
@@ -414,6 +417,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
             case .usage: break
             case .completed(let text):
+                sawTerminal = true
                 if turnTasks[request.threadID]?.turnID == request.turnID {
                     turnTasks[request.threadID]?.sawTerminal = true
                 }
@@ -422,10 +426,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 continuation.yield(.completed(text))
             case .failed(let message):
+                sawTerminal = true
                 continuation.yield(.failed(message))
             }
         }
-        finish(threadID: request.threadID, turnID: request.turnID)
     }
 
     /// The turn's prompt, followed by the files attached to it: each one's
@@ -499,6 +503,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return true
     }
 
+    func forget(threadID: UUID) {
+        approvals.deny(threadID: threadID)
+        turns.revoke(threadID: threadID)
+        turnTasks.removeValue(forKey: threadID)?.task.cancel()
+        openingHosts.removeValue(forKey: threadID)?.cancel()
+        pendingEvictions.remove(threadID)
+        let evicted = transports.removeValue(forKey: threadID)
+        let host = threadHosts.removeValue(forKey: threadID)
+        if !hasActiveTurns { browser.release() }
+        if evicted != nil || host != nil {
+            Task {
+                await evicted?.transport.stop()
+                if let host { await Self.close(host) }
+            }
+        }
+    }
+
     func shutdown() async {
         approvals.deny()
         for (_, entry) in turnTasks { entry.task.cancel() }
@@ -511,7 +532,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let hosts = threadHosts.values
         threadHosts.removeAll()
         turns.clearAll()
-        for host in hosts { await close(host) }
+        for host in hosts { await Self.close(host) }
         browser.release()
     }
 
@@ -568,7 +589,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// once per thread so warm Codex and ACP sessions keep a stable socket path
     /// and nonce across follow-up turns.
     private func openHost(for threadID: UUID) async throws -> ThreadHost {
-        if let kept = threadHosts[threadID], await kept.server.isListening { return kept }
+        if let kept = threadHosts[threadID] {
+            if await kept.server.isListening { return kept }
+            if threadHosts[threadID] === kept {
+                threadHosts.removeValue(forKey: threadID)
+                await Self.close(kept)
+            }
+        }
         if let opening = openingHosts[threadID] { return try await opening.value }
         let task = Task<ThreadHost, Error> { @MainActor in
             let directory = OhmThreadTurnRegistry.socketDirectory(for: threadID)
@@ -594,7 +621,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             do {
                 try await server.start()
             } catch {
-                await close(host)
+                await Self.close(host)
                 throw error
             }
             return host
@@ -602,6 +629,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
         openingHosts[threadID] = task
         defer { openingHosts[threadID] = nil }
         let host = try await task.value
+        if task.isCancelled {
+            await Self.close(host)
+            throw CancellationError()
+        }
         threadHosts[threadID] = host
         return host
     }
@@ -624,27 +655,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// and never touches a newer replacement turn.
     private func finish(threadID: UUID, turnID: UUID) {
         turns.finish(threadID: threadID, turnID: turnID)
-        if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID] = nil }
         if let host = threadHosts[threadID], host.activeTurn?.turnID == turnID {
             host.activeTurn = nil
             Task { await host.server.cancelAllInFlightRequests() }
-        }
-        if turnTasks[threadID] == nil, pendingEvictions.remove(threadID) != nil,
-            let evicted = transports[threadID]
-        {
-            transports.removeValue(forKey: threadID)
-            Task { @MainActor [weak self] in
-                await evicted.transport.stop()
-                if self?.transports[threadID]?.transport === evicted.transport {
-                    self?.transports.removeValue(forKey: threadID)
-                }
-            }
         }
         approvals.deny(turnID: turnID)
         if !hasActiveTurns { browser.release() }
     }
 
-    private func close(_ host: ThreadHost) async {
+    private static func close(_ host: ThreadHost) async {
         host.activeTurn = nil
         await host.server.stop()
         SubprocessLifecycle.untrackSocketDirectory(host.socketDirectory)

@@ -424,7 +424,7 @@ private struct OrbitMobileAskContent: View {
                                 }
                                 OrbitAskTurnContentView(
                                     turn: turn,
-                                    isSteered: ask.isSteered(turn.id),
+                                    isSteered: turn.isSteered,
                                     showsPrompt: true,
                                     resolvingApprovalIDs: ask.resolvingApprovalIDs,
                                     approvalErrorsByID: ask.approvalErrorsByID,
