@@ -350,7 +350,11 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
             let records = try await remote().loadSnapshot()
             observed = records.count
             guard capturedGeneration == accountGeneration, step.attempt >= latestAttempt, status.isEnabled else {
-                return []
+                return advance(
+                    CloudStepFailed(
+                        attempt: step.attempt, step: step.kind,
+                        message: String(localized: "iCloud account changed before applying your choice."),
+                        observedCloudRecords: observed))
             }
             if step.usesCloud {
                 try await deliver(ReplaceWithCloudRecords(records: records))
