@@ -216,21 +216,47 @@ struct OrbitIPadShellView: View {
     private func topbarTabPill(_ tab: TabStateModel, in space: SpaceModel) -> some View {
         let isActive = tab.id == browser.shownTab?.id
         let canClose = !tab.placement.isDurable
+        let showsClose = isActive && canClose
         let title = displayTitle(for: tab)
 
-        return HStack(spacing: 6) {
-            OrbitMobileTabFavicon(
-                tab: tab,
-                favicons: browser.core.state.favicons,
-                size: 16,
-                cornerRadius: 4
+        return Button {
+            if isActive {
+                onOpenPalette(.editLocation(activePage?.live.displayURL?.absoluteString ?? tab.url ?? ""))
+            } else {
+                selectTab(tab.id)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                OrbitMobileTabFavicon(
+                    tab: tab,
+                    favicons: browser.core.state.favicons,
+                    size: 16,
+                    cornerRadius: 4
+                )
+                Text(title)
+                    .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
+                    .foregroundStyle(isActive ? palette.primaryText : palette.secondaryText)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, showsClose ? 26 : 8)
+            .frame(
+                minWidth: OrbitMobileTokens.ipadTopbarTabMinWidth,
+                maxWidth: OrbitMobileTokens.ipadTopbarTabMaxWidth
             )
-            Text(title)
-                .font(.system(size: 12.5, weight: isActive ? .medium : .regular))
-                .foregroundStyle(isActive ? palette.primaryText : palette.primaryText.opacity(0.75))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            if isActive, canClose {
+            .frame(height: OrbitMobileTokens.ipadTabHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isActive ? palette.activeTabFill : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .overlay(alignment: .trailing) {
+            if showsClose {
                 Button {
                     closeTab(tab.id)
                 } label: {
@@ -241,96 +267,34 @@ struct OrbitIPadShellView: View {
                         .contentShape(Rectangle().inset(by: -13))
                 }
                 .buttonStyle(.plain)
+                .padding(.trailing, 6)
                 .accessibilityLabel(Text("Close \(title)"))
             }
         }
-        .padding(.horizontal, 8)
-        .frame(
-            minWidth: OrbitMobileTokens.ipadTopbarTabMinWidth,
-            maxWidth: OrbitMobileTokens.ipadTopbarTabMaxWidth
-        )
-        .frame(height: OrbitMobileTokens.ipadTabHeight)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isActive ? palette.activeTabFill : Color.clear)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .matchedGeometryEffect(id: tab.id, in: tabLayoutNamespace)
-        .onTapGesture {
-            if isActive {
-                onOpenPalette(.editLocation(activePage?.live.displayURL?.absoluteString ?? tab.url ?? ""))
-            } else {
-                selectTab(tab.id)
-            }
-        }
         .contextMenu {
-            let tabURL: URL? =
-                isActive
-                ? (activePage?.live.displayURL ?? tab.url.flatMap(URL.init(string:)))
-                : tab.url.flatMap(URL.init(string:))
-
-            if !browser.isPrivateBrowsing, tab.surface == .webPage {
-                Button("Ask about Page", systemImage: "sparkle") {
+            OrbitMobileTabMenu(
+                tab: tab,
+                space: space,
+                browser: browser,
+                pages: pages,
+                isLoading: isActive && activePage?.live.isLoading == true,
+                onAskAboutPage: {
                     if !isActive { selectTab(tab.id) }
                     onOpenPalette(.ask(attachingPage: true))
-                }
-            }
-            if let tabURL {
-                let copied = browser.core.linkToCopy(
-                    tabURL,
-                    title: isActive ? (activePage?.live.title ?? tab.displayTitle) : tab.displayTitle
-                )
-                if let cleanURL = copied.url {
-                    ShareLink(item: cleanURL) {
-                        Label("Share…", systemImage: "square.and.arrow.up")
-                    }
-                    Button("Copy Link", systemImage: "doc.on.doc") {
-                        BrowserPageLinkClipboard.copy(copied)
-                    }
-                }
-            }
-            if tab.surface == .webPage {
-                Button("Find in Page", systemImage: "magnifyingglass") {
+                },
+                onFindOnPage: {
                     if !isActive { selectTab(tab.id) }
                     pages.activePage?.presentFind()
-                }
-            }
-            if let tabURL,
-                let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: tabURL)
-            {
-                Button(
-                    blockingSwitch.blocks
-                        ? "Pause Ad Blocker on \(blockingSwitch.origin.host)"
-                        : "Resume Ad Blocker on \(blockingSwitch.origin.host)",
-                    systemImage: blockingSwitch.blocks ? "shield.slash" : "shield"
-                ) {
-                    onToggleAdBlockerForTab(tab)
-                }
-            }
-            if tab.surface == .webPage {
-                Button("Reload", systemImage: "arrow.clockwise") {
+                },
+                onReloadOrStop: {
                     if !isActive { selectTab(tab.id) }
-                    pages.activePage?.reload()
-                }
-            }
-            Divider()
-            Button(
-                tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
-                systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
-            ) {
-                _ = try? browser.togglePin(tab.id)
-            }
-            if browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space)) {
-                Button("Split with Current Tab", systemImage: "rectangle.split.2x1") {
-                    splitWithTab(tab.id)
-                }
-            }
-            if canClose {
-                Divider()
-                Button("Close Tab", systemImage: "xmark", role: .destructive) {
-                    closeTab(tab.id)
-                }
-            }
+                    pages.activePage?.reloadOrStop()
+                },
+                onSplitWithTab: { splitWithTab(tab.id) },
+                onToggleAdBlocker: { onToggleAdBlockerForTab(tab) },
+                onCloseTab: { closeTab(tab.id) }
+            )
         }
     }
 
@@ -396,6 +360,14 @@ struct OrbitIPadShellView: View {
                             onCloseTab: closeTab,
                             onNewTab: { onOpenPalette(.newTab) },
                             onSplitWithTab: splitWithTab,
+                            onAskAboutPage: { tab in
+                                selectTab(tab.id)
+                                onOpenPalette(.ask(attachingPage: true))
+                            },
+                            onFindOnPage: { tab in
+                                selectTab(tab.id)
+                                pages.activePage?.presentFind()
+                            },
                             onToggleAdBlockerForTab: onToggleAdBlockerForTab
                         )
                     }
@@ -510,7 +482,23 @@ struct OrbitIPadShellView: View {
                 Color.clear
                     .frame(width: gap)
                     .contentShape(Rectangle().inset(by: -20))
+                    .hoverEffect(.highlight)
                     .zIndex(5)
+                    .accessibilityElement()
+                    .accessibilityLabel(Text("Resize Split Panes"))
+                    .accessibilityValue(Text("\(Int((clampedSplitRatio * 100).rounded()))%"))
+                    .accessibilityAdjustableAction { direction in
+                        let delta: Double
+                        switch direction {
+                        case .increment: delta = 0.05
+                        case .decrement: delta = -0.05
+                        @unknown default: return
+                        }
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+                            liveSplitRatio = nil
+                            splitRatio = min(0.72, max(0.28, splitRatio + delta))
+                        }
+                    }
                     .onTapGesture(count: 2) {
                         withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
                             liveSplitRatio = nil

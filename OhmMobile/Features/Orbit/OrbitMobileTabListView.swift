@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Frosted Space Picker pill (`Space Name ⌄`) and popover for switching isolated Spaces/profiles.
+/// Native Space Picker pill (`Space Name ⌄`) menu for switching isolated Spaces/profiles.
 struct OrbitSpacePickerButton: View {
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
@@ -9,14 +9,51 @@ struct OrbitSpacePickerButton: View {
     var onTogglePrivateBrowsing: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isPresented = false
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var currentSpace: SpaceModel? { browser.shownSpace }
 
+    private var spaceSelection: Binding<UUID> {
+        Binding(
+            get: { browser.selectedSpaceID },
+            set: { id in
+                guard id != browser.selectedSpaceID else { return }
+                onSelectSpace(id)
+            }
+        )
+    }
+
     var body: some View {
-        Button {
-            isPresented.toggle()
+        Menu {
+            Picker("Spaces", selection: spaceSelection) {
+                ForEach(browser.spaceModels) { space in
+                    Label {
+                        Text(space.settings.name)
+                    } icon: {
+                        Image(
+                            systemName: spaceAccess.isLocked(space)
+                                ? "lock.fill"
+                                : (space.settings.symbol.isEmpty ? "circle.fill" : space.settings.symbol)
+                        )
+                    }
+                    .tag(space.id)
+                }
+            }
+
+            if onTogglePrivateBrowsing != nil || onOpenSettings != nil {
+                Section {
+                    if let onTogglePrivateBrowsing {
+                        Button(
+                            browser.isPrivateBrowsing ? "Exit Private Browsing" : "Private Browsing",
+                            systemImage: browser.isPrivateBrowsing ? "xmark.circle" : "hand.raised",
+                            action: onTogglePrivateBrowsing
+                        )
+                    }
+                    if let onOpenSettings {
+                        Button("Settings", systemImage: "gearshape", action: onOpenSettings)
+                    }
+                }
+            }
         } label: {
             HStack(spacing: 5) {
                 if browser.isPrivateBrowsing {
@@ -43,137 +80,113 @@ struct OrbitSpacePickerButton: View {
                     .fill(palette.spacePickerFill)
             )
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $isPresented, arrowEdge: .top) {
-            OrbitSpacePickerPopover(
-                browser: browser,
-                spaceAccess: spaceAccess,
-                onSelectSpace: { id in
-                    isPresented = false
-                    onSelectSpace(id)
-                },
-                onOpenSettings: onOpenSettings.map { action in
-                    {
-                        isPresented = false
-                        action()
-                    }
-                },
-                onTogglePrivateBrowsing: onTogglePrivateBrowsing.map { action in
-                    {
-                        isPresented = false
-                        action()
-                    }
-                }
-            )
-            .presentationCompactAdaptation(.popover)
-        }
         .accessibilityLabel(Text("Switch Space"))
     }
 }
 
-/// Frosted 240 pt popover listing isolated Spaces with 0.5 pt dividers and active checkmark.
-struct OrbitSpacePickerPopover: View {
+/// Shared context menu for mobile Orbit tabs across iPhone capsule, iPad tab pills, and Tab List rows.
+/// All copied and shared URLs pass through Super Copy (`browser.core.linkToCopy(_:title:)`).
+struct OrbitMobileTabMenu: View {
+    let tab: TabStateModel
+    let space: SpaceModel
     let browser: BrowserStore
-    let spaceAccess: BrowserSpaceAccessController
-    let onSelectSpace: (UUID) -> Void
-    var onOpenSettings: (() -> Void)? = nil
-    var onTogglePrivateBrowsing: (() -> Void)? = nil
+    let pages: MobileBrowserPageStore
+    var pageURL: URL? = nil
+    var pageTitle: String? = nil
+    var isLoading: Bool = false
+    var onAskAboutPage: (() -> Void)? = nil
+    var onFindOnPage: (() -> Void)? = nil
+    var onReloadOrStop: (() -> Void)? = nil
+    var onSplitWithTab: (() -> Void)? = nil
+    let onToggleAdBlocker: () -> Void
+    var onCloseTab: (() -> Void)? = nil
 
-    @Environment(\.colorScheme) private var colorScheme
+    private var resolvedPageURL: URL? {
+        if let pageURL { return pageURL }
+        if tab.id == browser.shownTab?.id, let live = pages.activePage?.live.displayURL {
+            return live
+        }
+        return tab.url.flatMap(URL.init(string:))
+    }
+
+    private var resolvedPageTitle: String? {
+        if let pageTitle { return pageTitle }
+        if tab.id == browser.shownTab?.id, let live = pages.activePage?.live.title {
+            return live
+        }
+        return tab.displayTitle
+    }
+
+    private var copiedLink: BrowserCopiedLink? {
+        guard let resolvedPageURL else { return nil }
+        return browser.core.linkToCopy(resolvedPageURL, title: resolvedPageTitle)
+    }
+
+    static func adBlockerAction(for blockingSwitch: SiteContentBlockingSwitch) -> (title: String, systemImage: String) {
+        if blockingSwitch.blocks {
+            ("Pause Ad Blocker on \(blockingSwitch.origin.host)", "shield.slash")
+        } else {
+            ("Resume Ad Blocker on \(blockingSwitch.origin.host)", "shield.checkmark")
+        }
+    }
 
     var body: some View {
-        let palette = OrbitMobilePalette(colorScheme: colorScheme)
-        let spaces = browser.spaceModels
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
-                let isSelected = space.id == browser.selectedSpaceID
-                let isLocked = spaceAccess.isLocked(space)
-                Button {
-                    onSelectSpace(space.id)
-                } label: {
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: palette.isDark))
-                            .frame(width: 8, height: 8)
-                        Text(space.settings.name)
-                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        if isLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.secondaryText)
-                        } else if isSelected {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(palette.primaryText)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 36)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+        Button(
+            tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
+            systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
+        ) {
+            _ = try? browser.togglePin(tab.id)
+        }
 
-                if index < spaces.count - 1 {
-                    Rectangle()
-                        .fill(palette.hairline)
-                        .frame(height: 0.5)
-                        .padding(.horizontal, 12)
-                }
-            }
-
-            if onTogglePrivateBrowsing != nil || onOpenSettings != nil {
-                Rectangle()
-                    .fill(palette.hairline)
-                    .frame(height: 0.5)
-                    .padding(.vertical, 4)
-
-                if let onTogglePrivateBrowsing {
-                    Button {
-                        onTogglePrivateBrowsing()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: browser.isPrivateBrowsing ? "xmark.circle" : "hand.raised")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.secondaryText)
-                            Text(browser.isPrivateBrowsing ? "Exit Private Browsing" : "Private Browsing")
-                                .font(.system(size: 13))
-                                .foregroundStyle(palette.primaryText)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if let onOpenSettings {
-                    Button {
-                        onOpenSettings()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(palette.secondaryText)
-                            Text("Settings")
-                                .font(.system(size: 13))
-                                .foregroundStyle(palette.primaryText)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
+        if tab.surface == .webPage {
+            Button("Duplicate Tab", systemImage: "plus.square.on.square") {
+                _ = browser.duplicateTab(tab.id, in: space.id)
+                pages.select()
             }
         }
-        .padding(.vertical, 6)
-        .frame(width: 240)
-        .background(.ultraThinMaterial)
+
+        if !browser.isPrivateBrowsing, resolvedPageURL != nil, let onAskAboutPage {
+            Button("Ask about Page", systemImage: "sparkle", action: onAskAboutPage)
+        }
+
+        if let copied = copiedLink, let cleanURL = copied.url {
+            ShareLink(item: cleanURL) {
+                Label("Share…", systemImage: "square.and.arrow.up")
+            }
+            Button("Copy Link", systemImage: "doc.on.doc") {
+                BrowserPageLinkClipboard.copy(copied)
+            }
+        }
+
+        if let resolvedPageURL,
+            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: resolvedPageURL)
+        {
+            let action = Self.adBlockerAction(for: blockingSwitch)
+            Button(action.title, systemImage: action.systemImage, action: onToggleAdBlocker)
+        }
+
+        if tab.surface == .webPage, let onFindOnPage {
+            Button("Find on Page", systemImage: "magnifyingglass", action: onFindOnPage)
+        }
+
+        if tab.surface == .webPage, let onReloadOrStop {
+            Button(
+                isLoading ? "Stop Loading" : "Reload",
+                systemImage: isLoading ? "xmark" : "arrow.clockwise",
+                action: onReloadOrStop
+            )
+        }
+
+        if let onSplitWithTab,
+            browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
+        {
+            Button("Split with Current Tab", systemImage: "rectangle.split.2x1", action: onSplitWithTab)
+        }
+
+        if !tab.placement.isDurable, let onCloseTab {
+            Divider()
+            Button("Close Tab", systemImage: "xmark", role: .destructive, action: onCloseTab)
+        }
     }
 }
 
@@ -240,6 +253,8 @@ struct OrbitUnboxedTabListView: View {
     let onCloseTab: (UUID) -> Void
     let onNewTab: () -> Void
     let onSplitWithTab: (UUID) -> Void
+    var onAskAboutPage: ((TabStateModel) -> Void)? = nil
+    var onFindOnPage: ((TabStateModel) -> Void)? = nil
     let onToggleAdBlockerForTab: (TabStateModel) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -424,7 +439,6 @@ struct OrbitUnboxedTabListView: View {
             title: tabTitle(tab),
             favicons: favicons,
             isActive: isActive,
-            isRunningTask: false,
             rowHeight: rowHeight,
             indent: CGFloat(depth) * 14,
             canClose: !tab.placement.isDurable,
@@ -441,60 +455,24 @@ struct OrbitUnboxedTabListView: View {
         }
     }
 
-    @ViewBuilder
     private func tabContextMenu(for tab: TabStateModel) -> some View {
-        if let blockingSwitch = siteBlockingSwitch(for: tab) {
-            Button(
-                blockingSwitch.blocks
-                    ? "Pause Ad Blocker on \(blockingSwitch.origin.host)"
-                    : "Resume Ad Blocker on \(blockingSwitch.origin.host)",
-                systemImage: blockingSwitch.blocks ? "shield.slash" : "shield"
-            ) {
-                onToggleAdBlockerForTab(tab)
-            }
-        }
-
-        if tab.surface == .webPage {
-            Button("Reload", systemImage: "arrow.clockwise") {
-                onSelectTab(tab.id)
-                pages.activePage?.reload()
-            }
-        }
-
-        Button(
-            tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
-            systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
-        ) {
-            _ = try? browser.togglePin(tab.id)
-        }
-
-        if supportsSplit,
-            let currentSpace = browser.shownSpace,
-            browser.canSplitTabWithSelectedTab(tab.id, matching: BrowserSpaceRuntimeAssignment(space: currentSpace))
-        {
-            Button("Split with Current Tab", systemImage: "rectangle.split.2x1") {
-                onSplitWithTab(tab.id)
-            }
-        }
-
-        if tab.surface == .webPage {
-            Button("Duplicate Tab", systemImage: "plus.square.on.square") {
-                _ = browser.duplicateTab(tab.id, in: space.id)
-                pages.select()
-            }
-        }
-
-        if !tab.placement.isDurable {
-            Divider()
-            Button("Close Tab", systemImage: "xmark", role: .destructive) {
-                onCloseTab(tab.id)
-            }
-        }
-    }
-
-    private func siteBlockingSwitch(for tab: TabStateModel) -> SiteContentBlockingSwitch? {
-        let url = tab.url.flatMap(URL.init(string:))
-        return SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url)
+        let isActive = tab.id == selectedTabID
+        return OrbitMobileTabMenu(
+            tab: tab,
+            space: space,
+            browser: browser,
+            pages: pages,
+            isLoading: isActive && pages.activePage?.live.isLoading == true,
+            onAskAboutPage: onAskAboutPage.map { action in { action(tab) } },
+            onFindOnPage: onFindOnPage.map { action in { action(tab) } },
+            onReloadOrStop: {
+                if !isActive { onSelectTab(tab.id) }
+                pages.activePage?.reloadOrStop()
+            },
+            onSplitWithTab: supportsSplit ? { onSplitWithTab(tab.id) } : nil,
+            onToggleAdBlocker: { onToggleAdBlockerForTab(tab) },
+            onCloseTab: { onCloseTab(tab.id) }
+        )
     }
 
     private func tabTitle(_ tab: TabStateModel) -> String {
@@ -514,7 +492,6 @@ private struct OrbitSwipeableTabRow: View {
     let title: String
     let favicons: FaviconAssets
     let isActive: Bool
-    let isRunningTask: Bool
     let rowHeight: CGFloat
     let indent: CGFloat
     let canClose: Bool
@@ -553,8 +530,7 @@ private struct OrbitSwipeableTabRow: View {
                     tab: tab,
                     favicons: favicons,
                     size: 18,
-                    cornerRadius: 4,
-                    isRunningTask: isRunningTask
+                    cornerRadius: 4
                 )
                 Text(title)
                     .font(.system(size: rowHeight > 32 ? 14 : 13, weight: isActive ? .medium : .regular))

@@ -131,7 +131,7 @@ struct OrbitMobileShellView: View {
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab in toggleAdBlocker(for: tab) }
+                    onToggleAdBlockerForTab: { tab in Task { await toggleAdBlocker(for: tab) } }
                 )
             } else {
                 OrbitIPadShellView(
@@ -145,7 +145,7 @@ struct OrbitMobileShellView: View {
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onOpenDownloads: { presentDownloads() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab in toggleAdBlocker(for: tab) }
+                    onToggleAdBlockerForTab: { tab in Task { await toggleAdBlocker(for: tab) } }
                 )
             }
 
@@ -162,7 +162,7 @@ struct OrbitMobileShellView: View {
                     onOpenDevicesSettings: { model.openSettings(section: .devices) },
                     onToggleLayout: isCompact ? nil : { toggleIPadLayout() },
                     onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlocker: { await toggleAdBlockerForActivePage() },
+                    onToggleAdBlocker: { await toggleAdBlocker(for: nil) },
                     onDidNavigate: { model.activateSelectedTab() },
                     onPromoteAskToTab: { model.openAskTab() },
                     onPromoteAskToSplit: { promoteAskToSplit() }
@@ -213,27 +213,17 @@ struct OrbitMobileShellView: View {
         downloadsAssignment = BrowserSpaceRuntimeAssignment(space: space)
     }
 
-    private func toggleAdBlockerForActivePage() async {
+    private func toggleAdBlocker(for tab: TabStateModel?) async {
         guard let space = browser.shownSpace,
-            let url = pages.activePage?.live.documentURL ?? browser.shownTab?.url.flatMap(URL.init(string:)),
+            let targetID = tab?.id ?? browser.shownTab?.id,
+            let url = (browser.shownTab?.id == targetID ? pages.activePage?.live.documentURL : nil)
+                ?? (tab ?? browser.shownTab)?.url.flatMap(URL.init(string:)),
             let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url),
             (try? browser.core.send(blockingSwitch.intent)) != nil
         else { return }
         await pages.reconcileContentBlocking()
-        pages.activePage?.reload()
-    }
-
-    private func toggleAdBlocker(for tab: TabStateModel) {
-        guard let space = browser.shownSpace,
-            let url = tab.url.flatMap(URL.init(string:)),
-            let blockingSwitch = SiteContentBlockingSwitch(core: browser.core, spaceID: space.id, url: url),
-            (try? browser.core.send(blockingSwitch.intent)) != nil
-        else { return }
-        Task {
-            await pages.reconcileContentBlocking()
-            if browser.shownTab?.id == tab.id {
-                pages.activePage?.reload()
-            }
+        if browser.shownTab?.id == targetID {
+            pages.activePage?.reload()
         }
     }
 

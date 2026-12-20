@@ -100,15 +100,21 @@ struct OrbitMobileCommandPalette: View {
                         .overlay(alignment: .topTrailing) {
                             if isAskExpanded {
                                 VStack(spacing: 8) {
-                                    peekActionCircle("xmark", label: "Close") {
+                                    OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close") {
                                         onDismiss()
                                     }
-                                    peekActionCircle("arrow.up.left.and.arrow.down.right", label: "Open as Tab") {
-                                        promoteAskToTab()
+                                    OrbitMobileCircleIconButton(
+                                        systemImage: "arrow.up.left.and.arrow.down.right",
+                                        label: "Open as Tab"
+                                    ) {
+                                        promoteAsk(to: onPromoteAskToTab)
                                     }
                                     if supportsSplit {
-                                        peekActionCircle("rectangle.split.2x1", label: "Open in Split") {
-                                            promoteAskToSplit()
+                                        OrbitMobileCircleIconButton(
+                                            systemImage: "rectangle.split.2x1",
+                                            label: "Open in Split"
+                                        ) {
+                                            promoteAsk(to: onPromoteAskToSplit)
                                         }
                                     }
                                 }
@@ -140,7 +146,11 @@ struct OrbitMobileCommandPalette: View {
         .onChange(of: isAskExpanded) { _, _ in selectedIndex = nil }
         .onAppear {
             query = request.initialQuery
-            attachesPage = pageContext != nil && OrbitMobileAskView.prefersAttachingPage
+            if case .ask(let attach) = request {
+                attachesPage = attach && pageContext != nil
+            } else {
+                attachesPage = pageContext != nil && OrbitMobileAskView.prefersAttachingPage
+            }
             selectedMacID = OrbitMobileAskView.defaultMacID
             if request.replacesCurrentTab, !query.isEmpty {
                 textSelection = TextSelection(range: query.startIndex..<query.endIndex)
@@ -247,6 +257,27 @@ struct OrbitMobileCommandPalette: View {
                 .accessibilityLabel(Text("Clear"))
             }
 
+            if isAskExpanded,
+                let ask = ohm?.intelligence?.ask,
+                let thread = askThreadID.flatMap({ ask.thread($0) }),
+                let runningTurn = thread.runningTurn,
+                trimmedQuery.isEmpty
+            {
+                Button {
+                    ask.stop(thread.id, turn: runningTurn.id)
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(palette.isDark ? Color.black : Color.white)
+                        .frame(width: 24, height: 24)
+                        .background(palette.primaryText, in: Circle())
+                        .contentShape(Circle().inset(by: -10))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(".", modifiers: .command)
+                .accessibilityLabel(Text("Stop"))
+            }
+
             if !browser.isPrivateBrowsing {
                 Button {
                     isAskExpanded.toggle()
@@ -291,28 +322,7 @@ struct OrbitMobileCommandPalette: View {
             // Optional quiet page context chip & paired host selector (only when applicable).
             HStack(spacing: 8) {
                 if let pageContext {
-                    Button {
-                        attachesPage.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: attachesPage ? "doc.text.fill" : "doc.text")
-                                .font(.system(size: 10.5))
-                            Text(
-                                pageContext.displayTitle.isEmpty
-                                    ? String(localized: "This Page") : pageContext.displayTitle
-                            )
-                            .font(.system(size: 11.5))
-                            .lineLimit(1)
-                        }
-                        .foregroundStyle(attachesPage ? palette.primaryText : palette.secondaryText)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(
-                            attachesPage ? palette.activeTabFill : palette.subtleControlFill,
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    OrbitMobileAskPageChip(pageContext: pageContext, isAttached: $attachesPage, compact: true)
                 }
 
                 let pairedMacs = deviceLink?.pairedMacs ?? []
@@ -320,50 +330,25 @@ struct OrbitMobileCommandPalette: View {
                     pairedMacs.first { $0.id == (thread?.hostDeviceID ?? selectedMacID) }
                     ?? pairedMacs.first(where: \.isReachable)
                 if let currentMac, currentMac.isReachable {
-                    Menu {
-                        ForEach(pairedMacs) { mac in
-                            Button {
-                                selectedMacID = mac.id
-                                if let thread, let ask {
-                                    ask.setHost(mac.id, for: thread.id)
-                                }
-                            } label: {
-                                Label(
-                                    mac.isReachable ? mac.name : "\(mac.name) (Offline)",
-                                    systemImage: mac.id == currentMac.id ? "checkmark" : mac.symbol
-                                )
-                            }
+                    OrbitMobileAskHostMenu(
+                        pairedMacs: pairedMacs,
+                        currentMac: currentMac,
+                        isDisabled: thread?.isRunning == true
+                    ) { macID in
+                        selectedMacID = macID
+                        if let thread, let ask {
+                            ask.setHost(macID, for: thread.id)
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(Color.green.opacity(0.85))
-                                .frame(width: 5.5, height: 5.5)
-                            Text(currentMac.name)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.secondaryText)
-                                .lineLimit(1)
-                            if pairedMacs.count > 1 {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(palette.secondaryText)
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .background(palette.subtleControlFill, in: Capsule())
-                        .contentShape(Rectangle().inset(by: -8))
                     }
-                    .disabled(thread?.isRunning == true)
                 }
 
                 Spacer(minLength: 4)
 
                 if isCompact {
                     Button("Open as Tab") {
-                        promoteAskToTab()
+                        promoteAsk(to: onPromoteAskToTab)
                     }
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(palette.secondaryText)
                     .contentShape(Rectangle().inset(by: -8))
                     .buttonStyle(.plain)
@@ -373,23 +358,9 @@ struct OrbitMobileCommandPalette: View {
             .padding(.top, 10)
 
             if let deviceLink, deviceLink.pairedMacs.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(
-                        "Pair a Mac running Ohm in Settings → Devices to answer inline with native LaTeX and page context."
-                    )
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(palette.secondaryText)
-                    Button("Open Devices Settings") {
-                        onDismiss()
-                        onOpenDevicesSettings()
-                    }
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 32)
-                    .background(palette.primaryText, in: Capsule())
-                    .contentShape(Rectangle().inset(by: -6))
-                    .buttonStyle(.plain)
+                OrbitMobileAskPairingPrompt(compact: true) {
+                    onDismiss()
+                    onOpenDevicesSettings()
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 14)
@@ -401,10 +372,15 @@ struct OrbitMobileCommandPalette: View {
                                 OrbitAskTurnContentView(
                                     turn: turn,
                                     showsPrompt: thread.turns.count > 1,
+                                    resolvingApprovalIDs: ask.resolvingApprovalIDs,
+                                    approvalErrorsByID: ask.approvalErrorsByID,
                                     onAnswerApproval: { id, allowed, path in
                                         ask.answer(id, allowed: allowed, chosenWorkspacePath: path)
                                     },
-                                    onRetry: { prompt in
+                                    onRetry: turn.id == thread.turns.last?.id && ask.sendBlocker(in: thread) == nil
+                                        ? { ask.retry(turn.id, in: thread.id) }
+                                        : nil,
+                                    onEditAndResend: { prompt in
                                         query = prompt
                                         isInputFocused = true
                                     }
@@ -425,25 +401,12 @@ struct OrbitMobileCommandPalette: View {
                 }
             } else {
                 Text("Press Return to ask Ohm about this page or anything else.")
-                    .font(.system(size: 12.5))
+                    .font(.footnote)
                     .foregroundStyle(palette.secondaryText)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 14)
             }
         }
-    }
-
-    private func peekActionCircle(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: OrbitMobileTokens.ipadPeekButtonSize, height: OrbitMobileTokens.ipadPeekButtonSize)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .contentShape(Circle().inset(by: -6))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
     }
 
     // MARK: - Suggestions (Strict Max 5 Rows, Zero Badge Clutter)
@@ -508,12 +471,7 @@ struct OrbitMobileCommandPalette: View {
                             icon: "globe",
                             title: tab.displayTitle.isEmpty ? (tab.url ?? String(localized: "Tab")) : tab.displayTitle,
                             tab: tab,
-                            action: {
-                                browser.selectTab(tab.id)
-                                pages.select()
-                                onDidNavigate()
-                                onDismiss()
-                            }
+                            action: { selectTab(tab.id) }
                         )
                     )
                 }
@@ -547,12 +505,7 @@ struct OrbitMobileCommandPalette: View {
                             icon: "globe",
                             title: tab.displayTitle.isEmpty ? (tab.url ?? raw) : tab.displayTitle,
                             tab: tab,
-                            action: {
-                                browser.selectTab(tab.id)
-                                pages.select()
-                                onDidNavigate()
-                                onDismiss()
-                            }
+                            action: { selectTab(tab.id) }
                         )
                     )
                 }
@@ -876,20 +829,19 @@ struct OrbitMobileCommandPalette: View {
         query = ""
     }
 
-    private func promoteAskToTab() {
-        if let askThreadID {
-            ohm?.intelligence?.ask.selectedThreadID = askThreadID
-        }
+    private func selectTab(_ tabID: UUID) {
+        browser.selectTab(tabID)
+        pages.select()
+        onDidNavigate()
         onDismiss()
-        onPromoteAskToTab()
     }
 
-    private func promoteAskToSplit() {
+    private func promoteAsk(to action: () -> Void) {
         if let askThreadID {
             ohm?.intelligence?.ask.selectedThreadID = askThreadID
         }
         onDismiss()
-        onPromoteAskToSplit()
+        action()
     }
 
     private static func looksLikeURL(_ input: String) -> Bool {

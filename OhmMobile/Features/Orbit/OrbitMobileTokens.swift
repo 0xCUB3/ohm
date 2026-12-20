@@ -36,7 +36,6 @@ enum OrbitMobileTokens {
     static let iphoneWebViewBottomCornerRadius: CGFloat = 32
     /// Floating bottom Liquid Glass Capsule dimensions.
     static let iphoneCapsuleHeight: CGFloat = 44
-    static let iphoneCapsuleRadius: CGFloat = 22
     /// Unboxed vertical tab row height in the frosted Tab & Space Drawer.
     static let iphoneDrawerTabHeight: CGFloat = 36
 
@@ -100,17 +99,11 @@ struct OrbitMobilePalette {
             : Color.white.opacity(0.28)
     }
 
-    var primaryText: Color {
-        isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
-    }
+    var primaryText: Color { Color(uiColor: .label) }
 
-    var secondaryText: Color {
-        isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.52)
-    }
+    var secondaryText: Color { Color(uiColor: .secondaryLabel) }
 
-    var disabledIcon: Color {
-        isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.30)
-    }
+    var disabledIcon: Color { Color(uiColor: .tertiaryLabel) }
 
     /// Soft translucent pill fill used ONLY on the active tab (idle tabs stay 100% transparent).
     var activeTabFill: Color {
@@ -126,9 +119,7 @@ struct OrbitMobilePalette {
         Color(white: 0.5).opacity(0.14)
     }
 
-    var hairline: Color {
-        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
-    }
+    var hairline: Color { Color(uiColor: .separator) }
 
     var specularRim: Color {
         isDark ? Color.white.opacity(0.20) : Color.white.opacity(0.45)
@@ -232,18 +223,13 @@ struct OrbitMobileTabFavicon: View {
     let favicons: FaviconAssets
     var size: CGFloat = 18
     var cornerRadius: CGFloat = 4
-    var isRunningTask: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let palette = OrbitMobilePalette(colorScheme: colorScheme)
         Group {
-            if isRunningTask {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(palette.secondaryText)
-            } else if let asset = favicons.icon(of: tab.id),
+            if let asset = favicons.icon(of: tab.id),
                 let image = OrbitMobileFaviconCache.shared.image(for: asset)
             {
                 Image(uiImage: image)
@@ -481,20 +467,14 @@ struct OrbitMobilePageCardView: View {
                         .frame(maxWidth: 320)
                     HStack(spacing: 10) {
                         Button("Try Again") { page.retryAfterNavigationFailure() }
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(palette.isDark ? Color.black : Color.white)
-                            .padding(.horizontal, 14)
-                            .frame(height: 32)
-                            .background(palette.primaryText, in: Capsule())
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
                         if page.canReturnFromNavigationFailure {
                             Button("Go Back") { page.returnFromNavigationFailure() }
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.primaryText)
-                                .padding(.horizontal, 14)
-                                .frame(height: 32)
-                                .background(palette.subtleControlFill, in: Capsule())
-                                .buttonStyle(.plain)
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                                .controlSize(.small)
                         }
                     }
                 }
@@ -553,12 +533,9 @@ struct OrbitMobileLockedSpaceView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.primaryText)
                 Button(isUnlocking ? "Unlocking…" : "Unlock Space", action: unlock)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(palette.isDark ? Color.black : Color.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 34)
-                    .background(palette.primaryText, in: Capsule())
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
                     .disabled(isUnlocking)
             }
         }
@@ -611,6 +588,7 @@ struct OrbitMobileFindPill: View {
                     .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
+            .keyboardShortcut("g", modifiers: [.command, .shift])
             .accessibilityLabel(Text("Previous Match"))
 
             Button {
@@ -623,6 +601,7 @@ struct OrbitMobileFindPill: View {
                     .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
+            .keyboardShortcut("g", modifiers: .command)
             .accessibilityLabel(Text("Next Match"))
 
             Button {
@@ -635,6 +614,7 @@ struct OrbitMobileFindPill: View {
                     .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
             .accessibilityLabel(Text("Close Find"))
         }
         .padding(.horizontal, 10)
@@ -646,6 +626,26 @@ struct OrbitMobileFindPill: View {
             query = page.findQuery
             isFocused = true
         }
+    }
+}
+
+/// Shared circular Liquid Glass icon button used by Peek and Command Palette actions.
+struct OrbitMobileCircleIconButton: View {
+    let systemImage: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: OrbitMobileTokens.ipadPeekButtonSize, height: OrbitMobileTokens.ipadPeekButtonSize)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(Circle().inset(by: -6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(label))
     }
 }
 
@@ -698,17 +698,21 @@ struct OrbitMobilePeekOverlay: View {
 
                         if !isCompact {
                             VStack(spacing: 8) {
-                                peekCircleButton("xmark", label: "Close Peek") {
+                                OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
                                     coordinator.dismissPeek(request)
                                 }
-                                peekCircleButton(
-                                    "arrow.up.left.and.arrow.down.right",
+                                .keyboardShortcut(.cancelAction)
+                                OrbitMobileCircleIconButton(
+                                    systemImage: "arrow.up.left.and.arrow.down.right",
                                     label: "Expand to Tab"
                                 ) {
                                     expandToTab(request: request, space: space)
                                 }
                                 if supportsSplit {
-                                    peekCircleButton("rectangle.split.2x1", label: "Open in Split") {
+                                    OrbitMobileCircleIconButton(
+                                        systemImage: "rectangle.split.2x1",
+                                        label: "Open in Split"
+                                    ) {
                                         openInSplit(request: request, space: space)
                                     }
                                 }
@@ -719,12 +723,16 @@ struct OrbitMobilePeekOverlay: View {
                     .overlay(alignment: .topTrailing) {
                         if isCompact {
                             HStack(spacing: 8) {
-                                peekCircleButton("arrow.up.left.and.arrow.down.right", label: "Open as Tab") {
+                                OrbitMobileCircleIconButton(
+                                    systemImage: "arrow.up.left.and.arrow.down.right",
+                                    label: "Open as Tab"
+                                ) {
                                     expandToTab(request: request, space: space)
                                 }
-                                peekCircleButton("xmark", label: "Close Peek") {
+                                OrbitMobileCircleIconButton(systemImage: "xmark", label: "Close Peek") {
                                     coordinator.dismissPeek(request)
                                 }
+                                .keyboardShortcut(.cancelAction)
                             }
                             .padding(10)
                         }
@@ -738,19 +746,6 @@ struct OrbitMobilePeekOverlay: View {
                 prepareLease(for: request, in: space)
             }
         }
-    }
-
-    private func peekCircleButton(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: OrbitMobileTokens.ipadPeekButtonSize, height: OrbitMobileTokens.ipadPeekButtonSize)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .contentShape(Circle().inset(by: -6))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
     }
 
     private func prepareLease(for request: BrowserPeekRequest, in space: SpaceModel) {

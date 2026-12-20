@@ -376,8 +376,7 @@ import SwiftUI
         }
 
         private var customACPProviderSheet: some View {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Add Custom ACP Provider").font(.system(size: 14, weight: .semibold))
+            NavigationStack {
                 Form {
                     TextField("Display name", text: $customACPName, prompt: Text("My ACP Agent"))
                     TextField("CLI binary path", text: $customACPBinary, prompt: Text("/usr/local/bin/my-agent"))
@@ -386,31 +385,33 @@ import SwiftUI
                         .font(.system(size: 12, design: .monospaced))
                 }
                 .formStyle(.grouped)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { showsCustomACPSheet = false }.keyboardShortcut(.cancelAction)
-                    Button("Add") {
-                        let name = customACPName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let binary = customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines)
-                        showsCustomACPSheet = false
-                        addProvider(
-                            RemoteProviderSettingsPatch(
-                                isEnabled: true,
-                                displayNameOverride: name.isEmpty ? nil : name,
-                                customBinaryPath: binary,
-                                customArguments: ProviderDraft.parseArguments(customACPArgs),
-                                addProviderKindID: "custom"
-                            ),
-                            scope: nil,
-                            fallbackID: nil
-                        )
+                .navigationTitle("Add Custom ACP Provider")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showsCustomACPSheet = false }
                     }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Add") {
+                            let name = customACPName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let binary = customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines)
+                            showsCustomACPSheet = false
+                            addProvider(
+                                RemoteProviderSettingsPatch(
+                                    isEnabled: true,
+                                    displayNameOverride: name.isEmpty ? nil : name,
+                                    customBinaryPath: binary,
+                                    customArguments: ProviderDraft.parseArguments(customACPArgs),
+                                    addProviderKindID: "custom"
+                                ),
+                                scope: nil,
+                                fallbackID: nil
+                            )
+                        }
+                        .disabled(customACPBinary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
             }
-            .padding(16)
-            .frame(width: 400)
+            .frame(minWidth: 380, minHeight: 200)
         }
 
         private func addProvider(
