@@ -67,6 +67,7 @@ struct OrbitStartFavoritesGrid: View {
                 let title = tab.shownTitle(in: model.browser.core.state)
                 OrbitStartFavoriteTileView(
                     title: title,
+                    cornerRadius: OrbitTokens.favoriteTileRadius,
                     fill: Color(nsColor: .controlBackgroundColor),
                     borderColor: Color(nsColor: .separatorColor).opacity(0.45),
                     hoveredBorderColor: Color(nsColor: .separatorColor).opacity(0.8),

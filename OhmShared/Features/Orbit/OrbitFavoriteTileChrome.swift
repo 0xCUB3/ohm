@@ -2,9 +2,16 @@ import SwiftUI
 
 /// Shared press style for Favorites tiles that honors Reduce Motion.
 struct OrbitFavoriteTileButtonStyle: ButtonStyle {
+    // MARK: - Static Variables
+
     static let pressAnimation = Animation.spring(duration: 0.13, bounce: 0)
-    var pressedScale: CGFloat = CGFloat(DesignMotion.entranceScale)
+
+    // MARK: - Variables
+
+    let pressedScale: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -16,7 +23,10 @@ struct OrbitFavoriteTileButtonStyle: ButtonStyle {
 
 /// Start Page favorite tile: 44×44 rounded icon card with a truncated title below.
 struct OrbitStartFavoriteTileView<Icon: View>: View {
+    // MARK: - Variables
+
     let title: String
+    let cornerRadius: CGFloat
     let fill: Color
     let borderColor: Color
     var hoveredBorderColor: Color? = nil
@@ -27,8 +37,10 @@ struct OrbitStartFavoriteTileView<Icon: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
+    // MARK: - Body
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: OrbitSidebarFavoriteTileChrome.cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let border = isHovered ? (hoveredBorderColor ?? borderColor) : borderColor
         Button(action: action) {
             VStack(spacing: 7) {
@@ -56,15 +68,19 @@ struct OrbitStartFavoriteTileView<Icon: View>: View {
     }
 }
 
-/// Shared 10 pt continuous corner radius, fill, and active specular rim for Sidebar Favorites tiles.
+/// Shared continuous corner radius, fill, and active specular rim for Sidebar Favorites tiles.
 struct OrbitSidebarFavoriteTileChrome: ViewModifier {
-    static let cornerRadius: CGFloat = 10
+    // MARK: - Variables
+
+    let cornerRadius: CGFloat
     let height: CGFloat
     let fill: Color
     var activeRim: Color? = nil
 
+    // MARK: - Body
+
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content.frame(maxWidth: .infinity).frame(height: height)
             .background(shape.fill(fill))
             .overlay { if let activeRim { shape.strokeBorder(activeRim, lineWidth: 0.5) } }
@@ -73,7 +89,19 @@ struct OrbitSidebarFavoriteTileChrome: ViewModifier {
 }
 
 extension View {
-    func orbitSidebarFavoriteTileChrome(height: CGFloat, fill: Color, activeRim: Color? = nil) -> some View {
-        modifier(OrbitSidebarFavoriteTileChrome(height: height, fill: fill, activeRim: activeRim))
+    func orbitSidebarFavoriteTileChrome(
+        cornerRadius: CGFloat,
+        height: CGFloat,
+        fill: Color,
+        activeRim: Color? = nil
+    ) -> some View {
+        modifier(
+            OrbitSidebarFavoriteTileChrome(
+                cornerRadius: cornerRadius,
+                height: height,
+                fill: fill,
+                activeRim: activeRim
+            )
+        )
     }
 }

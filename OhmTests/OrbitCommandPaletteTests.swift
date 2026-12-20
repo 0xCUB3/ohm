@@ -296,6 +296,54 @@ final class OrbitCommandPaletteTests: XCTestCase {
             )
         )
     }
+
+    func testCommandAvailabilityRespectsCoreArchiveAndSplitRules() {
+        let startPage = TabState.Seed.startPage()
+        let extra = TabState.Seed(title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, extra]
+        )
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
+        browser.attachSpaceAccess(spaceAccess)
+        let model = BrowserRootModel(
+            browser: browser,
+            pages: BrowserPagePool(browser: browser),
+            chrome: BrowserChromeState(),
+            spaceAccess: spaceAccess,
+            windowState: nil,
+            startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+        )
+
+        guard let spaceID = browser.shownSpace?.id else {
+            return XCTFail("Expected an active space")
+        }
+
+        // Start Page selected, empty archive: neither New Split Pane nor Reopen Closed Tab is offered.
+        browser.selectTab(startPage.id)
+        let initialIDs = Set(
+            OrbitPaletteBrowserCommands.matched(
+                query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil
+            ).map(\.id)
+        )
+        XCTAssertFalse(initialIDs.contains("cmd-new-split"))
+        XCTAssertFalse(initialIDs.contains("cmd-reopen-closed-tab"))
+
+        // Closing a tab archives it; Reopen Closed Tab becomes available.
+        XCTAssertTrue(browser.closeTab(extra.id, in: spaceID))
+        let afterCloseIDs = Set(
+            OrbitPaletteBrowserCommands.matched(
+                query: "", allowAllWhenEmpty: true, model: model, activeWebPage: nil
+            ).map(\.id)
+        )
+        XCTAssertTrue(afterCloseIDs.contains("cmd-reopen-closed-tab"))
+    }
+}
+
+@MainActor
+private final class PaletteTestAuthenticator: BrowserDeviceAuthenticating {
+    func authenticate(reason: String) async throws -> Bool { true }
 }
 
 @MainActor

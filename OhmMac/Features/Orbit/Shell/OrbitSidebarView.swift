@@ -303,6 +303,7 @@ private struct OrbitFavoriteTile: View {
             }
             .padding(.horizontal, 6)
             .orbitSidebarFavoriteTileChrome(
+                cornerRadius: OrbitTokens.favoriteTileRadius,
                 height: OrbitTokens.favoriteTileHeight,
                 fill: OrbitTokens.favoriteTileFill(for: colorScheme, isActive: isActive, isHovered: isHovered),
                 activeRim: isActive ? OrbitTokens.activeTabRim(for: colorScheme) : nil

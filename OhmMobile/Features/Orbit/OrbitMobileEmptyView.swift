@@ -146,6 +146,7 @@ struct OrbitMobileEmptyView: View {
             ForEach(favorites) { tab in
                 OrbitStartFavoriteTileView(
                     title: tab.displayTitle,
+                    cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
                     fill: palette.subtleControlFill,
                     borderColor: palette.hairline,
                     titleColor: palette.secondaryText,

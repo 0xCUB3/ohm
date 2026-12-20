@@ -229,7 +229,7 @@ struct OrbitIPhoneShellView: View {
         .gesture(
             DragGesture(minimumDistance: 14)
                 .updating($capsuleDragOffset) { value, state, transaction in
-                    transaction.animation = nil
+                    transaction.disablesAnimations = true
                     let dx = value.translation.width
                     let dy = value.translation.height
                     if abs(dx) > abs(dy) {

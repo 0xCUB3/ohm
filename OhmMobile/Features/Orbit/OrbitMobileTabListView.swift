@@ -208,6 +208,7 @@ struct OrbitFavoritesGridView: View {
                             cornerRadius: 4
                         )
                         .orbitSidebarFavoriteTileChrome(
+                            cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
                             height: OrbitMobileTokens.ipadFavoriteTileHeight,
                             fill: isSelected ? palette.activeTabFill : palette.subtleControlFill,
                             activeRim: isSelected ? palette.specularRim : nil
@@ -523,7 +524,10 @@ private struct OrbitSwipeableTabRow: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragOffset: CGFloat = 0
+    @State private var closingOffset: CGFloat = 0
     @State private var didCrossCloseThreshold = false
+
+    private static let closeThreshold: CGFloat = -68
 
     private func clampedLeftDrag(_ value: DragGesture.Value) -> CGFloat? {
         guard canClose,
@@ -536,12 +540,12 @@ private struct OrbitSwipeableTabRow: View {
     var body: some View {
         let palette = OrbitMobilePalette(colorScheme: colorScheme)
         ZStack(alignment: .trailing) {
-            if canClose, dragOffset < -18 {
+            if canClose, dragOffset + closingOffset < -18 {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.red.opacity(0.85))
                     .padding(.trailing, 12)
-                    .opacity(min(1, Double(-dragOffset - 18) / 36))
+                    .opacity(min(1, Double(-(dragOffset + closingOffset) - 18) / 36))
             }
 
             HStack(spacing: 8) {
@@ -577,7 +581,7 @@ private struct OrbitSwipeableTabRow: View {
                     .fill(isActive ? palette.activeTabFill : Color.clear)
             )
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .offset(x: dragOffset)
+            .offset(x: dragOffset + closingOffset)
             .onTapGesture(perform: onSelect)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text(title))
@@ -591,16 +595,21 @@ private struct OrbitSwipeableTabRow: View {
                 DragGesture(minimumDistance: 16)
                     .updating($dragOffset) { value, state, transaction in
                         guard let clamped = clampedLeftDrag(value) else { return }
-                        transaction.animation = nil
+                        transaction.disablesAnimations = true
                         state = clamped
                     }
                     .onChanged { value in
                         guard let clamped = clampedLeftDrag(value) else { return }
-                        didCrossCloseThreshold = clamped <= -64
+                        didCrossCloseThreshold = clamped <= Self.closeThreshold
                     }
                     .onEnded { value in
                         defer { didCrossCloseThreshold = false }
-                        guard clampedLeftDrag(value) != nil, value.translation.width < -64 else { return }
+                        guard let clamped = clampedLeftDrag(value), canClose, clamped <= Self.closeThreshold else {
+                            return
+                        }
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring) {
+                            closingOffset = -120
+                        }
                         onClose()
                     }
             )
