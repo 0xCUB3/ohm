@@ -511,6 +511,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             switch kind {
             case .browser: return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
             case .webSearch: return ToolMeta(category: .search, done: "Searched web", active: "Searching web")
+            case .codeSearch: return ToolMeta(category: .search, done: "Searched code", active: "Searching code")
             case .fetch: return ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page")
             case .memory: return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
             case .read: return ToolMeta(category: .read, done: "Read file", active: "Reading")

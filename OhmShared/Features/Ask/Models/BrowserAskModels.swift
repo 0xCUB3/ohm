@@ -148,7 +148,7 @@ enum BrowserAskTurnState: Hashable, Sendable, Codable {
 
 /// Canonical tool category attached to an Ask timeline step.
 enum BrowserAskStepKind: String, Codable, Hashable, Sendable {
-    case browser, webSearch, fetch, memory, read, edit, command, mcp, other
+    case browser, webSearch, codeSearch, fetch, memory, read, edit, command, mcp, other
 }
 
 /// One tool call an agent made in a turn.

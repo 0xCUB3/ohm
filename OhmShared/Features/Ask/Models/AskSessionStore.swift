@@ -103,6 +103,7 @@ final class AskSessionStore {
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var providerSettingsSyncGeneration = 0
     /// Active delta batchers keyed by thread ID so stop/redirect flushes
     /// buffered text and reasoning synchronously before changing turn state.
     @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
@@ -222,6 +223,12 @@ final class AskSessionStore {
         _ patch: RemoteProviderSettingsPatch,
         scope: ProviderSettingsScope
     ) async -> ProviderSettingsApplyOutcome {
+        let affectsLocalDefaults = scope == .thisMac || scope == .allMacs
+        var syncGeneration: Int?
+        if affectsLocalDefaults {
+            providerSettingsSyncGeneration += 1
+            syncGeneration = providerSettingsSyncGeneration
+        }
         let linkedMacs = deviceLink.pairedMacs.map { (id: $0.id, name: $0.name) }
         let outcome = await ProviderSettingsCoordinator.apply(
             patch,
@@ -236,9 +243,9 @@ final class AskSessionStore {
                 return try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
             }
         )
-        if scope == .thisMac || scope == .allMacs {
+        if affectsLocalDefaults, syncGeneration == providerSettingsSyncGeneration {
             await refreshProviders()
-            if let snapshot = outcome.primarySnapshot {
+            if syncGeneration == providerSettingsSyncGeneration, let snapshot = outcome.primarySnapshot {
                 syncDefaults(from: snapshot)
             }
         }
