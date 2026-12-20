@@ -60,6 +60,8 @@ public actor MemoryRouter {
         var receipts: [MemoryDeliveryReceipt] = []
         var stale: [String] = []
         for candidate in queue where receipts.count < Self.maxBlocks {
+            let minimumCost = (receipts.isEmpty ? Self.fixedCost : 0) + 1
+            if gate.budget - gate.spent < minimumCost { break }
             // Deliver only the revision that was indexed: a changed, replaced, or deleted file is skipped now and
             // re-checked in the background.
             let current = candidate.isCurrentOnDisk(rootPrefix: rootPrefix)
@@ -184,9 +186,22 @@ public actor MemoryRouter {
     }
 
     static func render(_ candidate: MemoryRouteCandidate) -> String {
-        let scope = candidate.scopeLabel.replacingOccurrences(of: "\"", with: "'")
-        return
-            "<memory id=\"\(candidate.id)\" scope=\"\(scope)\" match=\"\(candidate.reason.rawValue)\">\n\(candidate.excerpt)\n</memory>\n"
+        let id = escapeAttribute(candidate.id)
+        let scope = escapeAttribute(candidate.scopeLabel)
+        let match = escapeAttribute(candidate.reason.rawValue)
+        let excerpt = MemoryNoteFile.neutralizeClosingTags(candidate.excerpt)
+        return "<memory id=\"\(id)\" scope=\"\(scope)\" match=\"\(match)\">\n\(excerpt)\n</memory>\n"
+    }
+
+    static func escapeAttribute(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
     }
 }
 

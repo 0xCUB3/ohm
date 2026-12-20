@@ -320,11 +320,19 @@ public struct MemoryNoteFile: Sendable, Equatable {
             let section = after[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
             if !section.isEmpty { text = section }
         }
-        text = text.replacingOccurrences(of: "</memory", with: "<\\/memory", options: .caseInsensitive)
+        text = Self.neutralizeClosingTags(text)
         guard text.count > maxCharacters else { return text }
         let cut = text.prefix(maxCharacters)
         let boundary = cut.lastIndex(of: "\n").map { cut[..<$0] } ?? cut
         return boundary.trimmingCharacters(in: .whitespacesAndNewlines) + "\n…"
+    }
+
+    static func neutralizeClosingTags(_ text: String) -> String {
+        text.replacingOccurrences(
+            of: #"</(?=(?:ohm-)?memory)"#,
+            with: #"<\\/"#,
+            options: [.regularExpression, .caseInsensitive]
+        )
     }
 
     // MARK: - Lossless edits
