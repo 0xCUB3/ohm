@@ -5,21 +5,18 @@ let package = Package(
     name: "OhmCore",
     platforms: [
         .macOS(.v15),
-        .iOS(.v18)
+        .iOS(.v18),
     ],
     products: [
         .library(name: "OhmCore", targets: ["OhmCore"])
     ],
     targets: [
         .target(
-            name: "OhmCore",
-            linkerSettings: [
-                .linkedLibrary("sqlite3")
-            ]
+            name: "OhmCore"
         ),
         .testTarget(
             name: "OhmCoreTests",
             dependencies: ["OhmCore"]
-        )
+        ),
     ]
 )

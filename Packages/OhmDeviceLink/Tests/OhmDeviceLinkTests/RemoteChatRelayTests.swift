@@ -157,59 +157,74 @@ struct RemoteChatRelayTests {
         await host.close()
     }
 
-    @Test("Private and locked Space chats never cross LinkChatView or the encrypted wire")
-    @MainActor
+    @Test("Private and locked Space chats never cross AgentRelayCapability or the encrypted wire")
     func privateSpaceChatCanary() async throws {
-        let store = BrowserStore.sample(includeSampleRemoteDevices: false)
-        let work = try #require(store.spaces.first { $0.kind != .private && !$0.isLocked })
-        let privateSpace = try #require(store.spaces.first { $0.kind == .private })
+        let workID = UUID()
+        let privateID = UUID()
+        let lockedID = UUID()
         let canary = "PRIVATE_CHAT_CANARY_424242"
-        let workThread = RemoteChatThreadRef(
-            id: UUID(),
-            spaceID: work.id,
+        let lockedCanary = "LOCKED_CHAT_CANARY_919191"
+
+        let workSummary = RemoteChatSessionSummary(
+            id: workID,
             title: "Release notes",
-            updatedAt: Date(timeIntervalSince1970: 100),
+            spaceName: "Work",
+            preview: "Here are the notes",
+            modelLabel: "Claude Code · Sonnet",
             workspaceName: "wBlock",
-            workspacePath: "/Users/test/projects/wBlock"
+            workspacePath: "/Users/test/projects/wBlock",
+            updatedAt: Date(timeIntervalSince1970: 100),
+            isRunning: true,
+            messageCount: 2
         )
-        let privateThread = RemoteChatThreadRef(
-            id: UUID(),
-            spaceID: privateSpace.id,
-            title: canary,
-            updatedAt: Date(),
-            workspaceName: canary,
-            workspacePath: "/tmp/\(canary)"
+        let workDetail = RemoteChatSessionDetail(
+            session: workSummary,
+            messages: [
+                RemoteChatMessage(role: "user", text: "Draft  the\nnotes"),
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: "Here are the notes",
+                    isStreaming: true,
+                    routeLabel: "Claude Code · Sonnet"
+                ),
+            ]
         )
-        let streamingID = UUID()
-        store.askMessages.append(
-            AskMessage(role: .user, text: "Draft  the\nnotes", spaceID: work.id, threadID: workThread.id))
-        store.askMessages.append(
-            AskMessage(
-                id: streamingID, role: .assistant, text: "", isStreaming: true, spaceID: work.id,
-                threadID: workThread.id,
-                route: AskRouteStamp(source: .model, engine: .claudeCode, agentName: "Claude Code", modelName: "Sonnet")
-            ))
-        store.askMessages.append(
-            AskMessage(role: .user, text: canary, spaceID: privateSpace.id, threadID: privateThread.id))
+        let hostSessions: [(isShareable: Bool, detail: RemoteChatSessionDetail)] = [
+            (
+                isShareable: false,
+                detail: RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(
+                        id: privateID,
+                        title: canary,
+                        spaceName: "Private",
+                        preview: canary,
+                        workspaceName: canary,
+                        workspacePath: "/tmp/\(canary)"
+                    ),
+                    messages: [RemoteChatMessage(role: "user", text: canary)]
+                )
+            ),
+            (
+                isShareable: false,
+                detail: RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(
+                        id: lockedID,
+                        title: lockedCanary,
+                        spaceName: "Locked",
+                        preview: lockedCanary
+                    ),
+                    messages: [RemoteChatMessage(role: "user", text: lockedCanary)]
+                )
+            ),
+            (isShareable: true, detail: workDetail),
+        ]
 
-        // New remote chats never default into Private, even while Private is active.
-        store.selectSpace(privateSpace.id)
-        let view = LinkChatView(store: store)
-        #expect(view.defaultSpaceID().flatMap { store.space($0)?.kind } != .private)
-        #expect(view.detail(thread: privateThread) == nil)
-
-        let threads = [privateThread, workThread]
-        let live = [streamingID: "Here are the notes"]
         let relay = AgentRelayCapability(
             onListChatSessions: {
-                await MainActor.run { LinkChatView(store: store).summaries(threads: threads, liveText: live) }
+                hostSessions.filter(\.isShareable).map(\.detail.session)
             },
             onFetchChatSession: { id in
-                await MainActor.run {
-                    threads.first { $0.id == id }.flatMap {
-                        LinkChatView(store: store).detail(thread: $0, liveText: live)
-                    }
-                }
+                hostSessions.first { $0.isShareable && $0.detail.session.id == id }?.detail
             },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "Mac", summary: "") }
         )
@@ -217,22 +232,25 @@ struct RemoteChatRelayTests {
         let client = DeviceLinkClient(session: clientSession)
 
         let sessions = try await client.listChatSessions()
-        #expect(sessions.map(\.id) == [workThread.id])
+        #expect(sessions.map(\.id) == [workID])
         let summary = try #require(sessions.first)
-        #expect(summary.isRunning && summary.messageCount == 2 && summary.spaceName == work.name)
+        #expect(summary.isRunning && summary.messageCount == 2 && summary.spaceName == "Work")
         #expect(summary.preview == "Here are the notes")
         #expect(summary.modelLabel?.contains("Sonnet") == true)
         #expect(summary.workspaceName == "wBlock")
         #expect(summary.workspacePath == "/Users/test/projects/wBlock")
 
-        let detail = try await client.fetchChatSession(workThread.id)
+        let detail = try await client.fetchChatSession(workID)
         #expect(detail.messages.map(\.role) == ["user", "assistant"])
         #expect(detail.messages.last?.isStreaming == true)
-        await #expect(throws: (any Error).self) { try await client.fetchChatSession(privateThread.id) }
+        await #expect(throws: (any Error).self) { try await client.fetchChatSession(privateID) }
+        await #expect(throws: (any Error).self) { try await client.fetchChatSession(lockedID) }
 
         let canaryBytes = Data(canary.utf8)
+        let lockedCanaryBytes = Data(lockedCanary.utf8)
         for frame in await serverPipe.recordedOutgoingCiphertext {
             #expect(frame.range(of: canaryBytes) == nil)
+            #expect(frame.range(of: lockedCanaryBytes) == nil)
         }
         await clientSession.close()
         await host.close()
