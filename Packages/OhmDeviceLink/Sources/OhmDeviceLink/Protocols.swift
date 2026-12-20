@@ -16,6 +16,7 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     case invalidInvite(String)
     case transportClosed
     case invalidFrame(String)
+    case frameTooLarge(size: Int, max: Int)
     case timeout
 
     public var errorDescription: String? {
@@ -31,6 +32,7 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
         case .transportClosed: return "Connection closed"
         case .invalidFrame(let msg): return "Corrupted frame: \(msg)"
+        case .frameTooLarge(let size, let max): return "Frame size \(size) bytes exceeds limit of \(max) bytes"
         case .timeout: return "Device did not answer in time"
         }
     }
@@ -62,9 +64,15 @@ public struct LinkCandidate: Identifiable, Sendable, Equatable, Hashable {
 /// Untrusted bidirectional framed byte pipe. End-to-end encryption always runs ABOVE `LinkPipe`.
 public protocol LinkPipe: Sendable {
     var routeKind: LinkRouteKind { get }
+    var maxFrameBytes: Int { get }
     func sendFrame(_ data: Data) async throws
     func receiveFrame() async throws -> Data
     func close() async
+}
+
+extension LinkPipe {
+    /// Default transport frame ceiling matching `NWConnectionPipe.maxFrameBytes` (4 MiB).
+    public var maxFrameBytes: Int { 4 * 1024 * 1024 }
 }
 
 /// Swappable discovery source (Bonjour LAN, Tailscale probe, saved routes, or future iCloud roster).

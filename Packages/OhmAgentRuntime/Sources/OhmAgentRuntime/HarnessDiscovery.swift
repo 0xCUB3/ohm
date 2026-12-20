@@ -1108,6 +1108,20 @@ public enum HarnessDiscovery {
         }
     }
 
+    private static func setNonBlocking(fd: Int32) -> Bool {
+        var flags: Int32
+        repeat {
+            flags = fcntl(fd, F_GETFL)
+        } while flags == -1 && errno == EINTR
+        guard flags != -1 else { return false }
+        if (flags & O_NONBLOCK) != 0 { return true }
+        var result: Int32
+        repeat {
+            result = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        } while result == -1 && errno == EINTR
+        return result != -1
+    }
+
     private static func runProbe(
         executable: String,
         arguments: [String],
@@ -1119,34 +1133,128 @@ public enum HarnessDiscovery {
             .output
     }
 
-    private static func runProbeWithStatus(
+    static func runProbeWithStatus(
         executable: String,
         arguments: [String],
         environment: [String: String]? = nil,
         timeoutSeconds: TimeInterval
     ) -> (exitCode: Int32, output: String)? {
         guard let expandedExecutable = expandTildePath(executable),
-            FileManager.default.isExecutableFile(atPath: expandedExecutable)
+            FileManager.default.isExecutableFile(atPath: expandedExecutable),
+            let child = try? SubprocessLifecycle.spawnChild(
+                arguments: [expandedExecutable] + arguments,
+                environment: environment ?? ProcessInfo.processInfo.environment,
+                workingDirectory: nil
+            ).get()
         else { return nil }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: expandedExecutable)
-        proc.arguments = arguments
-        if let environment { proc.environment = environment }
-        let out = Pipe()
-        proc.standardOutput = out
-        proc.standardError = out
-        proc.standardInput = FileHandle.nullDevice
-        do { try proc.run() } catch { return nil }
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while proc.isRunning && Date() < deadline {
-            usleep(10_000)
-        }
-        if proc.isRunning {
-            proc.terminate()
+
+        let pid = child.pid
+        let outFD = child.stdout
+        defer { close(outFD) }
+
+        guard Self.setNonBlocking(fd: outFD) else {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+            SubprocessLifecycle.reap(pid: pid, blocking: true)
             return nil
         }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        return (proc.terminationStatus, String(decoding: data, as: UTF8.self))
+
+        let maxOutputBytes = 256 * 1024
+        var output = Data()
+        var readBuf = [UInt8](repeating: 0, count: 8192)
+        var stdoutOpen = true
+
+        let clock = ContinuousClock()
+        let clampedTimeout = max(0, timeoutSeconds)
+        let wholeSeconds = Int64(clampedTimeout)
+        let fractionalNanos = Int64((clampedTimeout - Double(wholeSeconds)) * 1_000_000_000)
+        let deadline = clock.now.advanced(by: .seconds(wholeSeconds) + .nanoseconds(fractionalNanos))
+
+        func remainingMilliseconds(until target: ContinuousClock.Instant, cap: Int64) -> Int32 {
+            let remaining = clock.now.duration(to: target)
+            let ms =
+                Int64(remaining.components.seconds) * 1000
+                + remaining.components.attoseconds / 1_000_000_000_000_000
+            return Int32(min(cap, max(1, ms)))
+        }
+
+        func drainAvailable(until limit: ContinuousClock.Instant) {
+            while stdoutOpen {
+                let n = readBuf.withUnsafeMutableBytes { Darwin.read(outFD, $0.baseAddress, $0.count) }
+                if n > 0 {
+                    let remaining = maxOutputBytes - output.count
+                    if remaining > 0 {
+                        output.append(contentsOf: readBuf[..<min(n, remaining)])
+                    }
+                    if clock.now >= limit { break }
+                } else if n == 0 {
+                    stdoutOpen = false
+                } else if errno == EINTR {
+                    continue
+                } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                    break
+                } else {
+                    stdoutOpen = false
+                }
+            }
+        }
+
+        var reapedStatus: Int32?
+        while reapedStatus == nil {
+            if clock.now >= deadline {
+                SubprocessLifecycle.terminateProcessGroup(pid: pid)
+                SubprocessLifecycle.reap(pid: pid, blocking: true)
+                return nil
+            }
+            let pollMs = remainingMilliseconds(until: deadline, cap: 50)
+            if stdoutOpen {
+                var pfd = pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, pollMs)
+                if ready > 0 {
+                    drainAvailable(until: deadline)
+                } else if ready < 0 && errno != EINTR {
+                    stdoutOpen = false
+                }
+            } else {
+                usleep(useconds_t(min(10, pollMs)) * 1000)
+            }
+            var status: Int32 = 0
+            let waited = waitpid(pid, &status, WNOHANG)
+            if waited == pid {
+                reapedStatus = status
+            } else if waited < 0 && errno != EINTR {
+                break
+            }
+        }
+
+        guard let status = reapedStatus else {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+            SubprocessLifecycle.reap(pid: pid, blocking: true)
+            return nil
+        }
+
+        // Child exited before EOF (or with buffered output remaining): drain briefly without hanging on descendants.
+        let drainDeadline = clock.now.advanced(by: .milliseconds(20))
+        while stdoutOpen && clock.now < drainDeadline {
+            drainAvailable(until: drainDeadline)
+            if !stdoutOpen || clock.now >= drainDeadline { break }
+            let pollMs = remainingMilliseconds(until: drainDeadline, cap: 20)
+            var pfd = pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&pfd, 1, pollMs)
+            if ready > 0 {
+                drainAvailable(until: drainDeadline)
+            } else if ready == 0 {
+                break
+            } else if errno != EINTR {
+                stdoutOpen = false
+            }
+        }
+
+        // Terminate before marking reaped so any descendant holding stdout open is cleaned up.
+        SubprocessLifecycle.terminateProcessGroup(pid: pid)
+        SubprocessLifecycle.reap(pid: pid)
+        let signal = status & 0x7F
+        let exitCode = signal == 0 ? ((status >> 8) & 0xFF) : (128 + signal)
+        return (exitCode, String(decoding: output, as: UTF8.self))
     }
 }
 

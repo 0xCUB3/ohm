@@ -231,7 +231,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stepDetail(let id, let detail): return .toolCallDetail(id: id, detail: detail)
         case .stepFinished(let id, let isError): return .toolCallFinished(id: id, isError: isError)
         case .approval(let approval): return .approvalRequired(Self.approval(approval))
-        case .completed(let finalText): return .completed(finalText: finalText)
+        case .completed(let finalText):
+            let wireFinalText = finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 }
+            return .completed(finalText: wireFinalText)
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
         case .reply, .approvalResolved, .approvalsSynced, .actionReceiptsSynced,
@@ -298,7 +300,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func summary(_ thread: BrowserAskThread) -> RemoteChatSessionSummary {
         RemoteChatSessionSummary(
-            id: thread.id, title: thread.title, spaceName: "", preview: thread.turns.last?.reply ?? "",
+            id: thread.id, title: thread.title, spaceName: "",
+            preview: String((thread.turns.last?.reply ?? "").prefix(160)),
             modelLabel: thread.turns.last?.modelTitle, workspaceName: thread.workspaceName,
             workspacePath: thread.workspacePath, updatedAt: thread.updatedAt, isRunning: thread.isRunning,
             messageCount: thread.turns.count * 2)
@@ -322,7 +325,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     actionReceipts: turn.actionReceipts.isEmpty ? nil : turn.actionReceipts.map(Self.actionReceipt)),
             ]
         }
-        return RemoteChatSessionDetail(session: summary(thread), messages: messages)
+        return RemoteChatSessionDetail(session: summary(thread), messages: messages).boundedForTransport()
     }
 
     private static func approval(_ approval: BrowserAskApproval) -> RemoteChatApproval {

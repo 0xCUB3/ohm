@@ -311,7 +311,17 @@ final class OhmDeviceLinkBridge {
         let pinned = device.publicKeyData.isEmpty ? nil : device.publicKeyFingerprint
         let identity = await identity()
         var lastError: Error = DeviceLinkError.transportClosed
-        for route in device.routes.sorted(by: { Self.rank($0.kind) < Self.rank($1.kind) }) {
+        let routes: [OhmCore.LinkRoute]
+        if device.routes.isEmpty {
+            let trimmedName = device.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            routes =
+                device.kind.isMac && !trimmedName.isEmpty
+                ? [OhmCore.LinkRoute(kind: .bonjourLAN, endpoint: trimmedName, serviceName: trimmedName)]
+                : []
+        } else {
+            routes = device.routes.sorted(by: { Self.rank($0.kind) < Self.rank($1.kind) })
+        }
+        for route in routes {
             try Task.checkCancellation()
             guard let transport = transport(for: route.kind, deviceID: identity.deviceID) else { continue }
             do {

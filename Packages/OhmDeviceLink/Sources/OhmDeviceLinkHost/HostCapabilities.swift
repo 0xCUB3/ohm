@@ -439,6 +439,8 @@ public actor DeviceLinkHostServer {
         for (peerID, session) in activeSessions {
             do {
                 try await session.emit(event: event, requiredScope: requiredScope)
+            } catch DeviceLinkError.frameTooLarge {
+                continue
             } catch {
                 activeSessions.removeValue(forKey: peerID)
                 await session.close()

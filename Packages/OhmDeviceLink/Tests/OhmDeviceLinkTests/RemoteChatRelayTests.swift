@@ -645,6 +645,403 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await server.stopHosting()
     }
+
+    @Test("RemoteChatSessionDetail.boundedForTransport keeps normal payloads and trims oldest/oversized messages")
+    func boundedForTransportPreservesNewestAndTruncatesSafely() throws {
+        let session = RemoteChatSessionSummary(
+            id: UUID(),
+            title: "Long chat",
+            spaceName: "Work",
+            preview: "Latest",
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            messageCount: 3
+        )
+        let normal = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(role: "user", text: "Hello", timestamp: Date(timeIntervalSince1970: 100)),
+                RemoteChatMessage(role: "assistant", text: "Hi there", timestamp: Date(timeIntervalSince1970: 101)),
+            ]
+        )
+        #expect(normal.boundedForTransport(maxEncodedBytes: 4096) == normal)
+
+        // Long transcript drops oldest messages first while preserving the newest message.
+        let oldest = RemoteChatMessage(
+            role: "user", text: String(repeating: "a", count: 800), timestamp: Date(timeIntervalSince1970: 1))
+        let middle = RemoteChatMessage(
+            role: "assistant", text: String(repeating: "b", count: 800), timestamp: Date(timeIntervalSince1970: 2))
+        let newest = RemoteChatMessage(
+            role: "assistant", text: "Newest answer", timestamp: Date(timeIntervalSince1970: 3))
+        let longDetail = RemoteChatSessionDetail(session: session, messages: [oldest, middle, newest])
+        let singleLimit = try JSONEncoder().encode(
+            RemoteChatSessionDetail(session: session, messages: [middle, newest])
+        ).count
+        let trimmedHistory = longDetail.boundedForTransport(maxEncodedBytes: singleLimit)
+        #expect(trimmedHistory.messages == [middle, newest])
+        #expect(try JSONEncoder().encode(trimmedHistory).count <= singleLimit)
+
+        // Single oversized message drops bulky optional details and truncates safely on Unicode boundaries.
+        let receipt = RemoteChatMemoryReceipt(
+            id: "note-1",
+            title: "Note",
+            filePath: "sites/example.com/note-1.md",
+            scopeLabel: "Site",
+            matchReason: "Match",
+            score: 1.0,
+            excerpt: String(repeating: "m", count: 500),
+            tokenCost: 120
+        )
+        let actionReceipt = RemoteChatActionReceipt(
+            id: UUID(),
+            outcome: "done",
+            summary: "Applied",
+            detail: String(repeating: "d", count: 500),
+            folderPath: "/tmp/work",
+            timestamp: Date(timeIntervalSince1970: 10)
+        )
+        let approval = RemoteChatApproval(
+            id: UUID(),
+            summary: "Confirm",
+            site: "example.com",
+            toolName: "workspace_write",
+            kind: "workspaceWrite",
+            candidatePath: "/tmp/work/file.txt",
+            detail: String(repeating: "p", count: 500),
+            fieldDiffs: ["body": String(repeating: "x", count: 500)],
+            actionVerb: "Write",
+            isUndoable: true
+        )
+        let oversizedText = String(repeating: "🚀界", count: 400)
+        let oversizedSingle = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: oversizedText,
+                    timestamp: Date(timeIntervalSince1970: 10),
+                    memoryReceipts: [receipt],
+                    pendingApprovals: [approval],
+                    actionReceipts: [actionReceipt]
+                )
+            ]
+        )
+        let tightBudget = 900
+        let boundedSingle = oversizedSingle.boundedForTransport(maxEncodedBytes: tightBudget)
+        let encodedSingle = try JSONEncoder().encode(boundedSingle)
+        #expect(encodedSingle.count <= tightBudget)
+        #expect(boundedSingle.messages.count == 1)
+        let kept = try #require(boundedSingle.messages.first)
+        #expect(kept.memoryReceipts == nil)
+        #expect(kept.actionReceipts?.first?.detail == nil)
+        #expect(kept.pendingApprovals?.first?.detail == nil)
+        #expect(kept.pendingApprovals?.first?.fieldDiffs == nil)
+        let marker = "\n… [truncated for transport]"
+        #expect(kept.text.hasSuffix(marker))
+        #expect(oversizedText.hasPrefix(String(kept.text.dropLast(marker.count))))
+        #expect(kept.text.utf8.elementsEqual(String(decoding: Data(kept.text.utf8), as: UTF8.self).utf8))
+    }
+
+    @Test("RemoteChatSessionDetail.boundedForTransport clamps oversized preview and keeps JSON within budget")
+    func boundedForTransportClampsOversizedPreview() throws {
+        let oversizedPreview = String(repeating: "p", count: 2_000)
+        let session = RemoteChatSessionSummary(
+            id: UUID(),
+            title: "Preview test",
+            spaceName: "Work",
+            preview: oversizedPreview,
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            messageCount: 1
+        )
+        let detail = RemoteChatSessionDetail(
+            session: session,
+            messages: [RemoteChatMessage(role: "assistant", text: "ok", timestamp: Date(timeIntervalSince1970: 1_001))]
+        )
+        let budget = 800
+        let bounded = detail.boundedForTransport(maxEncodedBytes: budget)
+        #expect(try JSONEncoder().encode(bounded).count <= budget)
+        #expect(bounded.session.preview == String(repeating: "p", count: 160))
+
+        let emptyMessages = RemoteChatSessionDetail(session: session, messages: [])
+        let boundedEmpty = emptyMessages.boundedForTransport(maxEncodedBytes: budget)
+        #expect(try JSONEncoder().encode(boundedEmpty).count <= budget)
+        #expect(boundedEmpty.session.preview.count <= 160)
+    }
+
+    @Test("RemoteChatSessionDetail.boundedForTransport truncates reply text before shedding approval details")
+    func boundedForTransportTruncatesTextBeforeApprovalDetails() throws {
+        let session = RemoteChatSessionSummary(
+            id: UUID(),
+            title: "Approval test",
+            spaceName: "Work",
+            preview: "Needs approval",
+            updatedAt: Date(timeIntervalSince1970: 1_000),
+            messageCount: 1
+        )
+        let approval = RemoteChatApproval(
+            id: UUID(),
+            summary: "Update config",
+            site: "example.com",
+            toolName: "workspace_write",
+            kind: "workspaceWrite",
+            candidatePath: "/tmp/work/config.json",
+            detail: "Writes updated timeout settings.",
+            fieldDiffs: ["timeout": "30 -> 60"],
+            actionVerb: "Write",
+            isUndoable: true
+        )
+        let marker = "\n… [truncated for transport]"
+        let baseline = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: marker,
+                    timestamp: Date(timeIntervalSince1970: 10),
+                    pendingApprovals: [approval]
+                )
+            ]
+        )
+        let budget = try JSONEncoder().encode(baseline).count + 120
+        let oversizedText = String(repeating: "a", count: 4_000)
+        let oversized = RemoteChatSessionDetail(
+            session: session,
+            messages: [
+                RemoteChatMessage(
+                    role: "assistant",
+                    text: oversizedText,
+                    timestamp: Date(timeIntervalSince1970: 10),
+                    pendingApprovals: [approval]
+                )
+            ]
+        )
+        let bounded = oversized.boundedForTransport(maxEncodedBytes: budget)
+        #expect(try JSONEncoder().encode(bounded).count <= budget)
+        let kept = try #require(bounded.messages.first)
+        #expect(kept.pendingApprovals?.first?.detail == approval.detail)
+        #expect(kept.pendingApprovals?.first?.fieldDiffs == approval.fieldDiffs)
+        #expect(kept.text.hasSuffix(marker))
+        #expect(oversizedText.hasPrefix(String(kept.text.dropLast(marker.count))))
+    }
+
+    @Test("LinkSession returns a failure reply on pre-seal frameTooLarge and stays usable")
+    func linkSessionHandlesFrameTooLargeOnReply() async throws {
+        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
+        async let sChTask = SecureChannel.establish(
+            over: serverPipe,
+            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+            isInitiator: false
+        )
+        async let cChTask = SecureChannel.establish(
+            over: rawClient,
+            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
+            isInitiator: true
+        )
+        let (sCh, cCh) = try await (sChTask, cChTask)
+        let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                [RemoteChatSessionSummary(id: UUID(), title: "ok", spaceName: "Work", preview: "ok")]
+            },
+            onFetchChatSession: { id in
+                RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""),
+                    messages: [RemoteChatMessage(role: "assistant", text: String(repeating: "z", count: 8_000))]
+                )
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        await host.register(relay)
+        await host.start()
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        await #expect(throws: DeviceLinkError.handshakeFailed("Response exceeded transport frame limit.")) {
+            try await client.fetchChatSession(UUID())
+        }
+
+        // Session stays open and continues serving subsequent calls.
+        let sessions = try await client.listChatSessions()
+        #expect(sessions.count == 1)
+        #expect(sessions.first?.title == "ok")
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("LinkSession closes cleanly when sending a reply fails with transportClosed")
+    func linkSessionClosesOnReplyTransportClosed() async throws {
+        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
+        async let sChTask = SecureChannel.establish(
+            over: serverPipe,
+            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+            isInitiator: false
+        )
+        async let cChTask = SecureChannel.establish(
+            over: rawClient,
+            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
+            isInitiator: true
+        )
+        let (sCh, cCh) = try await (sChTask, cChTask)
+        let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let relay = AgentRelayCapability(
+            onListChatSessions: { [] },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        await host.register(relay)
+        await host.start()
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        await serverPipe.setNextSendError(.transportClosed)
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            try await client.listChatSessions()
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("LinkSession closes session on post-seal invalidFrame instead of sending fallback reply")
+    func linkSessionClosesOnPostSealInvalidFrame() async throws {
+        let (rawClient, rawServer) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServer, maxFrameBytes: 4_096)
+        async let sChTask = SecureChannel.establish(
+            over: serverPipe,
+            localIdentity: DeviceIdentity(name: "Mac mini", kind: .macDesktop),
+            isInitiator: false
+        )
+        async let cChTask = SecureChannel.establish(
+            over: rawClient,
+            localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone),
+            isInitiator: true
+        )
+        let (sCh, cCh) = try await (sChTask, cChTask)
+        let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let relay = AgentRelayCapability(
+            onListChatSessions: { [] },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        await host.register(relay)
+        await host.start()
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        let attemptsBefore = await serverPipe.sendAttempts
+        await serverPipe.setNextSendError(.invalidFrame("simulated post-seal failure"))
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            try await client.listChatSessions()
+        }
+        #expect(await serverPipe.sendAttempts == attemptsBefore + 1)
+        await #expect(throws: (any Error).self) {
+            try await client.listChatSessions()
+        }
+
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("DeviceLinkHostServer.broadcastEvent skips frameTooLarge without disconnecting peer")
+    func hostServerBroadcastSkipsFrameTooLargeWithoutDisconnecting() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: { .ask },
+            onPeerPaired: { _ in }
+        )
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: {
+                    [RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")]
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+            )
+        )
+        await server.startHosting()
+
+        let (clientPipe, rawServerPipe) = await InMemoryLinkPipe.makePair()
+        let serverPipe = FaultInjectingLinkPipe(wrapping: rawServerPipe, maxFrameBytes: 4_096)
+        listener.yield(serverPipe)
+        let channel = try await SecureChannel.establish(
+            over: clientPipe,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let clientSession = LinkSession(channel: channel, grantedScope: .approve)
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 1)
+
+        await server.broadcastAgentEvent(.textDelta(String(repeating: "x", count: 8_000)), sessionID: UUID())
+        #expect(await server.connectedPeerCount == 1)
+
+        let sessions = try await client.listChatSessions()
+        #expect(sessions.count == 1)
+        #expect(sessions.first?.title == "alive")
+
+        await clientSession.close()
+        await server.stopHosting()
+    }
+}
+
+private actor FaultInjectingLinkPipe: LinkPipe {
+    let routeKind: LinkRouteKind
+    let maxFrameBytes: Int
+    private let wrapped: any LinkPipe
+    private var nextSendError: DeviceLinkError?
+    private(set) var sendAttempts = 0
+
+    init(wrapping wrapped: any LinkPipe, maxFrameBytes: Int = 4 * 1024 * 1024) {
+        self.routeKind = wrapped.routeKind
+        self.maxFrameBytes = maxFrameBytes
+        self.wrapped = wrapped
+    }
+
+    func setNextSendError(_ error: DeviceLinkError?) {
+        nextSendError = error
+    }
+
+    func sendFrame(_ data: Data) async throws {
+        sendAttempts += 1
+        if let error = nextSendError {
+            nextSendError = nil
+            throw error
+        }
+        try await wrapped.sendFrame(data)
+    }
+
+    func receiveFrame() async throws -> Data {
+        try await wrapped.receiveFrame()
+    }
+
+    func close() async {
+        await wrapped.close()
+    }
 }
 
 private final class InMemoryListenerTransport: LinkListenerTransport, @unchecked Sendable {

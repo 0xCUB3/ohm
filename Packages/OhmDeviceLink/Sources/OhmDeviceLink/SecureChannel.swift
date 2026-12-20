@@ -39,7 +39,8 @@ public struct DeviceIdentity: Sendable {
 
     public static func verify(signature: Data, over data: Data, publicKeyData: Data) -> Bool {
         guard let pub = try? P256.Signing.PublicKey(x963Representation: publicKeyData),
-              let sig = try? P256.Signing.ECDSASignature(rawRepresentation: signature) else {
+            let sig = try? P256.Signing.ECDSASignature(rawRepresentation: signature)
+        else {
             return false
         }
         return pub.isValidSignature(sig, for: data)
@@ -163,11 +164,13 @@ public actor SecureChannel {
             nonce: remoteHello.nonce,
             pskDigest: pskDigest
         )
-        guard DeviceIdentity.verify(
-            signature: remoteHello.signature,
-            over: remoteSignedPayload,
-            publicKeyData: remoteHello.identityPublicKey
-        ) else {
+        guard
+            DeviceIdentity.verify(
+                signature: remoteHello.signature,
+                over: remoteSignedPayload,
+                publicKeyData: remoteHello.identityPublicKey
+            )
+        else {
             throw DeviceLinkError.handshakeFailed("invalid identity signature or wrong pairing code")
         }
 
@@ -216,6 +219,12 @@ public actor SecureChannel {
 
     public func send(_ message: LinkWireMessage) async throws {
         let plaintext = try JSONEncoder().encode(message)
+        // Reject frames exceeding the pipe's ceiling before consuming `sendCounter` so an
+        // oversized reply fails cleanly without desynchronizing the AEAD counter or reusing a nonce.
+        let projectedFrameBytes = 8 + 12 + plaintext.count + 16
+        guard projectedFrameBytes <= pipe.maxFrameBytes else {
+            throw DeviceLinkError.frameTooLarge(size: projectedFrameBytes, max: pipe.maxFrameBytes)
+        }
         let counter = sendCounter
         sendCounter += 1
         let nonce = try makeNonce(counter: counter)

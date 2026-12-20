@@ -313,8 +313,18 @@ struct ACPAuthAndEnvironmentTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let storageURL = root.appendingPathComponent("providers.json")
+        let agProfilesDir = root.appendingPathComponent("ag-profiles", isDirectory: true)
         let secretStore = InMemoryProviderSecretStore()
-        let service = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        let noScan: @Sendable ([String: String], Bool) -> HarnessDiscoveryReport = { _, _ in
+            HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: [])
+        }
+        let service = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: secretStore,
+            scanOverride: noScan
+        )
         let secret = "sk-test-key-never-on-disk-98765"
 
         _ = try service.applyOrThrow(
@@ -329,7 +339,13 @@ struct ACPAuthAndEnvironmentTests {
         #expect(secretStore.read(for: "antigravity") == secret)
 
         // Reload with shared secret store still resolves the API key.
-        let reloaded = LocalProviderSettingsService(storageURL: storageURL, secretStore: secretStore)
+        let reloaded = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: secretStore,
+            scanOverride: noScan
+        )
         #expect(reloaded.loadConfig().providers["antigravity"]?.apiKey == secret)
 
         // Legacy plaintext key on disk is migrated into secretStore and scrubbed from JSON on load.
@@ -339,7 +355,13 @@ struct ACPAuthAndEnvironmentTests {
             """
         try Data(legacyJSON.utf8).write(to: storageURL)
         let freshStore = InMemoryProviderSecretStore()
-        let migrated = LocalProviderSettingsService(storageURL: storageURL, secretStore: freshStore)
+        let migrated = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: freshStore,
+            scanOverride: noScan
+        )
         #expect(migrated.loadConfig().providers["antigravity"]?.apiKey == legacySecret)
         #expect(freshStore.read(for: "antigravity") == legacySecret)
         let scrubbedJSON = try String(contentsOf: storageURL, encoding: .utf8)
@@ -354,7 +376,10 @@ struct ACPAuthAndEnvironmentTests {
         try Data("block".utf8).write(to: fileAsDir)
         let failing = LocalProviderSettingsService(
             storageURL: fileAsDir.appendingPathComponent("providers.json"),
-            secretStore: InMemoryProviderSecretStore()
+            antigravityBaseDirectory: agProfilesDir,
+            userHomeDirectory: root,
+            secretStore: InMemoryProviderSecretStore(),
+            scanOverride: noScan
         )
         #expect(throws: (any Error).self) {
             try failing.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
@@ -830,5 +855,201 @@ struct OhmCLIErgonomicsTests {
             try bareClient.callTool("browser_tabs")
         }
         await bareServer.stop()
+    }
+
+    @Test("HarnessDiscovery probe drains >128 KiB output without pipe deadlock")
+    func probeDrainsLargeOutput() {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = HarnessDiscovery.runProbeWithStatus(
+            executable: "/bin/sh",
+            arguments: ["-c", "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'a'"],
+            timeoutSeconds: 5.0
+        )
+        let elapsed = start.duration(to: clock.now)
+        #expect(result?.exitCode == 0)
+        #expect((result?.output.utf8.count ?? 0) == 160 * 1024)
+        #expect(elapsed < .seconds(3))
+    }
+
+    @Test("HarnessDiscovery probe returns promptly and terminates descendant holding stdout open")
+    func probeReapsDescendantHoldingStdout() throws {
+        let pidFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-probe-desc-\(UUID().uuidString).pid")
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = HarnessDiscovery.runProbeWithStatus(
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; echo ok"],
+            timeoutSeconds: 5.0
+        )
+        let elapsed = start.duration(to: clock.now)
+
+        #expect(result?.exitCode == 0)
+        #expect(result?.output.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
+        #expect(elapsed < .seconds(2))
+
+        let rawPID = try String(contentsOf: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let childPID = pid_t(rawPID)
+        try #require(childPID != nil && childPID! > 0)
+        // Allow launchd a brief moment to reap the reparented descendant after SIGKILL.
+        let reapDeadline = clock.now.advanced(by: .seconds(2))
+        while kill(childPID!, 0) == 0 && clock.now < reapDeadline {
+            usleep(10_000)
+        }
+        #expect(kill(childPID!, 0) != 0)
+    }
+
+    @Test(
+        "ProviderAuthController.ProcessBox writeLine does not block detach and aborts on generation change or deadline")
+    func processBoxWriteLineIsNonBlocking() async throws {
+        let clock = ContinuousClock()
+        let payload = String(repeating: "x", count: 256 * 1024)
+
+        // Generation advance aborts a stalled write without deadlocking detach().
+        var fds1: [Int32] = [0, 0]
+        try #require(pipe(&fds1) == 0)
+        defer { close(fds1[0]) }
+        let box = ProviderAuthController.ProcessBox()
+        let (gen1, _) = box.beginGeneration()
+        #expect(box.attach(pid: 0, stdinFD: fds1[1], generation: gen1))
+
+        let (enteredStream, enteredContinuation) = AsyncStream.makeStream(of: Void.self)
+        let writeTask = Task.detached {
+            enteredContinuation.finish()
+            return box.writeLine(payload, expectedGeneration: gen1, timeoutSeconds: 5.0)
+        }
+        for await _ in enteredStream {}
+        // Wait until writeLine has saturated the pipe buffer so detach() runs mid-write.
+        let saturateDeadline = clock.now.advanced(by: .seconds(1))
+        var pipeSaturated = false
+        while clock.now < saturateDeadline {
+            var pfd = pollfd(fd: fds1[1], events: Int16(POLLOUT), revents: 0)
+            let ready = Darwin.poll(&pfd, 1, 0)
+            if ready == 0 {
+                pipeSaturated = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(pipeSaturated)
+
+        let detachStart = clock.now
+        let detached = box.detach(ifGeneration: gen1)
+        _ = box.beginGeneration()
+        let detachElapsed = detachStart.duration(to: clock.now)
+        #expect(detached?.stdinFD == fds1[1])
+        #expect(detachElapsed < .milliseconds(500))
+
+        let writeResult = await writeTask.value
+        let totalElapsed = detachStart.duration(to: clock.now)
+        if let fd = detached?.stdinFD, fd >= 0 { close(fd) }
+        #expect(!writeResult)
+        #expect(totalElapsed < .seconds(1))
+
+        // Deadline expires promptly when pipe buffer stays full.
+        var fds2: [Int32] = [0, 0]
+        try #require(pipe(&fds2) == 0)
+        defer { close(fds2[0]) }
+        let (gen2, _) = box.beginGeneration()
+        #expect(box.attach(pid: 0, stdinFD: fds2[1], generation: gen2))
+
+        let deadlineStart = clock.now
+        let deadlineResult = box.writeLine(payload, expectedGeneration: gen2, timeoutSeconds: 0.25)
+        let deadlineElapsed = deadlineStart.duration(to: clock.now)
+        if let old = box.detach(ifGeneration: gen2), old.stdinFD >= 0 { close(old.stdinFD) }
+        #expect(!deadlineResult)
+        #expect(deadlineElapsed < .seconds(1))
+    }
+
+    @Test("ProviderAuthController.submitInput ignores duplicates while verifying and fails fast on closed stdin")
+    @MainActor
+    func submitInputGuardsDuplicatesAndHandlesClosedStdin() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-codex-auth-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Duplicate submitInput calls while !acceptsInput are ignored and never restart the flow.
+        let logURL = dir.appendingPathComponent("api-keys.log")
+        let mockCodex = dir.appendingPathComponent("mock-codex.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, time
+        for raw in sys.stdin:
+            req = json.loads(raw)
+            method, rid = req.get("method"), req.get("id")
+            if method == "initialize":
+                print(json.dumps({"id": rid, "result": {}}), flush=True)
+            elif method == "account/login/start":
+                key = req.get("params", {}).get("apiKey", "")
+                with open(\(String(reflecting: logURL.path)), "a") as f:
+                    f.write(key + "\\n")
+                time.sleep(0.05)
+                print(json.dumps({"id": rid, "result": {}}), flush=True)
+            elif method == "account/read":
+                print(json.dumps({"id": rid, "result": {"account": {}}}), flush=True)
+                break
+        """.write(to: mockCodex, atomically: true, encoding: .utf8)
+        chmod(mockCodex.path, 0o755)
+
+        let controller = ProviderAuthController()
+        let okRequest = ProviderAuthController.SignInRequest(
+            providerID: "codex-dup-test",
+            baseKindID: "codex",
+            executablePath: mockCodex.path,
+            method: "apiKey"
+        )
+        controller.startSignIn(okRequest) {}
+        try #require(controller.acceptsInput)
+
+        controller.submitInput("sk-first-key")
+        #expect(!controller.acceptsInput)
+        #expect(controller.phase == .verifying)
+        controller.submitInput("sk-second-key")
+
+        let clock = ContinuousClock()
+        let okDeadline = clock.now.advanced(by: .seconds(5))
+        while controller.isBusy && clock.now < okDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(controller.phase == .succeeded)
+        #expect(try String(contentsOf: logURL, encoding: .utf8) == "sk-first-key\n")
+
+        // 2. Closed stdin during Codex handshake fails immediately instead of hanging for the 20s timeout.
+        let closedCodex = dir.appendingPathComponent("closed-codex.py")
+        try """
+        #!/usr/bin/env python3
+        import json, os, sys, time
+        raw = sys.stdin.readline()
+        req = json.loads(raw)
+        os.close(0)
+        print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
+        time.sleep(30)
+        """.write(to: closedCodex, atomically: true, encoding: .utf8)
+        chmod(closedCodex.path, 0o755)
+
+        let closedRequest = ProviderAuthController.SignInRequest(
+            providerID: "codex-closed-test",
+            baseKindID: "codex",
+            executablePath: closedCodex.path,
+            method: "apiKey"
+        )
+        let failStart = clock.now
+        controller.startSignIn(closedRequest) {}
+        try #require(controller.acceptsInput)
+        controller.submitInput("sk-into-closed-stdin")
+
+        let failDeadline = clock.now.advanced(by: .seconds(5))
+        while controller.isBusy && clock.now < failDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let failElapsed = failStart.duration(to: clock.now)
+        #expect(controller.phase == .failed)
+        #expect(controller.errorMessage == "Codex sign-in process stopped accepting input.")
+        #expect(failElapsed < .seconds(3))
     }
 }
