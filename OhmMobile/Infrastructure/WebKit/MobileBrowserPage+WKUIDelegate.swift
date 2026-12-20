@@ -6,6 +6,55 @@ import UniformTypeIdentifiers
 import WebKit
 
 extension MobileBrowserPage: WKUIDelegate {
+    // MARK: - Static Variables
+
+    // Identifiers WebKit assigns in `_WKElementAction.mm` (`elementActionTypeToUIActionIdentifier`).
+    static let webKitCopyActionIdentifier = UIAction.Identifier("WKElementActionTypeCopy")
+    static let webKitShareActionIdentifier = UIAction.Identifier("WKElementActionTypeShare")
+    static let webKitAddToReadingListActionIdentifier = UIAction.Identifier("WKElementActionTypeAddToReadingList")
+
+    // MARK: - Actions - Link Context Menu
+
+    /// Filters WebKit's suggested link menu elements so every address leaving
+    /// Ohm goes through Super Copy. Copy Link and Share are replaced with
+    /// callbacks receiving the cleaned link (or dropped fail-closed when the
+    /// core cannot produce a URL), Add to Reading List is removed, and submenus
+    /// left empty after filtering are dropped.
+    static func superCopyLinkActions(
+        _ suggested: [UIMenuElement],
+        link: BrowserCopiedLink?,
+        onCopy: @escaping (BrowserCopiedLink) -> Void,
+        onShare: @escaping (URL) -> Void
+    ) -> [UIMenuElement] {
+        suggested.compactMap { element in
+            if let menu = element as? UIMenu {
+                let children = superCopyLinkActions(menu.children, link: link, onCopy: onCopy, onShare: onShare)
+                return children.isEmpty ? nil : menu.replacingChildren(children)
+            }
+            guard let action = element as? UIAction else { return element }
+            switch action.identifier {
+            case webKitCopyActionIdentifier:
+                guard let link, link.url != nil else { return nil }
+                return UIAction(
+                    title: String(localized: "Copy Link"),
+                    image: UIImage(systemName: "doc.on.doc"),
+                    identifier: action.identifier
+                ) { _ in onCopy(link) }
+            case webKitShareActionIdentifier:
+                guard let cleanedURL = link?.url else { return nil }
+                return UIAction(
+                    title: String(localized: "Share…"),
+                    image: UIImage(systemName: "square.and.arrow.up"),
+                    identifier: action.identifier
+                ) { _ in onShare(cleanedURL) }
+            case webKitAddToReadingListActionIdentifier:
+                return nil
+            default:
+                return action
+            }
+        }
+    }
+
     func webView(
         _ webView: WKWebView,
         contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
@@ -40,14 +89,34 @@ extension MobileBrowserPage: WKUIDelegate {
         in webView: WKWebView,
         completionHandler: @escaping @MainActor (UIContextMenuConfiguration?) -> Void
     ) {
-        guard webView === self.webView,
-            let context = linkNavigationContext,
-            let url = elementInfo.linkURL,
-            ExternalWebLink.accepts(url),
-            let window = webView.window
-        else {
+        guard let url = elementInfo.linkURL, ExternalWebLink.accepts(url) else {
             // WebKit supplies image and detected-data previews and their actions.
             completionHandler(nil)
+            return
+        }
+        let copiedLink = downloadCenter.core.linkToCopy(url)
+        let onCopy: @MainActor (BrowserCopiedLink) -> Void = { [weak self] link in
+            guard BrowserPageLinkClipboard.copy(link) else { return }
+            self?.host?.notices.show(.urlCopied)
+        }
+        let onShare: @MainActor (URL) -> Void = { cleanedURL in
+            MobileBrowserDialogPresenter.present(
+                UIActivityViewController(activityItems: [cleanedURL], applicationActivities: nil),
+                from: nil,
+                fallback: {}
+            )
+        }
+        let sanitized: ([UIMenuElement]) -> [UIMenuElement] = { suggested in
+            Self.superCopyLinkActions(suggested, link: copiedLink, onCopy: onCopy, onShare: onShare)
+        }
+        guard webView === self.webView,
+            let context = linkNavigationContext,
+            let window = webView.window
+        else {
+            completionHandler(
+                UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { suggested in
+                    UIMenu(children: sanitized(suggested))
+                })
             return
         }
         let source = BrowserTabRuntimeAssignment(
@@ -84,7 +153,7 @@ extension MobileBrowserPage: WKUIDelegate {
                 if self?.linkPeekPressCoordinator.phase == .committed { return UIMenu(children: []) }
                 guard let self, isCurrent(),
                     let space = linkDestinationHost.browser?.spaceModel(source.spaceID)
-                else { return UIMenu(children: suggested) }
+                else { return UIMenu(children: sanitized(suggested)) }
                 @MainActor func icon(for space: SpaceModel) -> UIImage? {
                     UIImage(systemName: space.settings.symbol)
                 }
@@ -107,7 +176,9 @@ extension MobileBrowserPage: WKUIDelegate {
                             }
                         ))
                 }
-                return UIMenu(children: [UIMenu(options: .displayInline, children: actions)] + suggested)
+                return UIMenu(
+                    children: [UIMenu(options: .displayInline, children: actions)] + sanitized(suggested)
+                )
             })
     }
 
