@@ -388,9 +388,13 @@ struct OrbitAskComposerView: View {
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
         let file = folder.appending(path: filename)
-        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
-            (try? data.write(to: file)) != nil
-        else { return nil }
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            return nil
+        }
+        guard (try? data.write(to: file)) != nil else {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
         return file
     }
 
@@ -590,19 +594,39 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        guard thread?.hostDeviceID == nil else { return false }
-        let origin = (id: thread?.id, host: thread?.hostDeviceID, lastTurn: thread?.turns.last?.id)
-        let finish: @MainActor (URL?) -> Void = { url in
-            defer { pendingImportCount = max(0, pendingImportCount - 1) }
+    private func makeAttachmentImportFinisher() -> @MainActor (URL?, Bool) -> Void {
+        let origin = (
+            id: thread?.id,
+            host: thread?.hostDeviceID,
+            lastTurn: thread?.turns.last?.id,
+            spaceID: thread?.spaceID ?? model?.browser.shownSpace?.id
+        )
+        return { url, isTemporary in
+            var adopted = false
+            defer {
+                pendingImportCount = max(0, pendingImportCount - 1)
+                if !adopted, isTemporary, let url, url.isFileURL {
+                    try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+                }
+            }
             guard let url, url.isFileURL else { return }
+            guard model?.selectedSpaceIsLocked != true else { return }
             let liveID = currentThreadID()
             let liveThread = liveID.flatMap { ask.thread($0) }
-            guard liveID == origin.id, liveThread?.hostDeviceID == origin.host,
-                liveThread?.turns.last?.id == origin.lastTurn
+            let liveSpaceID = liveThread?.spaceID ?? model?.browser.shownSpace?.id
+            guard liveID == origin.id,
+                liveThread?.hostDeviceID == origin.host,
+                liveThread?.turns.last?.id == origin.lastTurn,
+                liveSpaceID == origin.spaceID
             else { return }
             attach([url], to: origin.id)
+            adopted = ask.attachments(for: origin.id).contains { $0.path == url.path }
         }
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard thread?.hostDeviceID == nil else { return false }
+        let finish = makeAttachmentImportFinisher()
         var handled = false
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -610,7 +634,7 @@ struct OrbitAskComposerView: View {
                 pendingImportCount += 1
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                     let url = (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } ?? (item as? URL)
-                    Task { @MainActor in finish(url) }
+                    Task { @MainActor in finish(url, false) }
                 }
             } else if provider.canLoadObject(ofClass: NSImage.self) {
                 handled = true
@@ -619,7 +643,7 @@ struct OrbitAskComposerView: View {
                     let file = (object as? NSImage)?.tiffRepresentation
                         .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
                         .flatMap { Self.writeTempAttachmentPNG($0, named: "Dropped Image.png") }
-                    Task { @MainActor in finish(file) }
+                    Task { @MainActor in finish(file, true) }
                 }
             }
         }
@@ -636,15 +660,21 @@ struct OrbitAskComposerView: View {
             attach(files, to: thread?.id)
             return true
         }
-        if board.string(forType: .string) == nil,
-            let image = board.data(forType: .png)
-                ?? board.data(forType: .tiff).flatMap({
-                    NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
-                }),
-            let file = Self.writeTempAttachmentPNG(image, named: "Pasted Image.png")
-        {
-            attach([file], to: thread?.id)
-            return true
+        if board.string(forType: .string) == nil {
+            let pngData = board.data(forType: .png)
+            let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
+            if pngData != nil || tiffData != nil {
+                pendingImportCount += 1
+                let finish = makeAttachmentImportFinisher()
+                Task.detached(priority: .userInitiated) {
+                    let data =
+                        pngData
+                        ?? tiffData.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+                    let file = data.flatMap { Self.writeTempAttachmentPNG($0, named: "Pasted Image.png") }
+                    await MainActor.run { finish(file, true) }
+                }
+                return true
+            }
         }
         return false
     }
