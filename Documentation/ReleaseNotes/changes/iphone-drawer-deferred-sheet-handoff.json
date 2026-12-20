@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "iphone-drawer-deferred-sheet-handoff",
+      "category": "fixed",
+      "message": "Open Settings, Downloads, and Find reliably from the iPhone tab drawer.",
+      "platforms": ["ios"]
+    }
+  ]
+}
