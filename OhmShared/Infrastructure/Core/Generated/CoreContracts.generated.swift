@@ -43137,7 +43137,13 @@ struct ShortcutCommand: Hashable, Sendable {
         requiredCapability: nil,
         selects: nil,
         number: nil,
-        defaultShortcuts: [],
+        defaultShortcuts: [
+            ShortcutDefault(
+                platform: DevicePlatform.mobile,
+                keys: KeyCombination(key: "j", isSpecialKey: false, modifiers: [.command]),
+                yieldsToOverrides: true
+            )
+        ],
         paletteRest: nil,
         offersInPalette: true,
         isOptionAlternate: false,
