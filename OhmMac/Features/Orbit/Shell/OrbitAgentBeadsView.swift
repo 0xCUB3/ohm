@@ -315,16 +315,10 @@ struct OrbitAgentBeadsCardOverlay: View {
                             allowed: true,
                             chosenWorkspacePath: approval.candidatePath ?? thread.workspacePath
                         )
-                        withAnimation(OrbitTokens.floatDismissSpring) {
-                            controller.dismissUrgentPopover()
-                        }
                     },
                     onSkip: {
                         OrbitHaptics.tick()
                         ask?.answer(approval.id, allowed: false)
-                        withAnimation(OrbitTokens.floatDismissSpring) {
-                            controller.dismissUrgentPopover()
-                        }
                     },
                     onDismiss: {
                         withAnimation(OrbitTokens.floatDismissSpring) {
