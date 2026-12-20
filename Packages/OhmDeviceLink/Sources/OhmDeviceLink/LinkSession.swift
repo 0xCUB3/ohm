@@ -777,18 +777,6 @@ public struct RemoteApprovalDecisionRequest: Codable, Sendable, Equatable {
     }
 }
 
-public struct RemoteVitalsSnapshot: Codable, Sendable, Equatable {
-    public let memoryFootprintMB: Int
-    public let reclaimableMB: Int
-    public let activeAgentCount: Int
-
-    public init(memoryFootprintMB: Int, reclaimableMB: Int, activeAgentCount: Int) {
-        self.memoryFootprintMB = memoryFootprintMB
-        self.reclaimableMB = reclaimableMB
-        self.activeAgentCount = activeAgentCount
-    }
-}
-
 /// Live streaming event frame with optional turn ownership and sequence metadata.
 public struct RemoteAgentStreamFrame: Sendable, Equatable {
     public let sessionID: UUID
@@ -1001,12 +989,6 @@ public struct DeviceLinkClient: Sendable {
                 approvalID: approvalID, approved: approved, chosenWorkspacePath: chosenWorkspacePath))
         let reply = try await session.invoke(capability: "approvals", method: "respond", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "approvals.respond failed") }
-    }
-
-    public func readVitals() async throws -> RemoteVitalsSnapshot {
-        let reply = try await session.invoke(capability: "vitals", method: "read")
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "vitals.read failed") }
-        return try JSONDecoder().decode(RemoteVitalsSnapshot.self, from: reply.payload)
     }
 
     public func reclaimMemory() async throws -> Int {

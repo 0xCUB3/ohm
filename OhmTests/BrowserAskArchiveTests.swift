@@ -1,3 +1,4 @@
+import OhmCore
 import XCTest
 
 @testable import Ohm
@@ -883,6 +884,293 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(store.attachments(for: thread.id).isEmpty)
         XCTAssertEqual(backend.forgottenThreadIDs, [thread.id])
     }
+
+    @MainActor
+    func testDeviceLinkHostShareableTabsFiltersPrivateLockedAndNonWebSchemes() {
+        let fixture = makeDeviceLinkFixture()
+
+        let tabs = OhmMacDeviceLinkHost.shareableTabs(in: fixture.browser, spaceAccess: fixture.spaceAccess)
+        XCTAssertEqual(tabs.map(\.id), [fixture.openWebTabID])
+
+        XCTAssertTrue(
+            OhmMacDeviceLinkHost.isShareableSpace(
+                fixture.openSpaceID, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.isShareableSpace(
+                fixture.lockedSpaceID, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.isShareableSpace(
+                fixture.privateSpaceID, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.isShareableSpace(UUID(), in: fixture.core, spaceAccess: fixture.spaceAccess))
+    }
+
+    @MainActor
+    func testDeviceLinkHostIsShareableThreadExcludesRemotePrivateAndLockedReferences() async throws {
+        let fixture = makeDeviceLinkFixture()
+        let plainTurn = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
+        let openTurn = BrowserAskTurn(
+            id: UUID(), prompt: "Open", reply: "Done", state: .done, spaceID: fixture.openSpaceID)
+
+        let openThread = BrowserAskThread(
+            id: UUID(), title: "Open", turns: [openTurn], spaceID: fixture.openSpaceID)
+        let globalThread = BrowserAskThread(id: UUID(), title: "Global", turns: [plainTurn], spaceID: nil)
+        let remoteThread = BrowserAskThread(
+            id: UUID(), title: "Remote", hostDeviceID: UUID(), turns: [openTurn], spaceID: fixture.openSpaceID)
+        let lockedSpaceThread = BrowserAskThread(
+            id: UUID(), title: "Locked", turns: [plainTurn], spaceID: fixture.lockedSpaceID)
+        let privateSpaceThread = BrowserAskThread(
+            id: UUID(), title: "Private", turns: [plainTurn], spaceID: fixture.privateSpaceID)
+        let lockedTurnThread = BrowserAskThread(
+            id: UUID(), title: "Locked Turn",
+            turns: [BrowserAskTurn(id: UUID(), prompt: "Q", reply: "A", state: .done, spaceID: fixture.lockedSpaceID)],
+            spaceID: nil)
+        let privateTurnThread = BrowserAskThread(
+            id: UUID(), title: "Private Turn",
+            turns: [BrowserAskTurn(id: UUID(), prompt: "Q", reply: "A", state: .done, spaceID: fixture.privateSpaceID)],
+            spaceID: nil)
+        let lockedBoundThread = BrowserAskThread(
+            id: UUID(), title: "Locked Bound", turns: [plainTurn], boundTabID: fixture.lockedTabID,
+            spaceID: fixture.openSpaceID)
+        let privateBoundThread = BrowserAskThread(
+            id: UUID(), title: "Private Bound", turns: [plainTurn], boundTabID: fixture.privateTabID,
+            spaceID: fixture.openSpaceID)
+        let lockedAttachedThread = BrowserAskThread(
+            id: UUID(), title: "Locked Attached",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(link: nil, title: "Vault", tabID: fixture.lockedTabID))
+            ],
+            spaceID: fixture.openSpaceID)
+        let privateAttachedThread = BrowserAskThread(
+            id: UUID(), title: "Private Attached",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(link: nil, title: "Private", tabID: fixture.privateTabID))
+            ],
+            spaceID: fixture.openSpaceID)
+        let lockedSourceThread = BrowserAskThread(
+            id: UUID(), title: "Locked Source",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Sources",
+                        sources: [.init(id: fixture.lockedTabID, address: "https://vault.example", title: "Vault")]))
+            ],
+            spaceID: fixture.openSpaceID)
+        let privateSourceThread = BrowserAskThread(
+            id: UUID(), title: "Private Source",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Sources",
+                        sources: [
+                            .init(id: fixture.privateTabID, address: "https://private.example", title: "Private")
+                        ]))
+            ],
+            spaceID: fixture.openSpaceID)
+
+        XCTAssertTrue(
+            OhmMacDeviceLinkHost.isShareableThread(
+                openThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        XCTAssertTrue(
+            OhmMacDeviceLinkHost.isShareableThread(
+                globalThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+
+        let closedTabID = UUID()
+        let persistedClosedLockedAttachmentThread = BrowserAskThread(
+            id: UUID(), title: "Closed Locked Attachment With Persisted Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Closed Vault", tabID: closedTabID, spaceID: fixture.lockedSpaceID))
+            ],
+            spaceID: fixture.openSpaceID)
+        let persistedClosedLockedSourceThread = BrowserAskThread(
+            id: UUID(), title: "Closed Locked Source With Persisted Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Sources",
+                        sources: [
+                            .init(
+                                id: closedTabID, address: "https://vault.example", title: "Closed Vault",
+                                spaceID: fixture.lockedSpaceID)
+                        ]))
+            ],
+            spaceID: fixture.openSpaceID)
+        let unresolvedClosedAttachmentThread = BrowserAskThread(
+            id: UUID(), title: "Closed Legacy Attachment Without Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(link: nil, title: "Legacy", tabID: closedTabID))
+            ],
+            spaceID: fixture.openSpaceID)
+        let unresolvedClosedSourceThread = BrowserAskThread(
+            id: UUID(), title: "Closed Legacy Source Without Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Sources",
+                        sources: [.init(id: closedTabID, address: "https://legacy.example", title: "Legacy")]))
+            ],
+            spaceID: fixture.openSpaceID)
+
+        for excluded in [
+            remoteThread,
+            lockedSpaceThread,
+            privateSpaceThread,
+            lockedTurnThread,
+            privateTurnThread,
+            lockedBoundThread,
+            privateBoundThread,
+            lockedAttachedThread,
+            privateAttachedThread,
+            lockedSourceThread,
+            privateSourceThread,
+            persistedClosedLockedAttachmentThread,
+            persistedClosedLockedSourceThread,
+            unresolvedClosedAttachmentThread,
+            unresolvedClosedSourceThread,
+        ] {
+            XCTAssertFalse(
+                OhmMacDeviceLinkHost.isShareableThread(
+                    excluded, in: fixture.core, spaceAccess: fixture.spaceAccess),
+                "Expected \(excluded.title) to be excluded from Device Link sharing")
+        }
+
+        XCTAssertTrue(
+            persistedClosedLockedAttachmentThread.referencedSpaceIDs().contains(fixture.lockedSpaceID))
+        XCTAssertTrue(
+            persistedClosedLockedSourceThread.referencedSpaceIDs().contains(fixture.lockedSpaceID))
+        XCTAssertTrue(
+            unresolvedClosedAttachmentThread.spaceOwnership().hasUnresolvedReference)
+        XCTAssertTrue(
+            unresolvedClosedSourceThread.spaceOwnership().hasUnresolvedReference)
+
+        let lockedSpace = try XCTUnwrap(fixture.browser.spaceModel(fixture.lockedSpaceID))
+        let unlocked = await fixture.spaceAccess.unlock(lockedSpace)
+        XCTAssertTrue(unlocked)
+        XCTAssertTrue(
+            OhmMacDeviceLinkHost.isShareableThread(
+                lockedSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+        fixture.spaceAccess.lock(fixture.lockedSpaceID)
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.isShareableThread(
+                lockedSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+    }
+
+    @MainActor
+    func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
+        let fixture = makeDeviceLinkFixture()
+        let initialCount = fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count ?? 0
+
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.receiveSharedTab(
+                "javascript:alert(1)", in: fixture.browser, spaceAccess: fixture.spaceAccess))
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.receiveSharedTab(
+                "file:///tmp/secret.txt", in: fixture.browser, spaceAccess: fixture.spaceAccess))
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.receiveSharedTab(
+                "about:blank", in: fixture.browser, spaceAccess: fixture.spaceAccess))
+        XCTAssertEqual(fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count, initialCount)
+
+        XCTAssertTrue(
+            OhmMacDeviceLinkHost.receiveSharedTab(
+                "https://example.org", in: fixture.browser, spaceAccess: fixture.spaceAccess))
+        XCTAssertEqual(fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count, initialCount + 1)
+
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.receiveSharedTab(
+                "https://example.org", in: fixture.privateBrowser, spaceAccess: fixture.spaceAccess))
+
+        let lockedTab = TabState.Seed(
+            title: "Vault", url: URL(string: "https://vault.example"), placement: .current)
+        let lockedSpace = SpaceState.Seed(
+            name: "Locked Only", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
+            accessPolicy: .deviceOwnerAuthentication)
+        let lockedBrowser = BrowserStore.hostingPages(SessionState.Seed(spaces: [lockedSpace]))
+        let lockedAccess = BrowserSpaceAccessController(authenticator: DeviceLinkTestAuthenticator())
+        lockedBrowser.attachSpaceAccess(lockedAccess)
+        XCTAssertFalse(
+            OhmMacDeviceLinkHost.receiveSharedTab(
+                "https://example.org", in: lockedBrowser, spaceAccess: lockedAccess))
+    }
+
+    @MainActor
+    private func makeDeviceLinkFixture() -> DeviceLinkHostFixture {
+        let core = OhmKernel.hostingPages()
+        let openWebTab = TabState.Seed(
+            title: "Example", url: URL(string: "https://example.com"), placement: .current)
+        let fileTab = TabState.Seed(
+            title: "Local File", url: URL(string: "file:///tmp/secret.txt"), placement: .current)
+        let blankTab = TabState.Seed(
+            title: "Blank", url: URL(string: "about:blank"), placement: .current)
+        let jsTab = TabState.Seed(
+            title: "Script", url: URL(string: "javascript:alert(1)"), placement: .current)
+        let lockedTab = TabState.Seed(
+            title: "Vault", url: URL(string: "https://vault.example"), placement: .current)
+        let privateTab = TabState.Seed(
+            title: "Private", url: URL(string: "https://private.example"), placement: .current)
+
+        let openSpace = SpaceState.Seed(
+            name: "Open", symbol: "globe", accent: .indigo, folders: [],
+            tabs: [openWebTab, fileTab, blankTab, jsTab])
+        let lockedSpace = SpaceState.Seed(
+            name: "Vault", symbol: "lock", accent: .teal, folders: [],
+            tabs: [lockedTab], accessPolicy: .deviceOwnerAuthentication)
+        let privateSpace = SpaceState.Seed(
+            name: "Private", symbol: "eye.slash", accent: .indigo, folders: [],
+            tabs: [privateTab])
+
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [openSpace, lockedSpace]), showing: openSpace.id, core: core)
+        let privateBrowser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [privateSpace]), showing: privateSpace.id,
+            workspaceKind: .private, core: core)
+        let spaceAccess = BrowserSpaceAccessController(authenticator: DeviceLinkTestAuthenticator())
+        browser.attachSpaceAccess(spaceAccess)
+        privateBrowser.attachSpaceAccess(spaceAccess)
+
+        return DeviceLinkHostFixture(
+            core: core,
+            browser: browser,
+            privateBrowser: privateBrowser,
+            spaceAccess: spaceAccess,
+            openSpaceID: openSpace.id,
+            lockedSpaceID: lockedSpace.id,
+            privateSpaceID: privateSpace.id,
+            openWebTabID: openWebTab.id,
+            lockedTabID: lockedTab.id,
+            privateTabID: privateTab.id)
+    }
+}
+
+@MainActor
+private struct DeviceLinkHostFixture {
+    let core: OhmKernel
+    let browser: BrowserStore
+    let privateBrowser: BrowserStore
+    let spaceAccess: BrowserSpaceAccessController
+    let openSpaceID: UUID
+    let lockedSpaceID: UUID
+    let privateSpaceID: UUID
+    let openWebTabID: UUID
+    let lockedTabID: UUID
+    let privateTabID: UUID
+}
+
+private final class DeviceLinkTestAuthenticator: BrowserDeviceAuthenticating {
+    func authenticate(reason _: String) async throws -> Bool { true }
 }
 
 @MainActor

@@ -75,7 +75,7 @@ final class OrbitSelectionDotController {
         askStore = ask
         let pageContext = BrowserAskPageContext(
             selection: anchor.exact, link: anchor.copiedLink, title: anchor.pageTitle ?? "", tabID: anchor.tabID,
-            sources: sources ?? turn?.attachedPage?.sources)
+            spaceID: spaceID, sources: sources ?? turn?.attachedPage?.sources)
         if let existingID = activeThreadID, ask.thread(existingID) != nil {
             ask.send(userText.isEmpty ? "Explain that more simply." : userText, in: existingID, page: pageContext)
             return

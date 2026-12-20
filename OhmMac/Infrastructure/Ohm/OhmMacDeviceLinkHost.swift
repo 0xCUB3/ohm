@@ -223,13 +223,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     // MARK: - Actions - Tabs
 
-    private func shareableTabs() -> [OhmCore.ShareableTab] {
-        let browser = application.browser
+    static func shareableTabs(in browser: BrowserStore, spaceAccess: BrowserSpaceAccessController)
+        -> [OhmCore.ShareableTab]
+    {
         let shown = browser.shownSpace.flatMap { browser.selectedTabID(in: $0.id) }
         return browser.core.state.workspaces.values
             .filter { $0.kind.keepsAppPreferences && !$0.kind.isPrivate }
             .flatMap(\.spaces.models)
-            .filter { !application.spaceAccess.isLocked($0) }
+            .filter { !spaceAccess.isLocked($0) }
             .flatMap { space in
                 space.tabs.models.compactMap { tab -> OhmCore.ShareableTab? in
                     guard tab.nativeView == nil,
@@ -240,53 +241,79 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     else {
                         return nil
                     }
-                    return OhmCore.ShareableTab(
+                    return OhmCore.ShareableTab.validated(
                         id: tab.id, spaceName: space.settings.name, title: tab.displayTitle,
-                        urlString: copiedURL.absoluteString,
+                        urlString: copiedURL.absoluteString, isPrivateSpace: false,
                         isActive: tab.id == shown, lastActiveAt: tab.lastActivatedAt)
                 }
             }
     }
 
-    private func open(_ address: String) -> Bool {
-        let browser = application.browser
+    static func receiveSharedTab(
+        _ address: String, in browser: BrowserStore, spaceAccess: BrowserSpaceAccessController
+    ) -> Bool {
         guard let url = URL(string: address),
             let scheme = url.scheme?.lowercased(),
             scheme == "http" || scheme == "https",
             !browser.isPrivateBrowsing,
             !browser.workspaceKind.isPrivate,
             let targetSpace = browser.shownSpace,
-            !application.spaceAccess.isLocked(targetSpace),
-            isShareableSpace(targetSpace.id),
+            !spaceAccess.isLocked(targetSpace),
+            isShareableSpace(targetSpace.id, in: browser.core, spaceAccess: spaceAccess),
             browser.openNewTab(url: url, in: targetSpace.id) != nil
         else { return false }
+        return true
+    }
+
+    private func shareableTabs() -> [OhmCore.ShareableTab] {
+        Self.shareableTabs(in: application.browser, spaceAccess: application.spaceAccess)
+    }
+
+    private func open(_ address: String) -> Bool {
+        guard Self.receiveSharedTab(address, in: application.browser, spaceAccess: application.spaceAccess) else {
+            return false
+        }
         NSApp.activate()
         return true
     }
 
     // MARK: - Actions - Ask
 
-    private func isShareableSpace(_ spaceID: UUID) -> Bool {
-        for workspace in application.browser.core.state.workspaces.values {
+    static func isShareableSpace(
+        _ spaceID: UUID, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
+    ) -> Bool {
+        for workspace in core.state.workspaces.values {
             guard let space = workspace.spaces.models.first(where: { $0.id == spaceID }) else { continue }
             guard workspace.kind.keepsAppPreferences, !workspace.kind.isPrivate else { return false }
-            return !application.spaceAccess.isLocked(space)
+            return !spaceAccess.isLocked(space)
         }
         return false
     }
 
-    private func spaceID(forTabID tabID: UUID) -> UUID? {
-        for workspace in application.browser.core.state.workspaces.values {
-            for space in workspace.spaces.models where space.tabs.models.contains(where: { $0.id == tabID }) {
+    static func spaceID(forTabID tabID: UUID, in core: OhmKernel) -> UUID? {
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
                 return space.id
             }
         }
         return nil
     }
 
-    private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
+    static func isShareableThread(
+        _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
+    ) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        return thread.referencedSpaceIDs(spaceIDForTab: spaceID(forTabID:)).allSatisfy(isShareableSpace)
+        let ownership = thread.spaceOwnership { spaceID(forTabID: $0, in: core) }
+        guard !ownership.hasUnresolvedReference else { return false }
+        return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
+    }
+
+    private func isShareableSpace(_ spaceID: UUID) -> Bool {
+        Self.isShareableSpace(spaceID, in: application.browser.core, spaceAccess: application.spaceAccess)
+    }
+
+    private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
+        Self.isShareableThread(thread, in: application.browser.core, spaceAccess: application.spaceAccess)
     }
 
     private func installEventForwarderIfNeeded() {

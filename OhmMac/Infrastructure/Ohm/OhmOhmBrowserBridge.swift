@@ -949,7 +949,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary] {
         guard let (ask, spaceID) = askScope(access) else { return [] }
         let current = currentThreadID(access, in: ask)
-        return ask.threads.filter { (includeArchived || !$0.isArchived) && Self.belongs($0, to: spaceID) }
+        return ask.threads.filter { (includeArchived || !$0.isArchived) && belongs($0, to: spaceID) }
             .prefix(limit).map { Self.summary(of: $0, current: current) }
     }
 
@@ -1011,22 +1011,28 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func linkedThread(_ id: UUID, _ access: MemoryAccessContext) throws
         -> (ask: AskSessionStore, thread: BrowserAskThread, spaceID: UUID, current: UUID?)
     {
-        guard let (ask, spaceID) = askScope(access), let thread = ask.thread(id), Self.belongs(thread, to: spaceID)
+        guard let (ask, spaceID) = askScope(access), let thread = ask.thread(id), belongs(thread, to: spaceID)
         else {
             throw BrowserBridgeError.threadNotFound(id)
         }
         return (ask, thread, spaceID, currentThreadID(access, in: ask))
     }
 
-    /// Whether all of `thread` is Space `spaceID`'s: every turn asked there,
-    /// or, in a thread bound to it, kept no Space, as a paired Mac's turn or
-    /// one asked while the Space was locked does. A thread with any turn of
-    /// another, a Private or an unknown Space stays out whole, title and
-    /// status included.
-    private static func belongs(_ thread: BrowserAskThread, to spaceID: UUID) -> Bool {
+    /// Whether all of `thread` is Space `spaceID`'s: every turn asked there
+    /// (or, in a thread bound to it, kept no Space, as a paired Mac's turn or
+    /// one asked while the Space was locked does), and every Space referenced
+    /// by the thread, its turns, its bound tab, or any attached page matches
+    /// `spaceID`. A thread with any reference to another, a Private, or a
+    /// locked Space stays out whole, title and status included.
+    private func belongs(_ thread: BrowserAskThread, to spaceID: UUID) -> Bool {
         let bound = thread.spaceID == spaceID
         guard bound || (thread.spaceID == nil && !thread.turns.isEmpty) else { return false }
-        return thread.turns.allSatisfy { $0.spaceID == spaceID || (bound && $0.spaceID == nil) }
+        guard thread.turns.allSatisfy({ $0.spaceID == spaceID || (bound && $0.spaceID == nil) }) else {
+            return false
+        }
+        let ownership = thread.spaceOwnership(spaceIDForTab: self.spaceID(forTabID:))
+        guard !ownership.hasUnresolvedReference else { return false }
+        return ownership.spaceIDs == [spaceID]
     }
 
     private static func summary(of thread: BrowserAskThread, current: UUID?) -> AgentThreadSummary {
@@ -1618,6 +1624,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {
         for space in spaces() {
             if let tab = space.tabs.model(tabID), tab.nativeView == nil { return (space, tab) }
+        }
+        return nil
+    }
+
+    private func spaceID(forTabID tabID: UUID) -> UUID? {
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
         }
         return nil
     }

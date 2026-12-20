@@ -605,7 +605,7 @@ struct OrbitIPadShellView: View {
                 )
             )
             if let peerPage, let link = peerPage.linkToCopy {
-                return BrowserAskPageContext(link: link, title: peerPage.live.title)
+                return BrowserAskPageContext(link: link, title: peerPage.live.title, tabID: peer.id, spaceID: space.id)
             }
         }
         return nil
