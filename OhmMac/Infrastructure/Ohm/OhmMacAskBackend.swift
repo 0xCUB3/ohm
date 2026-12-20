@@ -870,7 +870,7 @@ final class OhmAskApprovalRouter {
                         return
                     }
                     guard !Task.isCancelled, let entry = self?.pending.removeValue(forKey: requestID) else { return }
-                    events.yield(.approvalResolved(requestID))
+                    events.yield(.approvalExpired(requestID))
                     entry.answer.resume(returning: false)
                 }
                 pending[requestID] = Pending(
@@ -912,7 +912,7 @@ final class OhmAskApprovalRouter {
                     guard !Task.isCancelled, let entry = self?.pendingWorkspace.removeValue(forKey: requestID) else {
                         return
                     }
-                    events.yield(.approvalResolved(requestID))
+                    events.yield(.approvalExpired(requestID))
                     entry.answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
                 }
                 pendingWorkspace[requestID] = PendingWorkspace(

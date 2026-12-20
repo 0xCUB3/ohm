@@ -6412,10 +6412,11 @@
 		9BAAA7B8E07CDAAE45956B3C /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = Contents/Helpers;
-			dstSubfolderSpec = 1;
+			dstPath = "";
+			dstSubfolderSpec = 13;
 			files = (
-				B9D52BDA5EA2C4E6890119E7 /* OhmBrowserHelper in Embed Dependencies */,
+				F4A4450DD9DD8EE5B73BA82B /* OhmDockTilePlugin.bundle in Embed Dependencies */,
+				03D19ADE22782ADC11D47540 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -6434,11 +6435,10 @@
 		FE8953B0ABD66BCE3BF12082 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
 			files = (
-				F4A4450DD9DD8EE5B73BA82B /* OhmDockTilePlugin.bundle in Embed Dependencies */,
-				03D19ADE22782ADC11D47540 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
+				B9D52BDA5EA2C4E6890119E7 /* OhmBrowserHelper in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -12660,7 +12660,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nembed_tool() {\n  local pkg=\"$1\"\n  local product=\"$2\"\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" \\\n    xcrun swift build --package-path \"$pkg\" --product \"$product\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n  local built\n  built=\"$(env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" \\\n    xcrun swift build --package-path \"$pkg\" --product \"$product\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\" --show-bin-path)/$product\"\n  local dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\n}\nembed_tool \"$SRCROOT/Packages/OhmAgentRuntime\" ohm\nembed_tool \"$SRCROOT/Packages/OhmDeviceLink\" ohmd\n";
+			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nPKG=\"$SRCROOT/Packages/OhmDeviceLink\"\nSWIFT_BUILD=(\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\"\n  xcrun swift build --package-path \"$PKG\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n)\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nBIN_DIR=\"$(\"${SWIFT_BUILD[@]}\" --show-bin-path)\"\nfor product in ohm ohmd; do\n  \"${SWIFT_BUILD[@]}\" --product \"$product\"\n  built=\"$BIN_DIR/$product\"\n  dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\ndone\n";
 		};
 		CDB5C22BAA3DB8963D4FE395 /* Build portable core */ = {
 			isa = PBXShellScriptBuildPhase;
@@ -12742,7 +12742,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nembed_tool() {\n  local pkg=\"$1\"\n  local product=\"$2\"\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" \\\n    xcrun swift build --package-path \"$pkg\" --product \"$product\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n  local built\n  built=\"$(env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\" \\\n    xcrun swift build --package-path \"$pkg\" --product \"$product\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\" --show-bin-path)/$product\"\n  local dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\n}\nembed_tool \"$SRCROOT/Packages/OhmAgentRuntime\" ohm\nembed_tool \"$SRCROOT/Packages/OhmDeviceLink\" ohmd\n";
+			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nPKG=\"$SRCROOT/Packages/OhmDeviceLink\"\nSWIFT_BUILD=(\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\"\n  xcrun swift build --package-path \"$PKG\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n)\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nBIN_DIR=\"$(\"${SWIFT_BUILD[@]}\" --show-bin-path)\"\nfor product in ohm ohmd; do\n  \"${SWIFT_BUILD[@]}\" --product \"$product\"\n  built=\"$BIN_DIR/$product\"\n  dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\ndone\n";
 		};
 		FFFD03A42C09B5921699A14C /* Build portable core */ = {
 			isa = PBXShellScriptBuildPhase;

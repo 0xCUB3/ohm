@@ -88,17 +88,18 @@ targetTemplates:
           CONFIG=$([ "$CONFIGURATION" = "Debug" ] && echo debug || echo release)
           ARCH_FLAGS=()
           for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
+          PKG="$SRCROOT/Packages/OhmDeviceLink"
+          SWIFT_BUILD=(
+            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR"
+            xcrun swift build --package-path "$PKG" -c "$CONFIG" "${ARCH_FLAGS[@]}"
+          )
           DEST_DIR="$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers"
           mkdir -p "$DEST_DIR"
-          embed_tool() {
-            local pkg="$1"
-            local product="$2"
-            env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" \
-              xcrun swift build --package-path "$pkg" --product "$product" -c "$CONFIG" "${ARCH_FLAGS[@]}"
-            local built
-            built="$(env -i HOME="$HOME" PATH="/usr/bin:/bin:/usr/sbin:/sbin" DEVELOPER_DIR="$DEVELOPER_DIR" \
-              xcrun swift build --package-path "$pkg" --product "$product" -c "$CONFIG" "${ARCH_FLAGS[@]}" --show-bin-path)/$product"
-            local dest="$DEST_DIR/$product"
+          BIN_DIR="$("${SWIFT_BUILD[@]}" --show-bin-path)"
+          for product in ohm ohmd; do
+            "${SWIFT_BUILD[@]}" --product "$product"
+            built="$BIN_DIR/$product"
+            dest="$DEST_DIR/$product"
             if [ ! -f "$dest" ] || [ "$built" -nt "$dest" ]; then
               ditto "$built" "$dest"
               IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-}"
@@ -108,9 +109,7 @@ targetTemplates:
                 codesign --force --sign - "$dest"
               fi
             fi
-          }
-          embed_tool "$SRCROOT/Packages/OhmAgentRuntime" ohm
-          embed_tool "$SRCROOT/Packages/OhmDeviceLink" ohmd
+          done
   PortableCoreMac:
     settings:
       base:
