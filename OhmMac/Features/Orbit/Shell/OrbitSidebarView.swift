@@ -24,6 +24,7 @@ struct OrbitSidebarView: View {
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var headerWidth: CGFloat = 0
 
     private var spaces: [SpaceModel] {
         model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
@@ -161,8 +162,16 @@ struct OrbitSidebarView: View {
 
     // MARK: - 40 pt Header Row
 
+    private var usesCompactHeaderControls: Bool {
+        !isFullScreen && !sidebarOnRight && headerWidth > 0 && headerWidth < 234
+    }
+
     private var headerRow: some View {
-        ZStack {
+        let isCompact = usesCompactHeaderControls
+        let controlSize: CGFloat = isCompact ? 22 : OrbitTokens.controlHeight
+        let controlIconSize: CGFloat = isCompact ? 12 : 13.5
+
+        return ZStack {
             OrbitWindowDragArea()
 
             HStack(spacing: 0) {
@@ -176,6 +185,8 @@ struct OrbitSidebarView: View {
                 OrbitButton(
                     systemImage: "sidebar.left",
                     accessibilityLabel: "Switch to Topbar",
+                    size: controlSize,
+                    iconSize: controlIconSize,
                     action: onToggleSidebar
                 )
 
@@ -184,14 +195,71 @@ struct OrbitSidebarView: View {
                 OrbitDownloadsButton(
                     model: model,
                     arrowEdge: .bottom,
-                    presentsPopover: presentsDownloadsPopover
+                    presentsPopover: presentsDownloadsPopover,
+                    size: controlSize,
+                    iconSize: controlIconSize
                 )
 
-                OrbitNavigationControls(model: model, isLocked: isActiveSpaceLocked)
+                if isCompact {
+                    compactNavigationControls(size: controlSize, iconSize: controlIconSize)
+                } else {
+                    OrbitNavigationControls(model: model, isLocked: isActiveSpaceLocked)
+                }
             }
             .padding(.horizontal, OrbitTokens.bezel)
         }
         .frame(height: OrbitTokens.topbarHeight)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            headerWidth = $0
+        }
+    }
+
+    private func compactNavigationControls(size: CGFloat, iconSize: CGFloat) -> some View {
+        let locked = isActiveSpaceLocked
+        let activePage = locked ? nil : model.pages.activePage
+        let isLoading = activePage?.live.isLoading == true
+
+        return HStack(spacing: 0) {
+            OrbitButton(
+                systemImage: "arrow.left",
+                accessibilityLabel: "Back",
+                isEnabled: !locked && model.pages.canGoBack,
+                size: size,
+                iconSize: iconSize,
+                action: {
+                    guard !locked else { return }
+                    model.pages.goBack()
+                }
+            )
+            OrbitButton(
+                systemImage: "arrow.right",
+                accessibilityLabel: "Forward",
+                isEnabled: !locked && model.pages.canGoForward,
+                size: size,
+                iconSize: iconSize,
+                action: {
+                    guard !locked else { return }
+                    model.pages.goForward()
+                }
+            )
+            OrbitButton(
+                systemImage: isLoading ? "xmark" : "arrow.clockwise",
+                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
+                isEnabled: activePage != nil,
+                size: size,
+                iconSize: iconSize,
+                action: {
+                    guard !locked else { return }
+                    if isLoading {
+                        activePage?.stopLoading()
+                    } else {
+                        model.pages.reloadOrStop()
+                    }
+                }
+            )
+        }
     }
 
     // MARK: - 2-Column Favorites Grid

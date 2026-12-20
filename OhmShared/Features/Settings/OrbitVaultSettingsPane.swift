@@ -19,6 +19,7 @@ struct OrbitVaultSettingsPane: View {
 
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
     @State private var selectedSpaceID: UUID?
+    @State private var loadedSpaceID: UUID?
     @State private var summaries: [VaultCredentialSummary] = []
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var isLoading = false
@@ -48,7 +49,7 @@ struct OrbitVaultSettingsPane: View {
                             Text("Unlock \(space.settings.name) to view or manage Ohm Vault credentials.")
                         } actions: {
                             Button(isUnlocking ? "Unlocking…" : "Unlock") {
-                                guard !isUnlocking else { return }
+                                guard !isUnlockingSpace, !spaceAccess.isAuthenticating(space) else { return }
                                 isUnlockingSpace = true
                                 Task {
                                     defer { isUnlockingSpace = false }
@@ -63,7 +64,7 @@ struct OrbitVaultSettingsPane: View {
                     importSection(space: space, vault: vault)
                     policySection(space: space, vault: vault)
                     credentialsSection(space: space, vault: vault)
-                    auditSection()
+                    auditSection(space: space)
                 }
             }
         }
@@ -72,10 +73,10 @@ struct OrbitVaultSettingsPane: View {
             if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
         }
         .task(id: reloadKey) {
-            await reload()
+            await reload(for: selectedSpace)
         }
         .onChange(of: vault?.lastImportSummary) { _, _ in
-            Task { await reload() }
+            Task { await reload(for: selectedSpace) }
         }
     }
 
@@ -123,13 +124,14 @@ struct OrbitVaultSettingsPane: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     #if os(macOS)
-                        let exportStep = String(localized: "File › Export Data to Another App…")
+                        Text("In Apple Passwords, choose File › Export Data to Another App… and pick Ohm.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     #else
-                        let exportStep = String(localized: "Export Data to Another App")
+                        Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     #endif
-                    Text("In Apple Passwords, choose \(exportStep) and pick Ohm.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     #if os(macOS)
                         HStack {
                             Button("Open Apple Passwords…") {
@@ -171,7 +173,7 @@ struct OrbitVaultSettingsPane: View {
             get: { vault.spaceDefaultPolicy(for: space.id) },
             set: { newValue in
                 vault.setSpaceDefaultPolicy(newValue, for: space.id)
-                Task { await reload() }
+                Task { await reload(for: space) }
             }
         )
         Section("Agent Access Policy") {
@@ -191,14 +193,16 @@ struct OrbitVaultSettingsPane: View {
 
     @ViewBuilder
     private func credentialsSection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
-        Section("Saved Credentials & Passkeys (\(summaries.count))") {
-            if isLoading && summaries.isEmpty {
+        let isCurrentSpaceLoaded = loadedSpaceID == space.id
+        let visibleSummaries = isCurrentSpaceLoaded ? summaries : []
+        Section("Saved Credentials & Passkeys (\(visibleSummaries.count))") {
+            if (isLoading || !isCurrentSpaceLoaded) && visibleSummaries.isEmpty {
                 ProgressView()
-            } else if summaries.isEmpty {
+            } else if visibleSummaries.isEmpty {
                 Text("No saved logins or passkeys in \(space.settings.name).")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(summaries) { item in
+                ForEach(visibleSummaries) { item in
                     HStack(spacing: 10) {
                         Image(systemName: item.hasPasskey ? "person.badge.key.fill" : "key.fill")
                             .foregroundStyle(.secondary)
@@ -234,7 +238,7 @@ struct OrbitVaultSettingsPane: View {
                                 get: { vault.credentialPolicyOverride(for: item.id, in: space.id) },
                                 set: { newPolicy in
                                     vault.setCredentialPolicy(newPolicy, for: item.id, in: space.id)
-                                    Task { await reload() }
+                                    Task { await reload(for: space) }
                                 }
                             )
                         ) {
@@ -258,13 +262,14 @@ struct OrbitVaultSettingsPane: View {
     }
 
     @ViewBuilder
-    private func auditSection() -> some View {
+    private func auditSection(space: SpaceModel) -> some View {
+        let visibleEntries = loadedSpaceID == space.id ? auditEntries : []
         Section("Recent Agent Vault Activity") {
-            if auditEntries.isEmpty {
+            if visibleEntries.isEmpty {
                 Text("No agent vault activity recorded yet.")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(auditEntries.prefix(20)) { entry in
+                ForEach(visibleEntries.prefix(20)) { entry in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text("\(auditActionTitle(entry.action)) · \(auditOutcomeTitle(entry.outcome))")
@@ -286,15 +291,41 @@ struct OrbitVaultSettingsPane: View {
 
     // MARK: - Actions - Data
 
-    private func reload() async {
-        guard let space = selectedSpace, let vault, !spaceAccess.isLocked(space) else {
+    private func reload(for targetSpace: SpaceModel? = nil) async {
+        guard let space = targetSpace ?? selectedSpace, let vault else {
             summaries = []
+            auditEntries = []
+            loadedSpaceID = nil
+            isLoading = false
             return
         }
+        guard selectedSpace?.id == space.id else { return }
+        guard !spaceAccess.isLocked(space) else {
+            summaries = []
+            auditEntries = []
+            loadedSpaceID = nil
+            isLoading = false
+            return
+        }
+        if loadedSpaceID != space.id {
+            summaries = []
+            auditEntries = []
+            loadedSpaceID = nil
+        }
         isLoading = true
-        defer { isLoading = false }
-        summaries = (try? await vault.listSummaries(in: space.id, browser: browser)) ?? []
-        auditEntries = await vault.auditLog.recent(limit: 25)
+        defer {
+            if !Task.isCancelled, selectedSpace?.id == space.id {
+                isLoading = false
+            }
+        }
+        let nextSummaries = (try? await vault.listSummaries(in: space.id, browser: browser)) ?? []
+        let recentEntries = await vault.auditLog.recent(limit: 500)
+        guard !Task.isCancelled, selectedSpace?.id == space.id, !spaceAccess.isLocked(space) else {
+            return
+        }
+        summaries = nextSummaries
+        auditEntries = Array(recentEntries.filter { $0.spaceID == space.id }.prefix(25))
+        loadedSpaceID = space.id
     }
 
     private func commitImport(space: SpaceModel, vault: OhmAgentVaultController) async {
@@ -302,7 +333,7 @@ struct OrbitVaultSettingsPane: View {
             let summary = try await vault.commitPendingImport(into: space.id, browser: browser)
             statusMessage = String(
                 localized: "Imported \(summary.totalNewOrUpdated) items into \(space.settings.name).")
-            await reload()
+            await reload(for: space)
         } catch {
             statusMessage = error.localizedDescription
         }

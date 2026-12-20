@@ -27,8 +27,8 @@
     {
       "id": "settings-native-shortcuts-and-sidebar-polish",
       "category": "improved",
-      "message": "Use native macOS controls for shortcut recording, search empty states, popovers, and the Settings window sidebar.",
-      "platforms": ["mac", "ios"]
+      "message": "Use native macOS controls for shortcut recording, search empty states, and the Settings window sidebar.",
+      "platforms": ["mac"]
     }
   ]
 }
