@@ -45,6 +45,7 @@ struct OrbitMacShellView: View {
     @State private var isEdgePeekVisible = false
     @State private var isEdgePeekHovered = false
     @State private var isEdgeTriggerHovered = false
+    @State private var isEditingEdgePeekSidebar = false
     @State private var edgePeekDwellTask: Task<Void, Never>?
     @State private var edgePeekDismissTask: Task<Void, Never>?
     /// Independent thread selection for Ask Side (never collides with the full Ask tab).
@@ -405,6 +406,11 @@ struct OrbitMacShellView: View {
             .onChange(of: allowsEdgePeek) { _, allowed in
                 if !allowed {
                     resetEdgePeekState()
+                }
+            }
+            .onChange(of: isEdgePeekVisible) { _, visible in
+                if !visible {
+                    isEditingEdgePeekSidebar = false
                 }
             }
             .onChange(of: sidebarOnRight) { _, _ in
@@ -933,7 +939,13 @@ struct OrbitMacShellView: View {
                     },
                     agentBeads: agentBeads,
                     activeDrawerThreadID: activeDrawerThreadID,
-                    presentsDownloadsPopover: false
+                    presentsDownloadsPopover: false,
+                    onSidebarEditingChanged: { editing in
+                        isEditingEdgePeekSidebar = editing
+                        if !editing && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
+                            scheduleEdgePeekDismiss()
+                        }
+                    }
                 )
                 .environment(\.orbitAgentBeadsHost, .edgePeekSidebar)
                 .frame(width: effectiveSidebarWidth)
@@ -1010,7 +1022,8 @@ struct OrbitMacShellView: View {
                 !isEdgeTriggerHovered,
                 !isEdgePeekHovered,
                 !OrbitTabDragTracker.shared.isDragging,
-                !hasPresentedEdgePeekPopover
+                !hasPresentedEdgePeekPopover,
+                !isEditingEdgePeekSidebar
             else { return }
             withAnimation(chromeMorphAnimation(opening: false)) {
                 isEdgePeekVisible = false
@@ -1024,6 +1037,7 @@ struct OrbitMacShellView: View {
             isEdgeTriggerHovered = false
         }
         isEdgePeekHovered = false
+        isEditingEdgePeekSidebar = false
         guard isEdgePeekVisible else { return }
         withAnimation(chromeMorphAnimation(opening: false)) {
             isEdgePeekVisible = false

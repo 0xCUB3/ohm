@@ -21,6 +21,7 @@ struct OrbitSidebarView: View {
     let agentBeads: OrbitAgentBeadsController
     var activeDrawerThreadID: UUID? = nil
     var presentsDownloadsPopover: Bool = true
+    var onSidebarEditingChanged: ((Bool) -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -97,7 +98,8 @@ struct OrbitSidebarView: View {
                                         tabsNamespace: tabsNamespace,
                                         selectedTabID: selectedTabID,
                                         activeSplitTabIDs: activeSplitTabIDs,
-                                        depth: 0
+                                        depth: 0,
+                                        onEditingChanged: onSidebarEditingChanged
                                     )
                                     OrbitTabTrailingDropZone(
                                         axis: .vertical,
@@ -129,7 +131,8 @@ struct OrbitSidebarView: View {
                                     tabsNamespace: tabsNamespace,
                                     selectedTabID: selectedTabID,
                                     activeSplitTabIDs: activeSplitTabIDs,
-                                    depth: 0
+                                    depth: 0,
+                                    onEditingChanged: onSidebarEditingChanged
                                 )
                                 OrbitTabTrailingDropZone(
                                     axis: .vertical,
@@ -370,6 +373,7 @@ private struct OrbitSidebarRowList: View {
     let selectedTabID: UUID?
     let activeSplitTabIDs: Set<UUID>
     let depth: Int
+    var onEditingChanged: ((Bool) -> Void)? = nil
 
     var body: some View {
         ForEach(rows) { row in
@@ -381,7 +385,8 @@ private struct OrbitSidebarRowList: View {
                     tabsNamespace: tabsNamespace,
                     selectedTabID: selectedTabID,
                     activeSplitTabIDs: activeSplitTabIDs,
-                    depth: depth
+                    depth: depth,
+                    onEditingChanged: onEditingChanged
                 )
             } else if row.kind == .split {
                 let members = row.members.compactMap { space.shownTab($0) }
@@ -421,12 +426,14 @@ private struct OrbitSidebarFolderRow: View {
     let selectedTabID: UUID?
     let activeSplitTabIDs: Set<UUID>
     let depth: Int
+    var onEditingChanged: ((Bool) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isRenaming = false
     @State private var renameDraft = ""
     @State private var isConfirmingDeleteContents = false
+    @State private var pendingDeletionSnapshot: Set<UUID>?
     @FocusState private var isRenameFocused: Bool
 
     private var isSpaceLocked: Bool {
@@ -442,7 +449,7 @@ private struct OrbitSidebarFolderRow: View {
     }
 
     private var canAddNestedFolder: Bool {
-        !isSpaceLocked && model.browser.canAddFolder(inside: folder.id, matching: spaceAssignment)
+        !isSpaceLocked && !folder.isGroup && model.browser.canAddFolder(inside: folder.id, matching: spaceAssignment)
     }
 
     var body: some View {
@@ -458,22 +465,33 @@ private struct OrbitSidebarFolderRow: View {
             .onHover { hovering in
                 withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
             }
-            .contextMenu {
-                folderContextMenu
-            }
             .confirmationDialog(
                 "Delete “\(folder.title)” and its tabs?",
                 isPresented: $isConfirmingDeleteContents,
                 titleVisibility: .visible
             ) {
                 Button("Delete Folder and Tabs", role: .destructive) {
-                    guard !isSpaceLocked else { return }
+                    let snapshot = pendingDeletionSnapshot
+                    pendingDeletionSnapshot = nil
+                    guard !isSpaceLocked, !folder.isGroup, let snapshot else { return }
+                    let currentTabs = descendantTabIDs(in: folder.id)
+                    guard currentTabs == snapshot else {
+                        model.chrome.showNotice(
+                            BrowserNotice(
+                                message: String(localized: "Folder contents changed. Please try again."),
+                                systemImage: "info.circle"
+                            )
+                        )
+                        return
+                    }
                     if model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) {
                         model.pages.reconcile()
                         model.pages.select()
                     }
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) {
+                    pendingDeletionSnapshot = nil
+                }
             } message: {
                 Text("Tabs inside this folder will be moved to your archive.")
             }
@@ -486,9 +504,22 @@ private struct OrbitSidebarFolderRow: View {
                     tabsNamespace: tabsNamespace,
                     selectedTabID: selectedTabID,
                     activeSplitTabIDs: activeSplitTabIDs,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    onEditingChanged: onEditingChanged
                 )
             }
+        }
+        .onChange(of: isSpaceLocked) { _, locked in
+            if locked {
+                cancelRename()
+                pendingDeletionSnapshot = nil
+                isConfirmingDeleteContents = false
+            }
+        }
+        .onDisappear {
+            cancelRename()
+            pendingDeletionSnapshot = nil
+            isConfirmingDeleteContents = false
         }
     }
 
@@ -530,6 +561,9 @@ private struct OrbitSidebarFolderRow: View {
             )
         )
         .accessibilityValue(folder.isCollapsed ? "Collapsed" : "Expanded")
+        .contextMenu {
+            folderContextMenu
+        }
     }
 
     private var renameFieldRow: some View {
@@ -540,9 +574,12 @@ private struct OrbitSidebarFolderRow: View {
                 .frame(width: 18)
 
             TextField("Folder Name", text: $renameDraft)
-                .textFieldStyle(.plain)
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
                 .font(.system(size: 12.5, weight: .medium))
                 .focused($isRenameFocused)
+                .defaultFocus($isRenameFocused, true)
+                .onAppear { isRenameFocused = true }
                 .onSubmit(commitRename)
                 .onExitCommand(perform: cancelRename)
                 .onChange(of: isRenameFocused) { _, focused in
@@ -553,14 +590,6 @@ private struct OrbitSidebarFolderRow: View {
         }
         .padding(.horizontal, 7)
         .frame(height: OrbitTokens.controlHeight)
-        .background {
-            RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                .fill(Color.primary.opacity(0.08))
-                .overlay {
-                    RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1)
-                }
-        }
     }
 
     @ViewBuilder
@@ -599,22 +628,35 @@ private struct OrbitSidebarFolderRow: View {
 
                 Divider()
 
-                Button(role: childRows.isEmpty ? .destructive : nil) {
-                    guard !isSpaceLocked else { return }
-                    _ = model.browser.deleteFolder(folder.id, in: space.id)
-                } label: {
-                    Label(
-                        "Delete Folder",
-                        systemImage: childRows.isEmpty ? "trash" : "folder.badge.minus"
-                    )
-                }
-
-                if !childRows.isEmpty {
-                    Button(role: .destructive) {
+                if folder.isGroup {
+                    Button {
                         guard !isSpaceLocked else { return }
-                        isConfirmingDeleteContents = true
+                        _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
                     } label: {
-                        Label("Delete Folder and Tabs", systemImage: "trash")
+                        Label("Ungroup", systemImage: FolderMenuAction.ungroup.symbol)
+                    }
+                } else {
+                    let descendantTabs = descendantTabIDs(in: folder.id)
+                    Button(role: childRows.isEmpty ? .destructive : nil) {
+                        guard !isSpaceLocked else { return }
+                        _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
+                    } label: {
+                        Label(
+                            "Delete Folder",
+                            systemImage: childRows.isEmpty ? "trash" : "folder.badge.minus"
+                        )
+                    }
+
+                    if !descendantTabs.isEmpty {
+                        Button(role: .destructive) {
+                            guard !isSpaceLocked else { return }
+                            let tabs = descendantTabIDs(in: folder.id)
+                            guard !tabs.isEmpty else { return }
+                            pendingDeletionSnapshot = tabs
+                            isConfirmingDeleteContents = true
+                        } label: {
+                            Label("Delete Folder and Tabs", systemImage: "trash")
+                        }
                     }
                 }
             }
@@ -622,13 +664,30 @@ private struct OrbitSidebarFolderRow: View {
         }
     }
 
+    private func descendantTabIDs(in folderID: UUID) -> Set<UUID> {
+        var result: Set<UUID> = []
+        var visited: Set<UUID> = []
+        var stack: [UUID] = [folderID]
+        while let current = stack.popLast() {
+            guard visited.insert(current).inserted else { continue }
+            for row in space.sidebar.inside(current).rows {
+                if row.kind == .folder {
+                    stack.append(row.id)
+                } else if row.kind == .split {
+                    result.formUnion(row.members)
+                } else {
+                    result.insert(row.id)
+                }
+            }
+        }
+        return result
+    }
+
     private func beginRename() {
         guard !isSpaceLocked else { return }
         renameDraft = folder.title
         isRenaming = true
-        Task { @MainActor in
-            isRenameFocused = true
-        }
+        onEditingChanged?(true)
     }
 
     private func commitRename() {
@@ -636,13 +695,18 @@ private struct OrbitSidebarFolderRow: View {
         let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         isRenaming = false
         isRenameFocused = false
+        onEditingChanged?(false)
         guard !isSpaceLocked, !trimmed.isEmpty, trimmed != folder.title else { return }
-        _ = model.browser.renameFolder(folder.id, in: space.id, title: trimmed)
+        _ = model.browser.renameFolder(folder.id, matching: spaceAssignment, title: trimmed)
     }
 
     private func cancelRename() {
+        let wasRenaming = isRenaming
         isRenaming = false
         isRenameFocused = false
         renameDraft = folder.title
+        if wasRenaming {
+            onEditingChanged?(false)
+        }
     }
 }

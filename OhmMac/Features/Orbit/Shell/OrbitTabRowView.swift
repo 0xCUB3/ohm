@@ -947,9 +947,11 @@ struct OrbitTabContextMenuContent: View {
     }
 
     private var canUnloadTab: Bool {
-        residentPage != nil
+        tab.placement == .current
+            && residentPage != nil
             && tab.id != model.browser.shownTab?.id
             && !model.browser.shownCards.contains(where: { $0.id == tab.id })
+            && !model.pages.presentedTabIDsAcrossWindows.contains(tab.id)
     }
 
     private var adBlockAction: OrbitAdBlockAction? {
