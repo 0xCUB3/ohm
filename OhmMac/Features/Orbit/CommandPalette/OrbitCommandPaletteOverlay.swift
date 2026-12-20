@@ -533,54 +533,11 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {
-        guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
-        let spaces = model.browser.spaceModels
-        let lockedSpaces = spaces.filter(model.spaceAccess.isLocked)
-        let unlockedSpaces = spaces.filter { !model.spaceAccess.isLocked($0) }
-        let lockedIDs = Set(lockedSpaces.map(\.id))
-
-        switch item.action {
-        case .switchToTab(let tabID):
-            return !lockedSpaces.contains { candidate in
-                candidate.tabs.model(tabID) != nil || candidate.folders.model(tabID) != nil
-            }
-        case .switchToSpace(let targetSpaceID, let commit):
-            return !lockedIDs.contains(targetSpaceID) && !lockedIDs.contains(commit.origin.spaceID)
-        case .commitDirect(let commit), .commitPick(let commit, _):
-            guard !lockedIDs.contains(commit.origin.spaceID) else { return false }
-            switch commit.target {
-            case .paletteArchiveTarget(let archiveTarget):
-                return !lockedSpaces.contains { candidate in
-                    candidate.archive.entries.contains { $0.tab.id == archiveTarget.tabID }
-                }
-            case .paletteTabTarget(let tabTarget):
-                return !lockedSpaces.contains { candidate in
-                    candidate.tabs.model(tabTarget.tabID) != nil || candidate.folders.model(tabTarget.tabID) != nil
-                }
-            case .paletteSpaceTarget(let spaceTarget):
-                return !lockedIDs.contains(spaceTarget.spaceID)
-            case .paletteAddressTarget(let addressTarget):
-                guard item.kind == .history else { return true }
-                return isHistoryURLAllowed(
-                    addressTarget.address, lockedSpaces: lockedSpaces, unlockedSpaces: unlockedSpaces)
-            }
-        case .openAddress(let address):
-            guard item.kind == .history else { return true }
-            return isHistoryURLAllowed(address, lockedSpaces: lockedSpaces, unlockedSpaces: unlockedSpaces)
-        case .copyText:
-            return true
-        }
-    }
-
-    private static func isHistoryURLAllowed(
-        _ url: String,
-        lockedSpaces: [SpaceModel],
-        unlockedSpaces: [SpaceModel]
-    ) -> Bool {
-        if unlockedSpaces.contains(where: { $0.history.entries.contains { $0.url == url } }) {
-            return true
-        }
-        return !lockedSpaces.contains(where: { $0.history.entries.contains { $0.url == url } })
+        item.isAllowed(
+            spaces: model.browser.spaceModels,
+            shownSpace: model.browser.shownSpace,
+            isSpaceLocked: model.spaceAccess.isLocked
+        )
     }
 
     private func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
