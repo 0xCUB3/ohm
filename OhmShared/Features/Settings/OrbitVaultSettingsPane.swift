@@ -23,15 +23,7 @@ struct OrbitVaultSettingsPane: View {
 
     var body: some View {
         Form {
-            if browser.spaceModels.count > 1 {
-                Section("Space") {
-                    Picker("Space", selection: $selectedSpaceID) {
-                        ForEach(browser.spaceModels) { space in
-                            Text(space.settings.name).tag(Optional(space.id))
-                        }
-                    }
-                }
-            }
+            OrbitSettingsSpacePickerSection(spaces: browser.spaceModels, selection: $selectedSpaceID)
 
             if let space = selectedSpace, let vault {
                 if spaceAccess.isLocked(space) {
@@ -102,24 +94,19 @@ struct OrbitVaultSettingsPane: View {
                     Text("Transfer passwords, passkeys, and verification codes securely without CSV files.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                    Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     #if os(macOS)
-                        Text("In Apple Passwords, choose File › Export Data to Another App… and pick Ohm.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         HStack {
                             Button("Open Apple Passwords…") {
                                 OrbitSettingsPlatform.openApplePasswordsApp()
                             }
                             Spacer()
                             if vault.isImportingCXF {
-                                ProgressView()
-                                    .controlSize(.small)
+                                ProgressView().controlSize(.small)
                             }
                         }
-                    #else
-                        Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     #endif
                 }
                 .padding(.vertical, 2)

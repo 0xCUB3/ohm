@@ -126,12 +126,17 @@ struct OrbitAskComposerView: View {
         isUniversalNewTab && OrbitNewTabOmniboxRouter.isCommandQuery(trimmedPrompt)
     }
     private var showsHybridResults: Bool { isUniversalNewTab && !trimmedPrompt.isEmpty }
-    private var activeProviderAndModelTitle: (providerID: String?, symbol: String, modelLabel: String) {
-        let providerID = thread?.providerID ?? ask.defaultProviderID
-        let modelID = thread?.modelID ?? ask.defaultModelID
-        let provider = ask.provider(providerID)
-        let model = provider?.models.first { $0.id == modelID } ?? provider?.defaultModel
-        return (provider?.id ?? providerID, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask")
+    private typealias ModelSelection = (
+        providerID: String?, provider: BrowserAskProvider?, model: BrowserAskModel?, symbol: String, modelLabel: String
+    )
+    private var resolvedModelSelection: ModelSelection {
+        let pid = thread?.providerID ?? ask.defaultProviderID
+        let mid = thread?.modelID ?? ask.defaultModelID
+        let provider = ask.provider(pid)
+        let model = provider?.models.first { $0.id == mid } ?? provider?.defaultModel
+        return (
+            provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask"
+        )
     }
     private var openAttachablePages: [(id: UUID, title: String, context: BrowserAskPageContext)] {
         guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
@@ -156,7 +161,7 @@ struct OrbitAskComposerView: View {
         let rows = showsHybridResults ? hybridOmniboxRows : []
         let activeRow = highlightedHybridRow(in: rows)
         let sendEnabled = canSend(activeRow: activeRow)
-        let activeMeta = rows.isEmpty ? nil : activeProviderAndModelTitle
+        let activeMeta = rows.isEmpty ? nil : resolvedModelSelection
 
         VStack(spacing: 6) {
             if let blocker = ask.blocker(in: thread), blocker != .checking {
@@ -316,6 +321,28 @@ struct OrbitAskComposerView: View {
 
     // MARK: - Actions - Workspace & Context
 
+    private static func presentOpenPanel(
+        _ panel: NSOpenPanel,
+        originThreadID: UUID?,
+        originHostDeviceID: UUID?,
+        ask: AskSessionStore,
+        currentThreadID: @escaping () -> UUID?,
+        onOK: @escaping ([URL], @escaping @MainActor () -> Bool) -> Void
+    ) {
+        let isOriginCurrent: @MainActor () -> Bool = {
+            guard let originThreadID else { return originHostDeviceID == nil && currentThreadID() == nil }
+            return currentThreadID() == originThreadID && ask.thread(originThreadID)?.hostDeviceID == originHostDeviceID
+        }
+        let handler: (NSApplication.ModalResponse) -> Void = { response in
+            if response == .OK { onOK(panel.urls, isOriginCurrent) }
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handler)
+        } else {
+            panel.begin(completionHandler: handler)
+        }
+    }
+
     static func chooseWorkspaceFolder(
         currentPath: String?,
         originThreadID: UUID?,
@@ -332,18 +359,11 @@ struct OrbitAskComposerView: View {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         if let currentPath { panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true) }
-        let isOriginCurrent: @MainActor () -> Bool = {
-            if let originThreadID {
-                guard currentThreadID() == originThreadID,
-                    let liveThread = ask.thread(originThreadID)
-                else { return false }
-                return liveThread.hostDeviceID == originHostDeviceID
-            }
-            return originHostDeviceID == nil && currentThreadID() == nil
-        }
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
-            let selectedPath = url.path
+        presentOpenPanel(
+            panel, originThreadID: originThreadID, originHostDeviceID: originHostDeviceID,
+            ask: ask, currentThreadID: currentThreadID
+        ) { urls, isOriginCurrent in
+            guard let selectedPath = urls.first?.path else { return }
             Task {
                 guard await MainActor.run(body: isOriginCurrent) else { return }
                 let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath)
@@ -360,11 +380,6 @@ struct OrbitAskComposerView: View {
                     ask.setWorkspace(approved, for: targetID)
                 }
             }
-        }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            panel.begin(completionHandler: handleResponse)
         }
     }
 
@@ -646,20 +661,18 @@ struct OrbitAskComposerView: View {
                             chosen.removeAll { $0.id == source.id }
                             sourceError = false
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "globe").font(.system(size: 10))
-                                Text(verbatim: source.title)
-                                    .font(.system(size: 11.5))
-                                    .lineLimit(1)
-                                    .frame(maxWidth: 140)
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .background(Color.primary.opacity(0.06), in: Capsule())
+                            composerChipLabel(
+                                title: source.title,
+                                weight: .regular,
+                                maxWidth: 140,
+                                fill: Color.primary.opacity(0.06),
+                                leading: { Image(systemName: "globe").font(.system(size: 10)) },
+                                trailing: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            )
                         }
                         .buttonStyle(.plain)
                         .disabled(reading)
@@ -672,13 +685,13 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    private func contextChip<Leading: View>(
+    private func composerChipLabel<Leading: View, Trailing: View>(
         title: String,
         weight: Font.Weight,
         maxWidth: CGFloat,
         fill: Color,
         @ViewBuilder leading: () -> Leading,
-        onRemove: (() -> Void)?
+        @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         HStack(spacing: 4) {
             leading()
@@ -687,6 +700,23 @@ struct OrbitAskComposerView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: maxWidth)
+            trailing()
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(fill, in: Capsule())
+    }
+
+    private func contextChip<Leading: View>(
+        title: String,
+        weight: Font.Weight = .regular,
+        maxWidth: CGFloat,
+        fill: Color = Color.primary.opacity(0.06),
+        @ViewBuilder leading: () -> Leading,
+        onRemove: (() -> Void)?
+    ) -> some View {
+        composerChipLabel(title: title, weight: weight, maxWidth: maxWidth, fill: fill, leading: leading) {
             if let onRemove {
                 Button(action: onRemove) {
                     Image(systemName: "xmark").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.tertiary)
@@ -695,33 +725,20 @@ struct OrbitAskComposerView: View {
                 .accessibilityLabel("Remove \(title)")
             }
         }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(fill, in: Capsule())
     }
 
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(attachments) { file in
-                    HStack(spacing: 4) {
-                        Image(systemName: file.symbolName).font(.system(size: 10.5))
-                        Text(verbatim: file.filename).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
-                        Button {
+                    contextChip(
+                        title: file.filename,
+                        maxWidth: 160,
+                        leading: { Image(systemName: file.symbolName).font(.system(size: 10.5)) },
+                        onRemove: {
                             ask.setAttachments(attachments.filter { $0.id != file.id }, for: thread?.id)
-                        } label: {
-                            Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tertiary)
-                        .accessibilityLabel("Remove \(file.filename)")
-                    }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.06), in: Capsule())
+                    )
                 }
             }
         }
@@ -737,83 +754,51 @@ struct OrbitAskComposerView: View {
 
     private func chooseAttachments() {
         let originThreadID = thread?.id
-        let originHostDeviceID = thread?.hostDeviceID
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.prompt = String(localized: "Attach")
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK else { return }
-            let urls = panel.urls
+        Self.presentOpenPanel(
+            panel, originThreadID: originThreadID, originHostDeviceID: thread?.hostDeviceID,
+            ask: ask, currentThreadID: currentThreadID
+        ) { urls, isOriginCurrent in
             Task { @MainActor in
-                if let originThreadID {
-                    guard currentThreadID() == originThreadID,
-                        let liveThread = ask.thread(originThreadID),
-                        liveThread.hostDeviceID == originHostDeviceID
-                    else { return }
-                    attach(urls, to: originThreadID)
-                } else {
-                    guard originHostDeviceID == nil, currentThreadID() == nil else { return }
-                    attach(urls, to: nil)
-                }
+                if isOriginCurrent() { attach(urls, to: originThreadID) }
             }
-        }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            panel.begin(completionHandler: handleResponse)
         }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
         guard !reading, thread?.hostDeviceID == nil else { return false }
-        let originThreadID = thread?.id
-        let originHostDeviceID = thread?.hostDeviceID
-        let originLastTurnID = thread?.turns.last?.id
+        let origin = (id: thread?.id, host: thread?.hostDeviceID, lastTurn: thread?.turns.last?.id)
+        let finish: @MainActor (URL?) -> Void = { url in
+            defer { pendingImportCount = max(0, pendingImportCount - 1) }
+            guard let url, url.isFileURL else { return }
+            let liveID = currentThreadID()
+            let liveThread = liveID.flatMap { ask.thread($0) }
+            guard liveID == origin.id, liveThread?.hostDeviceID == origin.host,
+                liveThread?.turns.last?.id == origin.lastTurn
+            else { return }
+            attach([url], to: origin.id)
+        }
         var handled = false
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 handled = true
                 pendingImportCount += 1
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let url: URL? =
-                        (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                        ?? (item as? URL)
-                    Task { @MainActor in
-                        defer { pendingImportCount = max(0, pendingImportCount - 1) }
-                        guard let url, url.isFileURL else { return }
-                        let liveID = currentThreadID()
-                        let liveThread = liveID.flatMap { ask.thread($0) }
-                        guard liveID == originThreadID, liveThread?.hostDeviceID == originHostDeviceID,
-                            liveThread?.turns.last?.id == originLastTurnID
-                        else { return }
-                        attach([url], to: originThreadID)
-                    }
+                    let url = (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } ?? (item as? URL)
+                    Task { @MainActor in finish(url) }
                 }
             } else if provider.canLoadObject(ofClass: NSImage.self) {
                 handled = true
                 pendingImportCount += 1
                 provider.loadObject(ofClass: NSImage.self) { object, _ in
-                    let file: URL?
-                    if let image = object as? NSImage,
-                        let tiff = image.tiffRepresentation,
-                        let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
-                    {
-                        file = Self.writeTempAttachmentPNG(png, named: "Dropped Image.png")
-                    } else {
-                        file = nil
-                    }
-                    Task { @MainActor in
-                        defer { pendingImportCount = max(0, pendingImportCount - 1) }
-                        guard let file else { return }
-                        let liveID = currentThreadID()
-                        let liveThread = liveID.flatMap { ask.thread($0) }
-                        guard liveID == originThreadID, liveThread?.hostDeviceID == originHostDeviceID,
-                            liveThread?.turns.last?.id == originLastTurnID
-                        else { return }
-                        attach([file], to: originThreadID)
-                    }
+                    let file = (object as? NSImage)?.tiffRepresentation
+                        .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+                        .flatMap { Self.writeTempAttachmentPNG($0, named: "Dropped Image.png") }
+                    Task { @MainActor in finish(file) }
                 }
             }
         }
@@ -859,7 +844,7 @@ struct OrbitAskComposerView: View {
             .prefix(6)
             .map(HybridOmniboxRow.command)
         }
-        let meta = activeProviderAndModelTitle
+        let meta = resolvedModelSelection
         let askRow = HybridOmniboxRow(
             id: "hybrid-ask",
             title: query,
@@ -873,13 +858,12 @@ struct OrbitAskComposerView: View {
 
         var navRows: [HybridOmniboxRow] = []
         if let model, searchEngine.lastQueryText == query {
-            let favicons = model.browser.core.state.favicons
-            for ranked in searchEngine.rankedRows {
-                guard let mapped = OrbitPaletteNavigationItem.map(ranked, favicons: favicons, includeFolders: false)
-                else { continue }
-                if !navRows.contains(where: { $0.id == mapped.id }) { navRows.append(.navigation(mapped)) }
-                if navRows.count >= 5 { break }
-            }
+            navRows = searchEngine.mappedNavigationItems(
+                favicons: model.browser.core.state.favicons,
+                includeFolders: false,
+                limit: 5
+            )
+            .map(HybridOmniboxRow.navigation)
         }
 
         if navRows.isEmpty {
@@ -912,76 +896,32 @@ struct OrbitAskComposerView: View {
     private func hybridDropdown(
         rows: [HybridOmniboxRow],
         activeRowID: String?,
-        meta: (providerID: String?, symbol: String, modelLabel: String)
+        meta: ModelSelection
     ) -> some View {
         Group {
             Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
             VStack(spacing: 2) {
                 ForEach(rows) { row in
-                    let isSelected = row.id == activeRowID
-                    let isHovered = hoveredHybridRowID == row.id
-                    Button {
-                        executeHybridRow(row)
-                    } label: {
-                        HStack(spacing: 9) {
-                            Group {
-                                if row.isAsk {
-                                    OrbitProviderIcon(
-                                        providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
-                                } else if let data = row.faviconData,
-                                    let nsImage = OrbitPaletteNavigationItem.faviconImage(for: data)
-                                {
-                                    Image(nsImage: nsImage)
-                                        .resizable()
-                                        .interpolation(.high)
-                                        .aspectRatio(contentMode: .fit)
-                                        .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
-                                } else {
-                                    Image(systemName: row.symbol)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .frame(width: 16, height: 16)
-
-                            Text(verbatim: row.title)
-                                .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                                .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.84))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-
-                            Spacer(minLength: 8)
-
-                            if let trailing = row.trailingLabel, !trailing.isEmpty {
-                                Text(verbatim: trailing)
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: 160, alignment: .trailing)
-                            }
-                            if isSelected {
-                                Text("↵").font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
-                            }
+                    OrbitPaletteSuggestionRow(
+                        title: row.title,
+                        subtitle: row.trailingLabel,
+                        isSelected: row.id == activeRowID,
+                        isHovered: hoveredHybridRowID == row.id,
+                        height: 31,
+                        horizontalPadding: 8,
+                        cornerRadius: 8,
+                        showsReturnGlyph: true,
+                        onSelect: { executeHybridRow(row) },
+                        onHover: { hovering in
+                            hoveredHybridRowID =
+                                hovering ? row.id : (hoveredHybridRowID == row.id ? nil : hoveredHybridRowID)
                         }
-                        .padding(.horizontal, 8)
-                        .frame(height: 31)
-                        .background {
-                            if isSelected || isHovered {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(
-                                        isSelected
-                                            ? OrbitTokens.activeTabFill(for: colorScheme)
-                                            : OrbitTokens.hoverFill(for: colorScheme)
-                                    )
-                            }
+                    ) {
+                        if row.isAsk {
+                            OrbitProviderIcon(providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
+                        } else {
+                            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData)
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        hoveredHybridRowID =
-                            hovering ? row.id : (hoveredHybridRowID == row.id ? nil : hoveredHybridRowID)
                     }
                 }
             }
@@ -1031,17 +971,11 @@ struct OrbitAskComposerView: View {
             isPrivateSpace: model.browser.isPrivateBrowsing,
             coreAllowsSuggestions: space.settings.browsingPreferences.searchSuggestionsEnabled
         )
-        let origin = PaletteOrigin(
-            windowID: model.browser.windowID,
-            spaceID: space.id,
-            tabID: model.browser.shownTab?.id,
-            pageID: nil,
-            surface: .location
-        )
-        searchEngine.query(
+        searchEngine.queryLocation(
             text: trimmed,
-            origin: origin,
-            core: model.browser.core,
+            model: model,
+            spaceID: space.id,
+            pageID: nil,
             allowsCompletion: false,
             allowsRemoteSuggestions: allowsRemote
         )
@@ -1063,10 +997,10 @@ struct OrbitAskComposerView: View {
 
     @ViewBuilder
     private var modelControls: some View {
-        let providerID = thread?.providerID ?? ask.defaultProviderID
-        let modelID = thread?.modelID ?? ask.defaultModelID
-        let provider = ask.provider(providerID)
-        let model = provider?.models.first { $0.id == modelID } ?? provider?.defaultModel
+        let selection = resolvedModelSelection
+        let providerID = selection.providerID
+        let provider = selection.provider
+        let model = selection.model
         let effortID = thread?.effortID ?? ask.defaultEffortID ?? model?.defaultEffortID
         let resolved = thread?.turns.last?.modelTitle
         let actual = model?.id == "default" ? provider?.models.first { $0.id == resolved } : nil
@@ -1114,8 +1048,7 @@ struct OrbitAskComposerView: View {
                 .labelStyle(.titleAndIcon)
             } label: {
                 HStack(spacing: 5) {
-                    OrbitProviderIcon(
-                        providerID: provider?.id ?? providerID, fallbackSymbol: provider?.symbol ?? "cpu", size: 14)
+                    OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol, size: 14)
                     Text(verbatim: label).foregroundStyle(.primary.opacity(0.86))
                     Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(
                         .tertiary)
@@ -1276,129 +1209,5 @@ struct OrbitAskComposerView: View {
             chosen = []
             sourceError = false
         }
-    }
-}
-
-/// Quiet host switcher rendered ONLY when at least one linked Mac is online via Device Link.
-struct OrbitAskHostMenu: View {
-    // MARK: - Variables
-
-    let ask: AskSessionStore
-    let selectedHostID: UUID?
-    var isDisabled: Bool = false
-    let onSelect: (UUID?) -> Void
-
-    private var selectedHost: BrowserAskHost? {
-        ask.hosts.first { $0.id == selectedHostID } ?? ask.hosts.first
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        Menu {
-            ForEach(ask.hosts) { candidate in
-                Button {
-                    onSelect(candidate.id)
-                } label: {
-                    Label(
-                        candidate.isLocal
-                            ? candidate.name : "\(candidate.name)\(candidate.isReachable ? "" : " (Offline)")",
-                        systemImage: candidate.id == selectedHost?.id ? "checkmark" : candidate.symbol
-                    )
-                }
-                .disabled(!candidate.isReachable && candidate.id != selectedHost?.id)
-            }
-            .labelStyle(.titleAndIcon)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: selectedHost?.symbol ?? "desktopcomputer").font(.system(size: 10.5))
-                Text(verbatim: selectedHost?.name ?? "This Mac").font(.system(size: 11.5)).lineLimit(1)
-            }
-            .foregroundStyle(.secondary)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(isDisabled)
-    }
-}
-
-// MARK: - Hybrid New Tab Omnibox Routing
-
-enum OrbitNewTabOmniboxRouter {
-    // MARK: - Static Variables
-
-    private static let maxSearchOnlyLength = 80
-    private static let askLeadWords: Set<String> = [
-        "what", "whats", "what's", "why", "how", "who", "when", "where", "which",
-        "can", "could", "would", "should", "is", "are", "do", "does", "did",
-        "explain", "summarize", "compare", "write", "draft", "make", "create",
-        "build", "chart", "plot", "graph", "help", "find", "show", "tell",
-        "give", "list", "analyze", "debug", "fix", "check", "translate", "rewrite",
-    ]
-
-    // MARK: - Actions - Routing
-
-    static func isCommandQuery(_ query: String) -> Bool {
-        query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(">")
-    }
-
-    static func looksLikeAddress(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return false }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://")
-            || lower == "localhost" || lower.hasPrefix("localhost:") || lower.hasPrefix("localhost/")
-            || lower.hasPrefix("127.0.0.1")
-        {
-            return true
-        }
-        guard trimmed.contains("."), !trimmed.hasPrefix("."), !trimmed.hasSuffix("."), !trimmed.contains("..") else {
-            return false
-        }
-        let hostAndPort = trimmed.split(separator: "/", maxSplits: 1).first.map(String.init) ?? trimmed
-        let host = hostAndPort.split(separator: ":", maxSplits: 1).first.map(String.init) ?? hostAndPort
-        let tld = host.split(separator: ".").last.map(String.init) ?? ""
-        return tld.count >= 2 && tld.allSatisfy(\.isLetter)
-    }
-
-    /// Single source of truth for whether remote OpenSearch suggestions may be queried.
-    /// Ambiguous or default-mode drafts never leave the device: remote suggestions require
-    /// explicit Search mode (`override == false`), a non-private Space, no Ask context,
-    /// single-line input, and core permission.
-    static func shouldFetchRemoteSuggestions(
-        prompt: String,
-        hasAskContext: Bool,
-        override: Bool?,
-        isPrivateSpace: Bool,
-        coreAllowsSuggestions: Bool = true
-    ) -> Bool {
-        guard override == false, !isPrivateSpace, !hasAskContext, coreAllowsSuggestions else { return false }
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isCommandQuery(trimmed), !trimmed.contains(where: \.isNewline),
-            trimmed.count <= maxSearchOnlyLength, !looksLikeAddress(trimmed)
-        else { return false }
-        return true
-    }
-
-    /// Computes whether Return routes to Ask by default purely from the prompt, attached
-    /// context, and explicit mode override so async suggestions never shift the Return target.
-    static func prefersAskByDefault(prompt: String, hasAskContext: Bool, override: Bool?) -> Bool {
-        if isCommandQuery(prompt) { return false }
-        if hasAskContext { return true }
-        if let override { return override }
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        if trimmed.contains(where: \.isNewline) { return true }
-        if looksLikeAddress(trimmed) { return false }
-        if trimmed.count > maxSearchOnlyLength { return true }
-        if trimmed.contains("?") { return true }
-        let words = trimmed.split(whereSeparator: \.isWhitespace)
-        if words.count >= 4 { return true }
-        if words.count >= 2, let first = words.first {
-            let lead = String(first).lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if askLeadWords.contains(lead) { return true }
-        }
-        return false
     }
 }

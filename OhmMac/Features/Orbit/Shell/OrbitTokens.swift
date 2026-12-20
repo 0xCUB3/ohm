@@ -65,43 +65,23 @@ enum OrbitTokens {
     /// Subtle translucent tint composited over behind-window `.hudWindow` vibrancy
     /// so desktop wallpaper breathes warmly through the chrome.
     static func windowTint(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color(red: 0.05, green: 0.05, blue: 0.07).opacity(0.32)
-        default:
-            Color.clear
-        }
+        colorScheme == .dark ? Color(red: 0.05, green: 0.05, blue: 0.07).opacity(0.32) : .clear
     }
 
     /// Subtle 0.5 pt hairline rim around the frosted window and floating cards,
     /// legible over light and dark `.regularMaterial` alike.
     static func windowSpecularRim(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.12)
-        default:
-            Color.black.opacity(0.09)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
     }
 
     /// Primary chrome text and active icon ink.
     static func primaryInk(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.92)
-        default:
-            Color.black.opacity(0.88)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.92) : Color.black.opacity(0.88)
     }
 
     /// Secondary chrome labels and resting icon ink.
     static func secondaryInk(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.58)
-        default:
-            Color.black.opacity(0.54)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.58) : Color.black.opacity(0.54)
     }
 
     /// Disabled / unavailable control opacity.
@@ -109,32 +89,17 @@ enum OrbitTokens {
 
     /// Soft translucent fill for the currently active tab pill.
     static func activeTabFill(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.14)
-        default:
-            Color.white.opacity(0.62)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.62)
     }
 
     /// Subtle Liquid Glass top specular sheen on active tab pills.
     static func activeTabRim(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.14)
-        default:
-            Color.white.opacity(0.65)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.65)
     }
 
     /// Hover fill for icon buttons, idle tabs, and `+ New Tab`.
     static func hoverFill(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.08)
-        default:
-            Color.black.opacity(0.06)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)
     }
 
     static func spacePillFill(for colorScheme: ColorScheme, isHovered: Bool) -> Color {
@@ -150,32 +115,17 @@ enum OrbitTokens {
     }
     /// Ultra-fine 0.5 pt hairline divider for Sidebar sections, Space Picker, and split-tab rows.
     static func hairlineDivider(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.white.opacity(0.10)
-        default:
-            Color.black.opacity(0.09)
-        }
+        colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
     }
 
     /// Subtle translucent veil for locked-space cards over behind-window vibrancy.
     static func emptyCanvasTint(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.black.opacity(0.14)
-        default:
-            Color.white.opacity(0.08)
-        }
+        colorScheme == .dark ? Color.black.opacity(0.14) : Color.white.opacity(0.08)
     }
 
     /// Ambient shadow under each rounded WebView card.
     static func webCardShadow(for colorScheme: ColorScheme) -> Color {
-        switch colorScheme {
-        case .dark:
-            Color.black.opacity(0.30)
-        default:
-            Color.black.opacity(0.10)
-        }
+        colorScheme == .dark ? Color.black.opacity(0.30) : Color.black.opacity(0.10)
     }
 }
 
@@ -302,17 +252,31 @@ extension View {
         }
     }
 
-    /// Consistent subtle hairline rim around continuous rounded floating surfaces.
-    func orbitHairlineRim(cornerRadius: CGFloat) -> some View {
+    /// Consistent subtle hairline rim around floating surfaces.
+    func orbitHairlineRim<S: InsettableShape>(in shape: S) -> some View {
         overlay {
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            shape
                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }
     }
+
+    /// Consistent subtle hairline rim around continuous rounded floating surfaces.
+    func orbitHairlineRim(cornerRadius: CGFloat) -> some View {
+        orbitHairlineRim(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
 }
 
-private struct OrbitKeyMonitorRepresentable: NSViewRepresentable {
+struct OrbitKeyMonitorRepresentable: NSViewRepresentable {
+    @MainActor
+    static func canHandleKeyEvent(in window: NSWindow, windowNumber: Int) -> Bool {
+        window.windowNumber == windowNumber
+            && window.isKeyWindow
+            && window.attachedSheet == nil
+            && NSApp.modalWindow == nil
+            && (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
+    }
+
     let isActive: Bool
     let keyCode: UInt16
     let modifiers: NSEvent.ModifierFlags
@@ -395,11 +359,7 @@ private struct OrbitKeyMonitorRepresentable: NSViewRepresentable {
         private func handleKey(windowNumber: Int) -> Bool {
             guard isActive,
                 let win = window,
-                win.windowNumber == windowNumber,
-                win.isKeyWindow,
-                win.attachedSheet == nil,
-                NSApp.modalWindow == nil,
-                (win.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+                OrbitKeyMonitorRepresentable.canHandleKeyEvent(in: win, windowNumber: windowNumber),
                 shouldHandle()
             else { return false }
             perform()

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "orbit-settings-shell-modularization",
+      "category": "internal",
+      "platforms": ["mac", "ios"],
+      "message": "Split large Orbit Settings, macOS shell, web surface, command palette, and Ask composer files into focused modules, move macOS-only Settings panes to OhmMac, and remove dead wrappers and duplicated helpers."
+    }
+  ]
+}
