@@ -194,6 +194,22 @@ struct OrbitMobileShellView: View {
                     .zIndex(30)
                     .transition(.opacity)
             }
+
+            Group {
+                if !model.selectedSpaceIsLocked, let notice = pages.notices.shown {
+                    OrbitMobileNoticeToastView(notice: notice)
+                        .padding(.horizontal, 16)
+                        .padding(
+                            .top,
+                            isCompact ? 10 : (ipadLayoutMode == .topbar ? OrbitMobileTokens.ipadTopbarHeight + 8 : 12)
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .allowsHitTesting(notice.action != nil)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .zIndex(40)
+                }
+            }
+            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: pages.notices.shown)
         }
     }
 
@@ -231,6 +247,7 @@ struct OrbitMobileShellView: View {
             paletteSession: paletteSession,
             pendingSettingsSection: $pendingSettingsSection,
             isAgentsSheetPresented: $isAgentsSheetPresented,
+            downloadsAssignment: $downloadsAssignment,
             availableRootSize: $availableRootSize
         )
     }
@@ -364,6 +381,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let paletteSession: OrbitMobilePaletteSession
     @Binding var pendingSettingsSection: OrbitSettingsView.SectionID?
     @Binding var isAgentsSheetPresented: Bool
+    @Binding var downloadsAssignment: BrowserSpaceRuntimeAssignment?
     @Binding var availableRootSize: CGSize
 
     func body(content: Content) -> some View {
@@ -388,10 +406,14 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 if isLocked {
+                    if let notice = pages.notices.shown {
+                        pages.notices.dismiss(notice)
+                    }
                     paletteSession.clearSensitiveContent()
                     paletteRequest = nil
                     pendingSettingsSection = nil
                     isAgentsSheetPresented = false
+                    downloadsAssignment = nil
                 }
             }
             .onChange(of: browser.isPrivateBrowsing) { _, isPrivate in
@@ -424,5 +446,32 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 guard size.width > 0 else { return }
                 model.presentationChanged(to: MobileBrowserPresentation.fitting(availableWidth: size.width))
             }
+    }
+}
+
+private struct OrbitMobileNoticeToastView: View {
+    let notice: BrowserNotice
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: notice.systemImage)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.primary)
+            Text(verbatim: notice.message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .accessibilityLabel(notice.accessibilityLabel ?? notice.message)
+            if let action = notice.action {
+                Button(action.title, action: action.perform)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: notice.action == nil ? .combine : .contain)
     }
 }
