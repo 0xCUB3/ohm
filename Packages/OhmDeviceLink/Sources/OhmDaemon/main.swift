@@ -94,23 +94,27 @@ struct OhmDaemonMain {
                 onStopChatSession: { id, _ in await runner.stop(id) },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
-                        providerSettings.snapshot(forceRefresh: forceRefresh)
+                        providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
                 },
                 onUpdateProviderSettings: { patch, _ in
+                    let localOnlyFields = patch.localOnlyRemoteFields
+                    guard localOnlyFields.isEmpty else {
+                        fputs(
+                            "ohmd: rejected remote update to local-only fields: \(localOnlyFields.joined(separator: ", "))\n",
+                            stderr
+                        )
+                        return nil
+                    }
                     do {
                         let updated = try await Task.detached(priority: .userInitiated) {
                             try providerSettings.applyOrThrow(patch)
                         }.value
-                        if let providerID = patch.providerID,
-                            patch.customBinaryPath != nil || patch.customArguments != nil || patch.authMethod != nil
-                                || patch.apiKey != nil || patch.homePath != nil || patch.gcpProject != nil
-                                || patch.gcpLocation != nil || patch.resetProvider == true || patch.isEnabled == false
-                        {
+                        if let providerID = patch.providerID, patch.affectsRuntime {
                             ProviderAuthController.recordCredentialChange(for: providerID)
                             await runner.invalidateProvider(providerID)
                         }
-                        return updated
+                        return updated.redactedForRemote()
                     } catch {
                         fputs("ohmd: failed to persist provider settings: \(error.localizedDescription)\n", stderr)
                         return nil
@@ -206,12 +210,16 @@ struct OhmDaemonMain {
         return
             tabs
             .filter { !$0.isPrivate }
-            .map { tab in
-                ShareableTab(
+            .compactMap { tab in
+                guard let url = URL(string: tab.urlString),
+                    let scheme = url.scheme?.lowercased(),
+                    scheme == "http" || scheme == "https"
+                else { return nil }
+                return ShareableTab(
                     id: tab.id,
                     spaceName: tab.spaceName ?? "",
                     title: tab.title,
-                    urlString: tab.urlString,
+                    urlString: CleanURL.clean(url).url.absoluteString,
                     isActive: tab.isActive
                 )
             }
@@ -391,6 +399,8 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
 
 private actor HeadlessAgentRunner {
     private static let maxStoredSessions = 50
+    private static let maxConcurrentTurns = 4
+    private static let maxMessagesPerSession = 200
     private static let maxSeenTurnIDsPerSession = 64
 
     private struct SessionState {
@@ -479,6 +489,10 @@ private actor HeadlessAgentRunner {
         if let duplicate = duplicateSessionDetail(sessionID: request.sessionID, clientTurnID: clientTurnID) {
             return duplicate
         }
+        guard canAcceptTurn(for: request.sessionID) else {
+            fputs("ohmd: rejected remote turn — concurrent turn limit (\(Self.maxConcurrentTurns)) reached\n", stderr)
+            return nil
+        }
 
         let settingsService = providerSettings
         let (config, enabled) = await Task.detached(priority: .userInitiated) {
@@ -486,6 +500,10 @@ private actor HeadlessAgentRunner {
         }.value
         if let duplicate = duplicateSessionDetail(sessionID: request.sessionID, clientTurnID: clientTurnID) {
             return duplicate
+        }
+        guard canAcceptTurn(for: request.sessionID) else {
+            fputs("ohmd: rejected remote turn — concurrent turn limit (\(Self.maxConcurrentTurns)) reached\n", stderr)
+            return nil
         }
         guard let selected = pickHarness(from: enabled, defaultProviderID: config.defaultProviderID) else { return nil }
         let providerConfig = config.providers[selected.providerID]
@@ -604,6 +622,7 @@ private actor HeadlessAgentRunner {
             RemoteChatMessage(
                 id: assistantMessageID, role: "assistant", text: "", timestamp: now, isStreaming: true,
                 routeLabel: selected.displayName))
+        Self.trimMessagesIfNeeded(in: &state)
         state.summary = RemoteChatSessionSummary(
             id: sessionID,
             title: state.summary.title,
@@ -959,15 +978,61 @@ private actor HeadlessAgentRunner {
         }
     }
 
+    private func canAcceptTurn(for sessionID: UUID?) -> Bool {
+        let activeOtherTurns = sessions.values.filter {
+            $0.activeTurnID != nil && $0.summary.id != sessionID
+        }.count
+        return activeOtherTurns < Self.maxConcurrentTurns
+    }
+
+    private static func trimMessagesIfNeeded(in state: inout SessionState) {
+        guard state.messages.count > maxMessagesPerSession else { return }
+        state.messages.removeFirst(state.messages.count - maxMessagesPerSession)
+    }
+
     private static func validatedWorkspaceDirectory(_ rawPath: String) -> String? {
+        guard !rawPath.contains("\0") else { return nil }
         let expanded = (rawPath as NSString).expandingTildeInPath
-        let canonical = URL(fileURLWithPath: expanded).standardizedFileURL.resolvingSymlinksInPath().path
-        guard canonical != "/" else { return nil }
+        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().standardizedFileURL.path
+        let segments = canonical.split(separator: "/").map(String.init)
+        let isHidden = segments.contains { $0.hasPrefix(".") }
+        let systemRoots = [
+            "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library",
+            "/private/var/db", "/cores", "/Applications",
+        ]
+        let sharedRoots: Set<String> = [
+            "/private", "/private/var", "/private/tmp", "/private/var/folders", "/tmp", "/var",
+            "/Volumes", "/Users",
+        ]
+        let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
+        let isOhmRuntimeTemp =
+            (isInside(canonical, root: "/tmp") || isInside(canonical, root: "/private/tmp")
+                || isInside(canonical, root: "/var/folders") || isInside(canonical, root: "/private/var/folders"))
+            && segments.contains { seg in
+                let lower = seg.lowercased()
+                return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
+                    || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
+            }
+        guard canonical.hasPrefix("/"),
+            canonical != "/",
+            !isHidden,
+            !isSystem,
+            !isOhmRuntimeTemp,
+            !sharedRoots.contains(canonical),
+            !isInside(home, root: canonical),
+            !isInside(canonical, root: home + "/Library")
+        else { return nil }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else {
             return nil
         }
         return canonical
+    }
+
+    private static func isInside(_ path: String, root: String) -> Bool {
+        if root == "/" { return path.hasPrefix("/") }
+        return path == root || path.hasPrefix(root + "/")
     }
 
     private func pickHarness(from harnesses: [DiscoveredHarness], defaultProviderID: String?) -> DiscoveredHarness? {

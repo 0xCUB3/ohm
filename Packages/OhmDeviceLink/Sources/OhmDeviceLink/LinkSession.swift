@@ -7,21 +7,28 @@ import OhmCore
 /// Every incoming `LinkCall` passes through ONE single authorization choke point (`DeviceLinkGate`)
 /// before dispatching to a modular `LinkCapability`.
 public actor LinkSession {
+    private static let maxConcurrentCalls = 16
+
     public let channel: SecureChannel
     public private(set) var gate: DeviceLinkGate
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
+    private var pendingTimeouts: [UUID: Task<Void, Never>] = [:]
+    private var inFlightCallTasks: [UUID: Task<Void, Never>] = [:]
     private var eventSubscribers:
         [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
     private var receiveTask: Task<Void, Never>?
+    private var onClosed: (@Sendable () async -> Void)?
     private var isClosed = false
 
     public init(
         channel: SecureChannel,
         grantedScope: DeviceLinkScope,
-        hostTrustDial: TrustDialMode = .ask
+        hostTrustDial: TrustDialMode = .ask,
+        onClosed: (@Sendable () async -> Void)? = nil
     ) {
         self.channel = channel
+        self.onClosed = onClosed
         var g = DeviceLinkGate()
         let ceiling: Int
         switch hostTrustDial {
@@ -32,6 +39,10 @@ public actor LinkSession {
         _ = g.attemptPairing(codeMatches: true, initialScope: grantedScope.rank)
         g.updateScope(newScope: grantedScope.rank, hostCeiling: ceiling)
         self.gate = g
+    }
+
+    public func setOnClosed(_ handler: (@Sendable () async -> Void)?) {
+        onClosed = handler
     }
 
     public func register(_ capability: any LinkCapability) {
@@ -69,8 +80,12 @@ public actor LinkSession {
         let call = LinkCall(capability: capability, method: method, payload: payload)
         return try await withCheckedThrowingContinuation { cont in
             pendingReplies[call.callID] = cont
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
+            pendingTimeouts[call.callID] = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .seconds(timeoutSeconds))
+                } catch {
+                    return
+                }
                 await self?.failPendingCall(id: call.callID, error: DeviceLinkError.timeout)
             }
             Task { [weak self] in
@@ -125,6 +140,14 @@ public actor LinkSession {
         isClosed = true
         receiveTask?.cancel()
         receiveTask = nil
+        for (_, task) in inFlightCallTasks {
+            task.cancel()
+        }
+        inFlightCallTasks.removeAll()
+        for (_, task) in pendingTimeouts {
+            task.cancel()
+        }
+        pendingTimeouts.removeAll()
         for (_, cont) in pendingReplies {
             cont.resume(throwing: DeviceLinkError.transportClosed)
         }
@@ -133,10 +156,16 @@ public actor LinkSession {
             sub.continuation.finish()
         }
         eventSubscribers.removeAll()
+        let closedCallback = onClosed
+        onClosed = nil
         await channel.close()
+        if let closedCallback {
+            await closedCallback()
+        }
     }
 
     private func failPendingCall(id: UUID, error: Error) {
+        pendingTimeouts.removeValue(forKey: id)?.cancel()
         if let cont = pendingReplies.removeValue(forKey: id) {
             cont.resume(throwing: error)
         }
@@ -148,14 +177,9 @@ public actor LinkSession {
                 let message = try await channel.receive()
                 switch message {
                 case .call(let call):
-                    let reply = await handleIncomingCall(call)
-                    do {
-                        try await channel.send(.reply(reply))
-                    } catch DeviceLinkError.frameTooLarge {
-                        try await channel.send(
-                            .reply(.failure(callID: call.callID, message: "Response exceeded transport frame limit.")))
-                    }
+                    dispatchIncomingCall(call)
                 case .reply(let reply):
+                    pendingTimeouts.removeValue(forKey: reply.callID)?.cancel()
                     if let cont = pendingReplies.removeValue(forKey: reply.callID) {
                         cont.resume(returning: reply)
                     }
@@ -178,6 +202,46 @@ public actor LinkSession {
                 await close()
                 return
             }
+        }
+    }
+
+    /// Dispatches incoming RPC calls concurrently (bounded and tracked by `callID`) so a slow
+    /// request never blocks control calls (`stop`, `answerApproval`), `ping`, or `goodbye`, while
+    /// `.event` frames stay strictly ordered on the receive loop.
+    private func dispatchIncomingCall(_ call: LinkCall) {
+        guard !isClosed, inFlightCallTasks[call.callID] == nil else { return }
+        guard inFlightCallTasks.count < Self.maxConcurrentCalls else {
+            let reply = LinkReply.failure(callID: call.callID, message: "Too many concurrent requests.")
+            Task { [weak self] in
+                await self?.sendReply(reply, forCallID: call.callID)
+            }
+            return
+        }
+        inFlightCallTasks[call.callID] = Task { [weak self] in
+            await self?.serveAndReply(call)
+        }
+    }
+
+    private func serveAndReply(_ call: LinkCall) async {
+        defer { inFlightCallTasks.removeValue(forKey: call.callID) }
+        guard !isClosed, !Task.isCancelled else { return }
+        let reply = await handleIncomingCall(call)
+        guard !isClosed, !Task.isCancelled else { return }
+        await sendReply(reply, forCallID: call.callID)
+    }
+
+    private func sendReply(_ reply: LinkReply, forCallID callID: UUID) async {
+        do {
+            try await channel.send(.reply(reply))
+        } catch DeviceLinkError.frameTooLarge {
+            do {
+                try await channel.send(
+                    .reply(.failure(callID: callID, message: "Response exceeded transport frame limit.")))
+            } catch {
+                await close()
+            }
+        } catch {
+            await close()
         }
     }
 

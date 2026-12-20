@@ -57,7 +57,8 @@ final class OhmDeviceLinkBridge {
     private var identityTask: Task<DeviceIdentity, Never>?
 
     var pairedDevices: [BrowserLinkedDevice] {
-        devices.map { device in
+        reloadDevices()
+        return devices.map { device in
             BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly, pairedAt: device.pairedAt,
@@ -70,17 +71,26 @@ final class OhmDeviceLinkBridge {
     /// The paired device whose key has `fingerprint`, as the host asks of a
     /// device that connects.
     func device(fingerprint: String) -> LinkedDevice? {
-        devices.first { $0.publicKeyFingerprint == fingerprint }
+        reloadDevices()
+        return devices.first { $0.publicKeyFingerprint == fingerprint }
     }
 
     /// Keeps `device`, replacing one with its ID or key.
     func remember(_ device: LinkedDevice) {
+        reloadDevices()
         devices.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
         devices.insert(device, at: 0)
         save()
     }
 
     func forget(_ id: UUID) async {
+        await detach(id)?.value
+    }
+
+    /// Synchronously removes device `id` from paired state and disk, cancelling
+    /// pending dials and returning the detached link-close task, if any.
+    func detach(_ id: UUID) -> Task<Void, Never>? {
+        reloadDevices()
         dialGenerations[id, default: 0] &+= 1
         devices.removeAll { $0.id == id }
         reachable.remove(id)
@@ -88,10 +98,12 @@ final class OhmDeviceLinkBridge {
         save()
         let pending = dials.removeValue(forKey: id)
         pending?.cancel()
-        if let link = links.removeValue(forKey: id) { await link.session.close() }
+        guard let link = links.removeValue(forKey: id) else { return nil }
+        return Task { await link.session.close() }
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) {
+        reloadDevices()
         guard let index = devices.firstIndex(where: { $0.id == id }) else { return }
         devices[index].grantedScope = Self.scope(for: access)
         save()
@@ -203,6 +215,7 @@ final class OhmDeviceLinkBridge {
     ) async throws -> T {
         let startEpoch = closeEpoch
         let startGeneration = dialGenerations[id, default: 0]
+        reloadDevices()
         guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
         let wasKept = links[id] != nil
         let link = try await connect(device)
@@ -244,6 +257,7 @@ final class OhmDeviceLinkBridge {
     /// Subscribes to live `RemoteAgentStreamFrame` payloads (including `turnID` and `sequence`)
     /// pushed by `id` for `sessionID`.
     func subscribeAgentFrames(_ id: UUID, sessionID: UUID) async -> AsyncStream<RemoteAgentStreamFrame>? {
+        reloadDevices()
         guard let device = devices.first(where: { $0.id == id }),
             let link = try? await connect(device)
         else { return nil }
@@ -365,6 +379,7 @@ final class OhmDeviceLinkBridge {
     private func seen(_ id: UUID) {
         let wasUnreachable = unreachable.remove(id) != nil
         let becameReachable = reachable.insert(id).inserted || wasUnreachable
+        reloadDevices()
         if let index = devices.firstIndex(where: { $0.id == id }),
             Date().timeIntervalSince(devices[index].lastSeenAt) > 60
         {
@@ -372,6 +387,16 @@ final class OhmDeviceLinkBridge {
             save()
         } else if becameReachable {
             onChange?()
+        }
+    }
+
+    private func reloadDevices() {
+        guard FileManager.default.fileExists(atPath: archive.url.path) else {
+            devices = []
+            return
+        }
+        if let onDisk = archive.read() {
+            devices = onDisk
         }
     }
 

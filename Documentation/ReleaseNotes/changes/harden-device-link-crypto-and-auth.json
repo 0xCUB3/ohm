@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "device-link-crypto-auth-and-revocation-hardening",
+      "category": "fixed",
+      "message": "Device Link now protects against replayed messages, authenticates the full pairing handshake, revokes forgotten devices immediately without reconnect races, and applies Trust Dial changes live to connected peers.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "device-link-host-privacy-and-pairing-hardening",
+      "category": "fixed",
+      "message": "Hosted Device Link sessions now keep local provider settings and paths private, validate agent workspace folders, block remote Ask threads, approvals, and tabs for locked or Private Spaces, deliver streamed replies in order, and preserve paired devices across Ohm and the background daemon.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

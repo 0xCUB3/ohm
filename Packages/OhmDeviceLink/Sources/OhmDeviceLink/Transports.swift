@@ -76,24 +76,35 @@ public actor NWConnectionPipe: LinkPipe {
     }
 
     public func waitUntilReady(timeoutSeconds: Double = 5.0) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let box = ResumeOnceBox(cont)
-            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                box.resume(throwing: DeviceLinkError.timeout)
-            }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    box.resume(returning: ())
-                case .failed(let err):
-                    box.resume(throwing: err)
-                case .cancelled:
-                    box.resume(throwing: DeviceLinkError.transportClosed)
-                default:
-                    break
+        let conn = connection
+        let q = queue
+        let box = ResumeOnceBox<Void>()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                box.install(cont)
+                q.asyncAfter(deadline: .now() + timeoutSeconds) {
+                    if box.resume(throwing: DeviceLinkError.timeout) {
+                        conn.cancel()
+                    }
                 }
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        _ = box.resume(returning: ())
+                    case .failed(let err):
+                        _ = box.resume(throwing: err)
+                    case .cancelled:
+                        _ = box.resume(throwing: DeviceLinkError.transportClosed)
+                    default:
+                        break
+                    }
+                }
+                conn.start(queue: q)
             }
-            connection.start(queue: queue)
+        } onCancel: {
+            if box.resume(throwing: CancellationError()) {
+                conn.cancel()
+            }
         }
     }
 
@@ -153,6 +164,7 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
     private let queue = DispatchQueue(label: "app.ohm.devicelink.lan", qos: .userInitiated)
     private let lock = NSLock()
     private var activeListener: NWListener?
+    private var activeBuffer: BoundedAcceptBuffer?
     private let localDeviceID: UUID
 
     public init(localDeviceID: UUID) {
@@ -172,61 +184,94 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         }
         let conn = NWConnection(to: endpoint, using: params)
         let pipe = NWConnectionPipe(connection: conn, routeKind: .bonjourLAN, queue: queue)
-        try await pipe.waitUntilReady()
-        return pipe
+        do {
+            try await pipe.waitUntilReady()
+            return pipe
+        } catch {
+            await pipe.close()
+            throw error
+        }
     }
 
     public func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
         any LinkPipe, Error
     > {
         let ownID = localDeviceID.uuidString
-        return AsyncThrowingStream { continuation in
-            do {
-                let params = NWParameters.tcp
-                params.includePeerToPeer = true
-                let listener = try NWListener(using: params)
-                var txt = NWTXTRecord()
-                txt["id"] = ownID
-                txt["kind"] = deviceKind.rawValue
-                txt["fp"] = fingerprintPrefix
-                listener.service = NWListener.Service(
-                    name: serviceName, type: BonjourLinkDiscovery.serviceType, txtRecord: txt)
-                listener.newConnectionHandler = { [queue] conn in
-                    let pipe = NWConnectionPipe(connection: conn, routeKind: .bonjourLAN, queue: queue)
-                    Task {
-                        if (try? await pipe.waitUntilReady(timeoutSeconds: 4.0)) != nil {
-                            continuation.yield(pipe)
-                        } else {
-                            await pipe.close()
-                        }
-                    }
-                }
-                listener.stateUpdateHandler = { state in
-                    if case .failed(let err) = state {
-                        continuation.finish(throwing: err)
-                    }
-                }
-                lock.withLock {
-                    activeListener?.cancel()
-                    activeListener = listener
-                }
-                continuation.onTermination = { [weak self] _ in
-                    self?.lock.withLock {
-                        self?.activeListener?.cancel()
-                        self?.activeListener = nil
-                    }
-                }
-                listener.start(queue: queue)
-            } catch {
-                continuation.finish(throwing: error)
+        let buffer = BoundedAcceptBuffer(capacity: 32)
+        let pendingAccepts = PendingAcceptCounter(limit: 32)
+        let stream = AsyncThrowingStream<any LinkPipe, Error> {
+            try await withTaskCancellationHandler {
+                try await buffer.next()
+            } onCancel: {
+                self.stopListeningSync(matching: buffer)
+                Task { await buffer.finish(throwing: nil) }
             }
         }
+        do {
+            let params = NWParameters.tcp
+            params.includePeerToPeer = true
+            let listener = try NWListener(using: params)
+            var txt = NWTXTRecord()
+            txt["id"] = ownID
+            txt["kind"] = deviceKind.rawValue
+            txt["fp"] = fingerprintPrefix
+            listener.service = NWListener.Service(
+                name: serviceName, type: BonjourLinkDiscovery.serviceType, txtRecord: txt)
+            listener.newConnectionHandler = { [queue] conn in
+                guard pendingAccepts.tryAcquire() else {
+                    conn.cancel()
+                    return
+                }
+                let pipe = NWConnectionPipe(connection: conn, routeKind: .bonjourLAN, queue: queue)
+                Task {
+                    defer { pendingAccepts.release() }
+                    if (try? await pipe.waitUntilReady(timeoutSeconds: 4.0)) != nil {
+                        await buffer.enqueue(pipe)
+                    } else {
+                        await pipe.close()
+                    }
+                }
+            }
+            listener.stateUpdateHandler = { state in
+                if case .failed(let err) = state {
+                    Task { await buffer.finish(throwing: err) }
+                }
+            }
+            let previousBuffer = lock.withLock { () -> BoundedAcceptBuffer? in
+                activeListener?.cancel()
+                activeListener = listener
+                let prev = activeBuffer
+                activeBuffer = buffer
+                return prev
+            }
+            if let previousBuffer {
+                Task { await previousBuffer.finish(throwing: nil) }
+            }
+            listener.start(queue: queue)
+        } catch {
+            Task { await buffer.finish(throwing: error) }
+        }
+        return stream
     }
 
     public func stopListening() async {
+        let buffer = stopListeningSync(matching: nil)
+        if let buffer {
+            await buffer.finish(throwing: nil)
+        }
+    }
+
+    @discardableResult
+    private func stopListeningSync(matching targetBuffer: BoundedAcceptBuffer?) -> BoundedAcceptBuffer? {
         lock.withLock {
+            if let targetBuffer, activeBuffer !== targetBuffer {
+                return nil
+            }
             activeListener?.cancel()
             activeListener = nil
+            let buffer = activeBuffer
+            activeBuffer = nil
+            return buffer
         }
     }
 }
@@ -236,12 +281,14 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
 /// Tailscale Serve TLS termination or proxies cannot read or forge Ohm frames.
 public actor WebSocketLinkPipe: LinkPipe {
     public let routeKind: LinkRouteKind
+    private let session: URLSession
     private let task: URLSessionWebSocketTask
     private var isClosed = false
 
     public init(url: URL, routeKind: LinkRouteKind) {
         self.routeKind = routeKind
         let session = URLSession(configuration: .ephemeral)
+        self.session = session
         self.task = session.webSocketTask(with: url)
         self.task.maximumMessageSize = 4 * 1024 * 1024
         self.task.resume()
@@ -266,6 +313,7 @@ public actor WebSocketLinkPipe: LinkPipe {
         guard !isClosed else { return }
         isClosed = true
         task.cancel(with: .normalClosure, reason: nil)
+        session.invalidateAndCancel()
     }
 }
 
@@ -298,7 +346,7 @@ public final class DirectURLLinkTransport: LinkTransport, @unchecked Sendable {
 public actor InMemoryLinkPipe: LinkPipe {
     public let routeKind: LinkRouteKind = .bonjourLAN
     private var incoming: [Data] = []
-    private var waiters: [CheckedContinuation<Data, Error>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Data, Error>)] = []
     private weak var peer: InMemoryLinkPipe?
     private var closed = false
     /// Optional wire-tap recorder so security canary tests can inspect EVERY raw ciphertext frame on the wire!
@@ -329,18 +377,36 @@ public actor InMemoryLinkPipe: LinkPipe {
             return incoming.removeFirst()
         }
         guard !closed else { throw DeviceLinkError.transportClosed }
-        return try await withCheckedThrowingContinuation { cont in
-            waiters.append(cont)
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                guard !closed else {
+                    cont.resume(throwing: DeviceLinkError.transportClosed)
+                    return
+                }
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                if !incoming.isEmpty {
+                    cont.resume(returning: incoming.removeFirst())
+                    return
+                }
+                waiters.append((id: waiterID, continuation: cont))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
         }
     }
 
     public func close() async {
         guard !closed else { return }
         closed = true
-        for waiter in waiters {
-            waiter.resume(throwing: DeviceLinkError.transportClosed)
-        }
+        let pending = waiters
         waiters.removeAll()
+        for waiter in pending {
+            waiter.continuation.resume(throwing: DeviceLinkError.transportClosed)
+        }
         if let peer {
             self.peer = nil
             await peer.close()
@@ -349,10 +415,101 @@ public actor InMemoryLinkPipe: LinkPipe {
 
     private func enqueue(_ data: Data) {
         if !waiters.isEmpty {
-            let w = waiters.removeFirst()
-            w.resume(returning: data)
+            let waiter = waiters.removeFirst()
+            waiter.continuation.resume(returning: data)
         } else {
             incoming.append(data)
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+}
+
+private final class PendingAcceptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var active = 0
+
+    init(limit: Int) {
+        self.limit = limit
+    }
+
+    func tryAcquire() -> Bool {
+        lock.withLock {
+            guard active < limit else { return false }
+            active += 1
+            return true
+        }
+    }
+
+    func release() {
+        lock.withLock {
+            active = max(0, active - 1)
+        }
+    }
+}
+
+private actor BoundedAcceptBuffer {
+    private let capacity: Int
+    private var queued: [any LinkPipe] = []
+    private var waiter: CheckedContinuation<(any LinkPipe)?, Error>?
+    private var finished = false
+    private var terminalError: Error?
+
+    init(capacity: Int) {
+        self.capacity = capacity
+    }
+
+    func enqueue(_ pipe: any LinkPipe) async {
+        guard !finished else {
+            await pipe.close()
+            return
+        }
+        if let waiter {
+            self.waiter = nil
+            waiter.resume(returning: pipe)
+            return
+        }
+        if queued.count >= capacity {
+            let evicted = queued.removeFirst()
+            await evicted.close()
+        }
+        queued.append(pipe)
+    }
+
+    func next() async throws -> (any LinkPipe)? {
+        if !queued.isEmpty {
+            return queued.removeFirst()
+        }
+        if finished {
+            if let terminalError { throw terminalError }
+            return nil
+        }
+        return try await withCheckedThrowingContinuation { cont in
+            self.waiter = cont
+        }
+    }
+
+    func finish(throwing error: Error?) async {
+        guard !finished else { return }
+        finished = true
+        terminalError = error
+        let pendingPipes = queued
+        queued.removeAll()
+        for pipe in pendingPipes {
+            await pipe.close()
+        }
+        if let waiter {
+            self.waiter = nil
+            if let error {
+                waiter.resume(throwing: error)
+            } else {
+                waiter.resume(returning: nil)
+            }
         }
     }
 }
@@ -360,26 +517,47 @@ public actor InMemoryLinkPipe: LinkPipe {
 private final class ResumeOnceBox<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, Error>?
+    private var pendingResult: Result<T, Error>?
 
-    init(_ continuation: CheckedContinuation<T, Error>) {
-        self.continuation = continuation
+    init() {}
+
+    func install(_ continuation: CheckedContinuation<T, Error>) {
+        let immediate: Result<T, Error>? = lock.withLock {
+            if let pendingResult {
+                self.pendingResult = nil
+                return pendingResult
+            }
+            self.continuation = continuation
+            return nil
+        }
+        if let immediate {
+            continuation.resume(with: immediate)
+        }
     }
 
-    func resume(returning value: T) {
-        let c: CheckedContinuation<T, Error>? = lock.withLock {
-            let tmp = continuation
-            continuation = nil
-            return tmp
-        }
-        c?.resume(returning: value)
+    @discardableResult
+    func resume(returning value: T) -> Bool {
+        resolve(.success(value))
     }
 
-    func resume(throwing error: Error) {
-        let c: CheckedContinuation<T, Error>? = lock.withLock {
-            let tmp = continuation
-            continuation = nil
-            return tmp
+    @discardableResult
+    func resume(throwing error: Error) -> Bool {
+        resolve(.failure(error))
+    }
+
+    private func resolve(_ result: Result<T, Error>) -> Bool {
+        let action: (Bool, CheckedContinuation<T, Error>?) = lock.withLock {
+            if let cont = continuation {
+                continuation = nil
+                return (true, cont)
+            }
+            if pendingResult == nil {
+                pendingResult = result
+                return (true, nil)
+            }
+            return (false, nil)
         }
-        c?.resume(throwing: error)
+        action.1?.resume(with: result)
+        return action.0
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 import OhmAgentRuntime
 import OhmCore
 import OhmDeviceLink
+import Synchronization
 
 // MARK: - Mac-Only Modular Host Capabilities (Never Linked by iOS!)
 
@@ -112,13 +113,21 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             guard let snapshot = await onFetchProviderSettings(req.forceRefresh) else {
                 return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
             }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot))
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot.redactedForRemote()))
         case "updateSettings":
             let patch = try JSONDecoder().decode(RemoteProviderSettingsPatch.self, from: call.payload)
+            let localOnlyFields = patch.localOnlyRemoteFields
+            guard localOnlyFields.isEmpty else {
+                return .failure(
+                    callID: call.callID,
+                    message:
+                        "Modifying \(localOnlyFields.joined(separator: ", ")) is local-only and cannot be changed over Device Link."
+                )
+            }
             guard let snapshot = await onUpdateProviderSettings(patch, peer) else {
                 return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
             }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot))
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot.redactedForRemote()))
         default:
             return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
         }
@@ -445,12 +454,48 @@ public enum TailscaleRouteProbe {
 // MARK: - Opt-In Mac Host Server (Zero Sockets Unless Hosting Is Explicitly Enabled)
 
 public actor DeviceLinkHostServer {
+    private static let maxPendingHandshakes = 8
+    private static let handshakeTimeout: Duration = .seconds(10)
+    private static let broadcastTimeout: Duration = .seconds(5)
+    private static let lifecycleEventCapability = "__session_lifecycle__"
+
+    private struct ActivePeerSession {
+        let sessionID: UUID
+        let peerID: UUID
+        let fingerprint: String
+        let session: LinkSession
+    }
+
+    private struct AuthorizingLinkCapability: LinkCapability {
+        let inner: any LinkCapability
+        let authorize: @Sendable (DeviceLinkScope) async -> Result<PeerContext, DeviceLinkError>
+
+        var id: String { inner.id }
+
+        func minimumScope(for method: String) -> DeviceLinkScope {
+            inner.minimumScope(for: method)
+        }
+
+        func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+            let required = inner.minimumScope(for: call.method)
+            switch await authorize(required) {
+            case .failure(let error):
+                return .failure(callID: call.callID, message: error.localizedDescription)
+            case .success(let livePeer):
+                return try await inner.serve(call, peer: livePeer)
+            }
+        }
+    }
+
     public let identity: DeviceIdentity
     private let transport: any LinkListenerTransport
     private var capabilities: [any LinkCapability] = []
-    private var activeSessions: [UUID: LinkSession] = [:]
+    private var activeSessions: [String: ActivePeerSession] = [:]
+    private var pendingHandshakes: [UUID: Task<Void, Never>] = [:]
     private var activePairing: ActivePairingCeremony?
+    private var activePairingID: UUID?
     private var listenerTask: Task<Void, Never>?
+    private var listenerTaskID: UUID?
     private var lookupPeer: @Sendable (String) async -> LinkedDevice?
     private var lookupTrustDial: @Sendable () async -> TrustDialMode
     private var onPeerPaired: @Sendable (LinkedDevice) async -> Void
@@ -469,6 +514,8 @@ public actor DeviceLinkHostServer {
         self.onPeerPaired = onPeerPaired
     }
 
+    public var isHosting: Bool { listenerTask != nil }
+
     public func register(_ capability: any LinkCapability) {
         capabilities.append(capability)
     }
@@ -476,11 +523,13 @@ public actor DeviceLinkHostServer {
     public func startPairingCeremony(routes: [LinkRoute]) -> DeviceInvitePayload {
         let ceremony = ActivePairingCeremony(identity: identity, routes: routes)
         activePairing = ceremony
+        activePairingID = UUID()
         return ceremony.invite
     }
 
     public func cancelPairingCeremony() {
         activePairing = nil
+        activePairingID = nil
     }
 
     public func startHosting() {
@@ -490,46 +539,71 @@ public actor DeviceLinkHostServer {
             deviceKind: identity.kind,
             fingerprintPrefix: identity.shortFingerprint
         )
+        let id = UUID()
+        listenerTaskID = id
         listenerTask = Task { [weak self] in
             do {
                 for try await pipe in stream {
-                    await self?.acceptIncoming(pipe: pipe)
+                    guard let self else {
+                        await pipe.close()
+                        return
+                    }
+                    await self.enqueueIncoming(pipe: pipe)
                 }
             } catch {
                 // Listener stopped or cancelled cleanly.
             }
+            await self?.clearListenerTask(id: id)
         }
     }
 
     public func stopHosting() async {
+        listenerTaskID = nil
         listenerTask?.cancel()
         listenerTask = nil
-        await transport.stopListening()
-        for (_, session) in activeSessions {
-            await session.close()
+        let handshakes = Array(pendingHandshakes.values)
+        pendingHandshakes.removeAll()
+        for task in handshakes {
+            task.cancel()
         }
+        await transport.stopListening()
+        let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
+        for entry in sessions {
+            await entry.session.close()
+        }
     }
 
     public func revokePeer(id: UUID) async {
-        if let session = activeSessions.removeValue(forKey: id) {
-            await session.revokeAndClose()
+        let matching = activeSessions.values.filter { $0.peerID == id }
+        for entry in matching {
+            if let removed = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID) {
+                await removed.session.revokeAndClose()
+            }
+        }
+    }
+
+    public func revokePeer(fingerprint: String) async {
+        if let entry = activeSessions.removeValue(forKey: fingerprint) {
+            await entry.session.revokeAndClose()
         }
     }
 
     public func updatePeerScope(id: UUID, scope: DeviceLinkScope, trustDial: TrustDialMode) async {
-        if let session = activeSessions[id] {
-            await session.updateScope(scope, hostTrustDial: trustDial)
+        let matching = activeSessions.values.filter { $0.peerID == id }
+        for entry in matching {
+            await entry.session.updateScope(scope, hostTrustDial: trustDial)
         }
     }
 
     public func updateAllTrustDials(_ trustDial: TrustDialMode) async {
-        for (peerID, session) in activeSessions {
-            if let existing = await lookupPeer(session.channel.peer.fingerprint) {
-                await session.updateScope(existing.grantedScope, hostTrustDial: trustDial)
-            } else {
-                activeSessions.removeValue(forKey: peerID)
-                await session.revokeAndClose()
+        let entries = Array(activeSessions.values)
+        for entry in entries {
+            if let existing = await lookupPeer(entry.fingerprint) {
+                guard activeSessions[entry.fingerprint]?.sessionID == entry.sessionID else { continue }
+                await entry.session.updateScope(existing.grantedScope, hostTrustDial: trustDial)
+            } else if let removed = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID) {
+                await removed.session.revokeAndClose()
             }
         }
     }
@@ -539,14 +613,34 @@ public actor DeviceLinkHostServer {
 
     /// Pushes a live streaming event frame to all connected peers whose `DeviceLinkGate` authorizes `requiredScope`.
     public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .approve) async {
-        for (peerID, session) in activeSessions {
-            do {
-                try await session.emit(event: event, requiredScope: requiredScope)
-            } catch DeviceLinkError.frameTooLarge {
-                continue
-            } catch {
-                activeSessions.removeValue(forKey: peerID)
-                await session.close()
+        let entries = Array(activeSessions.values)
+        guard !entries.isEmpty else { return }
+        let timeout = Self.broadcastTimeout
+        await withTaskGroup(of: Void.self) { group in
+            for entry in entries {
+                let closeStalled: @Sendable () async -> Void = { [weak self] in
+                    await self?.closeSessionIfCurrent(
+                        fingerprint: entry.fingerprint,
+                        sessionID: entry.sessionID
+                    )
+                }
+                group.addTask {
+                    let result = await Self.emitWithTimeout(
+                        session: entry.session,
+                        event: event,
+                        requiredScope: requiredScope,
+                        timeout: timeout,
+                        onTimeout: closeStalled
+                    )
+                    switch result {
+                    case .success:
+                        break
+                    case .failure(DeviceLinkError.frameTooLarge):
+                        break
+                    case .failure:
+                        await closeStalled()
+                    }
+                }
             }
         }
     }
@@ -557,34 +651,117 @@ public actor DeviceLinkHostServer {
         await broadcastEvent(wire, requiredScope: .approve)
     }
 
-    private func acceptIncoming(pipe: any LinkPipe) async {
-        let pairingSecret = activePairing?.invite.isExpired() == false ? activePairing?.invite.preSharedSecretData : nil
+    private func clearListenerTask(id: UUID) {
+        guard listenerTaskID == id else { return }
+        listenerTaskID = nil
+        listenerTask = nil
+    }
+
+    private func removeSessionIfCurrent(fingerprint: String, sessionID: UUID) -> ActivePeerSession? {
+        guard activeSessions[fingerprint]?.sessionID == sessionID else { return nil }
+        return activeSessions.removeValue(forKey: fingerprint)
+    }
+
+    private func closeSessionIfCurrent(fingerprint: String, sessionID: UUID) async {
+        if let removed = removeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID) {
+            await removed.session.close()
+        }
+    }
+
+    private func authorizeCall(
+        fingerprint: String,
+        sessionID: UUID,
+        required: DeviceLinkScope
+    ) async -> Result<PeerContext, DeviceLinkError> {
+        guard activeSessions[fingerprint]?.sessionID == sessionID else {
+            return .failure(.peerRevoked)
+        }
+        guard let existing = await lookupPeer(fingerprint) else {
+            if let removed = removeSessionIfCurrent(fingerprint: fingerprint, sessionID: sessionID) {
+                await removed.session.revokeAndClose()
+            }
+            return .failure(.peerRevoked)
+        }
+        guard let current = activeSessions[fingerprint], current.sessionID == sessionID else {
+            return .failure(.peerRevoked)
+        }
+        let trustDial = await lookupTrustDial()
+        guard let currentAfterTrust = activeSessions[fingerprint], currentAfterTrust.sessionID == sessionID else {
+            return .failure(.peerRevoked)
+        }
+        let effectiveScope = min(existing.grantedScope, Self.scopeCeiling(for: trustDial))
+        await currentAfterTrust.session.updateScope(existing.grantedScope, hostTrustDial: trustDial)
+        guard required.rank <= effectiveScope.rank else {
+            return .failure(.unauthorizedScope(required: required, granted: effectiveScope))
+        }
+        return .success(
+            PeerContext(
+                peerID: existing.id,
+                peerName: existing.name,
+                peerKind: existing.kind,
+                publicKeyFingerprint: fingerprint,
+                effectiveScope: effectiveScope
+            )
+        )
+    }
+
+    private func enqueueIncoming(pipe: any LinkPipe) async {
+        guard pendingHandshakes.count < Self.maxPendingHandshakes else {
+            await pipe.close()
+            return
+        }
+        let handshakeID = UUID()
+        let task = Task { [weak self] in
+            guard let self else {
+                await pipe.close()
+                return
+            }
+            await self.acceptIncoming(pipe: pipe, handshakeID: handshakeID)
+        }
+        pendingHandshakes[handshakeID] = task
+    }
+
+    private func acceptIncoming(pipe: any LinkPipe, handshakeID: UUID) async {
+        defer { pendingHandshakes.removeValue(forKey: handshakeID) }
+
+        let activeInvite = activePairing?.invite.isExpired() == false ? activePairing?.invite : nil
+        let pairingSecret = activeInvite?.preSharedSecretData
+        let pairingID = activeInvite == nil ? nil : activePairingID
+        let lookupPeerFn = self.lookupPeer
         do {
-            // Try paired reconnect first (no PSK), or pairing handshake if a ceremony is active.
-            let channel: SecureChannel
-            if let pairingSecret {
-                channel = try await SecureChannel.establish(
-                    over: pipe,
-                    localIdentity: identity,
-                    isInitiator: false,
-                    expectedPeerFingerprint: nil,
-                    preSharedSecret: pairingSecret
-                )
-            } else {
-                channel = try await SecureChannel.establish(
-                    over: pipe,
-                    localIdentity: identity,
-                    isInitiator: false,
-                    expectedPeerFingerprint: nil,
-                    preSharedSecret: nil
-                )
+            // Resolve empty PSK for already-paired peers so they can reconnect even while a pairing invite is active.
+            let channel = try await Self.establishWithTimeout(
+                over: pipe,
+                localIdentity: identity,
+                preSharedSecret: pairingSecret,
+                timeout: Self.handshakeTimeout,
+                resolvePSK: { peerFingerprint in
+                    if await lookupPeerFn(peerFingerprint) != nil {
+                        return Data()
+                    }
+                    return pairingSecret ?? Data()
+                }
+            )
+
+            guard !Task.isCancelled else {
+                await channel.close()
+                return
             }
 
             let peer = channel.peer
+            let authoritativePeerID: UUID
             let grantedScope: DeviceLinkScope
             if let existing = await lookupPeer(peer.fingerprint) {
+                authoritativePeerID = existing.id
                 grantedScope = existing.grantedScope
-            } else if pairingSecret != nil {
+            } else if pairingSecret != nil,
+                let pairingID,
+                activePairingID == pairingID,
+                activePairing?.invite.isExpired() == false
+            {
+                // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
+                activePairing = nil
+                activePairingID = nil
                 // Default pairing scope: iPhone gets Approve, Mac-to-Mac gets symmetric Tabs Only!
                 let defaultScope: DeviceLinkScope = peer.kind.isMac ? .tabsOnly : .approve
                 let linked = LinkedDevice(
@@ -597,25 +774,161 @@ public actor DeviceLinkHostServer {
                     routes: []
                 )
                 await onPeerPaired(linked)
+                authoritativePeerID = linked.id
                 grantedScope = defaultScope
-                activePairing = nil
             } else {
                 await channel.close()
                 return
             }
 
+            guard !Task.isCancelled else {
+                await channel.close()
+                return
+            }
+
             let trust = await lookupTrustDial()
+            let sessionID = UUID()
             let session = LinkSession(channel: channel, grantedScope: grantedScope, hostTrustDial: trust)
             for cap in capabilities {
-                await session.register(cap)
+                let guarded = AuthorizingLinkCapability(inner: cap) { [weak self] required in
+                    guard let self else { return .failure(.peerRevoked) }
+                    return await self.authorizeCall(
+                        fingerprint: peer.fingerprint,
+                        sessionID: sessionID,
+                        required: required
+                    )
+                }
+                await session.register(guarded)
             }
-            if let displaced = activeSessions.removeValue(forKey: peer.deviceID) {
-                await displaced.close()
+            let entry = ActivePeerSession(
+                sessionID: sessionID,
+                peerID: authoritativePeerID,
+                fingerprint: peer.fingerprint,
+                session: session
+            )
+            if let displaced = activeSessions.removeValue(forKey: peer.fingerprint) {
+                await displaced.session.close()
             }
-            activeSessions[peer.deviceID] = session
+            activeSessions[peer.fingerprint] = entry
+            let watchStream = await session.subscribeEvents(capability: Self.lifecycleEventCapability)
+            Task { [weak self] in
+                for await _ in watchStream {}
+                _ = await self?.removeSessionIfCurrent(fingerprint: peer.fingerprint, sessionID: sessionID)
+            }
             await session.start()
         } catch {
             await pipe.close()
+        }
+    }
+
+    private static func scopeCeiling(for trustDial: TrustDialMode) -> DeviceLinkScope {
+        switch trustDial {
+        case .look: return .tabsOnly
+        case .ask: return .approve
+        case .handsFree: return .fullControl
+        }
+    }
+
+    private nonisolated static func establishWithTimeout(
+        over pipe: any LinkPipe,
+        localIdentity: DeviceIdentity,
+        preSharedSecret: Data?,
+        timeout: Duration,
+        resolvePSK: (@Sendable (_ peerFingerprint: String) async -> Data)? = nil
+    ) async throws -> SecureChannel {
+        let state = Mutex(false)
+        do {
+            return try await withThrowingTaskGroup(of: SecureChannel.self) { group in
+                group.addTask {
+                    let channel = try await SecureChannel.establish(
+                        over: pipe,
+                        localIdentity: localIdentity,
+                        isInitiator: false,
+                        expectedPeerFingerprint: nil,
+                        preSharedSecret: preSharedSecret,
+                        resolvePSK: resolvePSK
+                    )
+                    let won = state.withLock { finished -> Bool in
+                        if finished { return false }
+                        finished = true
+                        return true
+                    }
+                    if !won {
+                        await pipe.close()
+                        throw CancellationError()
+                    }
+                    return channel
+                }
+                group.addTask {
+                    try await Task.sleep(for: timeout)
+                    let shouldClose = state.withLock { finished -> Bool in
+                        if finished { return false }
+                        finished = true
+                        return true
+                    }
+                    if shouldClose {
+                        await pipe.close()
+                    }
+                    throw DeviceLinkError.timeout
+                }
+                guard let channel = try await group.next() else {
+                    throw DeviceLinkError.transportClosed
+                }
+                group.cancelAll()
+                return channel
+            }
+        } catch {
+            let shouldClose = state.withLock { finished -> Bool in
+                if finished { return false }
+                finished = true
+                return true
+            }
+            if shouldClose {
+                await pipe.close()
+            }
+            throw error
+        }
+    }
+
+    private nonisolated static func emitWithTimeout(
+        session: LinkSession,
+        event: LinkStreamEvent,
+        requiredScope: DeviceLinkScope,
+        timeout: Duration,
+        onTimeout: @escaping @Sendable () async -> Void
+    ) async -> Result<Void, Error> {
+        let state = Mutex(false)
+        return await withTaskGroup(of: Result<Void, Error>.self) { group in
+            group.addTask {
+                let result: Result<Void, Error>
+                do {
+                    try await session.emit(event: event, requiredScope: requiredScope)
+                    result = .success(())
+                } catch {
+                    result = .failure(error)
+                }
+                state.withLock { $0 = true }
+                return result
+            }
+            group.addTask {
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return .failure(error)
+                }
+                let timedOut = state.withLock { finished -> Bool in
+                    if finished { return false }
+                    finished = true
+                    return true
+                }
+                if timedOut {
+                    await onTimeout()
+                }
+                return .failure(DeviceLinkError.timeout)
+            }
+            let result = await group.next() ?? .failure(DeviceLinkError.transportClosed)
+            group.cancelAll()
+            return result
         }
     }
 }

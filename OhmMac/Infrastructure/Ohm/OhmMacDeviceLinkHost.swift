@@ -23,6 +23,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let ask: @MainActor () -> AskSessionStore?
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
+    private var eventContinuation: AsyncStream<LinkStreamEvent>.Continuation?
+    private var eventBroadcastTask: Task<Void, Never>?
+    private var trustDialObserver: NSObjectProtocol?
+    private var trustDialTask: Task<Void, Never>?
+    private var lastTrustDial: TrustDialMode = .ask
     private(set) var isHosting = false
 
     // MARK: - Initializers
@@ -47,13 +52,17 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             server = await makeServer()
             self.server = server
         }
+        startEventBroadcaster(for: server)
         await server.startHosting()
         isHosting = true
+        installTrustDialObserver()
     }
 
     func stop() async {
-        await server?.stopHosting()
         isHosting = false
+        removeTrustDialObserver()
+        stopEventBroadcaster()
+        await server?.stopHosting()
     }
 
     func beginPairing() async -> BrowserDeviceInvite? {
@@ -71,11 +80,113 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     func revoke(_ id: UUID) async {
         await server?.revokePeer(id: id)
+        await server?.updateAllTrustDials(Self.currentTrustDial())
+    }
+
+    func updateAllTrustDials(_ dial: TrustDialMode) async {
+        lastTrustDial = dial
+        await server?.updateAllTrustDials(dial)
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
         await server?.updatePeerScope(
             id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: Self.currentTrustDial())
+    }
+
+    private func startEventBroadcaster(for server: DeviceLinkHostServer) {
+        stopEventBroadcaster()
+        let (stream, continuation) = AsyncStream<LinkStreamEvent>.makeStream(bufferingPolicy: .unbounded)
+        eventContinuation = continuation
+        eventBroadcastTask = Task {
+            for await frame in stream {
+                guard !Task.isCancelled else { break }
+                await server.broadcastEvent(frame, requiredScope: .approve)
+            }
+        }
+    }
+
+    private func stopEventBroadcaster() {
+        eventContinuation?.finish()
+        eventContinuation = nil
+        eventBroadcastTask?.cancel()
+        eventBroadcastTask = nil
+    }
+
+    private func installTrustDialObserver() {
+        guard trustDialObserver == nil else { return }
+        lastTrustDial = Self.currentTrustDial()
+        trustDialObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isHosting else { return }
+                let current = Self.currentTrustDial()
+                guard current != self.lastTrustDial else { return }
+                self.lastTrustDial = current
+                let previous = self.trustDialTask
+                self.trustDialTask = Task { [weak self] in
+                    _ = await previous?.value
+                    await self?.server?.updateAllTrustDials(current)
+                }
+            }
+        }
+    }
+
+    private func removeTrustDialObserver() {
+        if let observer = trustDialObserver {
+            NotificationCenter.default.removeObserver(observer)
+            trustDialObserver = nil
+        }
+        trustDialTask?.cancel()
+        trustDialTask = nil
+    }
+
+    nonisolated private static func hasHostLocalFields(_ patch: RemoteProviderSettingsPatch) -> Bool {
+        patch.customBinaryPath != nil || patch.customArguments != nil || patch.homePath != nil
+            || patch.apiKey != nil || patch.addProviderKindID != nil || patch.removeProvider == true
+            || patch.resetProvider == true || patch.authMethod != nil || patch.gcpProject != nil
+            || patch.gcpLocation != nil
+    }
+
+    nonisolated private static func scrubbedForRemote(
+        _ snapshot: RemoteProviderSettingsSnapshot
+    ) -> RemoteProviderSettingsSnapshot {
+        RemoteProviderSettingsSnapshot(
+            checkedAt: snapshot.checkedAt,
+            defaultProviderID: snapshot.defaultProviderID,
+            providers: snapshot.providers.map { status in
+                RemoteProviderStatus(
+                    id: status.id,
+                    baseKindID: status.baseKindID,
+                    title: status.title,
+                    displayNameOverride: status.displayNameOverride,
+                    symbol: status.symbol,
+                    isInstalled: status.isInstalled,
+                    isEnabled: status.isEnabled,
+                    version: status.version,
+                    authStatus: status.authStatus,
+                    authDetail: nil,
+                    signInHint: status.signInHint,
+                    detectedBinaryPath: nil,
+                    customBinaryPath: nil,
+                    defaultArguments: status.defaultArguments,
+                    customArguments: [],
+                    supportsCustomArguments: status.supportsCustomArguments,
+                    isRemovable: status.isRemovable,
+                    defaultModelID: status.defaultModelID,
+                    defaultEffortID: status.defaultEffortID,
+                    authMethod: status.authMethod,
+                    homePath: nil,
+                    gcpProject: nil,
+                    gcpLocation: nil,
+                    hasAPIKey: status.hasAPIKey,
+                    models: status.models
+                )
+            },
+            catalog: snapshot.catalog
+        )
     }
 
     private static func currentTrustDial() -> TrustDialMode {
@@ -106,10 +217,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onStopChatSession: { [weak self] id, _ in await self?.stop(id) ?? false },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
-                        providerSettings.snapshot(forceRefresh: forceRefresh)
+                        Self.scrubbedForRemote(providerSettings.snapshot(forceRefresh: forceRefresh))
                     }.value
                 },
                 onUpdateProviderSettings: { [weak self] patch, _ in
+                    guard !Self.hasHostLocalFields(patch) else {
+                        Self.logger.warning("Rejected remote provider settings patch with host-local fields")
+                        return nil
+                    }
                     let updated: RemoteProviderSettingsSnapshot
                     do {
                         updated = try await Task.detached(priority: .userInitiated) {
@@ -130,7 +245,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                             Task { await store.refreshProviders() }
                         }
                     }
-                    return updated
+                    return Self.scrubbedForRemote(updated)
                 },
                 onRunRemoteAsk: { [weak self] request, _ in
                     await self?.run(request)
@@ -148,7 +263,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func shareableTabs() -> [OhmCore.ShareableTab] {
         let browser = application.browser
         let shown = browser.shownSpace.flatMap { browser.selectedTabID(in: $0.id) }
-        return browser.core.state.workspaces.values.filter(\.kind.keepsAppPreferences)
+        return browser.core.state.workspaces.values
+            .filter { $0.kind.keepsAppPreferences && !$0.kind.isPrivate }
             .flatMap(\.spaces.models)
             .filter { !application.spaceAccess.isLocked($0) }
             .flatMap { space in
@@ -170,7 +286,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func open(_ address: String) -> Bool {
-        guard let url = URL(string: address), url.webScheme != nil, application.browser.openNewTab(url: url) != nil
+        let browser = application.browser
+        guard let url = URL(string: address),
+            let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            !browser.isPrivateBrowsing,
+            !browser.workspaceKind.isPrivate,
+            let targetSpace = browser.shownSpace,
+            !application.spaceAccess.isLocked(targetSpace),
+            isShareableSpace(targetSpace.id),
+            browser.openNewTab(url: url, in: targetSpace.id) != nil
         else { return false }
         NSApp.activate()
         return true
@@ -178,23 +303,46 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     // MARK: - Actions - Ask
 
+    private func isShareableSpace(_ spaceID: UUID) -> Bool {
+        for workspace in application.browser.core.state.workspaces.values {
+            guard let space = workspace.spaces.models.first(where: { $0.id == spaceID }) else { continue }
+            guard workspace.kind.keepsAppPreferences, !workspace.kind.isPrivate else { return false }
+            return !application.spaceAccess.isLocked(space)
+        }
+        return false
+    }
+
+    private func spaceID(forTabID tabID: UUID) -> UUID? {
+        for workspace in application.browser.core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.models.contains(where: { $0.id == tabID }) {
+                return space.id
+            }
+        }
+        return nil
+    }
+
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
+        var spaceIDs = Set<UUID>()
         if let spaceID = thread.spaceID {
-            let spaces = application.browser.core.state.workspaces.values
-                .filter(\.kind.keepsAppPreferences)
-                .flatMap(\.spaces.models)
-            guard let space = spaces.first(where: { $0.id == spaceID }),
-                !application.spaceAccess.isLocked(space)
-            else { return false }
+            spaceIDs.insert(spaceID)
         }
-        return true
+        for turn in thread.turns {
+            if let spaceID = turn.spaceID {
+                spaceIDs.insert(spaceID)
+            }
+        }
+        if let boundTabID = thread.boundTabID, let boundSpaceID = spaceID(forTabID: boundTabID) {
+            spaceIDs.insert(boundSpaceID)
+        }
+        return spaceIDs.allSatisfy(isShareableSpace)
     }
 
     private func installEventForwarderIfNeeded() {
         guard let store = ask(), store.onTurnEvent == nil else { return }
         store.onTurnEvent = { [weak self] threadID, turnID, event in
-            guard let self, let server = self.server,
+            guard let self, self.isHosting,
+                let continuation = self.eventContinuation,
                 let thread = self.ask()?.thread(threadID),
                 self.isShareableThread(thread),
                 let wire = Self.streamEvent(from: event)
@@ -202,7 +350,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             let sequence = self.nextSequence(for: threadID, turnID: turnID, event: wire)
             guard let frame = try? wire.toLinkEvent(sessionID: threadID, turnID: turnID.uuidString, sequence: sequence)
             else { return }
-            Task { await server.broadcastEvent(frame, requiredScope: .approve) }
+            continuation.yield(frame)
         }
     }
 
@@ -293,7 +441,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func answer(_ decision: RemoteApprovalDecisionRequest) -> Bool {
-        guard let ask = ask() else { return false }
+        guard let ask = ask(),
+            let thread = ask.threads.first(where: { thread in
+                thread.turns.last?.pendingApprovals.contains { $0.id == decision.approvalID } == true
+            }),
+            thread.hostDeviceID == nil,
+            isShareableThread(thread)
+        else { return false }
         ask.answer(decision.approvalID, allowed: decision.approved, chosenWorkspacePath: decision.chosenWorkspacePath)
         return true
     }
