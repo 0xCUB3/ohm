@@ -828,14 +828,24 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.setAttachedPage(stagedPage, for: nil)
         store.setAttachments([stagedAttachment], for: nil)
 
-        // Locking the page's Space hides it from the unsaved composer slot immediately.
+        // Locking the page's Space hides it from the unsaved composer slot immediately and reports it locked.
         lockedSpaces.insert(pageSpaceID)
         XCTAssertNil(store.attachedPage(for: nil))
+        XCTAssertTrue(store.hasLockedAttachedPage(for: nil))
         lockedSpaces.remove(pageSpaceID)
         XCTAssertEqual(store.attachedPage(for: nil), stagedPage)
+        XCTAssertFalse(store.hasLockedAttachedPage(for: nil))
 
-        // Starting a drawer/background thread with select: false still moves the unsaved composer state.
-        let drawerThread = store.startThread(select: false)
+        // Background task creation (Command Palette / Selection Dot) must not steal unsaved composer state.
+        let backgroundTask = store.startTask(prompt: "Quick lookup", select: false)
+        XCTAssertEqual(store.selectedThreadID, existingThread.id)
+        XCTAssertEqual(store.draft(for: nil), "Ask about this tab")
+        XCTAssertEqual(store.attachedPage(for: nil), stagedPage)
+        XCTAssertEqual(store.attachments(for: nil), [stagedAttachment])
+        XCTAssertNotEqual(backgroundTask.id, existingThread.id)
+
+        // Explicit composer adoption from Ask Side (select: false) moves the unsaved state onto the new thread.
+        let drawerThread = store.startThread(select: false, adoptsUnsavedComposer: true)
         XCTAssertEqual(store.selectedThreadID, existingThread.id)
         XCTAssertEqual(store.draft(for: nil), "")
         XCTAssertNil(store.attachedPage(for: nil))
@@ -844,14 +854,20 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
         XCTAssertEqual(store.attachments(for: drawerThread.id), [stagedAttachment])
 
-        // Locking either the page's Space or a source's Space hides attachedPage(for:) until unlocked.
+        // Locking either the page's Space or a source's Space hides attachedPage(for:) and blocks submit without clearing state.
         lockedSpaces.insert(pageSpaceID)
         XCTAssertNil(store.attachedPage(for: drawerThread.id))
+        XCTAssertTrue(store.hasLockedAttachedPage(for: drawerThread.id))
+        XCTAssertFalse(store.submit(prompt: "Ask about this tab", in: drawerThread.id, page: nil))
+        XCTAssertEqual(store.draft(for: drawerThread.id), "Ask about this tab")
         lockedSpaces.remove(pageSpaceID)
         XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
+        XCTAssertFalse(store.hasLockedAttachedPage(for: drawerThread.id))
 
         lockedSpaces.insert(sourceSpaceID)
         XCTAssertNil(store.attachedPage(for: drawerThread.id))
+        XCTAssertTrue(store.hasLockedAttachedPage(for: drawerThread.id))
+        XCTAssertFalse(store.submit(prompt: "Ask about this tab", in: drawerThread.id, page: nil))
         lockedSpaces.remove(sourceSpaceID)
         XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
     }

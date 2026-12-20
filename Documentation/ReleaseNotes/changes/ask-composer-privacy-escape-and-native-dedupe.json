@@ -10,7 +10,7 @@
       "id": "ask-unsaved-attached-tab-respects-space-lock",
       "category": "fixed",
       "message": "Hide and block an unsaved attached tab in the Ask composer as soon as its Space locks.",
-      "platforms": ["mac", "ios"]
+      "platforms": ["mac"]
     },
     {
       "id": "ask-composer-escape-preserves-draft",

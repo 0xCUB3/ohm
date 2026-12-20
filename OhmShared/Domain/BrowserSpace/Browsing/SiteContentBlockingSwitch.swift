@@ -17,7 +17,8 @@ struct SiteContentBlockingSwitch: Equatable {
         blocks ? "Turn Off Blocking on \(origin.host)" : "Turn On Blocking on \(origin.host)"
     }
 
-    /// Localized label for the per-site Ad Blocker menu item.
+    /// Localized label for Orbit's per-site Ad Blocker menus and command palettes (distinct from `title`,
+    /// which uses the core's "Turn Off/On Blocking" wording for site controls).
     var menuTitle: String {
         blocks
             ? String(localized: "Pause Ad Blocker on \(origin.host)")

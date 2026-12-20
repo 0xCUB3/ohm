@@ -166,7 +166,7 @@ private struct OrbitAskTabContent: View {
     }
     private var spaceIDForTab: (UUID) -> UUID? {
         guard let browser = model?.browser else { return { _ in nil } }
-        return { tabID in AskSessionStore.spaceID(forTabID: tabID, in: browser.core.state) }
+        return { tabID in browser.core.state.spaceID(forTab: tabID) }
     }
     private var activeThreadID: UUID? {
         let candidate: UUID? =
@@ -756,7 +756,7 @@ private struct OrbitAskTabContent: View {
 
     private func ensureActiveThread() -> BrowserAskThread {
         if let thread { return thread }
-        let created = ask.startThread(select: boundThreadID == nil)
+        let created = ask.startThread(select: boundThreadID == nil, adoptsUnsavedComposer: true)
         if let boundThreadID {
             ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
             boundThreadID.wrappedValue = created.id
