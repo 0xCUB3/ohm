@@ -30,13 +30,7 @@ struct OrbitLiveWebPane: View {
                     .transition(
                         reduceMotion
                             ? .opacity
-                            : .orbitFluidPop(
-                                anchor: .topTrailing,
-                                appearScale: 0.75,
-                                dismissScale: 0.50,
-                                appearBlur: 4,
-                                dismissBlur: 6
-                            )
+                            : .orbitFluidPop(anchor: .topTrailing, dismissBlur: 6)
                     )
                     .zIndex(20)
             }

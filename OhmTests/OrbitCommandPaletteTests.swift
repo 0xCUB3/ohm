@@ -341,6 +341,73 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertTrue(afterCloseIDs.contains("cmd-reopen-closed-tab"))
     }
 
+    func testAskDraftPreservedAcrossDismissAndClearedOnReset() {
+        let controller = OrbitCommandPaletteController()
+
+        // Typing a draft in Ask mode and dismissing (Esc / outside click) preserves it.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        controller.query = "compare swift concurrency and actors"
+        controller.dismiss()
+        XCTAssertEqual(controller.askDraft, "compare swift concurrency and actors")
+
+        // A subsequent ⌘L Search session does not clobber the preserved Ask draft.
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .ask, initialQuery: "https://example.com")
+        XCTAssertEqual(controller.query, "https://example.com")
+        XCTAssertTrue(controller.selectAllOnFocus)
+        controller.dismiss()
+        XCTAssertEqual(controller.askDraft, "compare swift concurrency and actors")
+
+        // Reopening in Ask mode restores the draft without selecting all text.
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "compare swift concurrency and actors")
+        XCTAssertFalse(controller.selectAllOnFocus)
+
+        // Toggling empty Search mode into Ask mode also restores the preserved draft.
+        controller.dismiss()
+        controller.open(mode: .search, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "")
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .ask)
+        XCTAssertEqual(controller.query, "compare swift concurrency and actors")
+
+        // Submitting clears the draft.
+        controller.clearAskDraft()
+        XCTAssertEqual(controller.askDraft, "")
+        XCTAssertEqual(controller.query, "")
+        controller.dismiss()
+
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "")
+
+        // Reopening while already presented in Ask mode preserves live text instead of a stale draft.
+        controller.query = "live ask draft"
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "live ask draft")
+        XCTAssertEqual(controller.askDraft, "live ask draft")
+
+        // Tabbing an Ask draft into Search and resetting for a Space change clears both draft and query.
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertEqual(controller.query, "live ask draft")
+        controller.resetForSpaceChange()
+        XCTAssertEqual(controller.askDraft, "")
+        XCTAssertEqual(controller.query, "")
+    }
+
+    func testContextualAskReturnRouting() {
+        // When a web page is attached: Return -> Side, Option+Return -> full Tab, Command+Return -> Background.
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: true), .sidebar)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: true), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: true), .background)
+        XCTAssertEqual(
+            OrbitAskDispatchDestination.resolve(modifiers: [.command, .shift], hasAttachedPage: true), .background)
+
+        // Without an attached web page (New Tab / Ask tab): Return and Option+Return both open full Tab cleanly.
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: false), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: false), .fullTab)
+        XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: false), .background)
+    }
+
     func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() {
         let openTab = TabState.Seed(
             title: "Open", url: URL(string: "https://shared.example"), placement: .current)

@@ -151,8 +151,8 @@ private struct OrbitFluidPopModifier: ViewModifier {
 extension AnyTransition {
     static func orbitFluidPop(
         anchor: UnitPoint = .center,
-        appearScale: CGFloat = 0.88,
-        dismissScale: CGFloat = 0.84,
+        appearScale: CGFloat = CGFloat(DesignMotion.entranceScale),
+        dismissScale: CGFloat = CGFloat(DesignMotion.entranceScale),
         appearBlur: CGFloat = 4,
         dismissBlur: CGFloat = 5
     ) -> AnyTransition {

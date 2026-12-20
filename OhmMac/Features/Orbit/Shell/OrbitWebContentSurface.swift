@@ -121,17 +121,7 @@ struct OrbitWebContentSurface: View {
                     coordinator: transientBrowsing
                 )
                 .id(peekRequest.id)
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .orbitFluidPop(
-                            anchor: .center,
-                            appearScale: 0.93,
-                            dismissScale: 0.95,
-                            appearBlur: 4,
-                            dismissBlur: 5
-                        )
-                )
+                .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
                 .zIndex(40)
             }
         }

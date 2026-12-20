@@ -240,16 +240,61 @@ struct OrbitSelectionDotOverlay: View {
         .help("Stage open tabs to compare · press Return to send")
     }
     @State private var caretFocusRevision: Int = 0
+    @State private var cardAnchor = CardAnchorBox()
 
     private var secondaryInk: Color { OrbitTokens.secondaryInk(for: colorScheme) }
 
     var body: some View {
         if let anchor = controller.anchor {
             GeometryReader { proxy in
-                if controller.isExpanded {
-                    expandedCard(anchor: anchor, in: proxy.size)
-                } else {
-                    quietDot(anchor: anchor, in: proxy.size)
+                let size = proxy.size
+                let point = Self.beadPosition(for: anchor, in: size)
+                let cardWidth = min(OrbitTokens.askDrawerWidth, max(1, size.width - 32))
+                let edge = anchor.dotNormalizedY * size.height
+                let below = size.height - edge >= min(280, size.height / 2)
+                let margin = anchor.columnRightNormalized * size.width + 12
+                let x =
+                    margin + cardWidth + 16 <= size.width
+                    ? margin : min(size.width - cardWidth - 16, max(16, anchor.dotNormalizedX * size.width - 24))
+                let popAnchor = UnitPoint(
+                    x: min(1, max(0, (point.x - x) / cardWidth)),
+                    y: below ? 0 : 1
+                )
+                let topInset = min(max(16, edge + 16), max(16, size.height - 160))
+                let bottomInset = max(0, min(size.height - 16, max(32, size.height - edge + 16)))
+
+                ZStack(alignment: .topLeading) {
+                    ZStack(alignment: below ? .topLeading : .bottomLeading) {
+                        if controller.isExpanded {
+                            expandedCard(anchor: anchor, in: size, cardWidth: cardWidth, below: below)
+                                .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: popAnchor))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: below ? .topLeading : .bottomLeading)
+                    .padding(.leading, x)
+                    .padding(.top, below ? topInset : 0)
+                    .padding(.bottom, below ? 0 : bottomInset)
+
+                    if !controller.isExpanded {
+                        quietDot(anchor: anchor, at: point)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background {
+                    OrbitSelectionDotDismissMonitor(
+                        isExpanded: controller.isExpanded,
+                        cardAnchor: cardAnchor,
+                        onDismiss: {
+                            if controller.isExpanded {
+                                controller.dismiss()
+                            } else {
+                                controller.hideDotIfCollapsed()
+                            }
+                        }
+                    )
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             .animation(reduceMotion ? nil : OrbitTokens.morphSpring, value: controller.isExpanded)
@@ -267,10 +312,8 @@ struct OrbitSelectionDotOverlay: View {
         return CGPoint(x: x, y: y)
     }
 
-    private func quietDot(anchor: OrbitSelectionDotController.Anchor, in size: CGSize) -> some View {
-        let point = Self.beadPosition(for: anchor, in: size)
-
-        return Button {
+    private func quietDot(anchor: OrbitSelectionDotController.Anchor, at point: CGPoint) -> some View {
+        Button {
             controller.expandFromDot()
             caretFocusRevision &+= 1
         } label: {
@@ -303,14 +346,10 @@ struct OrbitSelectionDotOverlay: View {
         .transition(.opacity)
     }
 
-    private func expandedCard(anchor: OrbitSelectionDotController.Anchor, in size: CGSize) -> some View {
-        let cardWidth = min(OrbitTokens.askDrawerWidth, max(1, size.width - 32))
+    private func expandedCard(
+        anchor: OrbitSelectionDotController.Anchor, in size: CGSize, cardWidth: CGFloat, below: Bool
+    ) -> some View {
         let edge = anchor.dotNormalizedY * size.height
-        let below = size.height - edge >= min(280, size.height / 2)
-        let margin = anchor.columnRightNormalized * size.width + 12
-        let x =
-            margin + cardWidth + 16 <= size.width
-            ? margin : min(size.width - cardWidth - 16, max(16, anchor.dotNormalizedX * size.width - 24))
         let available = max(120, (below ? size.height - edge : edge) - 48)
         let maxAnswerHeight = max(84, min(available - 64, 280))
         return VStack(alignment: .leading, spacing: 8) {
@@ -408,18 +447,18 @@ struct OrbitSelectionDotOverlay: View {
         }
         .padding(12)
         .frame(width: cardWidth)
+        .background {
+            OrbitSelectionDotCardAnchorView { view in
+                cardAnchor.view = view
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .orbitGlassSurface(
             in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
         )
         .orbitHairlineRim(cornerRadius: OrbitTokens.peekCornerRadius)
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
-        .frame(height: max(1, size.height - 32), alignment: below ? .top : .bottom)
-        .offset(
-            x: x,
-            y: below
-                ? min(max(16, edge + 16), max(16, size.height - 160))
-                : max(16, min(size.height - 32, edge - 16)) - (size.height - 32)
-        )
         .onAppear {
             stagedSources = []
             caretFocusRevision &+= 1
@@ -427,7 +466,6 @@ struct OrbitSelectionDotOverlay: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-selection-dot-card")
         .accessibilityValue(controller.isStreaming ? "streaming" : "ready")
-        .transition(.opacity)
     }
 
     private func submitSelection(anchor: OrbitSelectionDotController.Anchor, background: Bool) {
@@ -586,6 +624,131 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
         func stop() {
             for m in monitors { NSEvent.removeMonitor(m) }
             monitors.removeAll()
+        }
+    }
+}
+
+@MainActor
+private final class CardAnchorBox {
+    weak var view: NSView?
+}
+
+private struct OrbitSelectionDotCardAnchorView: NSViewRepresentable {
+    let onAttach: @MainActor (NSView) -> Void
+
+    func makeNSView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        onAttach(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: AnchorView, context: Context) {
+        onAttach(nsView)
+    }
+
+    @MainActor
+    final class AnchorView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+/// Window-scoped passive monitor attached only while the Selection Dot or expanded card is visible.
+private struct OrbitSelectionDotDismissMonitor: NSViewRepresentable {
+    let isExpanded: Bool
+    let cardAnchor: CardAnchorBox
+    let onDismiss: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        update(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: MonitorView, context: Context) {
+        update(nsView)
+    }
+
+    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
+        nsView.stop()
+    }
+
+    private func update(_ view: MonitorView) {
+        view.isExpanded = isExpanded
+        view.cardAnchor = cardAnchor
+        view.onDismiss = onDismiss
+        view.syncMonitor()
+    }
+
+    @MainActor
+    final class MonitorView: NSView {
+        var isExpanded = false
+        var cardAnchor: CardAnchorBox?
+        var onDismiss: @MainActor () -> Void = {}
+        private var monitor: Any?
+        private var tracksClicks = false
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            syncMonitor()
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { stop() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        func syncMonitor() {
+            guard window != nil else {
+                stop()
+                return
+            }
+            if monitor != nil && tracksClicks == isExpanded { return }
+            stop()
+            tracksClicks = isExpanded
+            let mask: NSEvent.EventTypeMask = isExpanded ? [.leftMouseDown] : [.scrollWheel]
+            monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                let type = event.type
+                if type == .scrollWheel {
+                    guard event.momentumPhase.isEmpty else { return event }
+                }
+                let windowNumber = event.windowNumber
+                let location = event.locationInWindow
+                let scrolled =
+                    type == .scrollWheel
+                    && (abs(event.scrollingDeltaY) > 0.5 || abs(event.scrollingDeltaX) > 0.5)
+                MainActor.assumeIsolated {
+                    self?.handle(type: type, windowNumber: windowNumber, location: location, scrolled: scrolled)
+                }
+                return event
+            }
+        }
+
+        func stop() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        private func handle(type: NSEvent.EventType, windowNumber: Int, location: CGPoint, scrolled: Bool) {
+            guard let win = window, win.windowNumber == windowNumber,
+                win.attachedSheet == nil, NSApp.modalWindow == nil
+            else { return }
+            let wasExpanded = isExpanded
+            if wasExpanded {
+                guard type == .leftMouseDown,
+                    let card = cardAnchor?.view, card.window === win, !card.bounds.isEmpty,
+                    !card.convert(card.bounds, to: nil).contains(location)
+                else { return }
+            } else {
+                guard type == .scrollWheel, scrolled else { return }
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.monitor != nil, self.isExpanded == wasExpanded else { return }
+                self.onDismiss()
+            }
         }
     }
 }
