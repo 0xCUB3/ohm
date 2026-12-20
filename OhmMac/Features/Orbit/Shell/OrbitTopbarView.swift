@@ -730,7 +730,7 @@ private struct OrbitDownloadRow: View {
             if let eta = item.telemetry.estimatedTimeRemaining, eta.isFinite, eta >= 1 {
                 let remaining = Duration.seconds(Int64(eta.rounded()))
                     .formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
-                return String(localized: "\(received) of \(totalText) • \(remaining)")
+                return String(localized: "\(received) of \(totalText) · \(remaining)")
             }
             return String(localized: "\(received) of \(totalText)")
         }

@@ -20,6 +20,7 @@ struct OrbitVaultSettingsPane: View {
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
     @State private var selectedSpaceID: UUID?
     @State private var loadedSpaceID: UUID?
+    @State private var reloadGeneration = 0
     @State private var summaries: [VaultCredentialSummary] = []
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var isLoading = false
@@ -292,6 +293,8 @@ struct OrbitVaultSettingsPane: View {
     // MARK: - Actions - Data
 
     private func reload(for targetSpace: SpaceModel? = nil) async {
+        reloadGeneration &+= 1
+        let generation = reloadGeneration
         guard let space = targetSpace ?? selectedSpace, let vault else {
             summaries = []
             auditEntries = []
@@ -314,13 +317,17 @@ struct OrbitVaultSettingsPane: View {
         }
         isLoading = true
         defer {
-            if !Task.isCancelled, selectedSpace?.id == space.id {
+            if !Task.isCancelled, reloadGeneration == generation, selectedSpace?.id == space.id {
                 isLoading = false
             }
         }
         let nextSummaries = (try? await vault.listSummaries(in: space.id, browser: browser)) ?? []
         let recentEntries = await vault.auditLog.recent(limit: 500)
-        guard !Task.isCancelled, selectedSpace?.id == space.id, !spaceAccess.isLocked(space) else {
+        guard !Task.isCancelled,
+            reloadGeneration == generation,
+            selectedSpace?.id == space.id,
+            !spaceAccess.isLocked(space)
+        else {
             return
         }
         summaries = nextSummaries

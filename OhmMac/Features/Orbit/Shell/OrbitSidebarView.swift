@@ -158,6 +158,11 @@ struct OrbitSidebarView: View {
         }
         .animation(reduceMotion ? nil : OrbitTokens.microSpring, value: showsAgentFooter)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            headerWidth = $0
+        }
     }
 
     // MARK: - 40 pt Header Row
@@ -200,66 +205,17 @@ struct OrbitSidebarView: View {
                     iconSize: controlIconSize
                 )
 
-                if isCompact {
-                    compactNavigationControls(size: controlSize, iconSize: controlIconSize)
-                } else {
-                    OrbitNavigationControls(model: model, isLocked: isActiveSpaceLocked)
-                }
+                OrbitNavigationControls(
+                    model: model,
+                    isLocked: isActiveSpaceLocked,
+                    size: controlSize,
+                    iconSize: controlIconSize,
+                    spacing: isCompact ? 0 : 2
+                )
             }
             .padding(.horizontal, OrbitTokens.bezel)
         }
         .frame(height: OrbitTokens.topbarHeight)
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
-        } action: {
-            headerWidth = $0
-        }
-    }
-
-    private func compactNavigationControls(size: CGFloat, iconSize: CGFloat) -> some View {
-        let locked = isActiveSpaceLocked
-        let activePage = locked ? nil : model.pages.activePage
-        let isLoading = activePage?.live.isLoading == true
-
-        return HStack(spacing: 0) {
-            OrbitButton(
-                systemImage: "arrow.left",
-                accessibilityLabel: "Back",
-                isEnabled: !locked && model.pages.canGoBack,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !locked else { return }
-                    model.pages.goBack()
-                }
-            )
-            OrbitButton(
-                systemImage: "arrow.right",
-                accessibilityLabel: "Forward",
-                isEnabled: !locked && model.pages.canGoForward,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !locked else { return }
-                    model.pages.goForward()
-                }
-            )
-            OrbitButton(
-                systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                isEnabled: activePage != nil,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !locked else { return }
-                    if isLoading {
-                        activePage?.stopLoading()
-                    } else {
-                        model.pages.reloadOrStop()
-                    }
-                }
-            )
-        }
     }
 
     // MARK: - 2-Column Favorites Grid
