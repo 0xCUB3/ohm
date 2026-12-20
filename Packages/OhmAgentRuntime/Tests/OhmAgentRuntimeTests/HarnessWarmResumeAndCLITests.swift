@@ -1442,3 +1442,700 @@ struct HarnessApprovalRoutingTests {
         #expect(fired.withLock { $0 })
     }
 }
+
+@Suite("Harness prewarm, graceful interrupt, resume recovery, and ACP session/load")
+struct HarnessPrewarmAndSteerTests {
+    private func makeTempDir(_ prefix: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test("Pre-warm followed by Turn 1 reuses the spawned process across Claude, Codex, and ACP")
+    func prewarmReusedOnFirstTurn() async throws {
+        let dir = try makeTempDir("ohm-prewarm-reuse")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Mock Claude stream-json CLI
+        let claudeScript = dir.appendingPathComponent("mock-claude.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            if msg.get("type") == "user":
+                print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-sonnet-4-6"}), flush=True)
+                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello from claude"}]}}), flush=True)
+                print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "hello from claude"}), flush=True)
+        """.write(to: claudeScript, atomically: true, encoding: .utf8)
+        chmod(claudeScript.path, 0o755)
+
+        let sessionID = UUID()
+        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
+        let claudeReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
+        await claude.prewarm(request: claudeReq)
+        #expect(await claude.hasWarmSession)
+        #expect(await claude.spawnCount == 1)
+        var claudeFinal = ""
+        for await event in await claude.start(request: claudeReq) {
+            if case .completed(let text) = event { claudeFinal = text }
+        }
+        #expect(claudeFinal == "hello from claude")
+        #expect(await claude.spawnCount == 1)
+        await claude.stop()
+
+        // Mock Codex app-server CLI
+        let codexScript = dir.appendingPathComponent("mock-codex.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        if "features" in sys.argv:
+            sys.exit(1)
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "thread/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-prewarm"}}})
+            elif method == "turn/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "hello from codex"}}})
+                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+        """.write(to: codexScript, atomically: true, encoding: .utf8)
+        chmod(codexScript.path, 0o755)
+
+        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        let codexReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
+        await codex.prewarm(request: codexReq)
+        #expect(await codex.hasWarmSession)
+        #expect(await codex.spawnCount == 1)
+        var codexFinal = ""
+        for await event in await codex.start(request: codexReq) {
+            if case .completed(let text) = event { codexFinal = text }
+        }
+        #expect(codexFinal == "hello from codex")
+        #expect(await codex.spawnCount == 1)
+        await codex.stop()
+
+        // Mock ACP agent
+        let acpAgent = try MockACPAgent()
+        defer { acpAgent.remove() }
+        let acp = acpAgent.makeHarness()
+        let acpReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
+        await acp.prewarm(request: acpReq)
+        #expect(await acp.hasWarmSession)
+        #expect(await acp.spawnCount == 1)
+        var acpFinal = ""
+        for await event in await acp.start(request: acpReq) {
+            if case .completed(let text) = event { acpFinal = text }
+        }
+        #expect(acpFinal.contains("first"))
+        #expect(await acp.spawnCount == 1)
+        await acp.stop()
+    }
+
+    private func waitForFile(_ url: URL, timeout: Duration = .seconds(5)) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        while !FileManager.default.fileExists(atPath: url.path) && clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    @Test("Graceful interrupt on steer keeps warm processes alive across Claude, Codex, and ACP")
+    func gracefulInterruptPreservesWarmSession() async throws {
+        let dir = try makeTempDir("ohm-graceful-interrupt")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Claude control_request interrupt
+        let claudeReady = dir.appendingPathComponent("claude-turn1.ready")
+        let claudeScript = dir.appendingPathComponent("mock-claude-int.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, threading
+        lock = threading.Lock()
+        ready_path = \(String(reflecting: claudeReady.path))
+        turn = 0
+        def send(obj):
+            with lock:
+                sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            if msg.get("type") == "user":
+                turn += 1
+                if turn == 1:
+                    send({"type": "system", "subtype": "init", "session_id": "ci-1"})
+                    send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "thinking..."}}})
+                    open(ready_path, "w").close()
+                else:
+                    send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "steered"}]}})
+                    send({"type": "result", "subtype": "success", "is_error": False, "result": "steered"})
+            elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt":
+                send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
+        """.write(to: claudeScript, atomically: true, encoding: .utf8)
+        chmod(claudeScript.path, 0o755)
+
+        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
+        let sessionID = UUID()
+        let firstClaude = await claude.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
+        let claudeConsumer = Task {
+            for await event in firstClaude {
+                if case .textDelta = event { break }
+            }
+        }
+        #expect(await waitForFile(claudeReady))
+        #expect(await claude.interrupt())
+        await claudeConsumer.value
+        #expect(await claude.hasWarmSession)
+        #expect(await claude.spawnCount == 1)
+        var claudeSteered = ""
+        for await event in await claude.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true))
+        {
+            if case .completed(let text) = event { claudeSteered = text }
+        }
+        #expect(claudeSteered == "steered")
+        #expect(await claude.spawnCount == 1)
+        await claude.stop()
+
+        // 2. Codex turn/interrupt
+        let codexReady = dir.appendingPathComponent("codex-turn1.ready")
+        let codexLog = dir.appendingPathComponent("codex-interrupt.jsonl")
+        let codexScript = dir.appendingPathComponent("mock-codex-int.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        if "features" in sys.argv:
+            sys.exit(1)
+        ready_path = \(String(reflecting: codexReady.path))
+        log_path = \(String(reflecting: codexLog.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        turn = 0
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "thread/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-int"}}})
+            elif method == "turn/start":
+                turn += 1
+                if turn == 1:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                    send({"jsonrpc": "2.0", "method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+                    open(ready_path, "w").close()
+                else:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-2"}}})
+                    send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m2", "type": "agentMessage", "text": "steered codex"}}})
+                    send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "completed"}}})
+            elif method == "turn/interrupt":
+                with open(log_path, "a") as f:
+                    f.write(json.dumps(msg.get("params")) + "\\n")
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
+        """.write(to: codexScript, atomically: true, encoding: .utf8)
+        chmod(codexScript.path, 0o755)
+
+        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        _ = await codex.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
+        #expect(await waitForFile(codexReady))
+        #expect(await codex.interrupt())
+        #expect(await codex.hasWarmSession)
+        #expect(await codex.spawnCount == 1)
+        let loggedInterrupt = try String(contentsOf: codexLog, encoding: .utf8)
+        #expect(loggedInterrupt.contains(#""threadId": "thr-int""#))
+        #expect(loggedInterrupt.contains(#""turnId": "turn-1""#))
+        var codexSteered = ""
+        for await event in await codex.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true))
+        {
+            if case .completed(let text) = event { codexSteered = text }
+        }
+        #expect(codexSteered == "steered codex")
+        #expect(await codex.spawnCount == 1)
+        await codex.stop()
+
+        // 3. ACP session/cancel
+        let acpReady = dir.appendingPathComponent("acp-turn1.ready")
+        let acpScript = dir.appendingPathComponent("mock-acp-int.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        ready_path = \(String(reflecting: acpReady.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        pending_prompt_id = None
+        turn = 0
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-int-1"}})
+            elif method == "session/prompt":
+                turn += 1
+                if turn == 1:
+                    pending_prompt_id = rid
+                    open(ready_path, "w").close()
+                else:
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "steered acp"}}}})
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+            elif method == "session/cancel" and pending_prompt_id is not None:
+                send({"jsonrpc": "2.0", "id": pending_prompt_id, "result": {"stopReason": "cancelled"}})
+                pending_prompt_id = None
+        """.write(to: acpScript, atomically: true, encoding: .utf8)
+        chmod(acpScript.path, 0o755)
+
+        let acp = ACPHarness(
+            executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
+            idleTimeoutSeconds: 10.0)
+        _ = await acp.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
+        #expect(await waitForFile(acpReady))
+        #expect(await acp.interrupt())
+        #expect(await acp.hasWarmSession)
+        #expect(await acp.spawnCount == 1)
+        var acpSteered = ""
+        for await event in await acp.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "redirect", persistSession: true))
+        {
+            if case .completed(let text) = event { acpSteered = text }
+        }
+        #expect(acpSteered == "steered acp")
+        #expect(await acp.spawnCount == 1)
+        await acp.stop()
+    }
+
+    @Test("Stale resume ID clears and retries cleanly as a fresh session on Claude and Codex")
+    func staleResumeAutoRecovery() async throws {
+        let dir = try makeTempDir("ohm-resume-recovery")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Claude --resume returns "No conversation found" before any output -> retries with --session-id.
+        let claudeScript = dir.appendingPathComponent("mock-claude-stale.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        has_resume = "--resume" in sys.argv
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            if msg.get("type") == "user":
+                if has_resume:
+                    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["No conversation found with session ID: stale-1"]}), flush=True)
+                    break
+                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "fresh claude"}]}}), flush=True)
+                print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "fresh claude"}), flush=True)
+        """.write(to: claudeScript, atomically: true, encoding: .utf8)
+        chmod(claudeScript.path, 0o755)
+
+        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
+        var claudeFinal = ""
+        for await event in await claude.start(
+            request: HarnessRequest(prompt: "hi", resumeSessionID: "stale-1", persistSession: true))
+        {
+            if case .completed(let text) = event { claudeFinal = text }
+        }
+        #expect(claudeFinal == "fresh claude")
+        #expect(await claude.spawnCount == 2)
+        await claude.stop()
+
+        // Codex thread/resume returns RPC error -> clears stale ID and retries with thread/start.
+        let codexScript = dir.appendingPathComponent("mock-codex-stale.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        if "features" in sys.argv:
+            sys.exit(1)
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "thread/resume":
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
+                break
+            elif method == "thread/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
+            elif method == "turn/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "fresh codex"}}})
+                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+        """.write(to: codexScript, atomically: true, encoding: .utf8)
+        chmod(codexScript.path, 0o755)
+
+        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        var codexFinal = ""
+        for await event in await codex.start(
+            request: HarnessRequest(prompt: "hi", resumeSessionID: "thr-stale", persistSession: true))
+        {
+            if case .completed(let text) = event { codexFinal = text }
+        }
+        #expect(codexFinal == "fresh codex")
+        #expect(await codex.lastThreadID == "thr-fresh")
+        #expect(await codex.spawnCount == 1)
+        await codex.stop()
+    }
+
+    @Test("ACP uses session/load when advertised and falls back to session/new on load failure")
+    func acpSessionLoadAndFallback() async throws {
+        let dir = try makeTempDir("ohm-acp-load")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("methods.jsonl")
+        let failLoadFlag = dir.appendingPathComponent("fail-load")
+        let script = dir.appendingPathComponent("mock-acp-load.py")
+        try """
+        #!/usr/bin/env python3
+        import json, os, sys
+        log_path = \(String(reflecting: logURL.path))
+        fail_flag = \(String(reflecting: failLoadFlag.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            with open(log_path, "a") as f:
+                f.write(json.dumps({"method": method, "params": msg.get("params")}) + "\\n")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "sess-new-1"}})
+            elif method == "session/load":
+                if os.path.exists(fail_flag):
+                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
+                else:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": msg["params"]["sessionId"]}})
+            elif method == "session/prompt":
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "ok"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let sessionID = UUID()
+        let acp = ACPHarness(
+            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
+            idleTimeoutSeconds: 10.0)
+        for await _ in await acp.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "t1", persistSession: true))
+        {}
+        #expect(await acp.canResumeSession(sessionID: sessionID))
+        #expect(await acp.lastSessionID == "sess-new-1")
+
+        // Simulate idle reap, then reconnect via session/load.
+        await acp.stop()
+        for await _ in await acp.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "t2", persistSession: true))
+        {}
+        #expect(await acp.lastSessionID == "sess-new-1")
+
+        // Simulate stale session on server -> falls back to session/new cleanly.
+        try Data().write(to: failLoadFlag)
+        await acp.stop()
+        var recovered = ""
+        for await event in await acp.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "t3", persistSession: true))
+        {
+            if case .completed(let text) = event { recovered = text }
+        }
+        #expect(recovered == "ok")
+        await acp.stop()
+
+        let methods = try String(contentsOf: logURL, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap {
+                (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["method"] as? String
+            }
+        #expect(
+            methods == [
+                "initialize", "session/new", "session/prompt",
+                "initialize", "session/load", "session/prompt",
+                "initialize", "session/load", "session/new", "session/prompt",
+            ])
+    }
+
+    @Test("stop() during an in-flight prewarm prevents start() from running a turn")
+    func stopDuringInFlightPrewarmCancelsTurn() async throws {
+        let dir = try makeTempDir("ohm-prewarm-stop")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let readyFlag = dir.appendingPathComponent("ready")
+        let promptsLog = dir.appendingPathComponent("prompts.log")
+        let script = dir.appendingPathComponent("slow-prewarm-acp.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, time
+        ready_path = \(String(reflecting: readyFlag.path))
+        prompts_path = \(String(reflecting: promptsLog.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                with open(ready_path, "w") as f:
+                    f.write("1")
+                time.sleep(0.35)
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
+            elif method == "session/prompt":
+                with open(prompts_path, "a") as f:
+                    f.write(msg["params"]["prompt"][0]["text"] + "\\n")
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "should-not-run"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
+            idleTimeoutSeconds: 10.0)
+        let req = HarnessRequest(sessionID: UUID(), prompt: "late turn", persistSession: true)
+
+        let prewarmTask = Task { await harness.prewarm(request: req) }
+        let deadline = Date().addingTimeInterval(2.0)
+        while !FileManager.default.fileExists(atPath: readyFlag.path), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: readyFlag.path))
+
+        let startTask = Task {
+            var events: [HarnessEvent] = []
+            for await event in await harness.start(request: req) {
+                events.append(event)
+            }
+            return events
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        await harness.stop()
+        let events = await startTask.value
+        await prewarmTask.value
+
+        #expect(events.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: promptsLog.path))
+    }
+
+    @Test("Adopted pre-warmed session is not killed by spare timer during an active turn")
+    func spareTimerDoesNotKillActiveAdoptedTurn() async throws {
+        let dir = try makeTempDir("ohm-spare-timer")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let script = dir.appendingPathComponent("slow-turn-acp.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, time
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "spare-sess-1"}})
+            elif method == "session/prompt":
+                time.sleep(1.3)
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "survived"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+
+        let harness = ACPHarness(
+            executablePath: "/usr/bin/python3",
+            arguments: [script.path],
+            displayName: "MockACP",
+            idleTimeoutSeconds: 10.0,
+            warmIdleTimeoutSeconds: 10.0,
+            spareWarmIdleTimeoutSeconds: 1.0)
+        let req = HarnessRequest(sessionID: UUID(), prompt: "wait longer than spare timer", persistSession: true)
+        await harness.prewarm(request: req)
+        #expect(await harness.hasWarmSession)
+
+        var finalText = ""
+        for await event in await harness.start(request: req) {
+            if case .completed(let text) = event { finalText = text }
+        }
+        #expect(finalText == "survived")
+        #expect(await harness.warmSessionReuseCount == 1)
+        #expect(await harness.hasWarmSession)
+        await harness.stop()
+    }
+
+    @Test("Failed ACP session/load and stale Claude/Codex resume deliver resumeFallbackPrompt")
+    func staleResumeDeliversFallbackPrompt() async throws {
+        let dir = try makeTempDir("ohm-fallback-prompt")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. ACP session/load fails -> falls back to session/new with resumeFallbackPrompt.
+        let acpLog = dir.appendingPathComponent("acp-prompts.jsonl")
+        let acpScript = dir.appendingPathComponent("acp-fail-load.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        log_path = \(String(reflecting: acpLog.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+            elif method == "session/load":
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
+            elif method == "session/new":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-fresh"}})
+            elif method == "session/prompt":
+                with open(log_path, "a") as f:
+                    f.write(json.dumps(msg["params"]["prompt"][0]["text"]) + "\\n")
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "acp-ok"}}}})
+                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+        """.write(to: acpScript, atomically: true, encoding: .utf8)
+        chmod(acpScript.path, 0o755)
+
+        let acp = ACPHarness(
+            executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
+            idleTimeoutSeconds: 10.0)
+        for await _ in await acp.start(
+            request: HarnessRequest(
+                prompt: "short",
+                resumeFallbackPrompt: "HISTORY + short",
+                resumeSessionID: "stale-acp-id",
+                persistSession: true))
+        {}
+        await acp.stop()
+        let acpPrompts = try String(contentsOf: acpLog, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { try? JSONDecoder().decode(String.self, from: Data($0.utf8)) }
+        #expect(acpPrompts == ["HISTORY + short"])
+
+        // 2. Claude stale --resume -> retries fresh with resumeFallbackPrompt.
+        let claudeLog = dir.appendingPathComponent("claude-prompts.jsonl")
+        let claudeScript = dir.appendingPathComponent("claude-stale.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        log_path = \(String(reflecting: claudeLog.path))
+        line = sys.stdin.readline()
+        payload = json.loads(line)
+        with open(log_path, "a") as f:
+            f.write(json.dumps({"resume": "--resume" in sys.argv, "content": payload["message"]["content"]}) + "\\n")
+        if "--resume" in sys.argv:
+            print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "No conversation found with session ID"}), flush=True)
+        else:
+            print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "claude-ok"}]}}), flush=True)
+            print(json.dumps({"type": "result", "subtype": "success", "result": "claude-ok"}), flush=True)
+            _ = sys.stdin.readline()
+        """.write(to: claudeScript, atomically: true, encoding: .utf8)
+        chmod(claudeScript.path, 0o755)
+
+        let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
+        var claudeFinal = ""
+        for await event in await claude.start(
+            request: HarnessRequest(
+                prompt: "short",
+                resumeFallbackPrompt: "HISTORY + short",
+                resumeSessionID: "stale-claude-id",
+                persistSession: true))
+        {
+            if case .completed(let text) = event { claudeFinal = text }
+        }
+        await claude.stop()
+        #expect(claudeFinal == "claude-ok")
+        let claudeEntries = try String(contentsOf: claudeLog, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        #expect(claudeEntries.count == 2)
+        #expect(claudeEntries[0]["content"] as? String == "short")
+        #expect(claudeEntries[1]["content"] as? String == "HISTORY + short")
+
+        // 3. Codex thread/resume failure -> starts fresh with resumeFallbackPrompt.
+        let codexLog = dir.appendingPathComponent("codex-prompts.jsonl")
+        let codexScript = dir.appendingPathComponent("codex-stale.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        log_path = \(String(reflecting: codexLog.path))
+        def send(obj):
+            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+        for raw in sys.stdin:
+            raw = raw.strip()
+            if not raw:
+                continue
+            msg = json.loads(raw)
+            rid, method = msg.get("id"), msg.get("method")
+            if method == "initialize":
+                send({"jsonrpc": "2.0", "id": rid, "result": {}})
+            elif method == "thread/resume":
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
+                break
+            elif method == "thread/start":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
+            elif method == "turn/start":
+                with open(log_path, "a") as f:
+                    f.write(json.dumps(msg["params"]["input"][0]["text"]) + "\\n")
+                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "codex-ok"}}})
+                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+        """.write(to: codexScript, atomically: true, encoding: .utf8)
+        chmod(codexScript.path, 0o755)
+
+        let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
+        var codexFinal = ""
+        for await event in await codex.start(
+            request: HarnessRequest(
+                prompt: "short",
+                resumeFallbackPrompt: "HISTORY + short",
+                resumeSessionID: "thr-stale",
+                persistSession: true))
+        {
+            if case .completed(let text) = event { codexFinal = text }
+        }
+        await codex.stop()
+        #expect(codexFinal == "codex-ok")
+        let codexPrompts = try String(contentsOf: codexLog, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { try? JSONDecoder().decode(String.self, from: Data($0.utf8)) }
+        #expect(codexPrompts == ["HISTORY + short"])
+    }
+}

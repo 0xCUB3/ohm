@@ -387,6 +387,15 @@ public enum SubprocessLifecycle {
             return false
         }
     }
+
+    /// Returns a process-local cache stamp combining resolved path, mtime, ctime, and file size.
+    /// Returns `nil` when the file cannot be stat'd.
+    static func fileStatStamp(_ path: String) -> String? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return
+            "\(path)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)|\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)|\(st.st_size)"
+    }
 }
 
 /// Splits a child's stdout into `\n`-terminated lines. Raw bytes are buffered until a newline, so a JSON event split
@@ -969,6 +978,9 @@ public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIte
 public struct HarnessRequest: Sendable {
     public let sessionID: UUID
     public let prompt: String
+    /// Optional handoff-wrapped prompt used only when resuming a saved session fails and the harness
+    /// falls back to a fresh session before producing any output.
+    public let resumeFallbackPrompt: String?
     public let systemPrompt: String?
     /// Optional per-turn dynamic browser context (active tab, snapshot, memory recall) passed in the
     /// user turn when reusing a pre-warmed persistent harness whose static system prompt is already loaded.
@@ -1002,14 +1014,32 @@ public struct HarnessRequest: Sendable {
     /// The neutral folder harnesses launch from when no workspace is bound: never the app's own cwd.
     var neutralLaunchDirectory: URL { FileManager.default.temporaryDirectory }
 
+    /// Resolves the working directory a CLI harness spawns in. Guard and Private turns always use
+    /// the neutral temp directory so repo context never leaks or slows down startup.
+    public static func resolvedSpawnDirectory(
+        workingDirectory: URL?,
+        permissionMode: HarnessPermissionMode,
+        isPrivateSpace: Bool,
+        hasMCPSocket: Bool
+    ) -> URL {
+        let effective: HarnessPermissionMode = isPrivateSpace || workingDirectory == nil ? .guardMode : permissionMode
+        let isGuardBrowser = effective != .fullAccess && hasMCPSocket
+        guard !isGuardBrowser, effective == .fullAccess, let workingDirectory else {
+            return FileManager.default.temporaryDirectory
+        }
+        return workingDirectory
+    }
+
     /// Where a CLI harness runs: the bound workspace in Full Access, else the neutral folder. Guard turns have no
     /// shell or file tools of their own, so a repo cwd only feeds the CLI's repo context: Codex spends 9-19 s on
     /// per-thread git work on the first persisted turn, and Claude adds the repo's git status to every model call.
     var spawnDirectory: URL {
-        guard !isGuardBrowserTurn, effectivePermissionMode == .fullAccess, let workingDirectory else {
-            return neutralLaunchDirectory
-        }
-        return workingDirectory
+        Self.resolvedSpawnDirectory(
+            workingDirectory: workingDirectory,
+            permissionMode: permissionMode,
+            isPrivateSpace: policyContext.isPrivateSpace,
+            hasMCPSocket: !(mcpSocketPath ?? "").isEmpty
+        )
     }
 
     /// Combined `systemPrompt` and `dynamicContextPrompt` for cold spawns that take the full system prompt at startup.
@@ -1113,9 +1143,36 @@ public struct HarnessRequest: Sendable {
         return "\(dyn)\n\n## User Request\n\(prompt)"
     }
 
+    var fallbackPrompt: String {
+        resumeFallbackPrompt ?? prompt
+    }
+
+    func withPrompt(_ newPrompt: String) -> HarnessRequest {
+        HarnessRequest(
+            sessionID: sessionID,
+            prompt: newPrompt,
+            resumeFallbackPrompt: resumeFallbackPrompt,
+            systemPrompt: systemPrompt,
+            dynamicContextPrompt: dynamicContextPrompt,
+            model: model,
+            reasoningEffort: reasoningEffort,
+            fastMode: fastMode,
+            fastTierID: fastTierID,
+            workingDirectory: workingDirectory,
+            policyContext: policyContext,
+            permissionMode: permissionMode,
+            mcpSocketPath: mcpSocketPath,
+            mcpNonce: mcpNonce,
+            resumeSessionID: resumeSessionID,
+            persistSession: persistSession,
+            isToolCallBusy: isToolCallBusy
+        )
+    }
+
     public init(
         sessionID: UUID = UUID(),
         prompt: String,
+        resumeFallbackPrompt: String? = nil,
         systemPrompt: String? = nil,
         dynamicContextPrompt: String? = nil,
         model: String? = nil,
@@ -1133,6 +1190,7 @@ public struct HarnessRequest: Sendable {
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
+        self.resumeFallbackPrompt = policyContext.isPrivateSpace ? nil : resumeFallbackPrompt
         self.systemPrompt = systemPrompt
         self.dynamicContextPrompt = policyContext.isPrivateSpace ? nil : dynamicContextPrompt
         self.model = model
@@ -1153,6 +1211,10 @@ public struct HarnessRequest: Sendable {
 public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
     var hasWarmSession: Bool { get async }
+    var lastSessionID: String? { get async }
+    func canResumeSession(sessionID: UUID) async -> Bool
+    func prewarm(request: HarnessRequest) async
+    func interrupt() async -> Bool
     func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent>
     func stop() async
 }
@@ -1161,4 +1223,10 @@ extension HarnessTransport {
     public var hasWarmSession: Bool {
         get async { false }
     }
+    public var lastSessionID: String? {
+        get async { nil }
+    }
+    public func canResumeSession(sessionID: UUID) async -> Bool { false }
+    public func prewarm(request: HarnessRequest) async {}
+    public func interrupt() async -> Bool { false }
 }

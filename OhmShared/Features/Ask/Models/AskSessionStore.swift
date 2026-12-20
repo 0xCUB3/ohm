@@ -36,6 +36,7 @@ final class AskSessionStore {
 
     private static let fullAccessKey = "ohm.ask.fullAccess"
     private static let deltaBatchInterval: Duration = .milliseconds(50)
+    private static let prewarmDebounce: Duration = .milliseconds(150)
 
     // MARK: - Variables
 
@@ -119,6 +120,11 @@ final class AskSessionStore {
     /// Threads currently visible on screen per Ask surface (full tab, drawer), so
     /// completions mark unread iff no surface is showing the thread.
     @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
+    /// Pending thread UUID reserved by an unsaved draft composer pre-warm so
+    /// `startThread` adopts the exact pre-warmed socket and harness session.
+    @ObservationIgnored private var reservedDraftThreadID: UUID?
+    @ObservationIgnored private var reservedDraftSpaceID: UUID?
+    @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     /// Approval IDs currently awaiting remote host confirmation.
     private(set) var resolvingApprovalIDs: Set<UUID> = []
     /// Concise inline delivery error messages for failed remote approval responses, by approval ID.
@@ -395,13 +401,22 @@ final class AskSessionStore {
         select: Bool = true,
         adoptsUnsavedComposer: Bool? = nil
     ) -> BrowserAskThread {
+        let shouldAdopt = adoptsUnsavedComposer ?? select
+        let threadID: UUID
+        if shouldAdopt, runsLocally, hostDeviceID == nil, let reserved = reservedDraftThreadID {
+            threadID = reserved
+            reservedDraftThreadID = nil
+            reservedDraftSpaceID = nil
+        } else {
+            threadID = UUID()
+        }
         let thread = BrowserAskThread(
-            id: UUID(), title: String(localized: "New Thread"),
+            id: threadID, title: String(localized: "New Thread"),
             hostDeviceID: runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id,
             workspacePath: workspacePath, providerID: defaultProviderID, modelID: defaultModelID,
             effortID: defaultEffortID)
         threads.insert(thread, at: 0)
-        if adoptsUnsavedComposer ?? select {
+        if shouldAdopt {
             if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
             if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
             if let files = attachmentsByThreadID.removeValue(forKey: nil) { attachmentsByThreadID[thread.id] = files }
@@ -411,6 +426,89 @@ final class AskSessionStore {
         }
         save()
         return thread
+    }
+
+    /// Schedules a debounced local pre-warm for `threadID` (or reserves a draft
+    /// UUID when `threadID == nil`). Never runs for remote hosts, Private Spaces,
+    /// or locked Spaces.
+    func schedulePrewarm(
+        threadID: UUID?,
+        spaceID: UUID?,
+        isPrivateSpace: Bool,
+        isSpaceLocked: Bool
+    ) {
+        guard let local, !isPrivateSpace, !isSpaceLocked else {
+            cancelScheduledPrewarm(clearDraftReservation: true)
+            return
+        }
+        cancelScheduledPrewarm()
+        let targetThread = threadID.flatMap { thread($0) }
+        if let targetThread {
+            guard targetThread.hostDeviceID == nil, !targetThread.isRunning else { return }
+            if let hook = self.isSpaceLocked,
+                !isThreadVisible(targetThread, isSpaceLocked: hook, spaceIDForTab: spaceIDForTab ?? { _ in nil })
+            {
+                return
+            }
+        } else if threadID != nil {
+            return
+        }
+        let readinessProviderID = targetThread?.providerID ?? defaultProviderID
+        guard let readinessProvider = provider(readinessProviderID) ?? providers.first(where: \.isReady),
+            readinessProvider.isReady
+        else { return }
+        let resolvedThreadID: UUID
+        if let threadID {
+            resolvedThreadID = threadID
+        } else if let reserved = reservedDraftThreadID, reservedDraftSpaceID == spaceID {
+            resolvedThreadID = reserved
+        } else {
+            let fresh = UUID()
+            reservedDraftThreadID = fresh
+            reservedDraftSpaceID = spaceID
+            resolvedThreadID = fresh
+        }
+        let providerID = targetThread != nil ? targetThread?.providerID : defaultProviderID
+        let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
+        let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
+        let workspacePath = targetThread?.workspacePath
+        let fullAccess = grantsFullAccess
+        let page = attachedPage(for: threadID)
+        let boundTabID = targetThread?.boundTabID
+        let effectiveSpaceID = targetThread?.spaceID ?? spaceID
+        prewarmTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.prewarmDebounce)
+            guard !Task.isCancelled, let self else { return }
+            if let active = self.thread(resolvedThreadID), active.isRunning || active.hostDeviceID != nil {
+                return
+            }
+            if let hook = self.isSpaceLocked, let effectiveSpaceID, hook(effectiveSpaceID) {
+                if self.reservedDraftThreadID == resolvedThreadID {
+                    self.reservedDraftThreadID = nil
+                    self.reservedDraftSpaceID = nil
+                }
+                return
+            }
+            await local.prewarm(
+                threadID: resolvedThreadID,
+                providerID: providerID,
+                modelID: modelID,
+                effortID: effortID,
+                workspacePath: workspacePath,
+                fullAccess: fullAccess,
+                page: page,
+                boundTabID: boundTabID,
+                spaceID: effectiveSpaceID)
+        }
+    }
+
+    func cancelScheduledPrewarm(clearDraftReservation: Bool = false) {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        if clearDraftReservation {
+            reservedDraftThreadID = nil
+            reservedDraftSpaceID = nil
+        }
     }
 
     func draft(for id: UUID?) -> String {
@@ -1253,6 +1351,7 @@ final class AskSessionStore {
 
     /// Stops every turn and lets each backend go, as the app quits.
     func shutdown() async {
+        cancelScheduledPrewarm(clearDraftReservation: true)
         for id in threads.filter(\.isRunning).map(\.id) { stop(id) }
         await local?.shutdown()
         await remote.shutdown()

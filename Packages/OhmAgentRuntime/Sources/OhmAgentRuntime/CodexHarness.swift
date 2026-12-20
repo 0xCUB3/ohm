@@ -81,6 +81,7 @@ public actor CodexHarness: HarnessTransport {
         var nextRPCID: Int
         var threadUsage: CodexThreadUsage?
         let key: WarmKey
+        var didFallbackFromResume: Bool = false
     }
 
     private struct CatalogCacheEntry: Sendable {
@@ -88,6 +89,57 @@ public actor CodexHarness: HarnessTransport {
         let modifiedTime: TimeInterval
         let fileSize: Int64
         let catalogData: Data
+    }
+
+    private enum AppServerStartResult: Sendable {
+        case started(WarmAppServerSession)
+        case resumeFailed(String)
+        case failed
+    }
+
+    private final class ActiveTurnBox: Sendable {
+        private struct State {
+            var inWriteFD: Int32
+            var threadID: String
+            var turnID: String?
+            var rpcID: Int
+            var interrupted = false
+            var settled = false
+        }
+
+        private let state: Mutex<State>
+
+        init(inWriteFD: Int32, threadID: String, interruptRPCID: Int) {
+            self.state = Mutex(State(inWriteFD: inWriteFD, threadID: threadID, rpcID: interruptRPCID))
+        }
+
+        func setTurnID(_ turnID: String) {
+            state.withLock { if $0.turnID == nil { $0.turnID = turnID } }
+        }
+
+        func prepareInterrupt() -> (fd: Int32, rpcID: Int, threadID: String, turnID: String)? {
+            state.withLock {
+                guard !$0.settled, $0.inWriteFD >= 0, !$0.threadID.isEmpty, let turnID = $0.turnID, !turnID.isEmpty
+                else { return nil }
+                $0.interrupted = true
+                return ($0.inWriteFD, $0.rpcID, $0.threadID, turnID)
+            }
+        }
+
+        func hasTurnIDOrSettled() -> Bool {
+            state.withLock { $0.settled || ($0.turnID?.isEmpty == false) }
+        }
+
+        func wasInterrupted() -> Bool {
+            state.withLock { $0.interrupted }
+        }
+
+        func markSettled() {
+            state.withLock {
+                $0.settled = true
+                $0.inWriteFD = -1
+            }
+        }
     }
 
     // MARK: - Static Variables
@@ -98,6 +150,7 @@ public actor CodexHarness: HarnessTransport {
     }
 
     static let appServerFailureTTL: TimeInterval = 30.0
+    private static let interruptSettleTimeout: Duration = .seconds(2)
     private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
     private static let supportedFeaturesCache = Mutex<[String: CachedFeatures]>([:])
@@ -134,14 +187,20 @@ public actor CodexHarness: HarnessTransport {
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
     private let warmIdleTimeoutSeconds: TimeInterval
+    private let spareWarmIdleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
     private var activePID: pid_t?
+    private var activeTurnBox: ActiveTurnBox?
     private let liveHandshakePID = LivePIDBox()
     private var profileTempDir: URL?
     private var streamTask: Task<Void, Never>?
     private var turnGeneration = 0
+    private var prewarmTask: Task<Void, Never>?
+    private var prewarmKey: WarmKey?
+    private var prewarmGeneration = 0
     private var warmSession: WarmAppServerSession?
     private var idleReapTask: Task<Void, Never>?
+    private var idleReapGeneration = 0
     /// Persisted Codex thread IDs per Ohm session so `exec --json` fallback preserves multi-turn continuity too.
     private var startedThreadIDs: [UUID: String] = [:]
     public private(set) var warmSessionReuseCount: Int = 0
@@ -164,6 +223,7 @@ public actor CodexHarness: HarnessTransport {
         ohmMCPBaseArgs: [String] = ["mcp"],
         idleTimeoutSeconds: TimeInterval = 180.0,
         warmIdleTimeoutSeconds: TimeInterval = 600.0,
+        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
         priorThreadUsage: CodexThreadUsage? = nil,
         extraEnvironment: [String: String] = [:]
     ) {
@@ -175,22 +235,147 @@ public actor CodexHarness: HarnessTransport {
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
         self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
+        self.spareWarmIdleTimeoutSeconds = max(1.0, spareWarmIdleTimeoutSeconds)
         self.priorThreadUsage = priorThreadUsage
         self.extraEnvironment = extraEnvironment
     }
 
     // MARK: - Actions - Lifecycle
 
+    public func prewarm(request: HarnessRequest) async {
+        guard mode == .appServer,
+            request.persistSession,
+            streamTask == nil,
+            !Self.isAppServerUnavailable(forExecutable: executablePath)
+        else { return }
+        let requestedKey = WarmKey(request: request)
+        let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
+        let resumeMatchesWarm = explicitResume == nil || explicitResume == warmSession?.threadID
+        if let warm = warmSession,
+            warm.key == requestedKey,
+            resumeMatchesWarm,
+            SubprocessLifecycle.isRunning(warm.child.pid)
+        {
+            return
+        }
+        if let pending = prewarmTask {
+            if prewarmKey == requestedKey {
+                await pending.value
+                return
+            }
+            cancelPrewarm()
+        }
+        teardownWarmSession()
+        prewarmGeneration += 1
+        let generation = prewarmGeneration
+        let effectiveResumeID = explicitResume ?? startedThreadIDs[request.sessionID]
+        let execPath = executablePath
+        let packageRoot = nativePackageRoot
+        let ohmPath = ohmBinaryPath
+        let baseMCPArgs = ohmMCPBaseArgs
+        let idleTimeout = idleTimeoutSeconds
+        let extraEnv = extraEnvironment
+        let codexHome = Self.codexHomeURL(extraEnvironment: extraEnv)
+
+        prewarmKey = requestedKey
+        let task = Task.detached { [weak self] in
+            guard let self else { return }
+            guard !Task.isCancelled else {
+                await self.finishPrewarm(generation: generation, session: nil)
+                return
+            }
+            var result = Self.spawnAndStartAppServer(
+                executablePath: execPath,
+                packageRoot: packageRoot,
+                extraEnvironment: extraEnv,
+                codexHome: codexHome,
+                ohmBinaryPath: ohmPath,
+                ohmMCPBaseArgs: baseMCPArgs,
+                request: request,
+                key: requestedKey,
+                resumeThreadID: effectiveResumeID,
+                timeoutSeconds: min(idleTimeout, 20.0),
+                initialUsage: nil,
+                handshakePIDBox: self.liveHandshakePID
+            )
+            if case .resumeFailed = result, !Task.isCancelled {
+                await self.clearThreadID(for: request.sessionID)
+                result = Self.spawnAndStartAppServer(
+                    executablePath: execPath,
+                    packageRoot: packageRoot,
+                    extraEnvironment: extraEnv,
+                    codexHome: codexHome,
+                    ohmBinaryPath: ohmPath,
+                    ohmMCPBaseArgs: baseMCPArgs,
+                    request: request,
+                    key: requestedKey,
+                    resumeThreadID: nil,
+                    timeoutSeconds: min(idleTimeout, 20.0),
+                    initialUsage: nil,
+                    handshakePIDBox: self.liveHandshakePID
+                )
+                if case .started(var fresh) = result {
+                    fresh.didFallbackFromResume = effectiveResumeID != nil
+                    result = .started(fresh)
+                }
+            }
+            if case .started(let session) = result {
+                await self.incrementSpawnCount()
+                await self.finishPrewarm(generation: generation, session: session)
+            } else {
+                await self.finishPrewarm(generation: generation, session: nil)
+            }
+        }
+        prewarmTask = task
+        await task.value
+    }
+
+    public func interrupt() async -> Bool {
+        guard let stream = streamTask, let box = activeTurnBox else { return false }
+        let clock = ContinuousClock()
+        let turnIDDeadline = clock.now.advanced(by: .milliseconds(300))
+        while !box.hasTurnIDOrSettled() && clock.now < turnIDDeadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        guard let info = box.prepareInterrupt() else { return false }
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": info.rpcID,
+            "method": "turn/interrupt",
+            "params": ["threadId": info.threadID, "turnId": info.turnID],
+        ]
+        guard SubprocessLifecycle.writeJSONLine(payload, to: info.fd) else { return false }
+        let settleDeadline = clock.now.advanced(by: Self.interruptSettleTimeout)
+        while streamTask != nil && clock.now < settleDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if streamTask != nil { return false }
+        await stream.value
+        return hasWarmSession
+    }
+
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        idleReapTask?.cancel()
-        idleReapTask = nil
+        cancelIdleReap()
         if streamTask != nil {
             await stop()
         }
-        turnGeneration += 1
+        turnGeneration &+= 1
         let generation = turnGeneration
 
         let requestedKey = WarmKey(request: request)
+        if let pending = prewarmTask {
+            if prewarmKey == requestedKey {
+                await pending.value
+                cancelIdleReap()
+                guard generation == turnGeneration, !Task.isCancelled else {
+                    return AsyncStream { $0.finish() }
+                }
+            } else {
+                cancelPrewarm()
+            }
+        }
+        cancelIdleReap()
+
         let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
         let effectiveResumeID = explicitResume ?? (request.persistSession ? startedThreadIDs[request.sessionID] : nil)
         let usageBaseline = explicitResume == nil ? lastThreadUsage : priorThreadUsage
@@ -232,25 +417,48 @@ public actor CodexHarness: HarnessTransport {
 
                 // 1. Reuse warm app-server (or cold-spawn app-server when mode == .appServer).
                 var activeWarm = resumed
+                var attemptResumeID = effectiveResumeID
+                var activeRequest =
+                    (resumed?.didFallbackFromResume == true) ? request.withPrompt(request.fallbackPrompt) : request
                 if activeWarm == nil,
                     transportMode == .appServer,
                     !Self.isAppServerUnavailable(forExecutable: execPath)
                 {
-                    activeWarm = Self.spawnAndStartAppServer(
+                    var startResult = Self.spawnAndStartAppServer(
                         executablePath: execPath,
                         packageRoot: packageRoot,
                         extraEnvironment: extraEnv,
                         codexHome: codexHome,
                         ohmBinaryPath: ohmPath,
                         ohmMCPBaseArgs: baseMCPArgs,
-                        request: request,
+                        request: activeRequest,
                         key: requestedKey,
-                        resumeThreadID: effectiveResumeID,
+                        resumeThreadID: attemptResumeID,
                         timeoutSeconds: min(idleTimeout, 20.0),
                         initialUsage: usageBaseline,
                         handshakePIDBox: self.liveHandshakePID
                     )
-                    if activeWarm != nil {
+                    if case .resumeFailed = startResult, attemptResumeID != nil, !Task.isCancelled {
+                        attemptResumeID = nil
+                        activeRequest = request.withPrompt(request.fallbackPrompt)
+                        await self.clearThreadID(for: request.sessionID)
+                        startResult = Self.spawnAndStartAppServer(
+                            executablePath: execPath,
+                            packageRoot: packageRoot,
+                            extraEnvironment: extraEnv,
+                            codexHome: codexHome,
+                            ohmBinaryPath: ohmPath,
+                            ohmMCPBaseArgs: baseMCPArgs,
+                            request: activeRequest,
+                            key: requestedKey,
+                            resumeThreadID: nil,
+                            timeoutSeconds: min(idleTimeout, 20.0),
+                            initialUsage: nil,
+                            handshakePIDBox: self.liveHandshakePID
+                        )
+                    }
+                    if case .started(let session) = startResult {
+                        activeWarm = session
                         await self.incrementSpawnCount()
                     } else if !Task.isCancelled {
                         Self.markAppServerUnavailable(forExecutable: execPath)
@@ -258,20 +466,30 @@ public actor CodexHarness: HarnessTransport {
                 }
 
                 if var warm = activeWarm {
-                    await self.setActivePID(warm.child.pid)
+                    warm.didFallbackFromResume = false
+                    let turnBox = ActiveTurnBox(
+                        inWriteFD: warm.child.inWriteFD, threadID: warm.threadID,
+                        interruptRPCID: warm.nextRPCID + 1)
+                    await self.setActiveTurn(pid: warm.child.pid, box: turnBox)
                     let turnResult = await Self.runAppServerTurn(
                         warm: &warm,
-                        request: request,
+                        request: activeRequest,
                         idleTimeout: idleTimeout,
+                        turnBox: turnBox,
                         continuation: continuation
                     )
+                    let wasInterrupted = turnBox.wasInterrupted()
+                    turnBox.markSettled()
+                    await self.clearActiveTurnBox(turnBox)
                     if turnResult.didDispatch {
                         await self.recordThread(
                             sessionID: request.sessionID, persist: request.persistSession,
                             id: warm.threadID, usage: warm.threadUsage ?? usageBaseline)
-                        if turnResult.succeeded && !Task.isCancelled && request.persistSession
+                        let canPark =
+                            (turnResult.succeeded || (wasInterrupted && turnResult.sawTurnCompleted))
+                            && !Task.isCancelled && request.persistSession
                             && SubprocessLifecycle.isRunning(warm.child.pid)
-                        {
+                        if canPark {
                             if !(await self.parkWarmSession(warm)) { Self.cleanupWarm(warm) }
                         } else {
                             Self.cleanupWarm(warm)
@@ -307,9 +525,9 @@ public actor CodexHarness: HarnessTransport {
                     mode: .execJSON,
                     ohmBinaryPath: ohmPath,
                     ohmMCPBaseArgs: baseMCPArgs,
-                    request: request,
+                    request: activeRequest,
                     leanProfile: profile,
-                    overrideResumeID: effectiveResumeID,
+                    overrideResumeID: attemptResumeID ?? "",
                     packageRoot: packageRoot,
                     extraEnvironment: extraEnv,
                     codexHome: codexHome
@@ -388,7 +606,7 @@ public actor CodexHarness: HarnessTransport {
                     watchdog.cancel()
                     await self.recordThread(
                         sessionID: request.sessionID, persist: request.persistSession,
-                        id: threadID ?? effectiveResumeID, usage: threadUsage ?? usageBaseline)
+                        id: threadID ?? attemptResumeID, usage: threadUsage ?? usageBaseline)
                     continuation.yield(.completed(finalText: finalText))
                     continuation.finish()
                     SubprocessLifecycle.reapAfterGrace(pid: childPID)
@@ -417,7 +635,7 @@ public actor CodexHarness: HarnessTransport {
                     }
                     await self.recordThread(
                         sessionID: request.sessionID, persist: request.persistSession,
-                        id: threadID ?? effectiveResumeID, usage: threadUsage ?? usageBaseline)
+                        id: threadID ?? attemptResumeID, usage: threadUsage ?? usageBaseline)
                     continuation.finish()
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                     SubprocessLifecycle.reap(pid: childPID)
@@ -430,12 +648,15 @@ public actor CodexHarness: HarnessTransport {
     }
 
     public func stop() async {
-        idleReapTask?.cancel()
-        idleReapTask = nil
+        turnGeneration &+= 1
+        cancelPrewarm()
+        cancelIdleReap()
         liveHandshakePID.takeAndTerminate()
         let priorStream = streamTask
         streamTask?.cancel()
         streamTask = nil
+        activeTurnBox?.markSettled()
+        activeTurnBox = nil
         teardownWarmSession()
         if let pid = activePID {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
@@ -472,11 +693,21 @@ public actor CodexHarness: HarnessTransport {
 
     // MARK: - Mutators
 
-    private func setActivePID(_ pid: pid_t) { activePID = pid }
+    private func setActiveTurn(pid: pid_t, box: ActiveTurnBox) {
+        activePID = pid
+        activeTurnBox = box
+    }
+    private func clearActiveTurnBox(_ box: ActiveTurnBox) {
+        if activeTurnBox === box { activeTurnBox = nil }
+    }
     private func incrementSpawnCount() { spawnCount += 1 }
     private func recordSpawn(pid: pid_t) {
         activePID = pid
         spawnCount += 1
+    }
+
+    private func clearThreadID(for sessionID: UUID) {
+        startedThreadIDs.removeValue(forKey: sessionID)
     }
 
     private func recordThread(sessionID: UUID, persist: Bool, id: String?, usage: CodexThreadUsage?) {
@@ -492,28 +723,70 @@ public actor CodexHarness: HarnessTransport {
         if generation == turnGeneration { streamTask = nil }
     }
 
+    private func cancelPrewarm() {
+        prewarmGeneration += 1
+        prewarmKey = nil
+        prewarmTask?.cancel()
+        prewarmTask = nil
+    }
+
+    private func finishPrewarm(generation: Int, session: WarmAppServerSession?) {
+        guard generation == prewarmGeneration else {
+            if let session { Self.cleanupWarm(session) }
+            return
+        }
+        prewarmTask = nil
+        prewarmKey = nil
+        guard let session else { return }
+        guard streamTask == nil, SubprocessLifecycle.isRunning(session.child.pid) else {
+            Self.cleanupWarm(session)
+            return
+        }
+        if !parkWarmSession(session, timeoutSeconds: spareWarmIdleTimeoutSeconds) {
+            Self.cleanupWarm(session)
+        }
+    }
+
     private func clearProcessState(ifPID pid: pid_t?) {
         guard activePID == pid else { return }
         activePID = nil
         cleanupTempDir()
     }
 
-    private func parkWarmSession(_ session: WarmAppServerSession) -> Bool {
+    private func parkWarmSession(_ session: WarmAppServerSession, timeoutSeconds: TimeInterval? = nil) -> Bool {
         guard !Task.isCancelled else { return false }
         teardownWarmSession()
         warmSession = session
         activePID = session.child.pid
-        scheduleIdleReap()
+        scheduleIdleReap(timeoutSeconds: timeoutSeconds ?? warmIdleTimeoutSeconds)
         return true
     }
 
-    private func scheduleIdleReap() {
+    private func cancelIdleReap() {
+        idleReapGeneration &+= 1
         idleReapTask?.cancel()
-        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
+        idleReapTask = nil
+    }
+
+    private func reapWarmIfIdle(reapGeneration: Int, turnGeneration expectedTurnGeneration: Int) async {
+        guard reapGeneration == idleReapGeneration,
+            expectedTurnGeneration == turnGeneration,
+            streamTask == nil,
+            activeTurnBox == nil,
+            prewarmTask == nil
+        else { return }
+        await stop()
+    }
+
+    private func scheduleIdleReap(timeoutSeconds: TimeInterval) {
+        cancelIdleReap()
+        let reapGeneration = idleReapGeneration
+        let expectedTurnGeneration = turnGeneration
+        let timeoutNs = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
-            await self?.stop()
+            await self?.reapWarmIfIdle(reapGeneration: reapGeneration, turnGeneration: expectedTurnGeneration)
         }
     }
 
@@ -595,16 +868,17 @@ public actor CodexHarness: HarnessTransport {
         extraEnvironment: [String: String] = [:]
     ) -> Set<String>? {
         let resolved = resolvedExecutablePath(executablePath)
-        if let cached = supportedFeaturesCache.withLock({ $0[resolved] }) {
-            switch cached {
-            case .advertised(let features): return features
-            case .unavailable: return nil
-            }
-        }
         guard let expanded = HarnessDiscovery.expandTildePath(resolved),
             FileManager.default.isExecutableFile(atPath: expanded)
         else {
             return nil
+        }
+        let cacheKey = SubprocessLifecycle.fileStatStamp(expanded) ?? expanded
+        if let cached = supportedFeaturesCache.withLock({ $0[cacheKey] }) {
+            switch cached {
+            case .advertised(let features): return features
+            case .unavailable: return nil
+            }
         }
         var env = SubprocessLifecycle.loginEnvironment(base: nil, nonce: nil)
         for (key, value) in extraEnvironment {
@@ -646,7 +920,7 @@ public actor CodexHarness: HarnessTransport {
             return features.isEmpty ? nil : features
         }()
         supportedFeaturesCache.withLock {
-            $0[resolved] = parsed.map(CachedFeatures.advertised) ?? .unavailable
+            $0[cacheKey] = parsed.map(CachedFeatures.advertised) ?? .unavailable
         }
         return parsed
     }
@@ -685,7 +959,7 @@ public actor CodexHarness: HarnessTransport {
         timeoutSeconds: TimeInterval,
         initialUsage: CodexThreadUsage? = nil,
         handshakePIDBox: LivePIDBox? = nil
-    ) -> WarmAppServerSession? {
+    ) -> AppServerStartResult {
         var profileDir: URL?
         var catalogPath: String?
         if request.isGuardBrowserTurn,
@@ -712,14 +986,14 @@ public actor CodexHarness: HarnessTransport {
             handshakePIDBox?.set(spawned.pid)
         case .failure:
             cleanupProfileDir()
-            return nil
+            return .failed
         }
         defer { handshakePIDBox?.clear(ifMatching: child.pid) }
 
-        func abortHandshake() -> WarmAppServerSession? {
+        func abortHandshake(_ result: AppServerStartResult = .failed) -> AppServerStartResult {
             SubprocessLifecycle.closeAndReap(child)
             cleanupProfileDir()
-            return nil
+            return result
         }
         if Task.isCancelled { return abortHandshake() }
 
@@ -771,7 +1045,13 @@ public actor CodexHarness: HarnessTransport {
         while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if let id = obj["id"] as? Int, id == 2 {
-                if obj["error"] != nil { return abortHandshake() }
+                if let err = obj["error"] as? [String: Any] {
+                    if threadMethod == "thread/resume" {
+                        let message = (err["message"] as? String) ?? "thread/resume failed"
+                        return abortHandshake(.resumeFailed(message))
+                    }
+                    return abortHandshake()
+                }
                 let result = obj["result"] as? [String: Any]
                 let thread = result?["thread"] as? [String: Any]
                 threadID = (thread?["id"] as? String) ?? ""
@@ -782,17 +1062,18 @@ public actor CodexHarness: HarnessTransport {
         }
         guard !threadID.isEmpty else { return abortHandshake() }
 
-        return WarmAppServerSession(
-            child: child,
-            readBuffer: buffer,
-            profileTempDir: profileDir,
-            threadID: threadID,
-            approvalPolicy: key.approvalPolicy,
-            resolvedModel: resolvedModel?.isEmpty == true ? nil : resolvedModel,
-            nextRPCID: 3,
-            threadUsage: initialUsage,
-            key: key
-        )
+        return .started(
+            WarmAppServerSession(
+                child: child,
+                readBuffer: buffer,
+                profileTempDir: profileDir,
+                threadID: threadID,
+                approvalPolicy: key.approvalPolicy,
+                resolvedModel: resolvedModel?.isEmpty == true ? nil : resolvedModel,
+                nextRPCID: 3,
+                threadUsage: initialUsage,
+                key: key
+            ))
     }
 
     static let supportedApprovalMethods: Set<String> = [
@@ -959,15 +1240,17 @@ public actor CodexHarness: HarnessTransport {
         warm: inout WarmAppServerSession,
         request: HarnessRequest,
         idleTimeout: TimeInterval,
+        turnBox: ActiveTurnBox,
         continuation: AsyncStream<HarnessEvent>.Continuation
-    ) async -> (didDispatch: Bool, succeeded: Bool) {
+    ) async -> (didDispatch: Bool, succeeded: Bool, sawTurnCompleted: Bool) {
         let rpcID = warm.nextRPCID
-        warm.nextRPCID += 1
+        // Reserve rpcID + 1 for a potential turn/interrupt request.
+        warm.nextRPCID += 2
         let turnParams = appServerTurnStartParams(threadID: warm.threadID, request: request)
         guard !Task.isCancelled,
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "id": rpcID, "method": "turn/start", "params": turnParams], to: warm.child.inWriteFD)
-        else { return (false, false) }
+        else { return (false, false, false) }
 
         var emittedModel = (request.model?.isEmpty == false ? request.model : nil) ?? warm.resolvedModel
         if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
@@ -1023,10 +1306,20 @@ public actor CodexHarness: HarnessTransport {
                 continue
             }
 
-            if let id = obj["id"] as? Int, id == rpcID, let err = obj["error"] as? [String: Any] {
-                continuation.yield(
-                    .failed(message: (err["message"] as? String) ?? "codex app-server turn/start failed"))
-                return (true, false)
+            if let id = obj["id"] as? Int, id == rpcID {
+                if let err = obj["error"] as? [String: Any] {
+                    continuation.yield(
+                        .failed(message: (err["message"] as? String) ?? "codex app-server turn/start failed"))
+                    return (true, false, false)
+                }
+                if let result = obj["result"] as? [String: Any],
+                    let turn = result["turn"] as? [String: Any],
+                    let turnID = (turn["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                    !turnID.isEmpty
+                {
+                    turnBox.setTurnID(turnID)
+                }
+                continue
             }
 
             let method = (obj["method"] as? String) ?? ""
@@ -1034,6 +1327,13 @@ public actor CodexHarness: HarnessTransport {
             switch method {
             case "turn/started", "model/rerouted":
                 let turn = params?["turn"] as? [String: Any]
+                if method == "turn/started",
+                    let turnID = ((turn?["id"] as? String) ?? (params?["turnId"] as? String))?.trimmingCharacters(
+                        in: .whitespacesAndNewlines),
+                    !turnID.isEmpty
+                {
+                    turnBox.setTurnID(turnID)
+                }
                 let rawModel =
                     (params?["toModel"] as? String) ?? (turn?["model"] as? String) ?? (params?["model"] as? String)
                 if let model = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1100,10 +1400,10 @@ public actor CodexHarness: HarnessTransport {
             )
         }
 
-        if Task.isCancelled { return (true, false) }
+        if Task.isCancelled { return (true, false, sawTurnCompleted) }
         if sawFailure {
             continuation.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
-            return (true, false)
+            return (true, false, sawTurnCompleted)
         }
         guard sawTurnCompleted else {
             let message =
@@ -1113,10 +1413,10 @@ public actor CodexHarness: HarnessTransport {
                     warm.child.stderr.annotate("codex app-server exited before turn.completed")
                 }
             continuation.yield(.failed(message: message))
-            return (true, false)
+            return (true, false, false)
         }
         continuation.yield(.completed(finalText: turnState.finalText))
-        return (true, true)
+        return (true, true, true)
     }
 
     struct AppServerTurnState {

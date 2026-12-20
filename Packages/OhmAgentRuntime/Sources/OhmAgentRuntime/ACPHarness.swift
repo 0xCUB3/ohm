@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// Transport C: Standard Agent Client Protocol (ACP) JSON-RPC 2.0 stdio subprocess adapter.
 /// Supports `agy`, `antigravity-acp`, `opencode acp`, `gemini --experimental-acp`, `goose acp`,
@@ -7,18 +8,78 @@ import Foundation
 public actor ACPHarness: HarnessTransport {
     public nonisolated let kind: HarnessKind = .acp
 
+    private struct WarmKey: Equatable, Sendable {
+        let workingDirectoryPath: String
+        let mcpSocketPath: String?
+        let mcpNonce: String?
+        let permissionMode: HarnessPermissionMode
+        let persistSession: Bool
+
+        init(request: HarnessRequest) {
+            self.workingDirectoryPath = request.spawnDirectory.path
+            self.mcpSocketPath = request.mcpSocketPath
+            self.mcpNonce = request.mcpNonce
+            self.permissionMode = request.effectivePermissionMode
+            self.persistSession = request.persistSession
+        }
+    }
+
     private struct WarmSession: Sendable {
         let child: SubprocessLifecycle.PersistentChild
         var readBuffer: LineBuffer
         let sessionID: String
         var nextRPCID: Int
-        let workingDirectoryPath: String
-        let mcpSocketPath: String?
-        let permissionMode: HarnessPermissionMode
+        let key: WarmKey
+        let hasSentTurn: Bool
+        let didLoadExisting: Bool
+        let didFallbackFromResume: Bool
+        let supportsLoadSession: Bool
         var initialModelID: String?
         var resolvedModelID: String?
         var effortConfigID: String?
         var appliedEffortValue: String?
+    }
+
+    private final class ActiveTurnBox: Sendable {
+        private struct State {
+            var inWriteFD: Int32
+            var sessionID: String
+            var interrupted = false
+            var settled = false
+        }
+
+        private let state: Mutex<State>
+
+        init(inWriteFD: Int32, sessionID: String) {
+            self.state = Mutex(State(inWriteFD: inWriteFD, sessionID: sessionID))
+        }
+
+        func setSessionID(_ sessionID: String) {
+            state.withLock { $0.sessionID = sessionID }
+        }
+
+        func prepareInterrupt() -> (fd: Int32, sessionID: String)? {
+            state.withLock {
+                guard !$0.settled, $0.inWriteFD >= 0, !$0.sessionID.isEmpty else { return nil }
+                $0.interrupted = true
+                return ($0.inWriteFD, $0.sessionID)
+            }
+        }
+
+        func hasSessionOrSettled() -> Bool {
+            state.withLock { $0.settled || !$0.sessionID.isEmpty }
+        }
+
+        func wasInterrupted() -> Bool {
+            state.withLock { $0.interrupted }
+        }
+
+        func markSettled() {
+            state.withLock {
+                $0.settled = true
+                $0.inWriteFD = -1
+            }
+        }
     }
 
     struct CallError: Error {
@@ -31,6 +92,10 @@ public actor ACPHarness: HarnessTransport {
         }
     }
 
+    // MARK: - Static Variables
+
+    private static let interruptSettleTimeout: Duration = .seconds(2)
+
     // MARK: - Variables
 
     private let executablePath: String
@@ -40,15 +105,24 @@ public actor ACPHarness: HarnessTransport {
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
     private let warmIdleTimeoutSeconds: TimeInterval
+    private let spareWarmIdleTimeoutSeconds: TimeInterval
     private let authMethodID: String?
     private let extraEnvironment: [String: String]
     private let strippedEnvironmentKeys: Set<String>
     private var activePID: pid_t?
+    private var activeTurnBox: ActiveTurnBox?
     private var streamTask: Task<Void, Never>?
     /// Bumped per turn so a cancelled turn finishing late can't clear the next turn's `streamTask`.
     private var turnGeneration = 0
+    private var prewarmTask: Task<Void, Never>?
+    private var prewarmKey: WarmKey?
+    private var prewarmGeneration = 0
     private var warmSession: WarmSession?
     private var idleReapTask: Task<Void, Never>?
+    private var idleReapGeneration = 0
+    private var supportsLoadSession = false
+    private var startedSessionIDs: [UUID: String] = [:]
+    public private(set) var lastSessionID: String?
     public private(set) var warmSessionReuseCount: Int = 0
     /// Agent processes spawned by this harness (turn 2+ on a warm session spawns none).
     public private(set) var spawnCount: Int = 0
@@ -56,6 +130,10 @@ public actor ACPHarness: HarnessTransport {
     public var hasWarmSession: Bool {
         guard let warm = warmSession else { return false }
         return !warm.sessionID.isEmpty && SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
+    public func canResumeSession(sessionID: UUID) async -> Bool {
+        supportsLoadSession && startedSessionIDs[sessionID] != nil
     }
 
     // MARK: - Initializers
@@ -68,6 +146,7 @@ public actor ACPHarness: HarnessTransport {
         ohmMCPBaseArgs: [String] = ["mcp"],
         idleTimeoutSeconds: TimeInterval = 180.0,
         warmIdleTimeoutSeconds: TimeInterval = 600.0,
+        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
         authMethodID: String? = nil,
         extraEnvironment: [String: String] = [:],
         strippedEnvironmentKeys: Set<String> = []
@@ -79,6 +158,7 @@ public actor ACPHarness: HarnessTransport {
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
         self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
+        self.spareWarmIdleTimeoutSeconds = max(1.0, spareWarmIdleTimeoutSeconds)
         self.authMethodID = authMethodID
         self.extraEnvironment = extraEnvironment
         self.strippedEnvironmentKeys = strippedEnvironmentKeys
@@ -86,25 +166,164 @@ public actor ACPHarness: HarnessTransport {
 
     // MARK: - Actions - Lifecycle
 
+    public func prewarm(request: HarnessRequest) async {
+        guard request.persistSession, streamTask == nil else { return }
+        let requestedKey = WarmKey(request: request)
+        if let warm = warmSession,
+            warm.key == requestedKey,
+            SubprocessLifecycle.isRunning(warm.child.pid)
+        {
+            return
+        }
+        if let pending = prewarmTask {
+            if prewarmKey == requestedKey {
+                await pending.value
+                return
+            }
+            cancelPrewarm()
+        }
+        teardownWarmSession()
+        prewarmGeneration += 1
+        let generation = prewarmGeneration
+        let execPath = executablePath
+        let args = arguments
+        let agentName = displayName
+        let ohmPath = ohmExecutablePath
+        let baseMCPArgs = ohmMCPBaseArgs
+        let idleTimeout = idleTimeoutSeconds
+        let configuredAuthMethod = authMethodID
+        let extraEnv = extraEnvironment
+        let strippedEnv = strippedEnvironmentKeys
+        let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
+        let effectiveResumeID = explicitResume ?? startedSessionIDs[request.sessionID]
+
+        prewarmKey = requestedKey
+        let task = Task.detached { [weak self] in
+            guard let self else { return }
+            guard !Task.isCancelled else {
+                await self.finishPrewarm(generation: generation, session: nil)
+                return
+            }
+            let environment = Self.childEnvironment(
+                nonce: request.mcpNonce,
+                extraEnvironment: extraEnv,
+                strippedEnvironmentKeys: strippedEnv
+            )
+            let child: SubprocessLifecycle.PersistentChild
+            switch SubprocessLifecycle.spawnPersistentChild(
+                arguments: [execPath] + args,
+                environment: environment,
+                workingDirectory: request.spawnDirectory
+            ) {
+            case .success(let spawned):
+                child = spawned
+                await self.incrementSpawnCount()
+            case .failure:
+                await self.finishPrewarm(generation: generation, session: nil)
+                return
+            }
+            let clock = ActivityClock()
+            let watchdog = clock.startWatchdog(timeoutSeconds: min(idleTimeout, 20.0)) {
+                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+            }
+            defer { watchdog.cancel() }
+            var readBuffer = LineBuffer()
+            var deniedPermission = false
+            do throws(CallError) {
+                var session = try await Self.prepareSession(
+                    child: child,
+                    readBuffer: &readBuffer,
+                    clock: clock,
+                    request: request,
+                    key: requestedKey,
+                    agentName: agentName,
+                    execPath: execPath,
+                    ohmPath: ohmPath,
+                    baseMCPArgs: baseMCPArgs,
+                    configuredAuthMethod: configuredAuthMethod,
+                    resumeSessionID: effectiveResumeID,
+                    deniedPermission: &deniedPermission,
+                    onResumeCleared: { await self.clearSessionID(for: request.sessionID) }
+                )
+                try await Self.applyModelAndEffort(
+                    session: &session,
+                    request: request,
+                    agentName: agentName,
+                    clock: clock,
+                    deniedPermission: &deniedPermission
+                )
+                await self.recordSessionMetadata(
+                    requestSessionID: request.sessionID,
+                    acpSessionID: session.sessionID,
+                    supportsLoadSession: session.supportsLoadSession,
+                    persist: request.persistSession
+                )
+                await self.finishPrewarm(generation: generation, session: session)
+            } catch {
+                SubprocessLifecycle.closeAndReap(child)
+                await self.finishPrewarm(generation: generation, session: nil)
+            }
+        }
+        prewarmTask = task
+        await task.value
+    }
+
+    public func interrupt() async -> Bool {
+        guard let stream = streamTask, let box = activeTurnBox else { return false }
+        let clock = ContinuousClock()
+        let readyDeadline = clock.now.advanced(by: .milliseconds(300))
+        while !box.hasSessionOrSettled() && clock.now < readyDeadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        guard let info = box.prepareInterrupt() else { return false }
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": ["sessionId": info.sessionID],
+        ]
+        guard SubprocessLifecycle.writeJSONLine(payload, to: info.fd) else { return false }
+        let settleDeadline = clock.now.advanced(by: Self.interruptSettleTimeout)
+        while streamTask != nil && clock.now < settleDeadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if streamTask != nil { return false }
+        await stream.value
+        return hasWarmSession
+    }
+
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        idleReapTask?.cancel()
-        idleReapTask = nil
+        cancelIdleReap()
         if streamTask != nil {
             await stop()
         }
-        turnGeneration += 1
+        turnGeneration &+= 1
         let generation = turnGeneration
 
-        let cwd = request.spawnDirectory.path
+        let requestedKey = WarmKey(request: request)
+        if let pending = prewarmTask {
+            if prewarmKey == requestedKey {
+                await pending.value
+                cancelIdleReap()
+                guard generation == turnGeneration, !Task.isCancelled else {
+                    return AsyncStream { $0.finish() }
+                }
+            } else {
+                cancelPrewarm()
+            }
+        }
+        cancelIdleReap()
+
         let agentName = displayName
         let idleTimeout = idleTimeoutSeconds
+        let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
+        let effectiveResumeID = explicitResume ?? (request.persistSession ? startedSessionIDs[request.sessionID] : nil)
 
         var warm: WarmSession?
+        let resumeMatchesWarm = explicitResume == nil || explicitResume == warmSession?.sessionID
         if request.persistSession,
             let candidate = warmSession,
-            candidate.workingDirectoryPath == cwd,
-            candidate.mcpSocketPath == request.mcpSocketPath,
-            candidate.permissionMode == request.effectivePermissionMode,
+            candidate.key == requestedKey,
+            resumeMatchesWarm,
             SubprocessLifecycle.isRunning(candidate.child.pid)
         {
             warmSession = nil
@@ -139,7 +358,9 @@ public actor ACPHarness: HarnessTransport {
             }
         }
         // The actor knows the PID before any blocking read, so stop() can always kill a child that hangs mid-handshake.
+        let turnBox = ActiveTurnBox(inWriteFD: child.inWriteFD, sessionID: warm?.sessionID ?? "")
         activePID = child.pid
+        activeTurnBox = turnBox
         let ohmPath = ohmExecutablePath
         let resumed = warm
         let baseMCPArgs = ohmMCPBaseArgs
@@ -158,6 +379,8 @@ public actor ACPHarness: HarnessTransport {
                 var keepWarm = false
                 defer {
                     watchdog.cancel()
+                    turnBox.markSettled()
+                    Task { await self.clearActiveTurnBox(turnBox) }
                     if !keepWarm {
                         SubprocessLifecycle.closeAndReap(child)
                         Task { await self.clearActivePID(matching: child.pid) }
@@ -172,146 +395,74 @@ public actor ACPHarness: HarnessTransport {
                 var ohmMCPCallIDs: Set<String> = []
                 var deniedPermissionInTurn = false
                 let hasOhmMCP = !(request.mcpSocketPath ?? "").isEmpty
-                func call(
-                    _ method: String,
-                    _ params: [String: Any],
-                    id: Int,
-                    onNotification: ([String: Any]) -> Void = { _ in }
-                ) async throws(CallError) -> [String: Any] {
-                    try await Self.call(
-                        method, params: params, id: id, child: child, agentName: agentName, buffer: &readBuffer,
-                        clock: clock, permissionMode: request.effectivePermissionMode,
-                        policyContext: request.policyContext, hasOhmMCP: hasOhmMCP,
-                        deniedPermission: &deniedPermissionInTurn, onNotification: onNotification
-                    )
-                }
 
                 do throws(CallError) {
-                    var sessionID = resumed?.sessionID ?? ""
-                    var promptID = resumed?.nextRPCID ?? 3
-                    var initialModelID = resumed?.initialModelID
-                    var resolvedModelID = resumed?.resolvedModelID
-                    var effortConfigID = resumed?.effortConfigID
-                    var appliedEffortValue = resumed?.appliedEffortValue
-                    if resumed == nil {
-                        var rpcID = 1
-                        let initResult = try await call(
-                            "initialize",
-                            [
-                                "protocolVersion": 1,
-                                "clientInfo": ["name": "ohm", "version": "1.0.0"],
-                                "clientCapabilities": [
-                                    "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
-                                ],
-                            ], id: rpcID)
-                        rpcID += 1
-                        let authMethods = Self.parseAuthMethodIDs(from: initResult)
-                        let resolvedAuthMethod = Self.resolveAuthMethodID(
-                            configured: configuredAuthMethod,
-                            authMethods: authMethods,
-                            displayName: agentName,
-                            executablePath: execPath
+                    var session: WarmSession
+                    if let resumed {
+                        session = resumed
+                    } else {
+                        session = try await Self.prepareSession(
+                            child: child,
+                            readBuffer: &readBuffer,
+                            clock: clock,
+                            request: request,
+                            key: requestedKey,
+                            agentName: agentName,
+                            execPath: execPath,
+                            ohmPath: ohmPath,
+                            baseMCPArgs: baseMCPArgs,
+                            configuredAuthMethod: configuredAuthMethod,
+                            resumeSessionID: effectiveResumeID,
+                            deniedPermission: &deniedPermissionInTurn,
+                            onResumeCleared: { await self.clearSessionID(for: request.sessionID) }
                         )
-                        let hasConfiguredAuth =
-                            configuredAuthMethod?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                        let shouldAuthenticateEagerly =
-                            hasConfiguredAuth
-                            || Self.isAntigravityAgent(displayName: agentName, executablePath: execPath)
-                        var attemptedAuth = false
-                        if shouldAuthenticateEagerly, let methodID = resolvedAuthMethod {
-                            attemptedAuth = true
-                            do throws(CallError) {
-                                _ = try await call("authenticate", ["methodId": methodID], id: rpcID)
-                                rpcID += 1
-                            } catch {
-                                throw CallError(
-                                    code: error.code,
-                                    message: Self.formatCallError(error, displayName: agentName)
-                                )
-                            }
-                        }
-                        let sessionParams: [String: Any] = [
-                            "cwd": cwd,
-                            "permissionMode": request.effectivePermissionMode.rawValue,
-                            "mcpServers": Self.buildMCPServersPayload(
-                                ohmExecutablePath: ohmPath,
-                                ohmMCPBaseArgs: baseMCPArgs,
-                                socketPath: request.mcpSocketPath,
-                                nonce: request.mcpNonce
-                            ),
-                        ]
-                        let session: [String: Any]
-                        do throws(CallError) {
-                            session = try await call("session/new", sessionParams, id: rpcID)
-                            rpcID += 1
-                        } catch {
-                            rpcID += 1
-                            if error.code == -32000, !attemptedAuth, let methodID = resolvedAuthMethod {
-                                attemptedAuth = true
-                                do throws(CallError) {
-                                    _ = try await call("authenticate", ["methodId": methodID], id: rpcID)
-                                    rpcID += 1
-                                    session = try await call("session/new", sessionParams, id: rpcID)
-                                    rpcID += 1
-                                } catch {
-                                    throw CallError(
-                                        code: error.code,
-                                        message: Self.formatCallError(error, displayName: agentName)
-                                    )
-                                }
-                            } else {
-                                throw CallError(
-                                    code: error.code,
-                                    message: Self.formatCallError(error, displayName: agentName)
-                                )
-                            }
-                        }
-                        sessionID = (session["sessionId"] as? String) ?? (session["session_id"] as? String) ?? ""
-                        initialModelID = Self.currentModel(in: session)
-                        resolvedModelID = initialModelID
-                        effortConfigID = Self.extractEffortConfigID(from: session)
-                        guard !sessionID.isEmpty else {
-                            throw CallError(message: "\(agentName) session/new response missing sessionId")
-                        }
-                        promptID = rpcID
                     }
-                    let target = request.model == "default" ? initialModelID : request.model
-                    if let requestedModel = target?.trimmingCharacters(in: .whitespacesAndNewlines),
-                        !requestedModel.isEmpty, requestedModel != resolvedModelID
-                    {
-                        _ = try await call(
-                            "session/set_model", ["sessionId": sessionID, "modelId": requestedModel], id: promptID)
-                        resolvedModelID = requestedModel
-                        appliedEffortValue = nil
-                        promptID += 1
+                    turnBox.setSessionID(session.sessionID)
+                    await self.recordSessionMetadata(
+                        requestSessionID: request.sessionID,
+                        acpSessionID: session.sessionID,
+                        supportsLoadSession: session.supportsLoadSession,
+                        persist: request.persistSession
+                    )
+                    if resumed != nil {
+                        // Sync readBuffer back into local session before applying model/effort.
+                        session.readBuffer = readBuffer
                     }
-                    if let configID = effortConfigID {
-                        let desiredEffort =
-                            agentName == "Pi"
-                            ? request.reasoningEffort.rawValue : Self.acpEffortValue(for: request.reasoningEffort)
-                        if desiredEffort != appliedEffortValue {
-                            let params = ["sessionId": sessionID, "configId": configID, "value": desiredEffort]
-                            if agentName == "Pi" {
-                                _ = try await call("session/set_config_option", params, id: promptID)
-                                appliedEffortValue = desiredEffort
-                            } else if (try? await call("session/set_config_option", params, id: promptID)) != nil {
-                                appliedEffortValue = desiredEffort
-                            }
-                            promptID += 1
-                        }
-                    }
-                    if let resolvedModelID, !resolvedModelID.isEmpty {
+                    try await Self.applyModelAndEffort(
+                        session: &session,
+                        request: request,
+                        agentName: agentName,
+                        clock: clock,
+                        deniedPermission: &deniedPermissionInTurn
+                    )
+                    readBuffer = session.readBuffer
+                    if let resolvedModelID = session.resolvedModelID, !resolvedModelID.isEmpty {
                         continuation.yield(.modelResolved(resolvedModelID))
                     }
 
+                    let usePersistentPrompt = session.hasSentTurn || session.didLoadExisting
+                    let promptRequest =
+                        (!usePersistentPrompt && session.didFallbackFromResume)
+                        ? request.withPrompt(request.fallbackPrompt) : request
                     let promptText =
-                        resumed == nil ? Self.combinedPrompt(for: request) : request.userMessageForPersistentTurn
-                    let result = try await call(
+                        usePersistentPrompt
+                        ? promptRequest.userMessageForPersistentTurn : Self.combinedPrompt(for: promptRequest)
+                    let promptID = session.nextRPCID
+                    let result = try await Self.call(
                         "session/prompt",
-                        [
-                            "sessionId": sessionID,
+                        params: [
+                            "sessionId": session.sessionID,
                             "prompt": [["type": "text", "text": promptText]],
-                        ], id: promptID
+                        ],
+                        id: promptID,
+                        child: child,
+                        agentName: agentName,
+                        buffer: &readBuffer,
+                        clock: clock,
+                        permissionMode: request.effectivePermissionMode,
+                        policyContext: request.policyContext,
+                        hasOhmMCP: hasOhmMCP,
+                        deniedPermission: &deniedPermissionInTurn
                     ) { obj in
                         for event in Self.parseSessionUpdates(
                             obj, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
@@ -320,6 +471,7 @@ public actor ACPHarness: HarnessTransport {
                             continuation.yield(event)
                         }
                     }
+                    let wasInterrupted = turnBox.wasInterrupted()
                     if finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
                         finalText = resultText
                         continuation.yield(.textDelta(resultText))
@@ -343,21 +495,27 @@ public actor ACPHarness: HarnessTransport {
                         continuation.yield(.completed(finalText: finalText))
                     }
 
-                    if request.persistSession {
+                    if request.persistSession, !Task.isCancelled || wasInterrupted,
+                        SubprocessLifecycle.isRunning(child.pid)
+                    {
                         keepWarm = await self.parkWarmSession(
                             WarmSession(
                                 child: child,
                                 readBuffer: readBuffer,
-                                sessionID: sessionID,
+                                sessionID: session.sessionID,
                                 nextRPCID: promptID + 1,
-                                workingDirectoryPath: cwd,
-                                mcpSocketPath: request.mcpSocketPath,
-                                permissionMode: request.effectivePermissionMode,
-                                initialModelID: initialModelID,
-                                resolvedModelID: resolvedModelID,
-                                effortConfigID: effortConfigID,
-                                appliedEffortValue: appliedEffortValue
-                            ))
+                                key: requestedKey,
+                                hasSentTurn: true,
+                                didLoadExisting: session.didLoadExisting,
+                                didFallbackFromResume: false,
+                                supportsLoadSession: session.supportsLoadSession,
+                                initialModelID: session.initialModelID,
+                                resolvedModelID: session.resolvedModelID,
+                                effortConfigID: session.effortConfigID,
+                                appliedEffortValue: session.appliedEffortValue
+                            ),
+                            allowWhileCancelled: wasInterrupted
+                        )
                     }
                 } catch {
                     if !Task.isCancelled {
@@ -381,11 +539,14 @@ public actor ACPHarness: HarnessTransport {
     }
 
     public func stop() async {
-        idleReapTask?.cancel()
-        idleReapTask = nil
+        turnGeneration &+= 1
+        cancelPrewarm()
+        cancelIdleReap()
         let priorStream = streamTask
         streamTask?.cancel()
         streamTask = nil
+        activeTurnBox?.markSettled()
+        activeTurnBox = nil
         teardownWarmSession()
         if let pid = activePID {
             activePID = nil
@@ -397,22 +558,95 @@ public actor ACPHarness: HarnessTransport {
 
     // MARK: - Mutators
 
-    private func parkWarmSession(_ session: WarmSession) -> Bool {
-        guard !Task.isCancelled else { return false }
+    private func incrementSpawnCount() { spawnCount += 1 }
+
+    private func clearActiveTurnBox(_ box: ActiveTurnBox) {
+        if activeTurnBox === box { activeTurnBox = nil }
+    }
+
+    private func clearSessionID(for requestSessionID: UUID) {
+        startedSessionIDs.removeValue(forKey: requestSessionID)
+    }
+
+    private func recordSessionMetadata(
+        requestSessionID: UUID,
+        acpSessionID: String,
+        supportsLoadSession: Bool,
+        persist: Bool
+    ) {
+        if supportsLoadSession {
+            self.supportsLoadSession = true
+        }
+        if !acpSessionID.isEmpty {
+            lastSessionID = acpSessionID
+            if persist && supportsLoadSession {
+                startedSessionIDs[requestSessionID] = acpSessionID
+            }
+        }
+    }
+
+    private func cancelPrewarm() {
+        prewarmGeneration += 1
+        prewarmKey = nil
+        prewarmTask?.cancel()
+        prewarmTask = nil
+    }
+
+    private func finishPrewarm(generation: Int, session: WarmSession?) {
+        guard generation == prewarmGeneration else {
+            if let session { SubprocessLifecycle.closeAndReap(session.child) }
+            return
+        }
+        prewarmTask = nil
+        prewarmKey = nil
+        guard let session else { return }
+        guard streamTask == nil, SubprocessLifecycle.isRunning(session.child.pid) else {
+            SubprocessLifecycle.closeAndReap(session.child)
+            return
+        }
+        if !parkWarmSession(session, timeoutSeconds: spareWarmIdleTimeoutSeconds) {
+            SubprocessLifecycle.closeAndReap(session.child)
+        }
+    }
+
+    private func parkWarmSession(
+        _ session: WarmSession,
+        timeoutSeconds: TimeInterval? = nil,
+        allowWhileCancelled: Bool = false
+    ) -> Bool {
+        guard allowWhileCancelled || !Task.isCancelled else { return false }
         teardownWarmSession()
         warmSession = session
         activePID = session.child.pid
-        scheduleIdleReap()
+        scheduleIdleReap(timeoutSeconds: timeoutSeconds ?? warmIdleTimeoutSeconds)
         return true
     }
 
-    private func scheduleIdleReap() {
-        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
+    private func cancelIdleReap() {
+        idleReapGeneration &+= 1
         idleReapTask?.cancel()
+        idleReapTask = nil
+    }
+
+    private func reapWarmIfIdle(reapGeneration: Int, turnGeneration expectedTurnGeneration: Int) async {
+        guard reapGeneration == idleReapGeneration,
+            expectedTurnGeneration == turnGeneration,
+            streamTask == nil,
+            activeTurnBox == nil,
+            prewarmTask == nil
+        else { return }
+        await stop()
+    }
+
+    private func scheduleIdleReap(timeoutSeconds: TimeInterval) {
+        cancelIdleReap()
+        let reapGeneration = idleReapGeneration
+        let expectedTurnGeneration = turnGeneration
+        let timeoutNs = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
-            await self?.stop()
+            await self?.reapWarmIfIdle(reapGeneration: reapGeneration, turnGeneration: expectedTurnGeneration)
         }
     }
 
@@ -430,6 +664,242 @@ public actor ACPHarness: HarnessTransport {
 
     private func clearActivePID(matching pid: pid_t) {
         if activePID == pid { activePID = nil }
+    }
+
+    // MARK: - Actions - Session Setup
+
+    private static func prepareSession(
+        child: SubprocessLifecycle.PersistentChild,
+        readBuffer: inout LineBuffer,
+        clock: ActivityClock,
+        request: HarnessRequest,
+        key: WarmKey,
+        agentName: String,
+        execPath: String,
+        ohmPath: String,
+        baseMCPArgs: [String],
+        configuredAuthMethod: String?,
+        resumeSessionID: String?,
+        deniedPermission: inout Bool,
+        onResumeCleared: () async -> Void
+    ) async throws(CallError) -> WarmSession {
+        let hasOhmMCP = !(request.mcpSocketPath ?? "").isEmpty
+        var rpcID = 1
+        func call(_ method: String, _ params: [String: Any]) async throws(CallError) -> [String: Any] {
+            let currentID = rpcID
+            rpcID += 1
+            return try await Self.call(
+                method, params: params, id: currentID, child: child, agentName: agentName,
+                buffer: &readBuffer, clock: clock, permissionMode: request.effectivePermissionMode,
+                policyContext: request.policyContext, hasOhmMCP: hasOhmMCP,
+                deniedPermission: &deniedPermission, onNotification: { _ in }
+            )
+        }
+
+        let initResult = try await call(
+            "initialize",
+            [
+                "protocolVersion": 1,
+                "clientInfo": ["name": "ohm", "version": "1.0.0"],
+                "clientCapabilities": [
+                    "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
+                ],
+            ]
+        )
+        let capabilities = initResult["agentCapabilities"] as? [String: Any]
+        let loadSupported = (capabilities?["loadSession"] as? Bool) == true
+
+        let authMethods = Self.parseAuthMethodIDs(from: initResult)
+        let resolvedAuthMethod = Self.resolveAuthMethodID(
+            configured: configuredAuthMethod,
+            authMethods: authMethods,
+            displayName: agentName,
+            executablePath: execPath
+        )
+        let hasConfiguredAuth =
+            configuredAuthMethod?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        let shouldAuthenticateEagerly =
+            hasConfiguredAuth
+            || Self.isAntigravityAgent(displayName: agentName, executablePath: execPath)
+        var attemptedAuth = false
+        if shouldAuthenticateEagerly, let methodID = resolvedAuthMethod {
+            attemptedAuth = true
+            do throws(CallError) {
+                _ = try await call("authenticate", ["methodId": methodID])
+            } catch {
+                throw CallError(
+                    code: error.code,
+                    message: Self.formatCallError(error, displayName: agentName)
+                )
+            }
+        }
+
+        let mcpServers = Self.buildMCPServersPayload(
+            ohmExecutablePath: ohmPath,
+            ohmMCPBaseArgs: baseMCPArgs,
+            socketPath: request.mcpSocketPath,
+            nonce: request.mcpNonce
+        )
+        let cwd = request.spawnDirectory.path
+
+        if loadSupported, let resumeID = resumeSessionID, !resumeID.isEmpty {
+            do throws(CallError) {
+                let loadResult = try await call(
+                    "session/load",
+                    [
+                        "sessionId": resumeID,
+                        "cwd": cwd,
+                        "mcpServers": mcpServers,
+                    ]
+                )
+                let loadedID =
+                    (loadResult["sessionId"] as? String)
+                    ?? (loadResult["session_id"] as? String)
+                    ?? resumeID
+                let initialModelID = Self.currentModel(in: loadResult)
+                return WarmSession(
+                    child: child,
+                    readBuffer: readBuffer,
+                    sessionID: loadedID,
+                    nextRPCID: rpcID,
+                    key: key,
+                    hasSentTurn: false,
+                    didLoadExisting: true,
+                    didFallbackFromResume: false,
+                    supportsLoadSession: true,
+                    initialModelID: initialModelID,
+                    resolvedModelID: initialModelID,
+                    effortConfigID: Self.extractEffortConfigID(from: loadResult),
+                    appliedEffortValue: nil
+                )
+            } catch {
+                if error.code == nil || Task.isCancelled {
+                    throw error
+                }
+                await onResumeCleared()
+            }
+        }
+
+        let sessionParams: [String: Any] = [
+            "cwd": cwd,
+            "permissionMode": request.effectivePermissionMode.rawValue,
+            "mcpServers": mcpServers,
+        ]
+        let session: [String: Any]
+        do throws(CallError) {
+            session = try await call("session/new", sessionParams)
+        } catch {
+            if error.code == -32000, !attemptedAuth, let methodID = resolvedAuthMethod {
+                attemptedAuth = true
+                do throws(CallError) {
+                    _ = try await call("authenticate", ["methodId": methodID])
+                    session = try await call("session/new", sessionParams)
+                } catch {
+                    throw CallError(
+                        code: error.code,
+                        message: Self.formatCallError(error, displayName: agentName)
+                    )
+                }
+            } else {
+                throw CallError(
+                    code: error.code,
+                    message: Self.formatCallError(error, displayName: agentName)
+                )
+            }
+        }
+        let sessionID = (session["sessionId"] as? String) ?? (session["session_id"] as? String) ?? ""
+        guard !sessionID.isEmpty else {
+            throw CallError(message: "\(agentName) session/new response missing sessionId")
+        }
+        let initialModelID = Self.currentModel(in: session)
+        return WarmSession(
+            child: child,
+            readBuffer: readBuffer,
+            sessionID: sessionID,
+            nextRPCID: rpcID,
+            key: key,
+            hasSentTurn: false,
+            didLoadExisting: false,
+            didFallbackFromResume: !(resumeSessionID ?? "").isEmpty,
+            supportsLoadSession: loadSupported,
+            initialModelID: initialModelID,
+            resolvedModelID: initialModelID,
+            effortConfigID: Self.extractEffortConfigID(from: session),
+            appliedEffortValue: nil
+        )
+    }
+
+    private static func applyModelAndEffort(
+        session: inout WarmSession,
+        request: HarnessRequest,
+        agentName: String,
+        clock: ActivityClock,
+        deniedPermission: inout Bool
+    ) async throws(CallError) {
+        let hasOhmMCP = !(request.mcpSocketPath ?? "").isEmpty
+        let target = request.model == "default" ? session.initialModelID : request.model
+        if let requestedModel = target?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !requestedModel.isEmpty, requestedModel != session.resolvedModelID
+        {
+            _ = try await Self.call(
+                "session/set_model",
+                params: ["sessionId": session.sessionID, "modelId": requestedModel],
+                id: session.nextRPCID,
+                child: session.child,
+                agentName: agentName,
+                buffer: &session.readBuffer,
+                clock: clock,
+                permissionMode: request.effectivePermissionMode,
+                policyContext: request.policyContext,
+                hasOhmMCP: hasOhmMCP,
+                deniedPermission: &deniedPermission,
+                onNotification: { _ in }
+            )
+            session.resolvedModelID = requestedModel
+            session.appliedEffortValue = nil
+            session.nextRPCID += 1
+        }
+        if let configID = session.effortConfigID {
+            let desiredEffort =
+                agentName == "Pi"
+                ? request.reasoningEffort.rawValue : Self.acpEffortValue(for: request.reasoningEffort)
+            if desiredEffort != session.appliedEffortValue {
+                let params = ["sessionId": session.sessionID, "configId": configID, "value": desiredEffort]
+                if agentName == "Pi" {
+                    _ = try await Self.call(
+                        "session/set_config_option",
+                        params: params,
+                        id: session.nextRPCID,
+                        child: session.child,
+                        agentName: agentName,
+                        buffer: &session.readBuffer,
+                        clock: clock,
+                        permissionMode: request.effectivePermissionMode,
+                        policyContext: request.policyContext,
+                        hasOhmMCP: hasOhmMCP,
+                        deniedPermission: &deniedPermission,
+                        onNotification: { _ in }
+                    )
+                    session.appliedEffortValue = desiredEffort
+                } else if (try? await Self.call(
+                    "session/set_config_option",
+                    params: params,
+                    id: session.nextRPCID,
+                    child: session.child,
+                    agentName: agentName,
+                    buffer: &session.readBuffer,
+                    clock: clock,
+                    permissionMode: request.effectivePermissionMode,
+                    policyContext: request.policyContext,
+                    hasOhmMCP: hasOhmMCP,
+                    deniedPermission: &deniedPermission,
+                    onNotification: { _ in }
+                )) != nil {
+                    session.appliedEffortValue = desiredEffort
+                }
+                session.nextRPCID += 1
+            }
+        }
     }
 
     // MARK: - Actions - ACP Protocol & Stream Helpers

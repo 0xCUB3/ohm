@@ -49,10 +49,45 @@ public actor ClaudeCodeHarness: HarnessTransport {
         var toolNames: [String: String] = [:]
         var suppressedToolUseIDs: Set<String> = []
         var sawThinkingDelta = false
+        var sawOutput = false
         var lastResolvedModel: String?
         var sawFailure = false
         var failureEvent: HarnessEvent?
         var rawTail = ""
+    }
+
+    private final class ActiveTurnBox: Sendable {
+        private struct State {
+            var pid: pid_t
+            var inWriteFD: Int32
+            var interrupted = false
+            var settled = false
+        }
+
+        private let state: Mutex<State>
+
+        init(pid: pid_t, inWriteFD: Int32) {
+            self.state = Mutex(State(pid: pid, inWriteFD: inWriteFD))
+        }
+
+        func markInterrupted() -> Int32? {
+            state.withLock {
+                guard !$0.settled, $0.inWriteFD >= 0 else { return nil }
+                $0.interrupted = true
+                return $0.inWriteFD
+            }
+        }
+
+        func wasInterrupted() -> Bool {
+            state.withLock { $0.interrupted }
+        }
+
+        func markSettled() {
+            state.withLock {
+                $0.settled = true
+                $0.inWriteFD = -1
+            }
+        }
     }
 
     // MARK: - Static Variables
@@ -63,6 +98,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private static let recognizedSessionEventTypes: Set<String> = [
         "system", "assistant", "user", "result", "stream_event",
     ]
+    private static let interruptSettleTimeout: Duration = .seconds(2)
 
     // MARK: - Variables
 
@@ -71,13 +107,20 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
     private let warmIdleTimeoutSeconds: TimeInterval
+    private let spareWarmIdleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
     private var activePID: pid_t?
+    private var activeTurnBox: ActiveTurnBox?
     private var mcpConfigTempDir: URL?
     private var streamTask: Task<Void, Never>?
     private var turnGeneration = 0
+    private var prewarmTask: Task<Void, Never>?
+    private var prewarmKey: WarmKey?
+    private var prewarmSessionID: UUID?
+    private var prewarmGeneration = 0
     private var warmSession: WarmSession?
     private var idleReapTask: Task<Void, Never>?
+    private var idleReapGeneration = 0
     /// Persisted Claude Code session IDs that already have a session file on disk and must use `--resume`.
     private var startedSessionIDs: Set<UUID> = []
     public private(set) var warmSessionReuseCount: Int = 0
@@ -96,6 +139,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         ohmMCPBaseArgs: [String] = ["mcp"],
         idleTimeoutSeconds: TimeInterval = 180.0,
         warmIdleTimeoutSeconds: TimeInterval = 600.0,
+        spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
         extraEnvironment: [String: String] = [:]
     ) {
         self.executablePath = executablePath
@@ -103,18 +147,96 @@ public actor ClaudeCodeHarness: HarnessTransport {
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
         self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
+        self.spareWarmIdleTimeoutSeconds = max(1.0, spareWarmIdleTimeoutSeconds)
         self.extraEnvironment = extraEnvironment
     }
 
     // MARK: - Actions - Lifecycle
 
+    public func prewarm(request: HarnessRequest) async {
+        guard request.persistSession, streamTask == nil else { return }
+        let requestedKey = WarmKey(request: request)
+        if let warm = warmSession,
+            warm.key == requestedKey,
+            warm.sessionID == request.sessionID,
+            SubprocessLifecycle.isRunning(warm.child.pid)
+        {
+            return
+        }
+        if let pending = prewarmTask {
+            if prewarmKey == requestedKey && prewarmSessionID == request.sessionID {
+                await pending.value
+                return
+            }
+            cancelPrewarm()
+        }
+        teardownWarmSession()
+        prewarmGeneration += 1
+        let generation = prewarmGeneration
+        let execPath = executablePath
+        let ohmPath = ohmBinaryPath
+        let baseMCPArgs = ohmMCPBaseArgs
+        let extraEnv = extraEnvironment
+        let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
+        let effectiveResumeID =
+            explicitResume ?? (startedSessionIDs.contains(request.sessionID) ? request.sessionID.uuidString : nil)
+
+        prewarmKey = requestedKey
+        prewarmSessionID = request.sessionID
+        let task = Task.detached { [weak self] in
+            guard let self else { return }
+            guard !Task.isCancelled else {
+                await self.finishPrewarm(generation: generation, session: nil)
+                return
+            }
+            let spawned: WarmSession?
+            switch Self.spawnPersistentSession(
+                execPath: execPath, ohmPath: ohmPath, baseMCPArgs: baseMCPArgs,
+                request: request, key: requestedKey, extraEnvironment: extraEnv,
+                overrideResumeID: effectiveResumeID)
+            {
+            case .success(let session):
+                if session != nil { await self.incrementSpawnCount() }
+                spawned = session
+            case .failure:
+                spawned = nil
+            }
+            await self.finishPrewarm(generation: generation, session: spawned)
+        }
+        prewarmTask = task
+        await task.value
+    }
+
+    public func interrupt() async -> Bool {
+        guard let stream = streamTask, let box = activeTurnBox, let fd = box.markInterrupted() else {
+            return false
+        }
+        let payload: [String: Any] = [
+            "type": "control_request",
+            "request_id": UUID().uuidString,
+            "request": ["subtype": "interrupt"],
+        ]
+        guard SubprocessLifecycle.writeJSONLine(payload, to: fd) else {
+            return false
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: Self.interruptSettleTimeout)
+        while streamTask != nil && clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if streamTask != nil {
+            return false
+        }
+        await stream.value
+        return hasWarmSession
+    }
+
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        idleReapTask?.cancel()
-        idleReapTask = nil
+        cancelIdleReap()
         if streamTask != nil {
             await stop()
         }
-        turnGeneration += 1
+        turnGeneration &+= 1
         let generation = turnGeneration
 
         let execPath = executablePath
@@ -123,6 +245,22 @@ public actor ClaudeCodeHarness: HarnessTransport {
         let idleTimeout = idleTimeoutSeconds
         let extraEnv = extraEnvironment
         let requestedKey = WarmKey(request: request)
+
+        if let pending = prewarmTask {
+            if prewarmKey == requestedKey && prewarmSessionID == request.sessionID
+                && ((request.resumeSessionID ?? "").isEmpty
+                    || request.resumeSessionID == request.sessionID.uuidString)
+            {
+                await pending.value
+                cancelIdleReap()
+                guard generation == turnGeneration, !Task.isCancelled else {
+                    return AsyncStream { $0.finish() }
+                }
+            } else {
+                cancelPrewarm()
+            }
+        }
+        cancelIdleReap()
 
         let resumeMatchesWarm =
             (request.resumeSessionID ?? "").isEmpty
@@ -160,11 +298,14 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
                 // 1. Reuse a warm persistent stream-json session, or spawn one on Turn 1 when `persistSession` is on.
                 var persistentCandidate = resumed
-                if persistentCandidate == nil, request.persistSession {
+                var attemptResumeID = effectiveResumeID
+                var activeRequest = request
+                var retriedFreshSession = false
+                if persistentCandidate == nil, activeRequest.persistSession {
                     switch Self.spawnPersistentSession(
                         execPath: execPath, ohmPath: ohmPath, baseMCPArgs: baseMCPArgs,
-                        request: request, key: requestedKey, extraEnvironment: extraEnv,
-                        overrideResumeID: effectiveResumeID)
+                        request: activeRequest, key: requestedKey, extraEnvironment: extraEnv,
+                        overrideResumeID: attemptResumeID)
                     {
                     case .success(let spawned):
                         if let spawned {
@@ -181,48 +322,108 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     }
                 }
 
-                if var warm = persistentCandidate {
+                while var warm = persistentCandidate {
+                    persistentCandidate = nil
                     let userPayload: [String: Any] = [
                         "type": "user",
-                        "message": ["role": "user", "content": request.userMessageForPersistentTurn],
+                        "message": ["role": "user", "content": activeRequest.userMessageForPersistentTurn],
                     ]
                     if SubprocessLifecycle.writeJSONLine(userPayload, to: warm.child.inWriteFD) {
                         let warmPID = warm.child.pid
-                        await self.setActivePID(warmPID)
+                        let turnBox = ActiveTurnBox(pid: warmPID, inWriteFD: warm.child.inWriteFD)
+                        await self.setActiveTurn(pid: warmPID, box: turnBox)
                         var state = StreamState()
                         var sawResult = false
                         var markedStarted = false
                         let lastActivity = ActivityClock()
                         let watchdog = lastActivity.startWatchdog(
                             timeoutSeconds: idleTimeout,
-                            isBusy: request.isToolCallBusy
+                            isBusy: activeRequest.isToolCallBusy
                         ) {
                             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
                         }
                         while !Task.isCancelled,
                             let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity)
                         {
-                            if !markedStarted, request.persistSession, Self.isRecognizedSessionEvent(line: line) {
+                            if !markedStarted, activeRequest.persistSession, Self.isRecognizedSessionEvent(line: line) {
                                 markedStarted = true
-                                await self.markSessionStarted(request.sessionID)
+                                await self.markSessionStarted(activeRequest.sessionID)
                             }
                             let isResult = Self.processLine(
-                                line, request: request, state: &state, deferFailure: true, continuation: continuation)
-                            if state.sawFailure { break }
+                                line, request: activeRequest, state: &state, deferFailure: true,
+                                continuation: continuation)
+                            if state.sawFailure {
+                                if isResult { sawResult = true }
+                                break
+                            }
                             if isResult {
                                 sawResult = true
                                 break
                             }
                         }
                         watchdog.cancel()
+                        let wasInterrupted = turnBox.wasInterrupted()
+                        turnBox.markSettled()
 
-                        let canPark = sawResult && !state.sawFailure && !Task.isCancelled && request.persistSession
-                        if canPark, !markedStarted { await self.markSessionStarted(request.sessionID) }
+                        let failureMessage: String? = {
+                            if case .failed(let msg) = state.failureEvent { return msg }
+                            if !state.rawTail.isEmpty { return state.rawTail }
+                            return nil
+                        }()
+                        if !retriedFreshSession, !wasInterrupted, !Task.isCancelled,
+                            attemptResumeID != nil, !state.sawOutput,
+                            let candidateMsg = failureMessage
+                                ?? (sawResult ? nil : warm.child.stderr.annotate("claude exited without a result")),
+                            Self.isResumeNotFoundError(candidateMsg)
+                        {
+                            retriedFreshSession = true
+                            attemptResumeID = nil
+                            activeRequest = request.withPrompt(request.fallbackPrompt)
+                            await self.clearSessionStarted(activeRequest.sessionID)
+                            Self.cleanupWarm(warm)
+                            await self.clearProcessState(ifPID: warm.child.pid, clearingBox: turnBox)
+                            switch Self.spawnPersistentSession(
+                                execPath: execPath, ohmPath: ohmPath, baseMCPArgs: baseMCPArgs,
+                                request: activeRequest, key: requestedKey, extraEnvironment: extraEnv,
+                                overrideResumeID: "")
+                            {
+                            case .success(let fresh):
+                                if let fresh {
+                                    await self.recordSpawn(pid: fresh.child.pid)
+                                    persistentCandidate = fresh
+                                    continue
+                                }
+                            case .failure(let error):
+                                await self.clearStreamTask(generation: generation)
+                                if !Task.isCancelled {
+                                    continuation.yield(
+                                        .failed(
+                                            message:
+                                                "Failed to configure Claude MCP access: \(error.localizedDescription)"))
+                                }
+                                continuation.finish()
+                                return
+                            }
+                            await self.clearStreamTask(generation: generation)
+                            if !Task.isCancelled {
+                                continuation.yield(.failed(message: failureMessage ?? candidateMsg))
+                            }
+                            continuation.finish()
+                            return
+                        }
+
+                        let canPark =
+                            sawResult && (!state.sawFailure || wasInterrupted) && !Task.isCancelled
+                            && activeRequest.persistSession
+                        if canPark, !markedStarted { await self.markSessionStarted(activeRequest.sessionID) }
                         if canPark, SubprocessLifecycle.isRunning(warm.child.pid) {
-                            if !(await self.parkWarmSession(warm)) { Self.cleanupWarm(warm) }
+                            if !(await self.parkWarmSession(warm, clearingBox: turnBox)) {
+                                Self.cleanupWarm(warm)
+                                await self.clearProcessState(ifPID: warm.child.pid, clearingBox: turnBox)
+                            }
                         } else {
                             Self.cleanupWarm(warm)
-                            await self.clearProcessState(ifPID: warm.child.pid)
+                            await self.clearProcessState(ifPID: warm.child.pid, clearingBox: turnBox)
                         }
                         await self.clearStreamTask(generation: generation)
 
@@ -347,11 +548,14 @@ public actor ClaudeCodeHarness: HarnessTransport {
     }
 
     public func stop() async {
-        idleReapTask?.cancel()
-        idleReapTask = nil
+        turnGeneration &+= 1
+        cancelPrewarm()
+        cancelIdleReap()
         let priorStream = streamTask
         streamTask?.cancel()
         streamTask = nil
+        activeTurnBox?.markSettled()
+        activeTurnBox = nil
         teardownWarmSession()
         if let pid = activePID {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
@@ -364,39 +568,94 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
     // MARK: - Mutators
 
-    private func setActivePID(_ pid: pid_t) { activePID = pid }
+    private func setActiveTurn(pid: pid_t, box: ActiveTurnBox) {
+        activePID = pid
+        activeTurnBox = box
+    }
+    private func incrementSpawnCount() { spawnCount += 1 }
     private func recordSpawn(pid: pid_t) {
         activePID = pid
         spawnCount += 1
     }
     private func setTempDir(_ dir: URL?) { mcpConfigTempDir = dir }
     private func markSessionStarted(_ id: UUID) { startedSessionIDs.insert(id) }
+    private func clearSessionStarted(_ id: UUID) { startedSessionIDs.remove(id) }
     private func clearStreamTask(generation: Int) {
         if generation == turnGeneration { streamTask = nil }
     }
 
-    private func clearProcessState(ifPID pid: pid_t?) {
+    private func cancelPrewarm() {
+        prewarmGeneration += 1
+        prewarmKey = nil
+        prewarmSessionID = nil
+        prewarmTask?.cancel()
+        prewarmTask = nil
+    }
+
+    private func finishPrewarm(generation: Int, session: WarmSession?) {
+        guard generation == prewarmGeneration else {
+            if let session { Self.cleanupWarm(session) }
+            return
+        }
+        prewarmTask = nil
+        prewarmKey = nil
+        prewarmSessionID = nil
+        guard let session else { return }
+        guard streamTask == nil, SubprocessLifecycle.isRunning(session.child.pid) else {
+            Self.cleanupWarm(session)
+            return
+        }
+        if !parkWarmSession(session, timeoutSeconds: spareWarmIdleTimeoutSeconds) {
+            Self.cleanupWarm(session)
+        }
+    }
+
+    private func clearProcessState(ifPID pid: pid_t?, clearingBox box: ActiveTurnBox? = nil) {
+        if let box, activeTurnBox === box { activeTurnBox = nil }
         guard activePID == pid else { return }
         activePID = nil
         cleanupTempDir()
     }
 
-    private func parkWarmSession(_ session: WarmSession) -> Bool {
+    private func parkWarmSession(
+        _ session: WarmSession,
+        timeoutSeconds: TimeInterval? = nil,
+        clearingBox box: ActiveTurnBox? = nil
+    ) -> Bool {
+        if let box, activeTurnBox === box { activeTurnBox = nil }
         guard !Task.isCancelled else { return false }
         teardownWarmSession()
         warmSession = session
         activePID = session.child.pid
-        scheduleIdleReap()
+        scheduleIdleReap(timeoutSeconds: timeoutSeconds ?? warmIdleTimeoutSeconds)
         return true
     }
 
-    private func scheduleIdleReap() {
+    private func cancelIdleReap() {
+        idleReapGeneration &+= 1
         idleReapTask?.cancel()
-        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
+        idleReapTask = nil
+    }
+
+    private func reapWarmIfIdle(reapGeneration: Int, turnGeneration expectedTurnGeneration: Int) async {
+        guard reapGeneration == idleReapGeneration,
+            expectedTurnGeneration == turnGeneration,
+            streamTask == nil,
+            activeTurnBox == nil,
+            prewarmTask == nil
+        else { return }
+        await stop()
+    }
+
+    private func scheduleIdleReap(timeoutSeconds: TimeInterval) {
+        cancelIdleReap()
+        let reapGeneration = idleReapGeneration
+        let expectedTurnGeneration = turnGeneration
+        let timeoutNs = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
-            await self?.stop()
+            await self?.reapWarmIfIdle(reapGeneration: reapGeneration, turnGeneration: expectedTurnGeneration)
         }
     }
 
@@ -493,6 +752,15 @@ public actor ClaudeCodeHarness: HarnessTransport {
         return false
     }
 
+    static func isResumeNotFoundError(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("no conversation found")
+            || lower.contains("conversation not found")
+            || lower.contains("no session found")
+            || lower.contains("session not found")
+            || lower.contains("could not find session")
+    }
+
     private static func processLine(
         _ line: Data,
         request: HarnessRequest,
@@ -510,6 +778,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
             sawThinkingDelta: &state.sawThinkingDelta, suppressedToolUseIDs: &state.suppressedToolUseIDs)
         {
             switch event {
+            case .textDelta, .reasoningDelta, .toolCallStarted:
+                state.sawOutput = true
+                continuation.yield(event)
             case .usage(let input, let output, let sessionTotal):
                 let turnCost = turnCostMicros(sessionTotal: sessionTotal, request: request)
                 continuation.yield(.usage(inputTokens: input, outputTokens: output, costMicros: turnCost))
