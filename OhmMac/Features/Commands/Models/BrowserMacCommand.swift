@@ -119,7 +119,7 @@ struct BrowserMacCommand {
         .copyPageTitle, actsOnPage: true, isAvailable: { $0.commandPage?.live.title.isEmpty == false },
         run: { $0.copyPageTitle() })
     static let showPageQRCode = BrowserMacCommand(
-        .showPageQRCode, actsOnPage: true, isAvailable: { _ in false },
+        .showPageQRCode, actsOnPage: true, isAvailable: { _ in false }, isOfferedInMenuBar: false,
         run: { _ in })
     static let openPageInPrivateWindow = BrowserMacCommand(
         .openPageInPrivateWindow, actsOnPage: true,
@@ -154,7 +154,8 @@ struct BrowserMacCommand {
     static let collapseAllFolders = BrowserMacCommand(
         .collapseAllFolders, isAvailable: { $0.canCollapseAllFolders }, run: { $0.collapseAllFolders() })
     static let showHistory = BrowserMacCommand(.showHistory) { $0.chrome.openLocation("") }
-    static let showArchive = BrowserMacCommand(.showArchive, isAvailable: { _ in false }, run: { _ in })
+    static let showArchive = BrowserMacCommand(
+        .showArchive, isAvailable: { _ in false }, isOfferedInMenuBar: false, run: { _ in })
     static let showDownloads = BrowserMacCommand(
         .showDownloads, isAvailable: { $0.supportsEngineCapability(.downloads) },
         isOn: { $0.chrome.isDownloadsPresented },
@@ -269,6 +270,10 @@ struct BrowserMacCommand {
     /// what the command did.
     let managesPalette: Bool
 
+    /// Whether the macOS menu bar offers this command. Stub commands that are
+    /// never available stay hidden so they do not sit permanently disabled.
+    let isOfferedInMenuBar: Bool
+
     // MARK: - Initializers
 
     private init(
@@ -279,11 +284,13 @@ struct BrowserMacCommand {
         isOn: @escaping @MainActor (BrowserCommandActions) -> Bool? = { _ in nil },
         withoutWindow: BrowserMacWindowlessCommand? = nil,
         managesPalette: Bool = false,
+        isOfferedInMenuBar: Bool = true,
         run: @escaping @MainActor (BrowserCommandActions) -> Void
     ) {
         self.init(
             kind, actsOnPage: actsOnPage, isAvailable: { actions, _ in isAvailable(actions) }, title: title,
             isOn: isOn, withoutWindow: withoutWindow, managesPalette: managesPalette,
+            isOfferedInMenuBar: isOfferedInMenuBar,
             run: { actions, _ in run(actions) })
     }
 
@@ -295,6 +302,7 @@ struct BrowserMacCommand {
         isOn: @escaping @MainActor (BrowserCommandActions) -> Bool? = { _ in nil },
         withoutWindow: BrowserMacWindowlessCommand? = nil,
         managesPalette: Bool = false,
+        isOfferedInMenuBar: Bool = true,
         run: @escaping @MainActor (BrowserCommandActions, ShortcutCommand) -> Void
     ) {
         self.kind = kind
@@ -304,6 +312,7 @@ struct BrowserMacCommand {
         self.isOn = isOn
         self.withoutWindow = withoutWindow
         self.managesPalette = managesPalette
+        self.isOfferedInMenuBar = isOfferedInMenuBar
         self.run = run
     }
 

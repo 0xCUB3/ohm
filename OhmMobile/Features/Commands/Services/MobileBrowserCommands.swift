@@ -141,6 +141,8 @@ struct MobileBrowserCommands: Commands {
             Divider()
 
             button(.findInPage)
+            button(.findNext)
+            button(.findPrevious)
 
             Divider()
 

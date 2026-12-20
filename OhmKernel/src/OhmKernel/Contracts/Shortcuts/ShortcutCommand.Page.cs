@@ -131,13 +131,14 @@ public sealed partial class ShortcutCommand {
                 run.Request(new PrintHostPage(page.Id));
         });
 
-    // The Mac steps through matches from its menus, and Windows with F3, as its
-    // browsers do; iPad has neither. The Mac's came after people could
+    // The Mac and iPad step through matches with Command-G, and Windows with
+    // F3, as its browsers do. The Apple chords came after people could
     // customize, so they yield to keys someone already chose.
     public static readonly ShortcutCommand FindNext = new(Kinds.FindNext, name: "findNext", ShortcutSection.Page,
         title: "Find Next", symbol: "chevron.down", searchTerms: "next match search again",
         shortcuts: [
             new(DevicePlatform.Desktop, Character("g", Command), YieldsToOverrides: true),
+            new(DevicePlatform.Mobile, Character("g", Command), YieldsToOverrides: true),
             new(DevicePlatform.Windows, Special(ShortcutSpecialKey.F3, ShortcutModifiers.None), YieldsToOverrides: false)
         ],
         availableWhen: (facts, page) => ShowingWebPage(facts, page) && (page?.CanFindAgain ?? true),
@@ -153,6 +154,7 @@ public sealed partial class ShortcutCommand {
         title: "Find Previous", symbol: "chevron.up", searchTerms: "previous match search again back",
         shortcuts: [
             new(DevicePlatform.Desktop, Character("g", Command | Shift), YieldsToOverrides: true),
+            new(DevicePlatform.Mobile, Character("g", Command | Shift), YieldsToOverrides: true),
             new(DevicePlatform.Windows, Special(ShortcutSpecialKey.F3, Shift), YieldsToOverrides: false)
         ],
         availableWhen: (facts, page) => ShowingWebPage(facts, page) && (page?.CanFindAgain ?? true),

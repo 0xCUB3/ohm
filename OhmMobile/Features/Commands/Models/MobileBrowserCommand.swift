@@ -70,6 +70,10 @@ struct MobileBrowserCommand {
         .showBlockedElements, isEnabled: { $0.hasBlockedElements }, run: { $0.showBlockedElements() })
     static let findInPage = MobileBrowserCommand(
         .findInPage, isEnabled: { $0.hasActivePage }, run: { $0.presentFind() })
+    static let findNext = MobileBrowserCommand(
+        .findNext, isEnabled: { $0.hasActivePage && $0.canFindAgain }, run: { $0.findAgain(.forward) })
+    static let findPrevious = MobileBrowserCommand(
+        .findPrevious, isEnabled: { $0.hasActivePage && $0.canFindAgain }, run: { $0.findAgain(.backward) })
     static let zoomIn = MobileBrowserCommand(.zoomIn, isEnabled: { $0.hasActivePage }, run: { $0.zoomIn() })
     static let zoomOut = MobileBrowserCommand(.zoomOut, isEnabled: { $0.hasActivePage }, run: { $0.zoomOut() })
     static let actualSize = MobileBrowserCommand(.actualSize, isEnabled: { $0.hasActivePage }, run: { $0.resetZoom() })
@@ -122,7 +126,7 @@ struct MobileBrowserCommand {
         focusPreviousSplitCard, removeTabFromSplit, separateSplitTabs, moveSplitCardLeft, moveSplitCardRight,
         previousSpace,
         nextSpace, toggleReaderMode, toggleContentBlocking, blockElement, showBlockedElements,
-        findInPage, zoomIn, zoomOut, actualSize,
+        findInPage, findNext, findPrevious, zoomIn, zoomOut, actualSize,
         copyPageLink,
         copyPageLinkAsMarkdown, copyPageTitle, openPageInPrivateWindow, printPage, clearSiteCookies, clearSiteCache,
         toggleSidebar, collapseAllFolders,

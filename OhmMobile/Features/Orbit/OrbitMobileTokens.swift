@@ -209,65 +209,8 @@ struct OrbitAtmosphericBackdrop: View {
     }
 }
 
-/// Self-contained favicon renderer reading raw bytes directly from `FaviconAssets`
-/// with an in-memory `NSCache`, avoiding legacy Ohm favicon UI dependencies.
-struct OrbitMobileTabFavicon: View {
-    let tab: TabStateModel
-    let favicons: FaviconAssets
-    var size: CGFloat = 18
-    var cornerRadius: CGFloat = 4
-
-    var body: some View {
-        Group {
-            if let asset = favicons.icon(of: tab.id),
-                let image = OrbitMobileFaviconCache.shared.image(for: asset)
-            {
-                Image(uiImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            } else if tab.nativeView == .ask {
-                Image(systemName: "sparkles")
-                    .font(.system(size: size * 0.72, weight: .medium))
-                    .foregroundStyle(.secondary)
-            } else if tab.nativeView == .settings {
-                Image(systemName: "gearshape")
-                    .font(.system(size: size * 0.72, weight: .medium))
-                    .foregroundStyle(.secondary)
-            } else if !tab.symbol.isEmpty, tab.symbol != "globe" {
-                Image(systemName: tab.symbol)
-                    .font(.system(size: size * 0.72, weight: .medium))
-                    .foregroundStyle(.secondary)
-            } else {
-                Image(systemName: "globe")
-                    .font(.system(size: size * 0.72, weight: .regular))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
-@MainActor
-private final class OrbitMobileFaviconCache {
-    static let shared = OrbitMobileFaviconCache()
-
-    private let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.countLimit = 256
-        return c
-    }()
-
-    func image(for asset: FaviconAssets.Image) -> UIImage? {
-        let key = "\(asset.identity.hashValue):\(asset.data.count)" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
-        guard let decoded = UIImage(data: asset.data) else { return nil }
-        cache.setObject(decoded, forKey: key)
-        return decoded
-    }
-}
+/// Shared Orbit tab favicon view backed by `FaviconAssets` and a downsampled `CGImageSource` cache.
+typealias OrbitMobileTabFavicon = OrbitTabFaviconView
 
 /// Self-contained SwiftUI wrapper hosting a `MobileBrowserPage`'s `WKWebView`
 /// directly inside `MobileBrowserWebHostView`, with zero dependency on legacy
@@ -444,24 +387,11 @@ struct OrbitMobilePageCardView: View {
         if let page {
             if let failure = page.live.failure, page.committedNavigationCount == 0 {
                 focusableNonWebSurface {
-                    ContentUnavailableView {
-                        Label(failure.error.title, systemImage: failure.error.symbol)
-                    } description: {
-                        Text(failure.error.message)
-                    } actions: {
-                        Button("Try Again") { page.retryAfterNavigationFailure() }
-                            .buttonStyle(.bordered)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.small)
-                        if page.canReturnFromNavigationFailure {
-                            Button("Go Back") { page.returnFromNavigationFailure() }
-                                .buttonStyle(.bordered)
-                                .buttonBorderShape(.capsule)
-                                .controlSize(.small)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .systemBackground))
+                    OrbitPageFailureCardView(
+                        failure: failure,
+                        onRetry: { page.retryAfterNavigationFailure() },
+                        onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil
+                    )
                 }
             } else {
                 ZStack {
@@ -546,9 +476,22 @@ struct OrbitMobileFindPill: View {
                 .focused($isFocused)
                 .onSubmit { page.find(query, direction: .forward) }
                 .onChange(of: query) { _, value in
+                    guard value != page.findQuery else { return }
                     page.find(value, direction: .forward)
                 }
                 .frame(minWidth: 120, maxWidth: 190)
+
+            if !query.isEmpty, let label = page.findMatchState.label {
+                Text(label)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(
+                        page.findMatchState.readsAsFailure
+                            ? AnyShapeStyle(.red)
+                            : AnyShapeStyle(.secondary)
+                    )
+                    .lineLimit(1)
+                    .fixedSize()
+            }
 
             Button {
                 page.find(query, direction: .backward)
@@ -592,6 +535,14 @@ struct OrbitMobileFindPill: View {
         .glassEffect(.regular, in: .capsule)
         .onAppear {
             query = page.findQuery
+        }
+        .onChange(of: page.findQuery) { _, newValue in
+            if newValue != query { query = newValue }
+        }
+        .task(id: page.findFocusRequest) {
+            guard page.findFocusesQueryField else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
             isFocused = true
         }
     }

@@ -115,125 +115,6 @@ final class OrbitTabDragTracker {
     }
 }
 
-// MARK: - Self-Contained Favicon Cache & Renderer
-
-/// Lightweight NSCache decoding raw favicon bytes from `FaviconAssets` without
-/// coupling Orbit to legacy Ohm tab icon machinery.
-@MainActor
-final class OrbitFaviconCache {
-    static let shared = OrbitFaviconCache()
-    private let cache = NSCache<NSData, NSImage>()
-
-    private init() {
-        cache.countLimit = 256
-    }
-
-    func image(for icon: FaviconAssets.Image) -> NSImage? {
-        image(for: icon.data)
-    }
-
-    func image(for data: Data) -> NSImage? {
-        let key = data as NSData
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
-        guard let decoded = NSImage(data: data) else { return nil }
-        cache.setObject(decoded, forKey: key)
-        return decoded
-    }
-}
-
-/// Crisp rounded-square favicon slot (`18×18 pt`, `4 pt` radius) with quiet
-/// loading / Ask-running progress ring support.
-struct OrbitTabFaviconView: View {
-    let tab: TabStateModel
-    let favicons: FaviconAssets
-    var size: CGFloat = 18
-    var cornerRadius: CGFloat = 4
-    var isLoading: Bool = false
-
-    var body: some View {
-        ZStack {
-            if isLoading {
-                OrbitQuietProgressRing(size: min(14, size - 2))
-            } else if let icon = favicons.icon(of: tab.id),
-                let nsImage = OrbitFaviconCache.shared.image(for: icon)
-            {
-                Image(nsImage: nsImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            } else if let emoji = tab.emojiIcon {
-                Text(verbatim: emoji)
-                    .font(.system(size: size * 0.78))
-            } else if tab.nativeView == nil, let host = tab.address?.host(),
-                let initial = host.split(separator: ".").first(where: { $0 != "www" })?.first
-            {
-                Text(verbatim: initial.uppercased())
-                    .font(.system(size: size * 0.78))
-            } else {
-                Image(systemName: fallbackSymbol)
-                    .font(.system(size: size * 0.68, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-
-    private var fallbackSymbol: String {
-        switch tab.nativeView {
-        case .ask?:
-            return "circle.inset.filled"
-        case .settings?:
-            return "gearshape"
-        case .gettingStarted?:
-            return "compass.drawing"
-        default:
-            return "globe"
-        }
-    }
-}
-
-/// Quiet minimal progress ring rendered inside the favicon slot while a page
-/// loads or an Ask tab is running. Reduce Motion shows a calm static arc.
-struct OrbitQuietProgressRing: View {
-    var size: CGFloat = 14
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isSpinning = false
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(.tertiary, lineWidth: 1.5)
-            Circle()
-                .trim(from: 0.0, to: 0.32)
-                .stroke(
-                    Color.primary.opacity(0.72),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
-                )
-                .rotationEffect(.degrees(isSpinning ? 360 : 0))
-        }
-        .frame(width: size, height: size)
-        .onAppear(perform: updateSpin)
-        .onChange(of: reduceMotion) { _, _ in updateSpin() }
-    }
-
-    private func updateSpin() {
-        if reduceMotion {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { isSpinning = false }
-        } else {
-            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
-                isSpinning = true
-            }
-        }
-    }
-}
-
 // MARK: - Topbar <-> Sidebar Tab Morph
 
 extension View {
@@ -288,7 +169,7 @@ private struct OrbitTabCellView: View {
     let closeIconSize: CGFloat
     let trailingFadeWidth: CGFloat
     let trailingClearWidth: CGFloat
-    let showsAudio: Bool
+    var showsAudio: Bool = true
     let minWidth: CGFloat?
     let maxWidth: CGFloat?
     let maxHeight: CGFloat?
@@ -859,7 +740,6 @@ private struct OrbitSplitMemberCell: View {
             closeIconSize: 8.5,
             trailingFadeWidth: 12,
             trailingClearWidth: 14,
-            showsAudio: false,
             minWidth: layoutMode == .topbar ? 76 : nil,
             maxWidth: layoutMode == .topbar ? 132 : .infinity,
             maxHeight: .infinity,
@@ -922,6 +802,13 @@ struct OrbitTabContextMenuContent: View {
         model.pages.residentPage(matching: tabAssignment)
     }
 
+    private var audioSession: BrowserMediaSessionSnapshot? {
+        guard let session = model.pages.mediaSession(matching: tabAssignment),
+            session.isAudible || session.isMuted
+        else { return nil }
+        return session
+    }
+
     private var tabURL: URL? {
         residentPage?.live.documentURL ?? tab.address
     }
@@ -976,6 +863,18 @@ struct OrbitTabContextMenuContent: View {
                     }
                 } label: {
                     Label("Reload", systemImage: "arrow.clockwise")
+                }
+
+                if let audioSession {
+                    Button {
+                        guard !isSpaceLocked else { return }
+                        model.pages.setMuted(!audioSession.isMuted, matching: tabAssignment)
+                    } label: {
+                        Label(
+                            OrbitTabAudioButton.label(isMuted: audioSession.isMuted),
+                            systemImage: audioSession.isMuted ? "speaker.wave.2" : "speaker.slash"
+                        )
+                    }
                 }
 
                 if let link = copiedLink {

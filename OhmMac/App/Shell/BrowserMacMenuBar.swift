@@ -70,7 +70,16 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 applicationItem(.translatePage, in: items)
                 pageMenu = items
             }
-            commands(menu.groups, in: items)
+            let groups: [[ShortcutCommand]]
+            if menu == .page {
+                let editFindCommands: Set<ShortcutCommand> = [.findInPage, .findNext, .findPrevious]
+                groups = menu.groups
+                    .map { $0.filter { !editFindCommands.contains($0) } }
+                    .filter { !$0.isEmpty }
+            } else {
+                groups = menu.groups
+            }
+            commands(groups, in: items)
             if menu == .view {
                 items.addItem(.separator())
                 standard(
@@ -416,7 +425,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// a menu, following another or ending it.
     private func refreshOffers() {
         for (command, item, _) in commandItems {
-            item.isHidden = !command.isOffered(in: state)
+            item.isHidden = !command.isOffered(in: state) || BrowserMacCommand.of(command)?.isOfferedInMenuBar == false
         }
         for (action, item) in actionItems {
             item.isHidden = !action.isOffered(in: state)

@@ -22,7 +22,8 @@ extension MobileBrowserRootModel {
         let controller = commandController
         let pageActions = selectedPageActions
         let siteBlockingSwitch = pageActions.flatMap { actions in
-            SiteContentBlockingSwitch(core: browser.core, spaceID: browser.shownSpace?.id, url: actions.activePage?.live.documentURL)
+            SiteContentBlockingSwitch(
+                core: browser.core, spaceID: browser.shownSpace?.id, url: actions.activePage?.live.documentURL)
         }
         let blockedElements = pageActions.map {
             BrowserBlockedElements(core: browser.core, pageURL: $0.activePage?.live.documentURL)
@@ -188,7 +189,9 @@ extension MobileBrowserRootModel {
                 pageActions?.activePage?.translation.setToolbarVisible(visible)
             },
             toggleContentBlocking: {
-                guard let siteBlockingSwitch, (try? self.browser.core.send(siteBlockingSwitch.intent)) != nil else { return }
+                guard let siteBlockingSwitch, (try? self.browser.core.send(siteBlockingSwitch.intent)) != nil else {
+                    return
+                }
                 await self.pages.reconcileContentBlocking()
                 self.pages.activePage?.reload()
             },
@@ -204,7 +207,9 @@ extension MobileBrowserRootModel {
                         refresh: { await pageActions.reloadContentBlocking() }, reload: { pageActions.reload() })
                 }
             },
+            canFindAgain: pageActions?.activePage?.canFindAgain == true,
             presentFind: { pageActions?.presentFind() },
+            findAgain: { pageActions?.findAgain($0) },
             zoomIn: { pageActions?.zoomIn() },
             zoomOut: { pageActions?.zoomOut() },
             resetZoom: { pageActions?.resetZoom() },

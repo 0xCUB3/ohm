@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "macos-page-failure-retry-and-go-back",
+      "category": "fixed",
+      "message": "Fixed the macOS page error view to show the failure reason, retry failed navigations and crashed pages properly, and offer Go Back when available.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ios-emoji-favicons-and-find-parity",
+      "category": "improved",
+      "message": "Fixed emoji tab icons and favicon scaling on iPhone and iPad, added match status and refocus to Find in Page, and added Command-G and Shift-Command-G shortcuts on iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "macos-split-audio-mute-and-menu-cleanup",
+      "category": "improved",
+      "message": "Added audio indicators to split tabs and Mute/Unmute to the tab context menu on macOS, and removed duplicate or permanently disabled menu bar items.",
+      "platforms": ["mac"]
+    }
+  ]
+}
