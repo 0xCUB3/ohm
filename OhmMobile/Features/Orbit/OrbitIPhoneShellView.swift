@@ -634,7 +634,8 @@ struct OrbitIPhoneShellView: View {
         {
             return host
         }
-        return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
+        return OrbitMobileTokens.title(
+            for: tab, ohm: ohm, core: browser.core, lockedSpaceIDs: model.lockedSpaceIDs)
     }
 
     private var isShowingEmptyState: Bool {
@@ -651,7 +652,8 @@ struct OrbitIPhoneShellView: View {
                 return String(localized: "Search or enter address")
             }
             if tab.nativeView == .ask {
-                return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
+                return OrbitMobileTokens.title(
+                    for: tab, ohm: ohm, core: browser.core, lockedSpaceIDs: model.lockedSpaceIDs)
             }
             if let host = OrbitMobileTokens.displayHost(for: activePageURL) {
                 return host
@@ -659,7 +661,8 @@ struct OrbitIPhoneShellView: View {
             if let liveTitle = activePage?.live.title, !liveTitle.isEmpty {
                 return liveTitle
             }
-            return OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
+            return OrbitMobileTokens.title(
+                for: tab, ohm: ohm, core: browser.core, lockedSpaceIDs: model.lockedSpaceIDs)
         }
         return String(localized: "Search or enter address")
     }

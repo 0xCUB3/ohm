@@ -63,7 +63,10 @@ extension BrowserWindowRootModel {
     }
 
     var lockedSpaceIDs: Set<UUID> {
-        Set(browser.spaceModels.filter(spaceAccess.isLocked).map(\.id))
+        guard spaceAccess.isAttached else {
+            return Set(browser.spaceModels.map(\.id))
+        }
+        return spaceAccess.lockedSpaceIDs
     }
 }
 

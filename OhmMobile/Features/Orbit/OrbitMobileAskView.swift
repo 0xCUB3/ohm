@@ -13,6 +13,7 @@ struct OrbitMobileAskView: View {
     // MARK: - Variables
 
     var space: SpaceModel? = nil
+    let spaceAccess: BrowserSpaceAccessController
     let isPrivateBrowsing: Bool
     var pageContext: BrowserAskPageContext? = nil
     var bottomOverlayInset: CGFloat = 0
@@ -39,8 +40,8 @@ struct OrbitMobileAskView: View {
                     deviceLink: intelligence.deviceLink,
                     space: effectiveSpace,
                     isPrivateBrowsing: isPrivateBrowsing,
-                    lockedSpaceIDs: OrbitMobileTokens.lockedSpaceIDs(in: core),
-                    spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: core) },
+                    lockedSpaceIDs: spaceAccess.lockedSpaceIDs,
+                    spaceIDForTab: { core?.state.spaceID(forTab: $0) },
                     pageContext: isPrivateBrowsing ? nil : pageContext,
                     bottomOverlayInset: bottomOverlayInset,
                     onComposerFocus: onComposerFocus,

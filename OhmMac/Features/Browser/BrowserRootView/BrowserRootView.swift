@@ -13,7 +13,7 @@ struct BrowserRootView: View {
         pages: BrowserPagePool,
         chrome: BrowserChromeState,
         transientBrowsing: BrowserTransientBrowsingCoordinator,
-        spaceAccess: BrowserSpaceAccessController = BrowserSpaceAccessController(),
+        spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore? = nil,
         startupBehavior: StartupBehavior = .showStartPage,
         shortcuts: BrowserShortcutStore? = nil,

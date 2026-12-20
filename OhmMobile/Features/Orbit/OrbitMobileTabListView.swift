@@ -112,6 +112,7 @@ struct OrbitMobileTabMenu: View {
                 space: space,
                 browser: model.browser,
                 pages: model.pages,
+                spaceAccess: model.spaceAccess,
                 onAskAboutPage: onAskAboutPage,
                 onFindOnPage: onFindOnPage,
                 onReloadOrStop: {
@@ -141,6 +142,7 @@ struct OrbitMobileTabMenu: View {
         space: SpaceModel,
         browser: BrowserStore,
         pages: MobileBrowserPageStore,
+        spaceAccess: BrowserSpaceAccessController,
         onAskAboutPage: (() -> Void)?,
         onFindOnPage: (() -> Void)?,
         onReloadOrStop: (() -> Void)?,
@@ -236,7 +238,7 @@ struct OrbitMobileTabMenu: View {
         }
 
         if tab.splitGroupID != nil,
-            !OrbitMobileTokens.isSpaceLocked(space, in: browser.core),
+            !spaceAccess.isLocked(space),
             !isShownTab || browser.allows(.separateSplitTabs)
         {
             Button("Separate Tabs", systemImage: "rectangle.split.2x1.slash", action: onSeparateSplit)
@@ -329,8 +331,9 @@ struct OrbitUnboxedTabListView: View {
     private var currentRows: [SidebarRow] { space.sidebar.section(.current).rows }
 
     var body: some View {
+        let lockedSpaceIDs = model.lockedSpaceIDs
         let list = List {
-            if !pinnedTabs.isEmpty && !OrbitMobileTokens.isSpaceLocked(space, in: browser.core) {
+            if !pinnedTabs.isEmpty && !model.spaceAccess.isLocked(space) {
                 Section {
                     OrbitFavoritesGridView(
                         favorites: pinnedTabs,
@@ -349,7 +352,7 @@ struct OrbitUnboxedTabListView: View {
             if !savedRows.isEmpty {
                 Section {
                     ForEach(savedRows) { row in
-                        sidebarRowView(row, in: space)
+                        sidebarRowView(row, in: space, lockedSpaceIDs: lockedSpaceIDs)
                     }
                 }
             }
@@ -375,7 +378,7 @@ struct OrbitUnboxedTabListView: View {
                 .listRowInsets(rowInsets)
 
                 ForEach(currentRows) { row in
-                    sidebarRowView(row, in: space)
+                    sidebarRowView(row, in: space, lockedSpaceIDs: lockedSpaceIDs)
                 }
             }
         }
@@ -450,18 +453,20 @@ struct OrbitUnboxedTabListView: View {
     }
 
     @ViewBuilder
-    private func sidebarRowView(_ row: SidebarRow, in space: SpaceModel) -> some View {
+    private func sidebarRowView(_ row: SidebarRow, in space: SpaceModel, lockedSpaceIDs: Set<UUID>) -> some View {
         if row.kind.opensList, let folder = space.folders.model(row.id) {
-            folderDisclosure(folder, in: space)
+            folderDisclosure(folder, in: space, lockedSpaceIDs: lockedSpaceIDs)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .listRowInsets(rowInsets)
         } else {
-            leafRowView(row, in: space, depth: 0)
+            leafRowView(row, in: space, depth: 0, lockedSpaceIDs: lockedSpaceIDs)
         }
     }
 
-    private func folderDisclosure(_ folder: FolderStateModel, in space: SpaceModel) -> some View {
+    private func folderDisclosure(
+        _ folder: FolderStateModel, in space: SpaceModel, lockedSpaceIDs: Set<UUID>
+    ) -> some View {
         let isExpanded = Binding(
             get: { !folder.isCollapsed },
             set: { expanded in
@@ -485,7 +490,7 @@ struct OrbitUnboxedTabListView: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(rowInsets)
                 } else {
-                    leafRowView(entry.row, in: space, depth: entry.depth)
+                    leafRowView(entry.row, in: space, depth: entry.depth, lockedSpaceIDs: lockedSpaceIDs)
                 }
             }
         } label: {
@@ -563,30 +568,32 @@ struct OrbitUnboxedTabListView: View {
     }
 
     @ViewBuilder
-    private func leafRowView(_ row: SidebarRow, in space: SpaceModel, depth: Int) -> some View {
+    private func leafRowView(
+        _ row: SidebarRow, in space: SpaceModel, depth: Int, lockedSpaceIDs: Set<UUID>
+    ) -> some View {
         if row.kind.groupsTabs {
             let members = row.members.compactMap { space.shownTab($0) }.filter(OrbitMobileTokens.isVisibleMobileTab)
             if members.count > 1 {
-                inlineSplitRow(members: members)
+                inlineSplitRow(members: members, lockedSpaceIDs: lockedSpaceIDs)
                     .padding(.leading, CGFloat(depth) * 14)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(rowInsets)
             } else if let sole = members.first {
-                tabRow(sole)
+                tabRow(sole, lockedSpaceIDs: lockedSpaceIDs)
                     .padding(.leading, CGFloat(depth) * 14)
             }
         } else if let tabID = row.members.first ?? Optional(row.id),
             let tab = space.shownTab(tabID),
             OrbitMobileTokens.isVisibleMobileTab(tab)
         {
-            tabRow(tab)
+            tabRow(tab, lockedSpaceIDs: lockedSpaceIDs)
                 .padding(.leading, CGFloat(depth) * 14)
         }
     }
 
     /// Inline split-tab row (`[fav] A | [fav] B`) sharing one row height with a subtle inner hairline.
-    private func inlineSplitRow(members: [TabStateModel]) -> some View {
+    private func inlineSplitRow(members: [TabStateModel], lockedSpaceIDs: Set<UUID>) -> some View {
         let isGroupActive = members.contains { $0.id == selectedTabID }
         return HStack(spacing: 0) {
             ForEach(Array(members.enumerated()), id: \.element.id) { idx, member in
@@ -601,7 +608,7 @@ struct OrbitUnboxedTabListView: View {
                             size: 16,
                             cornerRadius: 4
                         )
-                        Text(tabTitle(member))
+                        Text(tabTitle(member, lockedSpaceIDs: lockedSpaceIDs))
                             .font(.system(size: rowHeight > 32 ? 13 : 12.5, weight: isFocused ? .medium : .regular))
                             .foregroundStyle(isFocused ? .primary : .secondary)
                             .lineLimit(1)
@@ -629,10 +636,10 @@ struct OrbitUnboxedTabListView: View {
     }
 
     @ViewBuilder
-    private func tabRow(_ tab: TabStateModel) -> some View {
+    private func tabRow(_ tab: TabStateModel, lockedSpaceIDs: Set<UUID>) -> some View {
         let isActive = tab.id == selectedTabID
         let canClose = !tab.placement.isDurable
-        let title = tabTitle(tab)
+        let title = tabTitle(tab, lockedSpaceIDs: lockedSpaceIDs)
 
         let rowButton = HStack(spacing: 8) {
             Button {
@@ -710,6 +717,7 @@ struct OrbitUnboxedTabListView: View {
             space: space,
             browser: browser,
             pages: pages,
+            spaceAccess: model.spaceAccess,
             onAskAboutPage: onAskAboutPage.map { action in { action(tab) } },
             onFindOnPage: isActive ? onFindOnPage.map { action in { action(tab) } } : nil,
             onReloadOrStop: {
@@ -728,8 +736,8 @@ struct OrbitUnboxedTabListView: View {
         )
     }
 
-    private func tabTitle(_ tab: TabStateModel) -> String {
-        OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
+    private func tabTitle(_ tab: TabStateModel, lockedSpaceIDs: Set<UUID>) -> String {
+        OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core, lockedSpaceIDs: lockedSpaceIDs)
     }
 }
 

@@ -133,6 +133,8 @@ struct OrbitIPadShellView: View {
             // 3. Navigation controls (`←`, `→`, `↻`), dimmed when unavailable.
             navButtons(page: activePage)
 
+            let lockedSpaceIDs = model.lockedSpaceIDs
+
             // 4. Compact Favorites Strip (when pinned favorites exist).
             if let space = activeSpace, !spaceAccess.isLocked(space) {
                 let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
@@ -161,7 +163,7 @@ struct OrbitIPadShellView: View {
                                 .contentShape(Rectangle().inset(by: -7))
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(Text(tabTitle(for: pin)))
+                            .accessibilityLabel(Text(tabTitle(for: pin, lockedSpaceIDs: lockedSpaceIDs)))
                         }
                     }
                 }
@@ -174,9 +176,9 @@ struct OrbitIPadShellView: View {
                         ForEach(topbarEntries(in: space)) { entry in
                             switch entry {
                             case .tab(let tab):
-                                topbarTabPill(tab)
+                                topbarTabPill(tab, lockedSpaceIDs: lockedSpaceIDs)
                             case .folder(let folder, let tabs):
-                                topbarFolderMenu(folder, tabs: tabs)
+                                topbarFolderMenu(folder, tabs: tabs, lockedSpaceIDs: lockedSpaceIDs)
                             }
                         }
                     }
@@ -209,11 +211,11 @@ struct OrbitIPadShellView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func topbarTabPill(_ tab: TabStateModel) -> some View {
+    private func topbarTabPill(_ tab: TabStateModel, lockedSpaceIDs: Set<UUID>) -> some View {
         let isActive = tab.id == browser.shownTab?.id
         let canClose = !tab.placement.isDurable
         let showsClose = isActive && canClose
-        let title = tabTitle(for: tab)
+        let title = tabTitle(for: tab, lockedSpaceIDs: lockedSpaceIDs)
 
         return Button {
             if isActive {
@@ -696,7 +698,9 @@ struct OrbitIPadShellView: View {
         return result
     }
 
-    private func topbarFolderMenu(_ folder: FolderStateModel, tabs: [TabStateModel]) -> some View {
+    private func topbarFolderMenu(
+        _ folder: FolderStateModel, tabs: [TabStateModel], lockedSpaceIDs: Set<UUID>
+    ) -> some View {
         let isActive = tabs.contains { $0.id == browser.shownTab?.id }
         let title = folder.title.isEmpty ? String(localized: "Folder") : folder.title
         return Menu {
@@ -705,7 +709,7 @@ struct OrbitIPadShellView: View {
                     model.selectTab(tab.id)
                 } label: {
                     Label(
-                        tabTitle(for: tab),
+                        tabTitle(for: tab, lockedSpaceIDs: lockedSpaceIDs),
                         systemImage: tab.id == browser.shownTab?.id ? "checkmark" : "globe"
                     )
                 }
@@ -733,7 +737,7 @@ struct OrbitIPadShellView: View {
         model.prepareSplitCardPages()
     }
 
-    private func tabTitle(for tab: TabStateModel) -> String {
-        OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core)
+    private func tabTitle(for tab: TabStateModel, lockedSpaceIDs: Set<UUID>) -> String {
+        OrbitMobileTokens.title(for: tab, ohm: ohm, core: browser.core, lockedSpaceIDs: lockedSpaceIDs)
     }
 }

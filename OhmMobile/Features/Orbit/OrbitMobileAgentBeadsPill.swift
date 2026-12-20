@@ -13,7 +13,7 @@ struct OrbitMobileAgentBeadsPill: View {
     }
 
     private var liveThreads: [BrowserAskThread] {
-        Self.liveThreads(ohm: ohm, core: model.browser.core, isBlocked: isBlocked)
+        Self.liveThreads(ohm: ohm, core: model.browser.core, spaceAccess: model.spaceAccess, isBlocked: isBlocked)
     }
 
     var body: some View {
@@ -56,13 +56,14 @@ struct OrbitMobileAgentBeadsPill: View {
     fileprivate static func liveThreads(
         ohm: OhmIntelligenceHost?,
         core: OhmKernel,
+        spaceAccess: BrowserSpaceAccessController,
         isBlocked: Bool
     ) -> [BrowserAskThread] {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return [] }
-        let locked = OrbitMobileTokens.lockedSpaceIDs(in: core)
+        let locked = spaceAccess.lockedSpaceIDs
         return ask.visibleThreads(
             isSpaceLocked: { locked.contains($0) },
-            spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: core) }
+            spaceIDForTab: { core.state.spaceID(forTab: $0) }
         )
         .filter { $0.pendingApproval != nil || $0.isRunning }
         .sorted { lhs, rhs in
@@ -90,7 +91,8 @@ struct OrbitMobileAgentsSheet: View {
     }
 
     private var liveThreads: [BrowserAskThread] {
-        OrbitMobileAgentBeadsPill.liveThreads(ohm: ohm, core: model.browser.core, isBlocked: isBlocked)
+        OrbitMobileAgentBeadsPill.liveThreads(
+            ohm: ohm, core: model.browser.core, spaceAccess: model.spaceAccess, isBlocked: isBlocked)
     }
 
     var body: some View {
@@ -103,11 +105,11 @@ struct OrbitMobileAgentsSheet: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Button {
                                 guard !isBlocked else { return }
-                                let locked = OrbitMobileTokens.lockedSpaceIDs(in: model.browser.core)
+                                let locked = model.spaceAccess.lockedSpaceIDs
                                 ask?.selectThread(
                                     thread.id,
                                     isSpaceLocked: { locked.contains($0) },
-                                    spaceIDForTab: { OrbitMobileTokens.spaceID(forTab: $0, in: model.browser.core) }
+                                    spaceIDForTab: { model.browser.core.state.spaceID(forTab: $0) }
                                 )
                                 onDismiss()
                                 onOpenAsk()

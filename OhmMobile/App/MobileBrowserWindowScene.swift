@@ -114,6 +114,7 @@ struct MobileBrowserWindowScene: View {
                 dataDeleter: model.privatePages,
                 navigation: model.privateNavigation,
                 transientBrowsing: model.privateTransientBrowsing,
+                spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
                 suspendsCompactPagePresentation: false,
                 startupBehavior: .lastActiveTab,

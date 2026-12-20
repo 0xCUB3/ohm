@@ -362,6 +362,7 @@ final class BrowserMacApplication {
             pages: privatePages,
             chrome: privateChrome,
             transientBrowsing: privateTransientBrowsing,
+            spaceAccess: spaceAccess,
             startupBehavior: .lastActiveTab,
             shortcuts: shortcuts
         )

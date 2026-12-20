@@ -22,7 +22,7 @@ struct MobileBrowserRootView: View {
         dataDeleter: any BrowserSpaceDataDeleting,
         navigation: MobileBrowserNavigationState,
         transientBrowsing: BrowserTransientBrowsingCoordinator,
-        spaceAccess: BrowserSpaceAccessController = BrowserSpaceAccessController(),
+        spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore? = nil,
         suspendsCompactPagePresentation: Bool = false,
         holdsStartup: Bool = false,
