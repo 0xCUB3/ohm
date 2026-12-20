@@ -37,6 +37,22 @@ public enum SubprocessLifecycle {
         trackedSocketDirs.withLock { _ = $0.remove(url.standardizedFileURL) }
     }
 
+    /// Returns the oldest idle thread IDs to hibernate so at most `maxIdle`
+    /// non-active, non-protected warm transports remain resident.
+    public static func idleIDsToHibernate(
+        lastUsed: [UUID: UInt64],
+        activeIDs: Set<UUID>,
+        protectedIDs: Set<UUID>,
+        maxIdle: Int
+    ) -> [UUID] {
+        let candidates =
+            lastUsed
+            .filter { !activeIDs.contains($0.key) && !protectedIDs.contains($0.key) }
+            .sorted { $0.value < $1.value }
+        let overflow = max(0, candidates.count - max(0, maxIdle))
+        return Array(candidates.prefix(overflow).map(\.key))
+    }
+
     /// Synchronously terminates every tracked subprocess group and removes tracked ephemeral socket
     /// directories during app shutdown (`applicationWillTerminate` / `shutDownAndExit`).
     public static func terminateAllTrackedProcessGroupsSynchronously() {
