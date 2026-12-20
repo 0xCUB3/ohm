@@ -533,6 +533,88 @@ struct OhmDeviceLinkTests {
         let finalValue = try Int(String(decoding: Data(contentsOf: fileURL), as: UTF8.self))
         #expect(finalValue == iterations)
     }
+
+    @Test("Host close reports transportClosed on client while revokeAndClose reports peerRevoked")
+    func hostCloseVsRevokeAndClose() async throws {
+        let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let phoneID = DeviceIdentity(name: "iPhone", kind: .iPhone)
+
+        // 1. Ordinary host close -> client is closed, not revoked, invoke throws .transportClosed.
+        do {
+            let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+            async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: hostID, isInitiator: false)
+            async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
+            let (sCh, cCh) = try await (sChTask, cChTask)
+
+            let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+            let clientSession = LinkSession(
+                channel: cCh,
+                grantedScope: .tabsOnly,
+                hostTrustDial: .handsFree,
+                onClosed: { closedContinuation.finish() }
+            )
+            await hostSession.start()
+            await clientSession.start()
+
+            await hostSession.close()
+            #expect(await Self.waitForStreamFinish(closedStream))
+
+            #expect(await !clientSession.isOpen)
+            #expect(await !clientSession.isPeerRevoked)
+            await #expect(throws: DeviceLinkError.transportClosed) {
+                _ = try await clientSession.invoke(capability: "tabs", method: "list")
+            }
+        }
+
+        // 2. Host revokeAndClose -> client is closed, revoked, invoke throws .peerRevoked.
+        do {
+            let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+            async let sChTask = SecureChannel.establish(over: sPipe, localIdentity: hostID, isInitiator: false)
+            async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
+            let (sCh, cCh) = try await (sChTask, cChTask)
+
+            let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+            let clientSession = LinkSession(
+                channel: cCh,
+                grantedScope: .tabsOnly,
+                hostTrustDial: .handsFree,
+                onClosed: { closedContinuation.finish() }
+            )
+            await hostSession.start()
+            await clientSession.start()
+
+            await hostSession.revokeAndClose()
+            #expect(await Self.waitForStreamFinish(closedStream))
+
+            #expect(await !clientSession.isOpen)
+            #expect(await clientSession.isPeerRevoked)
+            await #expect(throws: DeviceLinkError.peerRevoked) {
+                _ = try await clientSession.invoke(capability: "tabs", method: "list")
+            }
+        }
+    }
+
+    private static func waitForStreamFinish(
+        _ stream: AsyncStream<Void>,
+        timeout: Duration = .seconds(5)
+    ) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var iterator = stream.makeAsyncIterator()
+                while await iterator.next() != nil {}
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let finished = await group.next() ?? false
+            group.cancelAll()
+            return finished
+        }
+    }
 }
 
 private actor InterceptingLinkPipe: LinkPipe {
