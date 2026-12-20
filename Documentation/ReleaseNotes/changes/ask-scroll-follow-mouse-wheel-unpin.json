@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-scroll-follow-mouse-wheel-unpin",
+      "category": "fixed",
+      "message": "Stop snapping back to the bottom when scrolling up with a mouse wheel during an Ask reply.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
