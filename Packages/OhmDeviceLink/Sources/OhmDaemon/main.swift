@@ -1095,7 +1095,9 @@ private actor DaemonLocalControlServer {
     }
 
     nonisolated private func handleClientOffActor(fd: Int32) {
-        let readDeadline = ContinuousClock.now + .seconds(Self.clientIOTimeoutSeconds)
+        let ioBudget = Duration.seconds(Self.clientIOTimeoutSeconds)
+        let readStart = ContinuousClock.now
+        let readDeadline = readStart + ioBudget
         guard !isStopped(),
             let line = Self.readLineBounded(
                 fd: fd,
@@ -1107,6 +1109,11 @@ private actor DaemonLocalControlServer {
             closeClientFD(fd)
             return
         }
+        let remainingWriteBudget = ioBudget - readStart.duration(to: .now)
+        guard remainingWriteBudget > .zero else {
+            closeClientFD(fd)
+            return
+        }
         Task {
             guard let data = await self.dispatchLine(line) else {
                 self.closeClientFD(fd)
@@ -1115,7 +1122,7 @@ private actor DaemonLocalControlServer {
             self.queue.async {
                 defer { self.closeClientFD(fd) }
                 guard !self.isStopped() else { return }
-                let writeDeadline = ContinuousClock.now + .seconds(Self.clientIOTimeoutSeconds)
+                let writeDeadline = ContinuousClock.now + remainingWriteBudget
                 _ = Self.writeAll(fd: fd, data: data, deadline: writeDeadline, isStopped: { self.isStopped() })
             }
         }

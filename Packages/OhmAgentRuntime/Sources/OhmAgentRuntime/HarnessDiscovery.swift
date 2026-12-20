@@ -1267,6 +1267,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             do {
                 return try Self.withConfigFileLock(for: storageURL) {
                     var config = try readConfigUnlocked(failOnCorrupt: true)
+                    let previousConfig = config
                     var prepareID: String?
                     var secretWrite: (providerID: String, value: String)?
                     var secretDeleteID: String?
@@ -1422,19 +1423,16 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                         }
                         throw error
                     }
-                    var deleteError: String?
                     if let secretDeleteID {
                         do {
                             try secretStore.delete(for: secretDeleteID)
                             unmigratedPlaintextProviderIDs.remove(secretDeleteID)
                         } catch {
-                            deleteError = error.localizedDescription
-                            Self.logger.error(
-                                "Failed to delete Keychain secret for \(secretDeleteID, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                            )
+                            try? writeConfigUnlocked(previousConfig)
+                            throw error
                         }
                     }
-                    _lastPersistenceError = deleteError
+                    _lastPersistenceError = nil
                     return (config, prepareID)
                 }
             } catch {
