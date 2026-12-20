@@ -18,6 +18,12 @@ extension SiteOrigin {
         WebScheme.named(scheme)?.defaultPort == port ? "\(scheme)://\(host)" : "\(scheme)://\(host):\(port)"
     }
 
+    /// Concise site label for menus and commands: host, with port only when
+    /// it is not the scheme's default.
+    var shortDisplayName: String {
+        WebScheme.named(scheme)?.defaultPort == port ? host : "\(host):\(port)"
+    }
+
     // MARK: - Initializers
 
     init(scheme: String, host: String, port: Int) {

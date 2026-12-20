@@ -36,11 +36,50 @@ final class CorePage {
     /// holds the page.
     var live: PageLiveState { state?.live ?? .blank }
 
+    /// The engine currently hosting this page, or nil before the core holds it.
+    var currentEngine: EngineKind? { state?.engine }
+
     /// The registered engines this page can move to: every one but its own.
     /// Empty before the core holds the page or while one engine is registered.
     var otherEngines: [EngineKind] {
         guard let current = state?.engine, let engines else { return [] }
         return engines.engines.map(\.kind).filter { $0 != current }
+    }
+
+    /// Whether this page lives in a Private workspace, whose site engine
+    /// choices stay in memory for the session and never appear in Settings.
+    var isInPrivateWorkspace: Bool {
+        guard let workspaceID = state?.workspaceID else { return false }
+        return core?.state.workspaces[workspaceID]?.kind.isPrivate == true
+    }
+
+    /// The web origin of the page's current address, matching what
+    /// `open(_:in:on:)` validates in the core.
+    var currentSiteOrigin: SiteOrigin? {
+        guard let address = live.address, let url = URL(string: address), url.webScheme != nil else { return nil }
+        return SiteOrigin(url: url)
+    }
+
+    /// The persistent site engine rule saved for this page's current origin,
+    /// or nil in a Private workspace or when the site uses the default engine.
+    var savedSiteEngineRule: SiteEngineRule? {
+        guard !isInPrivateWorkspace, let origin = currentSiteOrigin else { return nil }
+        return core?.state.enginePreferences.rules.first { $0.origin == origin }
+    }
+
+    /// The non-default engine hosting this page, or nil while it uses the
+    /// effective default engine.
+    var nonDefaultEngine: EngineKind? {
+        guard let current = currentEngine, let engines else { return nil }
+        let preferred = core?.state.enginePreferences.defaultEngine
+        let effectiveDefault: EngineKind? =
+            if let preferred, engines.engines.contains(where: { $0.kind == preferred }) {
+                preferred
+            } else {
+                engines.engines.first(where: \.isDefault)?.kind
+            }
+        guard let effectiveDefault, current != effectiveDefault else { return nil }
+        return current
     }
 
     // MARK: - Initializers
@@ -259,6 +298,31 @@ final class CorePage {
     func open(_ origin: SiteOrigin, in spaceID: UUID, on engine: EngineKind) -> Bool {
         guard !isReleased, let core else { return false }
         return core.open(origin, in: spaceID, on: engine, moving: id)
+    }
+
+    /// Remembers `engine` for this page's current web origin (for this session
+    /// only in Private Spaces, persistently otherwise) and moves this page
+    /// there. False when the page has no web origin or a rule refuses it.
+    @discardableResult
+    func openCurrentSite(on engine: EngineKind) -> Bool {
+        guard !isReleased, let spaceID = state?.spaceID, let origin = currentSiteOrigin else { return false }
+        return open(origin, in: spaceID, on: engine)
+    }
+
+    /// Removes the persistent site engine rule for this page's current web
+    /// origin so future pages use the default engine.
+    @discardableResult
+    func forgetSavedSiteEngineRule() -> Bool {
+        guard !isReleased, !isInPrivateWorkspace, let core, let origin = currentSiteOrigin else { return false }
+        do {
+            try core.send(ForgetEngineRule(origin: origin))
+            return true
+        } catch {
+            Self.logger.debug(
+                "The core kept the site engine rule for \(origin.displayName, privacy: .public): \(String(describing: error))"
+            )
+            return false
+        }
     }
 
     /// Moves this page alone to `engine`, which loads what it showed; the

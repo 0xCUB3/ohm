@@ -324,6 +324,16 @@ struct OrbitTabRowView: View {
         residentPage?.live.isLoading == true
     }
 
+    private var tabAccessibilityLabel: String {
+        guard let engine = residentPage?.corePage.nonDefaultEngine else { return displayTitle }
+        return "\(displayTitle), \(String(localized: engine.title))"
+    }
+
+    private var nonDefaultEngineHelp: String? {
+        guard let engine = residentPage?.corePage.nonDefaultEngine else { return nil }
+        return "\(displayTitle) (\(String(localized: engine.title)))"
+    }
+
     /// The tab's media session while it plays sound or is muted.
     private var audioSession: BrowserMediaSessionSnapshot? {
         guard let session = model.pages.mediaSession(matching: assignment),
@@ -370,7 +380,8 @@ struct OrbitTabRowView: View {
             .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous))
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-        .accessibilityLabel(displayTitle)
+        .accessibilityLabel(tabAccessibilityLabel)
+        .help(nonDefaultEngineHelp ?? "")
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
             if let audioSession {
@@ -543,13 +554,27 @@ private struct OrbitSplitMemberCell: View {
         BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
     }
 
+    private var residentPage: BrowserPage? {
+        model.pages.residentPage(matching: assignment)
+    }
+
     private var isLoading: Bool {
-        model.pages.residentPage(matching: assignment)?.live.isLoading == true
+        residentPage?.live.isLoading == true
     }
 
     private var displayTitle: String {
         let resolved = tab.shownTitle(in: model.browser.core.state)
         return resolved.isEmpty ? String(localized: "Untitled") : resolved
+    }
+
+    private var tabAccessibilityLabel: String {
+        guard let engine = residentPage?.corePage.nonDefaultEngine else { return displayTitle }
+        return "\(displayTitle), \(String(localized: engine.title))"
+    }
+
+    private var nonDefaultEngineHelp: String? {
+        guard let engine = residentPage?.corePage.nonDefaultEngine else { return nil }
+        return "\(displayTitle) (\(String(localized: engine.title)))"
     }
 
     var body: some View {
@@ -587,7 +612,8 @@ private struct OrbitSplitMemberCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-        .accessibilityLabel(displayTitle)
+        .accessibilityLabel(tabAccessibilityLabel)
+        .help(nonDefaultEngineHelp ?? "")
         .accessibilityAddTraits(isActive ? .isSelected : [])
         .accessibilityActions {
             Button("Close Tab") {
@@ -765,16 +791,48 @@ struct OrbitTabContextMenuContent: View {
             }
         }
 
-        if !otherEngines.isEmpty, let page = residentPage {
+        if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
             Divider()
-            ForEach(otherEngines, id: \.self) { engine in
-                Button {
-                    page.corePage.move(to: engine)
-                } label: {
-                    Label(
-                        "Switch Engine to \(String(localized: engine.title))",
-                        systemImage: "arrow.triangle.2.circlepath")
+            Menu {
+                Label(
+                    "Using \(String(localized: currentEngine.title))",
+                    systemImage: "checkmark"
+                )
+                .disabled(true)
+                Divider()
+                ForEach(otherEngines, id: \.self) { engine in
+                    let engineName = String(localized: engine.title)
+                    Button {
+                        page.corePage.move(to: engine)
+                    } label: {
+                        Label("Open This Tab in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    if let origin = page.corePage.currentSiteOrigin {
+                        Button {
+                            page.corePage.openCurrentSite(on: engine)
+                        } label: {
+                            Label(
+                                page.corePage.isInPrivateWorkspace
+                                    ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
+                                    : "Always Open \(origin.shortDisplayName) in \(engineName)",
+                                systemImage: "globe"
+                            )
+                        }
+                    }
                 }
+                if let rule = page.corePage.savedSiteEngineRule {
+                    Divider()
+                    Button {
+                        page.corePage.forgetSavedSiteEngineRule()
+                    } label: {
+                        Label(
+                            "Use Default Engine for \(rule.origin.shortDisplayName)",
+                            systemImage: "arrow.uturn.backward"
+                        )
+                    }
+                }
+            } label: {
+                Label("Engine", systemImage: "arrow.triangle.2.circlepath")
             }
         }
 
