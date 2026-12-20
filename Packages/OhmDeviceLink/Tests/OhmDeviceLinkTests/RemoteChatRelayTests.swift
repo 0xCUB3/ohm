@@ -52,7 +52,7 @@ struct RemoteChatRelayTests {
                         RemoteChatMessage(role: "assistant", text: "", isStreaming: true),
                     ])
             },
-            onStopChatSession: { id, _ in
+            onStopChatSession: { id, _, _ in
                 stopped.mutate { $0.append(id) }
                 return id == sessionID
             },
@@ -129,7 +129,7 @@ struct RemoteChatRelayTests {
                     session: RemoteChatSessionSummary(id: UUID(), title: "t", spaceName: "Work", preview: ""),
                     messages: [])
             },
-            onStopChatSession: { _, _ in
+            onStopChatSession: { _, _, _ in
                 calls.mutate { $0 += 1 }
                 return true
             },
@@ -1541,7 +1541,7 @@ struct RemoteChatRelayTests {
                 }
                 return []
             },
-            onStopChatSession: { _, _ in
+            onStopChatSession: { _, _, _ in
                 stopCalled.mutate { $0 = true }
                 return true
             },
@@ -1581,6 +1581,42 @@ struct RemoteChatRelayTests {
         for task in slowTasks {
             _ = try await task.value
         }
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("Turn-scoped stop ignores a stale turnID after a newer turn claims the session; nil stops session-wide")
+    func turnScopedStopIgnoresStaleTurnID() async throws {
+        let sessionID = UUID()
+        let activeTurn = LockedBox<String?>("turn-b")
+        let stoppedTurns = LockedBox<[String]>([])
+        let relay = AgentRelayCapability(
+            onStopChatSession: { id, turnID, _ in
+                guard id == sessionID else { return false }
+                if let turnID, activeTurn.value != turnID {
+                    return true
+                }
+                if let current = activeTurn.value {
+                    stoppedTurns.mutate { $0.append(current) }
+                    activeTurn.mutate { $0 = nil }
+                }
+                return true
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+        )
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Delayed stop for turn-a must not stop turn-b.
+        #expect(try await client.stopChatSession(sessionID, turnID: "turn-a"))
+        #expect(activeTurn.value == "turn-b")
+        #expect(stoppedTurns.value.isEmpty)
+
+        // Session-wide stop (turnID == nil) still stops the active turn.
+        #expect(try await client.stopChatSession(sessionID))
+        #expect(activeTurn.value == nil)
+        #expect(stoppedTurns.value == ["turn-b"])
+
         await clientSession.close()
         await host.close()
     }

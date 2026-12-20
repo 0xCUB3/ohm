@@ -212,7 +212,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                     guard currentPlannedOwner == nil || currentPlannedOwner == turnID,
                         sessionID == plannedSessionID || currentActualOwner == nil || currentActualOwner == turnID
                     else { return }
-                    _ = try? await bridge.call(host) { try await $0.stopChatSession(sessionID) }
+                    _ = try? await bridge.call(host) {
+                        try await $0.stopChatSession(sessionID, turnID: turnID.uuidString)
+                    }
                 }
             }
             return
@@ -331,7 +333,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             activeSubscriptionsBySession.removeValue(forKey: session)?.task.cancel()
         }
         do {
-            _ = try await bridge.call(host) { try await $0.stopChatSession(session) }
+            _ = try await bridge.call(host) { try await $0.stopChatSession(session, turnID: turnID.uuidString) }
         } catch {
             Self.logger.error(
                 "Failed to stop remote chat session \(session.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"

@@ -174,7 +174,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onListChatSessions: { [weak self] in await self?.sessions() ?? [] },
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
-                onStopChatSession: { [weak self] id, _ in await self?.stop(id) ?? false },
+                onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
                         providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
@@ -386,9 +386,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return detail(thread)
     }
 
-    private func stop(_ id: UUID) -> Bool {
+    private func stop(_ id: UUID, turnID: String?) -> Bool {
         guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }
-        ask.stop(id)
+        if let turnID {
+            guard let parsed = UUID(uuidString: turnID) else { return true }
+            ask.stop(id, turn: parsed)
+        } else {
+            ask.stop(id)
+        }
         return true
     }
 

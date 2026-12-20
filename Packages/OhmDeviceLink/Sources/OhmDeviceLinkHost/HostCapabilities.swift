@@ -50,7 +50,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onListChatSessions: @Sendable () async -> [RemoteChatSessionSummary]
     private let onFetchChatSession: @Sendable (UUID) async -> RemoteChatSessionDetail?
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
-    private let onStopChatSession: @Sendable (UUID, PeerContext) async -> Bool
+    private let onStopChatSession: @Sendable (UUID, String?, PeerContext) async -> Bool
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
         @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot?
@@ -60,7 +60,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
         onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
             { _, _ in nil },
-        onStopChatSession: @escaping @Sendable (UUID, PeerContext) async -> Bool = { _, _ in false },
+        onStopChatSession: @escaping @Sendable (UUID, String?, PeerContext) async -> Bool = { _, _, _ in false },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
             @escaping @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot? = {
@@ -102,7 +102,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             return try Self.detailReply(call, await onSendChatMessage(req, peer))
         case "stop":
             let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
-            let ok = await onStopChatSession(req.sessionID, peer)
+            let ok = await onStopChatSession(req.sessionID, req.turnID, peer)
             return LinkReply(
                 callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
