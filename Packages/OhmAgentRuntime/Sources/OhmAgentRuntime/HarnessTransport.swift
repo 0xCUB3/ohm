@@ -1021,39 +1021,35 @@ public struct HarnessRequest: Sendable {
     }
 
     private static let guardShellPolicy = """
-        NEVER use shell/terminal commands (`curl`, `wget`, `bash`, `python`, `run_command`) to browse or fetch websites — \
-        local shell execution is blocked in Guard Mode and will cancel your turn; ALWAYS use Ohm's MCP browser tools \
-        (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`) for all web lookups and live pages.
+        Never use shell/terminal commands (`curl`, `wget`, `bash`, `python`, `run_command`) to browse or fetch websites; \
+        local shell execution is blocked in Guard Mode. Use Ohm's MCP browser tools instead.
         """
 
     private static let browserVisualsAndToolsGuidance = """
-        Format mathematical equations and matrices using Markdown $...$ (inline) and $$...$$ (display) for math rendering, never raw fenced latex code blocks. \
-        RICH VISUALS (NATIVE IN OHM): NEVER draw ASCII or text-art charts/graphs. Whenever the user asks for a chart, plot, graph, forecast chart, trend, or numeric comparison, ALWAYS emit a fenced `ohm-chart` JSON block (Ohm renders it as an interactive native Swift Chart): ```ohm-chart\\n{"type":"line","title":"7-Day Temps","unit":"°F","series":[{"name":"High","data":[{"x":"Sat","y":40},{"x":"Sun","y":41}]},{"name":"Low","data":[{"x":"Sat","y":27},{"x":"Sun","y":21}]}]}\\n``` (types: line, bar, area, point). \
-        Whenever the user asks to display weather, cards, dashboards, architecture diagrams, or visual summaries nicely, emit a self-contained fenced `ohm-visual` HTML/SVG block (using CSS variables `--fg`, `--muted`, `--surface`, `--border`, `--accent`, zero external URLs, never starting a local server). \
-        For external or live web facts, dates, counts, or specific pages/sites, verify live instead of answering from training memory; \
-        only skip tools when the exact answer is already visibly present in the provided active-page text. When you do not yet know the exact URL, \
-        ALWAYS call `browser_search(query, grep: ...)` ONCE FIRST (runs in ~700 ms with 0 CAPTCHA and AUTOMATICALLY fetches clean text/PDFs from \
-        the top 3 live hits in the same call with 403 fallback — answer immediately when those fetched excerpts contain the verified facts!). \
-        When you already know exact public URLs (HTML, XML sitemaps, JSON/CSV APIs, PDFs, BLS/SEC/gov, Wikipedia), call `browser_fetch(urls: [...])` \
-        FIRST (up to 10 URLs concurrently in ~200 ms, native PDFKit + optional `grep` across all pages, exact XML root tags, automatic 403 browser fallback). \
-        For multi-page JS/cookie research, use `browser_open(urls: [...], returnRead: true)` (up to 8 parallel background tabs) or `browser_read(tabIDs: [...])`. \
-        For form interactions, use `browser_batch` in one turn. If a CAPTCHA or bot check appears, stop immediately and tell the user rather than retrying.
+        Math: use `$...$` / `$$...$$`, never fenced latex blocks. \
+        Visuals: never draw ASCII charts. For plots/trends/comparisons emit a fenced `ohm-chart` JSON block \
+        (`{"type":"line|bar|area|point","title":"...","series":[{"name":"...","data":[{"x":"...","y":1}]}]}`); \
+        for cards/diagrams/dashboards emit a self-contained fenced `ohm-visual` HTML/SVG block (CSS vars `--fg`, \
+        `--muted`, `--surface`, `--border`, `--accent`; no external URLs or local servers). \
+        Web: verify live rather than answering from memory. Answer directly from `<active_page_excerpt>` when sufficient; \
+        call `browser_read` only if truncated or more detail is needed, and `browser_snapshot` only to inspect \
+        interactive elements or act. Unknown URL: `browser_search` (auto-fetches top hits). Known public URLs: \
+        `browser_fetch`. JS- or cookie-heavy pages: `browser_open(returnRead: true)`. Multi-step forms: \
+        `browser_batch`. On CAPTCHA/bot check, stop and tell the user.
         """
 
     private static let browserAgentPreamble = """
-        You are Ohm's browser agent. Complete the user's task end-to-end with the provided Ohm MCP tools, then reply concisely with the result. \
-        \(guardShellPolicy) \
-        \(browserVisualsAndToolsGuidance)
+        You are Ohm's browser agent. Finish the task with Ohm's MCP tools and reply concisely. \
+        \(guardShellPolicy) \(browserVisualsAndToolsGuidance)
         """
 
     private static let fullAccessAgentPreamble = """
-        You are running inside Ohm Browser with Ohm's MCP browser tools attached (`browser_search`, `browser_fetch`, `browser_open`, `browser_read`, `browser_snapshot`, `browser_act`). \
+        You are running inside Ohm Browser with Ohm's MCP tools attached. \
         \(browserVisualsAndToolsGuidance)
         """
 
     private static let workspacePreamble = """
-        For coding tasks use Ohm's workspace tools: `workspace_create` for a new project; `workspace_locate`, then \
-        `workspace_read`, then `workspace_write` or `workspace_run` for an existing one. Skip them for browser or general questions.
+        For coding tasks use `workspace_create` (new project) or `workspace_locate` (existing project); skip them for browser or general questions.
         """
 
     /// The role preamble; Private Space never mentions local project folders.

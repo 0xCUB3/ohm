@@ -66,6 +66,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let fingerprint: HarnessRuntimeFingerprint
         let transport: any HarnessTransport
         var handoffDelivered: Bool
+        var lastPrefetchedPage: (tabID: UUID, url: String)?
     }
 
     /// Each thread's active agent, kept so its session stays warm between turns.
@@ -355,9 +356,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let origin = browser.memoryOrigin(for: request)
         let policy = approvals.policy(
             threadID: request.threadID, turnID: request.turnID, access: origin.access, events: continuation)
+        let targetTabID = request.boundTabID ?? request.page?.tabID
+        async let hostTask = openHost(for: request.threadID)
+        async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
+        async let promptTask = Self.prompt(for: request)
         let host: ThreadHost
         do {
-            host = try await openHost(for: request.threadID)
+            host = try await hostTask
         } catch {
             guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
                 return
@@ -372,27 +377,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         host.activeTurn = (request.turnID, policy)
-        await prepareDispatcher(host.dispatcher, for: request.boundTabID ?? request.page?.tabID)
-        let validatedWorkspace = await host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        let bundle = await memory.assembleContext(for: origin.access, query: request.prompt)
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
-        let mcpSocketPath = await host.server.socketURL.path
-        let mcpNonce = await host.server.sessionNonce
-        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
-            return
-        }
-        var prompt = await Self.prompt(for: request)
-        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
-            turns.isActive(threadID: request.threadID, turnID: request.turnID)
-        else {
-            return
-        }
+        await prepareDispatcher(host.dispatcher, for: targetTabID)
         let needsHandoff: Bool
         if active.needsHandoff {
             needsHandoff = true
@@ -405,6 +390,64 @@ final class OhmMacAskBackend: BrowserAskBackend {
             else {
                 return
             }
+        }
+        if needsHandoff, transports[request.threadID]?.sessionID == active.sessionID {
+            transports[request.threadID]?.lastPrefetchedPage = nil
+        }
+        let prefetchTabID: UUID? = {
+            guard !origin.access.isPrivateSpace,
+                let pageTabID = request.page?.tabID,
+                targetTabID == pageTabID
+            else {
+                return nil
+            }
+            if !needsHandoff,
+                let kept = transports[request.threadID],
+                kept.sessionID == active.sessionID,
+                let lastPage = kept.lastPrefetchedPage,
+                lastPage.tabID == pageTabID,
+                lastPage.url == request.page?.address
+            {
+                return nil
+            }
+            return pageTabID
+        }()
+        async let validatedWorkspaceTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
+        async let pageExcerptTask: PrefetchedPageExcerpt? =
+            if let prefetchTabID {
+                await host.dispatcher.prefetchPageContext(tabID: prefetchTabID, context: policy)
+            } else {
+                nil
+            }
+        let validatedWorkspace = await validatedWorkspaceTask
+        let pageExcerpt = await pageExcerptTask
+        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
+            return
+        }
+        let bundle = await bundleTask
+        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
+            return
+        }
+        continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
+        let mcpSocketPath = await host.server.socketURL.path
+        let mcpNonce = await host.server.sessionNonce
+        guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
+            return
+        }
+        var prompt = await promptTask
+        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
+            turns.isActive(threadID: request.threadID, turnID: request.turnID)
+        else {
+            return
+        }
+        if let prefetched = pageExcerpt,
+            let block = OhmContextLayer.userPageExcerptBlock(
+                url: prefetched.url,
+                title: prefetched.title,
+                excerpt: prefetched.excerpt,
+                isPrivateSpace: origin.access.isPrivateSpace)
+        {
+            prompt = "\(block)\n\n\(prompt)"
         }
         if needsHandoff, !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
@@ -453,6 +496,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 if transports[request.threadID]?.sessionID == active.sessionID {
                     transports[request.threadID]?.handoffDelivered = true
+                    if let prefetched = pageExcerpt, let prefetchTabID {
+                        transports[request.threadID]?.lastPrefetchedPage = (tabID: prefetchTabID, url: prefetched.url)
+                    }
                 }
                 continuation.yield(.completed(text))
             case .failed(let message):
@@ -521,6 +567,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             guard let transport = transports[threadID]?.transport else { continue }
             if !Self.resumesNatively(transport.kind) {
                 transports[threadID]?.handoffDelivered = false
+                transports[threadID]?.lastPrefetchedPage = nil
             }
             Task { await transport.stop() }
         }
@@ -533,6 +580,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard let entry = transports[threadID], expected == nil || entry.transport === expected else { return }
         if !Self.resumesNatively(entry.transport.kind) {
             transports[threadID]?.handoffDelivered = false
+            transports[threadID]?.lastPrefetchedPage = nil
         }
         await entry.transport.stop()
     }
