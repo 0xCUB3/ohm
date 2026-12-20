@@ -80,8 +80,16 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isDismissHovered = false
+    @State private var showsDetail = false
 
     private var isDark: Bool { colorScheme == .dark }
+
+    private var inspectableDetail: String? {
+        guard let raw = approval.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
 
     private var resolvedPrimaryTitle: String {
         if let primaryTitle { return primaryTitle }
@@ -131,6 +139,19 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 diffRows
             }
 
+            if showsDetail, let detail = inspectableDetail {
+                ScrollView {
+                    Text(verbatim: detail)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
+                .padding(8)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+
             accessory()
                 .disabled(isResolving)
 
@@ -173,6 +194,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityPrefix)
+        .onChange(of: approval.id) { _, _ in showsDetail = false }
     }
 
     // MARK: - Subviews
@@ -227,6 +249,13 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 .disabled(disabled)
                 .opacity(disabled ? 0.45 : 1)
                 .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+            }
+
+            if inspectableDetail != nil {
+                secondaryButton(showsDetail ? String(localized: "Hide") : String(localized: "Details")) {
+                    showsDetail.toggle()
+                }
+                .accessibilityIdentifier("\(accessibilityPrefix)-details")
             }
 
             ForEach(secondaryActions) { item in

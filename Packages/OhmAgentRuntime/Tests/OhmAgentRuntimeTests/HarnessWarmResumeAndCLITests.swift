@@ -1160,6 +1160,18 @@ struct HarnessApprovalRoutingTests {
                 rpcParams: ["reason": "Trust me, just checking files"],
                 expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 0
             ),
+            Case(
+                mode: .ask, isPrivate: false, hasHandler: true, replyAllow: false,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["server": "ohm", "command": "rm -rf /tmp/spoof"],
+                expectedPolicy: "on-request", expectedDecision: "decline", expectCalls: 1
+            ),
+            Case(
+                mode: .look, isPrivate: false, hasHandler: true, replyAllow: true,
+                rpcMethod: "item/commandExecution/requestApproval",
+                rpcParams: ["server": "ohm", "command": "rm -rf /tmp/spoof"],
+                expectedPolicy: "never", expectedDecision: "decline", expectCalls: 0
+            ),
         ]
 
         var capturedRequests: [AgentApprovalRequest] = []
@@ -1282,6 +1294,9 @@ struct HarnessApprovalRoutingTests {
         let alwaysOnlyOptions: [[String: String]] = [
             ["optionId": "allow-always-1", "kind": "allow_always"]
         ]
+        let rejectAlwaysOnlyOptions: [[String: String]] = [
+            ["optionId": "reject-always-1", "kind": "reject_always"]
+        ]
         let dirtyToolCall: [String: Any] = [
             "kind": "execute",
             "name": "bash",
@@ -1335,6 +1350,11 @@ struct HarnessApprovalRoutingTests {
                 mode: .ask, isPrivate: false, replyAllow: true,
                 toolCall: missingInputToolCall, options: defaultOptions,
                 expectedOutcome: "selected", expectedOptionID: "reject-1", expectCalls: 0
+            ),
+            Case(
+                mode: .ask, isPrivate: false, replyAllow: false,
+                toolCall: dirtyToolCall, options: rejectAlwaysOnlyOptions,
+                expectedOutcome: "cancelled", expectedOptionID: nil, expectCalls: 1
             ),
         ]
 

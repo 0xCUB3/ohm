@@ -1022,7 +1022,7 @@ public actor ACPHarness: HarnessTransport {
             domain: "",
             actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
             reversibility: .irreversible,
-            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 4000)
+            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000)
         )
     }
 }

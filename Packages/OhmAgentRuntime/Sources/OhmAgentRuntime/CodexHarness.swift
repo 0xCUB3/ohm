@@ -202,7 +202,6 @@ public actor CodexHarness: HarnessTransport {
         var reusableWarm: WarmAppServerSession?
         if let candidate = warmSession,
             candidate.key == requestedKey,
-            candidate.approvalPolicy == requestedKey.approvalPolicy,
             resumeMatchesWarm,
             SubprocessLifecycle.isRunning(candidate.child.pid)
         {
@@ -881,7 +880,7 @@ public actor CodexHarness: HarnessTransport {
                 domain: "",
                 actionSummary: summary,
                 reversibility: .irreversible,
-                detail: ApprovalTextSanitizer.bounded(detailSource, limit: 4000)
+                detail: ApprovalTextSanitizer.bounded(detailSource, limit: 16_000)
             )
 
         case "item/fileChange/requestApproval":
@@ -898,7 +897,7 @@ public actor CodexHarness: HarnessTransport {
                 domain: "",
                 actionSummary: summary,
                 reversibility: .irreversible,
-                detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 4000)
+                detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 16_000)
             )
 
         default:
@@ -950,9 +949,7 @@ public actor CodexHarness: HarnessTransport {
                     if request.effectivePermissionMode == .fullAccess {
                         accept = true
                     } else if !Self.supportedApprovalMethods.contains(reqMethod) {
-                        accept = false
-                    } else if isOhmMCPApproval(reqParams) {
-                        accept = true
+                        accept = reqMethod.lowercased().contains("mcp") && isOhmMCPApproval(reqParams)
                     } else if !request.policyContext.isPrivateSpace,
                         request.policyContext.trustDialMode != .look,
                         let handler = request.policyContext.approvalHandler,
