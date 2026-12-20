@@ -153,7 +153,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         ),
     ]
 
-    /// Fallback ACP provider catalogs matching T3 Code's providers before live ACP discovery responds.
+    /// Fallback ACP provider catalogs used before live ACP discovery responds.
     public static let defaultACPModelsByProvider: [String: [HarnessModel]] = [
         "antigravity": [
             HarnessModel(

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "one-turn-page-context-and-lean-mcp-prompts",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Faster first-turn answers about the open web page with automatic page excerpts and parallel turn setup."
+    }
+  ]
+}

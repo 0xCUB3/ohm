@@ -3,6 +3,7 @@ import Foundation
 import OhmCore
 import OhmMemory
 import OhmPageProbe
+import Synchronization
 import UniformTypeIdentifiers
 
 // MARK: - Types
@@ -30,6 +31,18 @@ public struct AgentToolResult: Sendable, Codable, Hashable {
         self.toolName = toolName
         self.isError = isError
         self.contentJSON = contentJSON
+    }
+}
+
+public struct PrefetchedPageExcerpt: Sendable, Equatable {
+    public let title: String
+    public let url: String
+    public let excerpt: String
+
+    public init(title: String, url: String, excerpt: String) {
+        self.title = title
+        self.url = url
+        self.excerpt = excerpt
     }
 }
 
@@ -955,13 +968,7 @@ public actor AgentToolDispatcher {
                         let authorized = try await resolveAndAuthorizeTabID(
                             from: ["tabID": parsed.uuidString], bridge: bridge)
                         let page = try await bridge.readPage(tabID: authorized)
-                        let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
-                        recordReadOrigin(pageOrigin)
-                        if Self.isCredentialedContent(
-                            urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
-                        {
-                            markCredentialed(origin: pageOrigin)
-                        }
+                        recordPageRead(page)
                         outputs.append([
                             "tabID": authorized.uuidString,
                             "url": page.url,
@@ -977,13 +984,7 @@ public actor AgentToolDispatcher {
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let page = try await bridge.readPage(tabID: tabID)
-            let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
-            recordReadOrigin(pageOrigin)
-            if Self.isCredentialedContent(
-                urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
-            {
-                markCredentialed(origin: pageOrigin)
-            }
+            recordPageRead(page)
             return try encodeCodable(page)
 
         case "browser_act":
@@ -1835,13 +1836,7 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let authorized = try await resolveAndAuthorizeTabID(from: ["tabID": tabID.uuidString], bridge: bridge)
             let page = try await bridge.readPage(tabID: authorized)
-            let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
-            recordReadOrigin(pageOrigin)
-            if Self.isCredentialedContent(
-                urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
-            {
-                markCredentialed(origin: pageOrigin)
-            }
+            recordPageRead(page)
             let text = (["# \(page.title)", page.url] + page.paragraphs).joined(separator: "\n\n")
             return AgentResourceContent(uri: uri, mimeType: "text/markdown", text: text)
         }
@@ -2047,9 +2042,51 @@ public actor AgentToolDispatcher {
 
     // MARK: - Snapshots & Actions Helpers
 
-    public func recordPrewarmedSnapshot(_ snap: AgentSnapshotResult, tabID: UUID, context: AgentPolicyContext) {
-        guard !context.isPrivateSpace else { return }
-        recordSnapshot(snap, tabID: tabID, rootRef: nil, context: context)
+    /// Reads and compacts a short excerpt of `tabID` for Turn-1 prompt context while preserving
+    /// Private Space, locked Space, credentialed-content, and taint-tracking guarantees.
+    /// Returns `nil` when the tab is disallowed, credentialed, empty, or does not respond within `timeout`.
+    public func prefetchPageContext(
+        tabID: UUID,
+        maxChars: Int = 4000,
+        context: AgentPolicyContext = AgentPolicyContext(),
+        timeout: Duration = .milliseconds(1200)
+    ) async -> PrefetchedPageExcerpt? {
+        guard !context.isPrivateSpace, !scopeTaintGate.isPrivateSpace, !Task.isCancelled, let bridge else {
+            return nil
+        }
+        let nonPrivateTabs = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
+        guard let tab = nonPrivateTabs.first(where: { $0.id == tabID }),
+            attachedTabIDs.isEmpty || attachedTabIDs.contains(tabID),
+            let scheme = URL(string: tab.urlString)?.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            !Self.isCredentialedContent(urlString: tab.urlString, title: tab.title, body: "")
+        else {
+            return nil
+        }
+        guard let page = await Self.readPageWithTimeout(bridge: bridge, tabID: tabID, timeout: timeout),
+            !Task.isCancelled
+        else {
+            return nil
+        }
+        if !page.url.isEmpty,
+            let pageScheme = URL(string: page.url)?.scheme?.lowercased(),
+            pageScheme != "http" && pageScheme != "https"
+        {
+            return nil
+        }
+        let resolvedURL = page.url.isEmpty ? tab.urlString : page.url
+        let resolvedTitle = page.title.isEmpty ? tab.title : page.title
+        guard
+            !Self.isCredentialedContent(
+                urlString: resolvedURL, title: resolvedTitle, body: page.paragraphs.joined(separator: " "))
+        else {
+            return nil
+        }
+        guard let excerpt = Self.compactPageExcerpt(page.paragraphs, maxChars: maxChars) else {
+            return nil
+        }
+        recordPageRead(page)
+        return PrefetchedPageExcerpt(title: resolvedTitle, url: resolvedURL, excerpt: excerpt)
     }
 
     private func captureAndRecordSnapshot(
@@ -2128,13 +2165,7 @@ public actor AgentToolDispatcher {
             dict["url"] = snap.url
         }
         if returnRead, let readResult = try? await bridge.readPage(tabID: tab.id) {
-            let readOrigin = Self.strictCanonicalOrigin(forURLString: readResult.url)
-            recordReadOrigin(readOrigin)
-            if Self.isCredentialedContent(
-                urlString: readResult.url, title: readResult.title, body: readResult.paragraphs.joined(separator: " "))
-            {
-                markCredentialed(origin: readOrigin)
-            }
+            recordPageRead(readResult)
             if !readResult.title.isEmpty { dict["title"] = readResult.title }
             dict["paragraphs"] = readResult.paragraphs
             dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }
@@ -2444,6 +2475,145 @@ public actor AgentToolDispatcher {
         (args["tabID"] ?? args["tabId"] ?? args["tab_id"]) as? String
     }
 
+    static func compactPageExcerpt(
+        _ paragraphs: [String],
+        maxChars: Int = 4000,
+        footer: String = "[excerpt truncated; call browser_read for full page]"
+    ) -> String? {
+        guard maxChars > 0 else { return nil }
+        let cleaned = paragraphs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return nil }
+        let full = cleaned.joined(separator: "\n\n")
+        guard full.count > maxChars else { return full }
+        let budget = maxChars - footer.count - 2
+        guard budget > 0 else { return String(full.prefix(maxChars)) }
+
+        var kept: [String] = []
+        var used = 0
+        for paragraph in cleaned {
+            let extra = kept.isEmpty ? paragraph.count : (2 + paragraph.count)
+            if used + extra <= budget {
+                kept.append(paragraph)
+                used += extra
+            } else {
+                break
+            }
+        }
+        if kept.isEmpty, let first = cleaned.first {
+            let prefix = first.prefix(budget)
+            let clipped = prefix.lastIndex(where: \.isWhitespace).map { prefix[..<$0] } ?? prefix
+            let trimmed = String(clipped).trimmingCharacters(in: .whitespacesAndNewlines)
+            kept.append(trimmed.isEmpty ? String(prefix) : trimmed)
+        }
+        return kept.joined(separator: "\n\n") + "\n\n" + footer
+    }
+
+    private static func readPageWithTimeout(
+        bridge: any OhmBrowserBridge,
+        tabID: UUID,
+        timeout: Duration
+    ) async -> AgentPageReadResult? {
+        final class RaceState: Sendable {
+            private struct State {
+                var cancelled = false
+                var done = false
+                var continuation: CheckedContinuation<AgentPageReadResult?, Never>?
+                var reader: Task<Void, Never>?
+                var timer: Task<Void, Never>?
+            }
+
+            private let lock = Mutex(State())
+
+            func installContinuation(_ continuation: CheckedContinuation<AgentPageReadResult?, Never>) -> Bool {
+                let shouldResumeNil = lock.withLock { state -> Bool in
+                    if state.cancelled || state.done {
+                        state.done = true
+                        return true
+                    }
+                    state.continuation = continuation
+                    return false
+                }
+                if shouldResumeNil {
+                    continuation.resume(returning: nil)
+                    return false
+                }
+                return true
+            }
+
+            func installTasks(reader: Task<Void, Never>, timer: Task<Void, Never>) {
+                let cancelNow = lock.withLock { state -> Bool in
+                    if state.done || state.cancelled { return true }
+                    state.reader = reader
+                    state.timer = timer
+                    return false
+                }
+                if cancelNow {
+                    reader.cancel()
+                    timer.cancel()
+                }
+            }
+
+            func complete(with value: AgentPageReadResult?) {
+                let pending = lock.withLock {
+                    state -> (
+                        CheckedContinuation<AgentPageReadResult?, Never>?,
+                        Task<Void, Never>?,
+                        Task<Void, Never>?
+                    ) in
+                    guard !state.done else { return (nil, nil, nil) }
+                    state.done = true
+                    let out = (state.continuation, state.reader, state.timer)
+                    state.continuation = nil
+                    state.reader = nil
+                    state.timer = nil
+                    return out
+                }
+                pending.1?.cancel()
+                pending.2?.cancel()
+                pending.0?.resume(returning: value)
+            }
+
+            func cancel() {
+                let pending = lock.withLock {
+                    state -> (
+                        CheckedContinuation<AgentPageReadResult?, Never>?,
+                        Task<Void, Never>?,
+                        Task<Void, Never>?
+                    ) in
+                    state.cancelled = true
+                    guard state.continuation != nil, !state.done else { return (nil, nil, nil) }
+                    state.done = true
+                    let out = (state.continuation, state.reader, state.timer)
+                    state.continuation = nil
+                    state.reader = nil
+                    state.timer = nil
+                    return out
+                }
+                pending.1?.cancel()
+                pending.2?.cancel()
+                pending.0?.resume(returning: nil)
+            }
+        }
+
+        let state = RaceState()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard state.installContinuation(continuation) else { return }
+                let reader = Task {
+                    let result = try? await bridge.readPage(tabID: tabID)
+                    state.complete(with: result)
+                }
+                let timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    state.complete(with: nil)
+                }
+                state.installTasks(reader: reader, timer: timer)
+            }
+        } onCancel: {
+            state.cancel()
+        }
+    }
+
     static func compactSnapshotTree(
         _ tree: String, maxChars: Int = 4000, footer: String = "... (truncated; call browser_snapshot for full tree)"
     ) -> String {
@@ -2515,6 +2685,16 @@ public actor AgentToolDispatcher {
 
     private static func redactTelemetry(_ text: String) -> String {
         MemoryRiskScanner.scrubSecrets(SecretRedactor.redact(text)).scrubbed
+    }
+
+    private func recordPageRead(_ page: AgentPageReadResult) {
+        let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
+        recordReadOrigin(pageOrigin)
+        if Self.isCredentialedContent(
+            urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
+        {
+            markCredentialed(origin: pageOrigin)
+        }
     }
 
     private func recordReadOrigin(_ origin: String?) {
