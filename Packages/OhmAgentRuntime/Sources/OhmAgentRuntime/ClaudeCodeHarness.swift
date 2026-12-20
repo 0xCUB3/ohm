@@ -59,6 +59,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
     /// Claude Code reports `total_cost_usd` on a `--resume` turn as the session's running total, while its
     /// `usage` tokens are per turn. Each resumable session's last total is kept per process.
     private static let sessionCostTotals = Mutex<[String: Int64]>([:])
+    private static let recognizedSessionEventTypes: Set<String> = [
+        "system", "assistant", "user", "result", "stream_event",
+    ]
 
     // MARK: - Variables
 
@@ -78,6 +81,11 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private var startedSessionIDs: Set<UUID> = []
     public private(set) var warmSessionReuseCount: Int = 0
     public private(set) var spawnCount: Int = 0
+
+    public var hasWarmSession: Bool {
+        guard let warm = warmSession else { return false }
+        return SubprocessLifecycle.isRunning(warm.child.pid)
+    }
 
     // MARK: - Initializers
 
@@ -193,7 +201,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         while !Task.isCancelled,
                             let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity)
                         {
-                            if !markedStarted, request.persistSession {
+                            if !markedStarted, request.persistSession, Self.isRecognizedSessionEvent(line: line) {
                                 markedStarted = true
                                 await self.markSessionStarted(request.sessionID)
                             }
@@ -459,6 +467,21 @@ public actor ClaudeCodeHarness: HarnessTransport {
         if let dir = warm.mcpConfigTempDir {
             SubprocessLifecycle.removePrivateTempDir(dir)
         }
+    }
+
+    static func isRecognizedSessionEvent(line: Data) -> Bool {
+        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            return false
+        }
+        if let type = obj["type"] as? String, recognizedSessionEventTypes.contains(type) {
+            return true
+        }
+        if let sessionID = (obj["session_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !sessionID.isEmpty
+        {
+            return true
+        }
+        return false
     }
 
     private static func processLine(

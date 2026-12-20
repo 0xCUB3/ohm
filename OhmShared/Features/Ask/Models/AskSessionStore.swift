@@ -76,6 +76,9 @@ final class AskSessionStore {
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    /// Active delta batchers keyed by thread ID so stop/redirect flushes
+    /// buffered text and reasoning synchronously before changing turn state.
+    @ObservationIgnored private var activeDeltaBatchers: [UUID: AskDeltaBatcher] = [:]
     /// Threads whose folder the person cleared since their last turn, which
     /// the next turn tells a paired Mac.
     @ObservationIgnored private var clearedWorkspaces: Set<UUID> = []
@@ -549,6 +552,7 @@ final class AskSessionStore {
         if let existing {
             if let turn = existing.runningTurn {
                 running.removeValue(forKey: turn.id)?.cancel()
+                activeDeltaBatchers.removeValue(forKey: id)?.cancel()
                 runningRemoteStop = existing.hostDeviceID.map { (turn.id, existing.remoteSessionID, $0) }
             } else {
                 runningRemoteStop = nil
@@ -654,6 +658,7 @@ final class AskSessionStore {
         let replaced = thread.runningTurn
         if let replaced {
             running.removeValue(forKey: replaced.id)?.cancel()
+            activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             setTurn(replaced.id, in: id) {
                 $0.state = .redirected
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
@@ -687,11 +692,17 @@ final class AskSessionStore {
             spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns)
         let backend = backend(for: thread.hostDeviceID)
         let events = backend.run(request)
+        let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
+            self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turn.id, in: id)
+        }
+        activeDeltaBatchers[id] = batcher
         running[turn.id] = Task { [weak self] in
-            let batcher = DeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
-                self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turn.id, in: id)
+            defer {
+                batcher.cancel()
+                if self?.activeDeltaBatchers[id] === batcher {
+                    self?.activeDeltaBatchers.removeValue(forKey: id)
+                }
             }
-            defer { batcher.cancel() }
             for await event in events {
                 guard !Task.isCancelled else { return }
                 switch event {
@@ -700,11 +711,11 @@ final class AskSessionStore {
                 case .reasoningDelta(let text):
                     batcher.appendReasoning(text)
                 default:
-                    batcher.flush()
+                    batcher.flushNow()
                     self?.apply(event, to: turn.id, in: id)
                 }
             }
-            batcher.flush()
+            batcher.flushNow()
             self?.finish(turn.id, in: id)
         }
     }
@@ -727,6 +738,7 @@ final class AskSessionStore {
             return
         }
         running.removeValue(forKey: turn.id)?.cancel()
+        activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
         setTurn(turn.id, in: id) {
             $0.state = .stopped
             Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
@@ -1379,72 +1391,5 @@ final class AskSessionStore {
             return "~" + String(path.dropFirst(home.count))
         }
         return path
-    }
-}
-
-/// Coalesces consecutive text and reasoning deltas so streaming updates
-/// mutate `threads` at most once per `interval` while flushing immediately
-/// before non-delta events and stream completion.
-@MainActor
-private final class DeltaBatcher {
-    // MARK: - Variables
-
-    private var text = ""
-    private var reasoning = ""
-    private var flushTask: Task<Void, Never>?
-    private var lastFlush: ContinuousClock.Instant
-    private let interval: Duration
-    private let onFlush: @MainActor (String, String) -> Void
-
-    // MARK: - Initializers
-
-    init(interval: Duration, onFlush: @escaping @MainActor (String, String) -> Void) {
-        self.interval = interval
-        self.lastFlush = .now - interval
-        self.onFlush = onFlush
-    }
-
-    // MARK: - Actions
-
-    func appendText(_ chunk: String) {
-        text += chunk
-        schedule()
-    }
-
-    func appendReasoning(_ chunk: String) {
-        reasoning += chunk
-        schedule()
-    }
-
-    func flush() {
-        flushTask?.cancel()
-        flushTask = nil
-        guard !text.isEmpty || !reasoning.isEmpty else { return }
-        let flushedText = text
-        let flushedReasoning = reasoning
-        text = ""
-        reasoning = ""
-        lastFlush = .now
-        onFlush(flushedText, flushedReasoning)
-    }
-
-    func cancel() {
-        flushTask?.cancel()
-        flushTask = nil
-    }
-
-    private func schedule() {
-        let elapsed = ContinuousClock.now - lastFlush
-        if elapsed >= interval {
-            flush()
-            return
-        }
-        guard flushTask == nil else { return }
-        let delay = interval - elapsed
-        flushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
-            guard !Task.isCancelled else { return }
-            self?.flush()
-        }
     }
 }

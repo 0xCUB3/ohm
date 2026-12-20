@@ -815,6 +815,13 @@ public actor AgentToolDispatcher {
         return true
     }
 
+    public func replaceAttachedTab(_ id: UUID?) {
+        attachedTabID = id
+        attachedTabIDs = id.map { [$0] } ?? []
+        inScopeOrigins.removeAll()
+        invalidatePendingGrantsOnMutation()
+    }
+
     public func setAttachedTabIDs(_ ids: Set<UUID>, activeTabID: UUID? = nil) {
         attachedTabIDs = ids
         if let activeTabID, ids.contains(activeTabID) {
@@ -840,8 +847,7 @@ public actor AgentToolDispatcher {
 
     private static let loopBreakerExemptTools: Set<String> = [
         "browser_snapshot", "browser_read", "browser_tabs", "browser_console", "browser_network",
-        "browser_screenshot", "memory_read", "memory_list", "workspace_read", "workspace_search",
-        "workspace_status", "vault_list",
+        "browser_screenshot", "memory_read", "workspace_read", "vault_list",
     ]
 
     public func dispatch(
@@ -854,7 +860,9 @@ public actor AgentToolDispatcher {
             }
             let args = try decodeArguments(call.argumentsJSON)
 
-            if !Self.loopBreakerExemptTools.contains(call.name) {
+            if Self.loopBreakerExemptTools.contains(call.name) {
+                resetLoopBreaker()
+            } else {
                 let signature = Self.callSignature(name: call.name, argumentsJSON: call.argumentsJSON)
                 if signature == lastCallSignature {
                     identicalCallStreak += 1
@@ -947,16 +955,24 @@ public actor AgentToolDispatcher {
                 let compatibility: Bool
                 switch rawEngine {
                 case "compatibility": compatibility = true
-                case "default", "webkit": compatibility = false
+                case "default": compatibility = false
                 default:
                     throw AgentDispatchError.invalidArguments(
                         "browser_navigate reload engine must be 'compatibility' or 'default'")
                 }
                 let ok = await bridge.switchEngine(tabID: tabID, compatibility: compatibility)
                 invalidatePendingGrantsOnMutation()
-                return encodeJSON([
-                    "ok": ok, "tabID": tabID.uuidString, "engine": compatibility ? "compatibility" : "default",
-                ])
+                let engineName = compatibility ? "compatibility" : "default"
+                if ok, let updated = await bridge.listTabs(includePrivate: false).first(where: { $0.id == tabID }) {
+                    return encodeJSON([
+                        "ok": true,
+                        "tabID": updated.id.uuidString,
+                        "title": updated.title,
+                        "url": updated.urlString,
+                        "engine": engineName,
+                    ])
+                }
+                return encodeJSON(["ok": ok, "tabID": tabID.uuidString, "engine": engineName])
             }
             let targetURL: URL?
             if action == "goto" {

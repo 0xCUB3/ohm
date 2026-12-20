@@ -827,13 +827,73 @@ struct AgentRuntimeHardeningTests {
         #expect(fired.withLock { $0 })
     }
 
-    @Test("Claude marks persisted session started on first stdout line so an interrupted turn resumes")
+    @Test("ActivityClock watchdog enforces maxBusyPauseSeconds hard ceiling even while busy")
+    func watchdogEnforcesMaxBusyPauseCeiling() async {
+        let clock = ActivityClock()
+        let fired = Mutex(false)
+        let watchdog = clock.startWatchdog(
+            timeoutSeconds: 0.05,
+            maxBusyPauseSeconds: 0.15,
+            isBusy: { true }
+        ) {
+            fired.withLock { $0 = true }
+        }
+        defer { watchdog.cancel() }
+
+        let deadline = ContinuousClock().now.advanced(by: .milliseconds(600))
+        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(fired.withLock { $0 })
+    }
+
+    @Test("Claude marks persisted session started only on recognized JSON events")
     func claudeMarksSessionStartedOnFirstStdoutLine() async throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("ohm-claude-steer-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        // 1. Malformed non-JSON startup error must NOT mark session started.
+        let badLogURL = dir.appendingPathComponent("bad-argv.log")
+        let badScriptURL = dir.appendingPathComponent("bad-claude.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys
+        with open(\(String(reflecting: badLogURL.path)), "a") as f:
+            f.write(json.dumps(sys.argv[1:]) + "\\n")
+        _ = sys.stdin.readline()
+        print("Error: invalid API key", flush=True)
+        sys.exit(1)
+        """.write(to: badScriptURL, atomically: true, encoding: .utf8)
+        chmod(badScriptURL.path, 0o755)
+
+        let badHarness = ClaudeCodeHarness(executablePath: badScriptURL.path, idleTimeoutSeconds: 10.0)
+        let badSessionID = UUID()
+        for await _ in await badHarness.start(
+            request: HarnessRequest(sessionID: badSessionID, prompt: "fail 1", persistSession: true))
+        {}
+        for await _ in await badHarness.start(
+            request: HarnessRequest(sessionID: badSessionID, prompt: "fail 2", persistSession: true))
+        {}
+        let badLines = try String(contentsOf: badLogURL, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
+        #expect(badLines.count == 2)
+        #expect(badLines[0].contains("--session-id") && !badLines[0].contains("--resume"))
+        #expect(badLines[1].contains("--session-id") && !badLines[1].contains("--resume"))
+        #expect(!ClaudeCodeHarness.isRecognizedSessionEvent(line: Data("Error: startup failed".utf8)))
+        #expect(
+            !ClaudeCodeHarness.isRecognizedSessionEvent(
+                line: Data(#"{"type":"unknown_event"}"#.utf8)))
+        #expect(
+            ClaudeCodeHarness.isRecognizedSessionEvent(
+                line: Data(#"{"type":"system","subtype":"init"}"#.utf8)))
+        #expect(
+            ClaudeCodeHarness.isRecognizedSessionEvent(
+                line: Data(#"{"session_id":"abc-123"}"#.utf8)))
+
+        // 2. Recognized JSON event marks started so an interrupted turn resumes.
         let logURL = dir.appendingPathComponent("argv.log")
         let scriptURL = dir.appendingPathComponent("fake-claude.py")
         try """
@@ -851,6 +911,7 @@ struct AgentRuntimeHardeningTests {
         chmod(scriptURL.path, 0o755)
 
         let harness = ClaudeCodeHarness(executablePath: scriptURL.path, idleTimeoutSeconds: 10.0)
+        #expect(!(await harness.hasWarmSession))
         let sessionID = UUID()
         let stream1 = await harness.start(
             request: HarnessRequest(sessionID: sessionID, prompt: "turn 1", persistSession: true))
@@ -871,6 +932,9 @@ struct AgentRuntimeHardeningTests {
             if case .completed(let text) = event { finalText = text }
         }
         #expect(finalText == "resumed")
+        #expect(await harness.hasWarmSession)
+        await harness.stop()
+        #expect(!(await harness.hasWarmSession))
 
         let lines = try String(contentsOf: logURL, encoding: .utf8)
             .split(separator: "\n")

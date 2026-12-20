@@ -393,7 +393,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
         else {
             return
         }
-        if active.needsHandoff, !request.priorTurns.isEmpty {
+        let needsHandoff: Bool
+        if active.needsHandoff {
+            needsHandoff = true
+        } else if Self.resumesNatively(active.transport.kind) {
+            needsHandoff = false
+        } else {
+            needsHandoff = !(await active.transport.hasWarmSession)
+            guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
+                turns.isActive(threadID: request.threadID, turnID: request.turnID)
+            else {
+                return
+            }
+        }
+        if needsHandoff, !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
             let activeURLs = [request.page?.address].compactMap { $0 }
             if let packet = OhmContextLayer.buildHandoffContext(
@@ -505,16 +518,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
             turns.revoke(threadID: threadID)
             threadHosts[threadID]?.activeTurn = nil
             guard let transport = transports[threadID]?.transport else { continue }
-            transports[threadID]?.handoffDelivered = false
+            if !Self.resumesNatively(transport.kind) {
+                transports[threadID]?.handoffDelivered = false
+            }
             Task { await transport.stop() }
         }
     }
 
-    /// Marks the thread's cached transport as needing a fresh handoff packet
-    /// before stopping it, so the next cold-started turn keeps full context.
+    /// Marks non-natively-resuming cached transports as needing a fresh handoff
+    /// packet before stopping them, so the next cold-started turn keeps full
+    /// context without duplicating prior turns on Claude Code or Codex.
     private func stopCachedTransport(for threadID: UUID, matching expected: (any HarnessTransport)? = nil) async {
         guard let entry = transports[threadID], expected == nil || entry.transport === expected else { return }
-        transports[threadID]?.handoffDelivered = false
+        if !Self.resumesNatively(entry.transport.kind) {
+            transports[threadID]?.handoffDelivered = false
+        }
         await entry.transport.stop()
     }
 
@@ -666,12 +684,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return host
     }
 
+    private static func resumesNatively(_ kind: HarnessKind) -> Bool {
+        kind == .claudeCode || kind == .codex
+    }
+
     /// Resets per-turn taint scope and loop breaker on the thread's dispatcher
-    /// and binds it to the turn's tab.
+    /// and binds it to the turn's tab, dropping any previous turn's tab grant.
     private func prepareDispatcher(_ dispatcher: AgentToolDispatcher, for tabID: UUID?) async {
         await dispatcher.resetScopeForNewRun()
         await dispatcher.resetLoopBreaker()
-        await dispatcher.setAttachedTabID(tabID)
+        await dispatcher.replaceAttachedTab(tabID)
         if tabID == nil {
             await dispatcher.handBack(attachedTabs: 1)
         } else {

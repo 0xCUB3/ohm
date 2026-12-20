@@ -53,6 +53,11 @@ public actor ACPHarness: HarnessTransport {
     /// Agent processes spawned by this harness (turn 2+ on a warm session spawns none).
     public private(set) var spawnCount: Int = 0
 
+    public var hasWarmSession: Bool {
+        guard let warm = warmSession else { return false }
+        return !warm.sessionID.isEmpty && SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
     // MARK: - Initializers
 
     public init(

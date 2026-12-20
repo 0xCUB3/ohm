@@ -150,6 +150,11 @@ public actor CodexHarness: HarnessTransport {
     public private(set) var lastThreadUsage: CodexThreadUsage?
     private let priorThreadUsage: CodexThreadUsage?
 
+    public var hasWarmSession: Bool {
+        guard let warm = warmSession else { return false }
+        return !warm.threadID.isEmpty && SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
     // MARK: - Initializers
 
     public init(
@@ -1118,9 +1123,26 @@ public actor CodexHarness: HarnessTransport {
         var commentaryItemIDs: Set<String> = []
         var streamableItemIDs: Set<String> = []
         var streamedItemIDs: Set<String> = []
+        var streamedAnswerItemIDs: Set<String> = []
         var streamedReasoningItemIDs: Set<String> = []
+        var streamedCommentaryByItemID: [String: String] = [:]
         var bufferedDeltasByItemID: [String: String] = [:]
         var lastReasoningSummaryIndexByItemID: [String: Int] = [:]
+        private var hasEmittedReasoning = false
+        private var reasoningEndsWithNewline = false
+
+        private mutating func emitCommentary(_ text: String, itemID: String) -> [HarnessEvent] {
+            guard !text.isEmpty else { return [] }
+            let prev = streamedCommentaryByItemID[itemID, default: ""]
+            let out =
+                (prev.isEmpty && hasEmittedReasoning && !reasoningEndsWithNewline && !text.hasPrefix("\n"))
+                ? "\n\n\(text)" : text
+            streamedCommentaryByItemID[itemID, default: ""].append(text)
+            if !itemID.isEmpty { streamedReasoningItemIDs.insert(itemID) }
+            hasEmittedReasoning = true
+            reasoningEndsWithNewline = out.hasSuffix("\n")
+            return [.reasoningDelta(out)]
+        }
 
         mutating func processNotification(method: String, params: [String: Any]?) -> [HarnessEvent] {
             switch method {
@@ -1140,8 +1162,7 @@ public actor CodexHarness: HarnessTransport {
                     if phase == "commentary" {
                         commentaryItemIDs.insert(itemID)
                         if let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID), !buffered.isEmpty {
-                            streamedReasoningItemIDs.insert(itemID)
-                            return [.reasoningDelta(buffered)]
+                            return emitCommentary(buffered, itemID: itemID)
                         }
                     } else if phase == nil || phase == "final_answer" || phase == "partial_answer" {
                         streamableItemIDs.insert(itemID)
@@ -1151,6 +1172,7 @@ public actor CodexHarness: HarnessTransport {
                                 ? "\n\n" : ""
                             let out = sep + buffered
                             streamedItemIDs.insert(itemID)
+                            streamedAnswerItemIDs.insert(itemID)
                             finalText.append(out)
                             return [.textDelta(out)]
                         }
@@ -1172,14 +1194,15 @@ public actor CodexHarness: HarnessTransport {
                     }
                     lastReasoningSummaryIndexByItemID[key] = summaryIndex
                 }
+                hasEmittedReasoning = true
+                reasoningEndsWithNewline = out.hasSuffix("\n")
                 return [.reasoningDelta(out)]
 
             case "item/agentMessage/delta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
                 if !itemID.isEmpty && commentaryItemIDs.contains(itemID) {
-                    streamedReasoningItemIDs.insert(itemID)
-                    return [.reasoningDelta(delta)]
+                    return emitCommentary(delta, itemID: itemID)
                 }
                 if !itemID.isEmpty && !streamableItemIDs.contains(itemID) {
                     bufferedDeltasByItemID[itemID, default: ""].append(delta)
@@ -1189,7 +1212,10 @@ public actor CodexHarness: HarnessTransport {
                     !itemID.isEmpty && !streamedItemIDs.contains(itemID)
                     && !finalText.isEmpty && !finalText.hasSuffix("\n") && !delta.hasPrefix("\n")
                 let out = needsJoin ? "\n\n\(delta)" : delta
-                if !itemID.isEmpty { streamedItemIDs.insert(itemID) }
+                if !itemID.isEmpty {
+                    streamedItemIDs.insert(itemID)
+                    streamedAnswerItemIDs.insert(itemID)
+                }
                 finalText.append(out)
                 return [.textDelta(out)]
 
@@ -1207,19 +1233,27 @@ public actor CodexHarness: HarnessTransport {
                     ]
                 } else if itemType == "reasoning" {
                     if !streamedReasoningItemIDs.contains(itemID), let text = CodexHarness.reasoningText(from: item) {
+                        hasEmittedReasoning = true
+                        reasoningEndsWithNewline = text.hasSuffix("\n")
                         return [.reasoningDelta(text)]
                     }
                 } else if itemType == "agentMessage" {
                     let phase = item["phase"] as? String
                     let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID) ?? ""
                     if phase == "commentary" || commentaryItemIDs.contains(itemID) {
-                        if !streamedReasoningItemIDs.contains(itemID) {
-                            let commentaryText =
-                                (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? buffered
-                            if !commentaryText.isEmpty {
-                                streamedReasoningItemIDs.insert(itemID)
-                                return [.reasoningDelta(commentaryText)]
-                            }
+                        // Already streamed into `finalText` because `item/started` omitted `phase`: do not duplicate.
+                        if !itemID.isEmpty && streamedAnswerItemIDs.contains(itemID) {
+                            return []
+                        }
+                        let commentaryText =
+                            (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? buffered
+                        guard !commentaryText.isEmpty else { return [] }
+                        let streamed = streamedCommentaryByItemID[itemID, default: ""]
+                        if streamed.isEmpty {
+                            return emitCommentary(commentaryText, itemID: itemID)
+                        } else if commentaryText.hasPrefix(streamed) {
+                            let suffix = String(commentaryText.dropFirst(streamed.count))
+                            return emitCommentary(suffix, itemID: itemID)
                         }
                         return []
                     }
@@ -1228,6 +1262,7 @@ public actor CodexHarness: HarnessTransport {
                         if !completedText.isEmpty {
                             let delta = finalText.isEmpty ? completedText : "\n\n\(completedText)"
                             finalText.append(delta)
+                            if !itemID.isEmpty { streamedAnswerItemIDs.insert(itemID) }
                             return [.textDelta(delta)]
                         }
                     }

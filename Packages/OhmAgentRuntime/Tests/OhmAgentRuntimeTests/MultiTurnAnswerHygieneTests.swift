@@ -136,4 +136,51 @@ struct MultiTurnAnswerHygieneTests {
         #expect(finalCompleted == [.textDelta("42")])
         #expect(state.finalText == "42")
     }
+
+    @Test("Codex app-server: commentary separates from prior reasoning and emits only unseen completion suffix")
+    func codexAppServerCommentarySeparatorAndSuffix() {
+        var state = CodexHarness.AppServerTurnState()
+        let reasoning = state.processNotification(
+            method: "item/reasoning/summaryTextDelta",
+            params: ["itemId": "r1", "delta": "Planning next step."])
+        #expect(reasoning == [.reasoningDelta("Planning next step.")])
+
+        _ = state.processNotification(
+            method: "item/started",
+            params: ["item": ["id": "c1", "type": "agentMessage", "phase": "commentary"]])
+
+        let partial = state.processNotification(
+            method: "item/agentMessage/delta",
+            params: ["itemId": "c1", "delta": "Checking "])
+        #expect(partial == [.reasoningDelta("\n\nChecking ")])
+
+        let completed = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": ["id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
+            ])
+        #expect(completed == [.reasoningDelta("the table.")])
+        #expect(state.finalText.isEmpty)
+    }
+
+    @Test("Codex app-server: commentary completion after missing start phase does not duplicate text")
+    func codexAppServerCommentaryMissingStartPhaseNoDuplicate() {
+        var state = CodexHarness.AppServerTurnState()
+        _ = state.processNotification(
+            method: "item/started",
+            params: ["item": ["id": "c2", "type": "agentMessage"]])
+        let streamed = state.processNotification(
+            method: "item/agentMessage/delta",
+            params: ["itemId": "c2", "delta": "Checking the table."])
+        #expect(streamed == [.textDelta("Checking the table.")])
+        #expect(state.finalText == "Checking the table.")
+
+        let completed = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": ["id": "c2", "type": "agentMessage", "phase": "commentary", "text": "Checking the table."]
+            ])
+        #expect(completed.isEmpty)
+        #expect(state.finalText == "Checking the table.")
+    }
 }

@@ -98,14 +98,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func activeTabID() async -> UUID? {
-        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space) else { return nil }
-        if let selected = browser.selectedTabID(in: space.id),
+        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
+            let selected = browser.selectedTabID(in: space.id),
             let tab = space.tabs.model(selected), tab.nativeView == nil
-        {
-            return selected
-        }
-        return space.tabs.models.filter { $0.nativeView == nil }
-            .max { $0.lastActivatedAt < $1.lastActivatedAt }?.id
+        else { return nil }
+        return selected
     }
 
     func listSpaces() async -> [AgentSpaceSummary] {
@@ -158,9 +155,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let target: EngineKind? =
             compatibility ? core.state.engines?.engines.map(\.kind).first(where: { $0 != standard }) : standard
         guard let target else { return false }
-        if current == target { return true }
+        if current == target {
+            _ = try? await probe(page).evaluate("location.reload()")
+            forget(tabID)
+            await settle(page)
+            return true
+        }
         guard page.corePage.otherEngines.contains(target), page.corePage.move(to: target) else { return false }
         forget(tabID)
+        if let reloaded = try? self.page(tabID) {
+            await settle(reloaded)
+        }
         return true
     }
 
@@ -179,27 +184,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await settle(page)
         guard let (space, tab) = locate(tabID) else { throw BrowserBridgeError.tabNotFound(tabID) }
         return summary(of: tab, in: space, activeID: await activeTabID())
-    }
-
-    func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace)
-        let domain = domain?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let found = spaces().flatMap { space in
-            space.history.entries.compactMap { entry -> (Date, AgentHistoryEntry)? in
-                let text = (entry.url + " " + entry.title).lowercased()
-                guard terms.allSatisfy({ text.contains($0) }), let url = URL(string: entry.url),
-                    url.webScheme != nil, let host = url.host()?.lowercased()
-                else { return nil }
-                if let domain, !domain.isEmpty, host != domain, !host.hasSuffix("." + domain) { return nil }
-                return (
-                    entry.lastVisitedAt,
-                    AgentHistoryEntry(
-                        url: entry.url, title: entry.title, spaceName: space.settings.name,
-                        lastVisitedAt: entry.lastVisitedAt.ISO8601Format())
-                )
-            }
-        }
-        return found.sorted { $0.0 > $1.0 }.prefix(limit).map(\.1)
     }
 
     // MARK: - Actions - Computer
@@ -832,10 +816,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await settle(page, timeout: .milliseconds(max(0, timeoutMs)))
     }
 
-    func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
-        try await probe(page(tabID)).detectChallenge()
-    }
-
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         let queries = ["title", "url", "selection", "headings", "status_text", "visible_text", "links_count"]
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1008,14 +988,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         default:
             throw blocked
         }
-    }
-
-    func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor] {
-        try await probe(page(tabID)).webMCPTools()
-    }
-
-    func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        try await probe(page(tabID)).callWebMCPTool(name: name, argumentsJSON: argumentsJSON)
     }
 
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {

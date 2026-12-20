@@ -796,6 +796,66 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testStopAndRedirectSynchronouslyFlushBufferedDeltasBeforeStateTransition() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        var recordedEvents: [(UUID, BrowserAskEvent)] = []
+        store.onTurnEvent = { _, turnID, event in
+            recordedEvents.append((turnID, event))
+        }
+
+        // Stop flushes buffered text and reasoning synchronously before marking `.stopped`.
+        let thread = store.startThread()
+        store.send("Stream then stop", in: thread.id)
+        let stopTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.textDelta("First"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == stopTurnID }?.reply == "First" }
+
+        recordedEvents.removeAll()
+        backend.emit(.textDelta(" buffered"))
+        backend.emit(.reasoningDelta("thought"))
+        try await Task.sleep(for: .milliseconds(10))
+        XCTAssertEqual(store.thread(thread.id)?.turns.first { $0.id == stopTurnID }?.reply, "First")
+
+        store.stop(thread.id, turn: stopTurnID)
+        let stoppedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == stopTurnID })
+        XCTAssertEqual(stoppedTurn.reply, "First buffered")
+        XCTAssertEqual(stoppedTurn.reasoning, "thought")
+        XCTAssertEqual(stoppedTurn.state, .stopped)
+        XCTAssertEqual(recordedEvents.count, 2)
+        backend.finishStream()
+
+        // Redirect flushes buffered text and reasoning synchronously before marking `.redirected`.
+        store.send("Stream then redirect", in: thread.id)
+        let redirectTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.textDelta("Start"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == redirectTurnID }?.reply == "Start" }
+
+        backend.emit(.textDelta(" tail"))
+        backend.emit(.reasoningDelta("note"))
+        try await Task.sleep(for: .milliseconds(10))
+        XCTAssertEqual(store.thread(thread.id)?.turns.first { $0.id == redirectTurnID }?.reply, "Start")
+
+        store.send("Replacement", in: thread.id)
+        let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == redirectTurnID })
+        XCTAssertEqual(redirectedTurn.reply, "Start tail")
+        XCTAssertEqual(redirectedTurn.reasoning, "note")
+        XCTAssertEqual(redirectedTurn.state, .redirected)
+        await backend.waitForRun()
+        backend.finishStream()
+    }
+
+    @MainActor
     private func waitUntil(_ condition: @MainActor () -> Bool) async {
         for _ in 0..<200 {
             if condition() { return }

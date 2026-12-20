@@ -257,18 +257,6 @@ public struct AgentActResult: Sendable, Codable, Hashable {
     }
 }
 
-public struct AgentOCRResult: Sendable, Codable, Hashable {
-    public let text: String?
-    public let wordCount: Int
-
-    public init(text: String?, wordCount: Int? = nil) {
-        self.text = text
-        self.wordCount =
-            wordCount
-            ?? (text.map { $0.split(whereSeparator: { $0 == " " || $0 == "\n" }).filter { !$0.isEmpty }.count } ?? 0)
-    }
-}
-
 public enum AgentConsoleLevel: String, Sendable, Codable, Hashable, CaseIterable {
     case debug, log, info, warn, error
 }
@@ -331,224 +319,6 @@ public struct AgentNetworkEntry: Sendable, Codable, Hashable {
     }
 }
 
-public enum AgentSplitAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case open, close, swap, equalize
-    case setRatio = "set_ratio"
-}
-
-public enum AgentSplitSide: String, Sendable, Codable, Hashable, CaseIterable {
-    case leading, trailing
-}
-
-/// A validated `browser_split` request. Tab ids are already checked to be non-private and in the agent's scope.
-public struct AgentSplitRequest: Sendable, Equatable {
-    public let action: AgentSplitAction
-    public let tabID: UUID?
-    public let url: URL?
-    public let side: AgentSplitSide?
-    /// Leading pane fraction, clamped to 0.2...0.8.
-    public let ratio: Double?
-
-    public init(
-        action: AgentSplitAction, tabID: UUID? = nil, url: URL? = nil, side: AgentSplitSide? = nil, ratio: Double? = nil
-    ) {
-        self.action = action
-        self.tabID = tabID
-        self.url = url
-        self.side = side
-        self.ratio = ratio
-    }
-}
-
-public struct AgentSplitState: Sendable, Codable, Hashable {
-    public let isSplit: Bool
-    public let leadingTabID: UUID?
-    public let trailingTabID: UUID?
-    public let ratio: Double?
-    /// The tab `open` created for `url`, so the agent can drive it.
-    public let openedTabID: UUID?
-    public let detail: String
-
-    public init(
-        isSplit: Bool, leadingTabID: UUID? = nil, trailingTabID: UUID? = nil, ratio: Double? = nil,
-        openedTabID: UUID? = nil, detail: String = ""
-    ) {
-        self.isSplit = isSplit
-        self.leadingTabID = leadingTabID
-        self.trailingTabID = trailingTabID
-        self.ratio = ratio
-        self.openedTabID = openedTabID
-        self.detail = detail
-    }
-}
-
-public enum AgentSpaceAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case list, `switch`, create
-    case moveTab = "move_tab"
-}
-
-/// A validated `browser_space` request (`list` never reaches the bridge). `spaceID` is always a non-private Space
-/// from `listSpaces()`; `create` must make a regular (non-private) Space.
-public struct AgentSpaceRequest: Sendable, Equatable {
-    public let action: AgentSpaceAction
-    public let spaceID: UUID?
-    public let name: String?
-    public let tabID: UUID?
-    /// Switch to the Space after `create` / `move_tab`.
-    public let select: Bool
-
-    public init(
-        action: AgentSpaceAction, spaceID: UUID? = nil, name: String? = nil, tabID: UUID? = nil, select: Bool = false
-    ) {
-        self.action = action
-        self.spaceID = spaceID
-        self.name = name
-        self.tabID = tabID
-        self.select = select
-    }
-}
-
-public struct AgentSpaceActionResult: Sendable, Codable, Hashable {
-    public let ok: Bool
-    public let space: AgentSpaceSummary?
-    public let tabID: UUID?
-    public let detail: String
-
-    public init(ok: Bool, space: AgentSpaceSummary? = nil, tabID: UUID? = nil, detail: String = "") {
-        self.ok = ok
-        self.space = space
-        self.tabID = tabID
-        self.detail = detail
-    }
-}
-
-/// Where an Ask thread stands, as `thread_list` and `thread_read` report it.
-public enum AgentThreadStatus: String, Sendable, Codable, Hashable, CaseIterable {
-    case ready, working, done, failed, stopped, redirected
-    case awaitingApproval = "awaiting_approval"
-}
-
-/// One Ask thread another thread of the same Space may see. Never a Private, locked or other Space's thread.
-public struct AgentThreadSummary: Sendable, Codable, Hashable {
-    public let id: UUID
-    public let title: String
-    public let status: AgentThreadStatus
-    /// Turns this Space may read.
-    public let turnCount: Int
-    /// ISO 8601.
-    public let updatedAt: String
-    /// The thread asking.
-    public let isCurrent: Bool
-    public let workspaceName: String?
-
-    public init(
-        id: UUID, title: String, status: AgentThreadStatus, turnCount: Int, updatedAt: String, isCurrent: Bool = false,
-        workspaceName: String? = nil
-    ) {
-        self.id = id
-        self.title = title
-        self.status = status
-        self.turnCount = turnCount
-        self.updatedAt = updatedAt
-        self.isCurrent = isCurrent
-        self.workspaceName = workspaceName
-    }
-}
-
-/// One turn of a linked thread: the prompt and final reply only, never reasoning, tool steps or their results.
-public struct AgentThreadTurn: Sendable, Codable, Hashable {
-    public let id: UUID
-    public let prompt: String
-    public let reply: String
-    public let status: AgentThreadStatus
-    /// ISO 8601.
-    public let startedAt: String
-    public let failure: String?
-
-    public init(
-        id: UUID, prompt: String, reply: String, status: AgentThreadStatus, startedAt: String, failure: String? = nil
-    ) {
-        self.id = id
-        self.prompt = prompt
-        self.reply = reply
-        self.status = status
-        self.startedAt = startedAt
-        self.failure = failure
-    }
-}
-
-public struct AgentThreadReadResult: Sendable, Codable, Hashable {
-    public let thread: AgentThreadSummary
-    /// Oldest first.
-    public let turns: [AgentThreadTurn]
-
-    public init(thread: AgentThreadSummary, turns: [AgentThreadTurn]) {
-        self.thread = thread
-        self.turns = turns
-    }
-}
-
-public struct AgentThreadMessageResult: Sendable, Codable, Hashable {
-    public let ok: Bool
-    public let threadID: UUID
-    /// The turn the message started.
-    public let turnID: UUID?
-    public let status: AgentThreadStatus
-    public let detail: String
-
-    public init(ok: Bool, threadID: UUID, turnID: UUID? = nil, status: AgentThreadStatus, detail: String = "") {
-        self.ok = ok
-        self.threadID = threadID
-        self.turnID = turnID
-        self.status = status
-        self.detail = detail
-    }
-}
-
-/// A scheduled Ask prompt, as `routine_*` tools see it.
-public struct AgentRoutine: Sendable, Codable, Hashable {
-    public let id: UUID
-    public let title: String
-    public let prompt: String
-    /// As the person or agent wrote it, e.g. `every weekday at 8:00`.
-    public let schedule: String
-    public let isPaused: Bool
-    /// ISO 8601.
-    public let nextRunAt: String?
-    public let lastRunAt: String?
-
-    public init(
-        id: UUID, title: String, prompt: String, schedule: String, isPaused: Bool = false, nextRunAt: String? = nil,
-        lastRunAt: String? = nil
-    ) {
-        self.id = id
-        self.title = title
-        self.prompt = prompt
-        self.schedule = schedule
-        self.isPaused = isPaused
-        self.nextRunAt = nextRunAt
-        self.lastRunAt = lastRunAt
-    }
-}
-
-public enum AgentRoutineAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case pause, resume, delete
-    case runNow = "run_now"
-}
-
-public struct AgentRoutineActionResult: Sendable, Codable, Hashable {
-    public let ok: Bool
-    /// Nil after `delete`.
-    public let routine: AgentRoutine?
-    public let detail: String
-
-    public init(ok: Bool, routine: AgentRoutine? = nil, detail: String = "") {
-        self.ok = ok
-        self.routine = routine
-        self.detail = detail
-    }
-}
-
 /// The element a person clicked in Ohm for `browser_pick`.
 public struct AgentPickedElement: Sendable, Codable, Hashable {
     /// Snapshot ref (`eN`) usable with `browser_act` in the current generation, when the element has one.
@@ -588,25 +358,6 @@ public struct AgentHistoryEntry: Sendable, Codable, Hashable {
         self.title = title
         self.spaceName = spaceName
         self.lastVisitedAt = lastVisitedAt
-    }
-}
-
-/// What `browser_download` fetched with a tab's own cookies.
-public struct AgentFetchedResource: Sendable, Hashable {
-    public let data: Data
-    public let status: Int
-    public let mimeType: String?
-    /// The address after redirects.
-    public let finalURL: String
-    /// The name the server suggested in `Content-Disposition`, if any.
-    public let suggestedFileName: String?
-
-    public init(data: Data, status: Int, mimeType: String?, finalURL: String, suggestedFileName: String? = nil) {
-        self.data = data
-        self.status = status
-        self.mimeType = mimeType
-        self.finalURL = finalURL
-        self.suggestedFileName = suggestedFileName
     }
 }
 
@@ -836,14 +587,11 @@ public protocol OhmBrowserBridge: Sendable {
         async throws -> AgentActResult
     /// Called after a click/press/submit settle; returns once an in-flight navigation finishes or `timeoutMs` elapses.
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
-    func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor?
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
     /// `fullPage` captures the whole document rather than the viewport.
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
-    func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor]
-    func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult
     /// Free-form JavaScript for `browser_evaluate`; the dispatcher has already applied the origin and Private Space policy.
     func evaluateScript(tabID: UUID, expression: String) async throws -> String
     /// `inPageWorld` runs the script among the page's own scripts, which editors such as CodeMirror need, rather than
@@ -853,9 +601,6 @@ public protocol OhmBrowserBridge: Sendable {
     /// no longer equals `expectedOrigin` when non-nil.
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
         -> String
-    /// Newest-first pages from the person's history whose address or title holds every word of `query`, on `domain`
-    /// or its subdomains when given. Never includes Private Spaces.
-    func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry]
     /// `memory_recall`'s source-local lists from the browser's own stores (`.browserHistory`, `.askTurn`), best first,
     /// holding only what `access` may see: its own unlocked Space, never a Private, locked or other Space.
     func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
@@ -927,10 +672,6 @@ extension OhmBrowserBridge {
         return try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
     }
 
-    public func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
-        throw BrowserBridgeError.unsupportedAction("searchHistory")
-    }
-
     public func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     {
@@ -989,21 +730,7 @@ extension OhmBrowserBridge {
 
     public func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
 
-    /// Default detection scans the captured accessibility tree; `MacBrowserBridge` probes the live DOM.
-    public func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
-        let snap = try await snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
-        return ProbeScript.detectChallenge(inTree: snap.tree)
-    }
-
     public func listSpaces() async -> [AgentSpaceSummary] {
         []
-    }
-
-    public func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor] {
-        []
-    }
-
-    public func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        throw BrowserBridgeError.unsupportedAction("callWebMCPTool(\(name))")
     }
 }

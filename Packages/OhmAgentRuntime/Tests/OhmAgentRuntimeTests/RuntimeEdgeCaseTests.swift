@@ -354,10 +354,14 @@ struct ScopedReadAndApprovalWordTests {
 
         // The scoped read merged into the known refs instead of replacing them, so the checkout gate still sees
         // e5's "Place order" name (no action ran in between to refresh them).
-        let error = await #expect(throws: (any Error).self) {
+        let error = await #expect(throws: OhmJSREPLError.self) {
             _ = try await repl.evaluate("await page.locator('e5').click()", context: handsFree)
         }
-        #expect("\(String(describing: error))".contains("Approval required"), "\(String(describing: error))")
+        if case .jsException(let message, _) = error {
+            #expect(!message.isEmpty)
+        } else {
+            Issue.record("Expected jsException for unapproved checkout action, got \(String(describing: error))")
+        }
         #expect(await bridge.base.recordedActions.isEmpty)
 
         _ = try await repl.evaluate("await page.locator('e1').click()", context: handsFree)

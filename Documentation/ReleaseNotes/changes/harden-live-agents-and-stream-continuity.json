@@ -16,7 +16,7 @@
       "id": "pre-tool-agent-notes-stay-in-work-log",
       "category": "fixed",
       "message": "Pre-tool agent notes move cleanly into the work log so streamed answers stay steady from start to finish.",
-      "platforms": ["mac"]
+      "platforms": ["mac", "ios"]
     }
   ]
 }

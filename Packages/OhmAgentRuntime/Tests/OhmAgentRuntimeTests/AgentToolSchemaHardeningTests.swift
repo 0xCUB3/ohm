@@ -121,6 +121,10 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         tabs = [AgentTabSummary(id: tabID, title: tabs[0].title, urlString: url, isPrivate: false, isActive: true)]
     }
 
+    func setTabs(_ newTabs: [AgentTabSummary]) {
+        tabs = newTabs
+    }
+
     func setPage(_ page: AgentPageReadResult) {
         pageResult = page
         tabs = [AgentTabSummary(id: tabID, title: page.title, urlString: page.url, isPrivate: false, isActive: true)]
@@ -689,11 +693,12 @@ struct AgentToolSchemaHardeningTests {
         #expect(await bridge.recordedActions.map(\.ref) == ["g2-f0-e1", "g2-f2-e1"])
     }
 
-    @Test("Actionable AgentDispatchError descriptions, tabOutOfScope, and read-only loop-breaker exemption")
+    @Test("Read-only tools reset loop breaker streak and non-private out-of-scope tabs return tabOutOfScope")
     func actionableErrorsAndReadOnlyExemption() async {
         let bridge = HardeningTestBridge()
         let otherTab = UUID()
         let dispatcher = AgentToolDispatcher(bridge: bridge, loopThreshold: 3)
+        let context = AgentPolicyContext(trustDialMode: .ask)
 
         // Read-only polling never trips the loop breaker.
         for _ in 0..<5 {
@@ -705,29 +710,103 @@ struct AgentToolSchemaHardeningTests {
             #expect(!res.isError)
         }
 
-        // A non-private tab outside attachedTabIDs reports tabOutOfScope, not privateSpaceReadBlocked.
+        // Interleaved click -> snapshot -> click -> snapshot -> click resets the streak each read.
+        for _ in 0..<3 {
+            let act = await dispatcher.dispatch(
+                AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#),
+                context: context)
+            #expect(!act.isError)
+            let snap = await dispatcher.dispatch(
+                AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"),
+                context: context)
+            #expect(!snap.isError)
+        }
+
+        // Three consecutive identical non-exempt calls still trip the loop breaker.
+        await dispatcher.resetLoopBreaker()
+        let repeatCall = AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#)
+        #expect(!(await dispatcher.dispatch(repeatCall, context: context)).isError)
+        #expect(!(await dispatcher.dispatch(repeatCall, context: context)).isError)
+        let tripped = await dispatcher.dispatch(repeatCall, context: context)
+        #expect(tripped.isError)
+        #expect(
+            tripped.contentJSON.contains(
+                AgentDispatchError.loopBreakerTripped(tool: "browser_act", consecutiveCount: 3).description))
+
+        // AgentDispatchError descriptions stay non-empty without leaking raw enum case names.
         let desc = AgentDispatchError.tabOutOfScope(tabID: otherTab).description
-        #expect(desc.contains(otherTab.uuidString) && desc.contains("outside this turn's attached tab scope"))
+        #expect(desc.contains(otherTab.uuidString) && !desc.contains("tabOutOfScope("))
         #expect(!AgentDispatchError.unknownTool("foo").description.contains("unknownTool("))
         #expect(!AgentDispatchError.noTabSelected.description.contains("noTabSelected"))
     }
 
-    @Test("browser_navigate reload with engine calls switchEngine")
+    @Test("replaceAttachedTab drops prior tab authorization and scope")
+    func replaceAttachedTabDropsPriorAuthorization() async {
+        let bridge = HardeningTestBridge(url: "https://a.example/page", title: "Tab A")
+        let tabA = bridge.tabID
+        let tabB = UUID()
+        await bridge.setTabs([
+            AgentTabSummary(id: tabA, title: "Tab A", urlString: "https://a.example/page", isActive: false),
+            AgentTabSummary(id: tabB, title: "Tab B", urlString: "https://b.example/page", isActive: true),
+        ])
+
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.replaceAttachedTab(tabA)
+        let firstA = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_tabs", argumentsJSON: "{}"))
+        #expect(!firstA.isError)
+        let readA = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_read", argumentsJSON: #"{"tabID":"\#(tabA.uuidString)"}"#))
+        #expect(!readA.isError)
+
+        await dispatcher.replaceAttachedTab(tabB)
+        #expect(await dispatcher.attachedTabID == tabB)
+        #expect(await dispatcher.attachedTabIDs == [tabB])
+
+        let blockedA = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_read", argumentsJSON: #"{"tabID":"\#(tabA.uuidString)"}"#))
+        #expect(blockedA.isError)
+        #expect(blockedA.contentJSON.contains(AgentDispatchError.tabOutOfScope(tabID: tabA).description))
+
+        let allowedB = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_read", argumentsJSON: #"{"tabID":"\#(tabB.uuidString)"}"#))
+        #expect(!allowedB.isError)
+
+        await dispatcher.replaceAttachedTab(nil)
+        #expect(await dispatcher.attachedTabID == nil)
+        #expect(await dispatcher.attachedTabIDs.isEmpty)
+    }
+
+    @Test("browser_navigate reload switches engine strictly with tab summary payload")
     func navigateReloadSwitchesEngine() async {
-        let bridge = HardeningTestBridge()
+        let bridge = HardeningTestBridge(url: "https://example.com/docs", title: "Docs")
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         let compat = await dispatcher.dispatch(
             AgentToolCall(
                 name: "browser_navigate",
                 argumentsJSON: #"{"action":"reload","engine":"compatibility"}"#))
         #expect(!compat.isError)
-        #expect(compat.contentJSON.contains("compatibility"))
+        let compatObj = OhmJSON.parseObject(compat.contentJSON)
+        #expect(compatObj?["ok"] as? Bool == true)
+        #expect(compatObj?["tabID"] as? String == bridge.tabID.uuidString)
+        #expect(compatObj?["title"] as? String == "Docs")
+        #expect(compatObj?["url"] as? String == "https://example.com/docs")
+        #expect(compatObj?["engine"] as? String == "compatibility")
 
         let def = await dispatcher.dispatch(
             AgentToolCall(
                 name: "browser_navigate",
                 argumentsJSON: #"{"action":"reload","engine":"default"}"#))
         #expect(!def.isError)
+        let defObj = OhmJSON.parseObject(def.contentJSON)
+        #expect(defObj?["engine"] as? String == "default")
+        #expect(defObj?["url"] as? String == "https://example.com/docs")
+
+        let webkitAlias = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"action":"reload","engine":"webkit"}"#))
+        #expect(webkitAlias.isError)
 
         let switches = await bridge.recordedEngineSwitches
         #expect(switches.count == 2)

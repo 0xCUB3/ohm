@@ -1092,27 +1092,6 @@ public final class OhmJSREPL: @unchecked Sendable {
                     ...(tabID ? { tabID } : {}),
                     annotated: true
                   }),
-                  waitForSelector: async (selector, opts) => {
-                    const sel = String(selector ?? '');
-                    const timeoutMs = Math.max(0, Number(opts?.timeout ?? opts?.timeoutMs ?? 5000));
-                    const deadline = Date.now() + timeoutMs;
-                    while (true) {
-                      try {
-                        const snap = await __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, { selector: sel }));
-                        if (String(snap?.tree ?? '').trim() || Number(snap?.refsCount ?? 0) > 0) {
-                          return snap;
-                        }
-                      } catch (err) {
-                        const msg = String(err?.message ?? err);
-                        if (!/no element matches selector/i.test(msg)) throw err;
-                      }
-                      const remaining = deadline - Date.now();
-                      if (remaining <= 0) {
-                        throw new Error(`Timed out waiting for selector "${sel}" after ${timeoutMs}ms`);
-                      }
-                      await sleep(Math.min(200, remaining));
-                    }
-                  },
                   goto: (url) => __ohmDispatch('browser_navigate', {
                     ...(tabID ? { tabID } : {}),
                     action: 'goto',

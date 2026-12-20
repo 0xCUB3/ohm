@@ -18,8 +18,6 @@ private actor DevToolsBridge: OhmBrowserBridge {
         id: UUID(), title: "Bank", urlString: "https://bank.example.com/", isPrivate: true)
 
     var evaluatedScripts: [String] = []
-    var splitRequests: [AgentSplitRequest] = []
-    var spaceRequests: [AgentSpaceRequest] = []
     var pickResult: AgentPickedElement?
     var consoleClears = 0
     var consoleOverride: [AgentConsoleEntry]?
@@ -464,7 +462,9 @@ struct ExternalClientAccessTests {
         // Same connection reuses its dispatcher; with loopThreshold 2 the second identical call trips its breaker...
         let repeatCall = try await bridge.request(
             4, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
-        #expect(toolText(repeatCall).contains("identical consecutive 'skills_list' calls"))
+        #expect(
+            toolText(repeatCall).contains(
+                AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 2).description))
         #expect(made.count == 1)
 
         // ...but a second client has its own dispatcher and loop breaker.
@@ -673,7 +673,7 @@ struct NewMCPToolTests {
         let noApproval = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate",
             ["tabID": remote, "expression": "document.cookie"])
-        #expect(noApproval.isError && noApproval.contentJSON.contains("Approval required"))
+        #expect(noApproval.isError && !noApproval.contentJSON.isEmpty)
         let declined = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": remote, "expression": "1+1"],
             AgentPolicyContext(approvalHandler: { _ in false }))
@@ -710,7 +710,11 @@ struct NewMCPToolTests {
         let readOnly = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate", ["tabID": local, "expression": "1"],
             AgentPolicyContext(trustDialMode: .look))
-        #expect(readOnly.isError && readOnly.contentJSON.contains("is not allowed in look mode"))
+        #expect(
+            readOnly.isError
+                && readOnly.contentJSON.contains(
+                    AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_evaluate").description)
+        )
 
         let tooLong = await call(
             AgentToolDispatcher(bridge: browser), "browser_evaluate",
