@@ -260,6 +260,22 @@ struct MemoryRecallToolTests {
         #expect(await recorder.isIrreversible)
         #expect(forgetBig.contentJSON.contains(#""undoable":false"#))
         #expect(!forgetBig.contentJSON.contains("undoTransactionID"))
+
+        // If a note approved as `.ohmCanUndo` grows past the journal limit before deletion, refuse irreversibility.
+        _ = try await fixture.vault.rememberNote(
+            "Small note.", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "growing-note")
+        let growingCtx = AgentPolicyContext(
+            memoryAccess: spaceA,
+            approvalHandler: { req in
+                #expect(req.reversibility == .ohmCanUndo)
+                _ = try? await fixture.vault.editNote(blockID: "growing-note", newBody: bigBody, context: spaceA)
+                return true
+            })
+        let refusedGrowth = await fixture.dispatcher.dispatch(
+            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"growing-note"}"#),
+            context: growingCtx)
+        #expect(refusedGrowth.isError)
+        #expect(try await fixture.vault.readNote(blockID: "growing-note", context: spaceA) != nil)
     }
 
     @Test("An agent's memory_remember is a proposal in its Space, and memory_forget waits for the person")

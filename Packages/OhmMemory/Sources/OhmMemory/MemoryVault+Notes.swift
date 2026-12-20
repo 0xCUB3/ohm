@@ -155,7 +155,7 @@ extension MemoryVault {
             before: before,
             beforeDigest: Self.sha256Hex(Data(before.utf8)),
             afterDigest: nil,
-            archivePath: "archive/\(id.rawValue.prefix(8))/\(file.path.relativePath)"
+            archivePath: nil
         )
         let tx = MemoryJournalTransaction(
             id: id, label: "Forget \(file.title)", createdAt: nowProvider(), entries: [entry])
@@ -274,9 +274,9 @@ extension MemoryVault {
     /// transaction rotates out of the bounded journal. Oversized notes are removed directly without a journal entry.
     /// Returns `(forgotten: false, transactionID: nil)` in a Private Space or when the note does not exist.
     @discardableResult
-    public func forgetNote(blockID: String, context: MemoryAccessContext) async throws -> (
-        forgotten: Bool, transactionID: MemoryTransactionID?
-    ) {
+    public func forgetNote(
+        blockID: String, context: MemoryAccessContext, allowUnjournaledOversize: Bool = true
+    ) async throws -> (forgotten: Bool, transactionID: MemoryTransactionID?) {
         guard !context.isPrivateSpace else { return (false, nil) }
         guard let file = try await locateNote(blockID: blockID, context: context) else {
             return (false, nil)
@@ -288,7 +288,7 @@ extension MemoryVault {
                     relativePath: file.path.relativePath, baseDigest: Self.sha256Hex(file.data), newData: nil,
                     archive: false)
             ],
-            allowUnjournaledOversize: true)
+            allowUnjournaledOversize: allowUnjournaledOversize)
         return (true, transactionID)
     }
 

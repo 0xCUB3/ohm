@@ -1565,7 +1565,8 @@ public actor AgentToolDispatcher {
                     reversibility: undoable ? .ohmCanUndo : .irreversible),
                 context: context)
         }
-        let outcome = try await memoryVault.forgetNote(blockID: id, context: access)
+        let outcome = try await memoryVault.forgetNote(
+            blockID: id, context: access, allowUnjournaledOversize: !undoable)
         guard outcome.forgotten else {
             throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
         }
