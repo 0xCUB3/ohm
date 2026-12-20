@@ -401,7 +401,11 @@ public actor CodexHarness: HarnessTransport {
                         } while waitRes < 0 && errno == EINTR
                         let waitErrno = errno
                         watchdog.cancel()
-                        if let message = Self.exitFailureMessage(
+                        if let timeoutReason = lastActivity.timeoutReason {
+                            continuation.yield(
+                                .failed(
+                                    message: ActivityClock.timeoutMessage(agentName: "Codex", reason: timeoutReason)))
+                        } else if let message = Self.exitFailureMessage(
                             waitResult: waitRes, status: status, waitErrno: waitErrno, stderrTail: stderrOrRawTail)
                         {
                             continuation.yield(.failed(message: message))
@@ -1110,8 +1114,13 @@ public actor CodexHarness: HarnessTransport {
             return (true, false)
         }
         guard sawTurnCompleted else {
-            continuation.yield(
-                .failed(message: warm.child.stderr.annotate("codex app-server exited before turn.completed")))
+            let message =
+                if let timeoutReason = clock.timeoutReason {
+                    ActivityClock.timeoutMessage(agentName: "Codex", reason: timeoutReason)
+                } else {
+                    warm.child.stderr.annotate("codex app-server exited before turn.completed")
+                }
+            continuation.yield(.failed(message: message))
             return (true, false)
         }
         continuation.yield(.completed(finalText: turnState.finalText))

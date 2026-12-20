@@ -806,21 +806,10 @@ private struct OrbitAskTabContent: View {
                             }
                             OrbitAskTurnView(
                                 turn: turn,
-                                isSteeredTurn: turn.isSteered,
-                                isRemoteHost: thread.hostDeviceID != nil,
+                                thread: thread,
+                                ask: ask,
                                 isCompact: isDrawer,
                                 bodyFontSize: bodySize,
-                                resolvingApprovalIDs: ask.resolvingApprovalIDs,
-                                approvalErrorsByID: ask.approvalErrorsByID,
-                                pendingApprovalCount: turn.pendingApprovals.count,
-                                answer: { approvalID, allowed, path in
-                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-                                },
-                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
-                                retry: turn.id == thread.turns.last?.id
-                                    ? { ask.retry(turn.id, in: thread.id) } : nil,
-                                retryBlocker: ask.sendBlocker(in: thread),
-                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
                                 onEditAndResend: { prompt in
                                     ask.setDraft(prompt, for: thread.id)
                                     requestComposerFocus()
@@ -852,13 +841,11 @@ private struct OrbitAskTabContent: View {
                                         NSWorkspace.shared.activateFileViewerSelecting([url])
                                     }
                                 },
-                                onForgetMemory: turn.remoteMessageID == nil
-                                    ? turn.spaceID.map { spaceID in
-                                        { blockID in
-                                            forgetMemoryNote(blockID: blockID, spaceID: spaceID)
-                                        }
+                                onForgetMemory: turn.spaceID.map { spaceID in
+                                    { blockID in
+                                        forgetMemoryNote(blockID: blockID, spaceID: spaceID)
                                     }
-                                    : nil,
+                                },
                                 onOpenSettings: onOpenSettings.map { open in
                                     {
                                         OrbitSettingsWindowController.shared.focusProvider(

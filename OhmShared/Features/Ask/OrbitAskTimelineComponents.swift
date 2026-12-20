@@ -270,6 +270,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "run": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "exec": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "terminal": ToolMeta(category: .command, done: "Ran command", active: "Running"),
+        "todowrite": ToolMeta(category: .reasoning, done: "Updated plan", active: "Updating plan"),
+        "todo_write": ToolMeta(category: .reasoning, done: "Updated plan", active: "Updating plan"),
     ]
 
     // MARK: - Types
@@ -282,6 +284,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         case browser = 4
         case memory = 5
         case other = 6
+        case reasoning = 7
 
         var symbol: String {
             switch self {
@@ -292,6 +295,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             case .browser: "globe"
             case .memory: "brain.head.profile"
             case .other: "wrench.and.screwdriver"
+            case .reasoning: "checklist"
             }
         }
 
@@ -325,6 +329,10 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 count == 1
                     ? String(localized: "performed 1 other action")
                     : String(localized: "performed \(count) other actions")
+            case .reasoning:
+                count == 1
+                    ? String(localized: "updated plan")
+                    : String(localized: "updated plan \(count) times")
             }
         }
     }
@@ -392,10 +400,12 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         {
             return nil
         }
-        // Hide internal agent scratch/output paths.
-        if ["/.system_generated/", "/antigravity-acp/brain/", "/antigravity-cli/brain/", "/ohm-codex-"]
-            .contains(where: { lowerDetail.contains($0) })
-        {
+        // Hide internal agent runtime and scratch paths.
+        if [
+            "/.system_generated/", "/antigravity-acp/", "/antigravity-cli/brain/",
+            "/ohm-codex-", "/ohm/ask/providers/", "/.gemini/antigravity/", "/providers/antigravity/",
+        ]
+        .contains(where: { lowerDetail.contains($0) }) {
             return nil
         }
         return raw
@@ -998,6 +1008,96 @@ struct OrbitAskThinkingPulseRow: View {
             Spacer(minLength: 0)
         }
         .frame(minHeight: 22)
+    }
+}
+
+// MARK: - Queued Follow-Ups Strip
+
+/// Quiet borderless rows of queued follow-up prompts waiting behind the active turn.
+struct OrbitAskQueuedFollowUpsStrip: View {
+    // MARK: - Variables
+
+    let items: [QueuedAskFollowUp]
+    let onRemove: (UUID) -> Void
+
+    // MARK: - Body
+
+    var body: some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(items) { item in
+                    QueuedFollowUpRow(prompt: item.prompt) {
+                        onRemove(item.id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct QueuedFollowUpRow: View {
+    // MARK: - Variables
+
+    let prompt: String
+    let onRemove: () -> Void
+
+    #if os(macOS)
+        @State private var isHovered = false
+    #endif
+
+    private var showsRemoveButton: Bool {
+        #if os(iOS)
+            true
+        #else
+            isHovered
+        #endif
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.orbitAsk(10, weight: .medium, iOS: .caption2))
+                .foregroundStyle(.tertiary)
+            Text(verbatim: prompt)
+                .font(.orbitAsk(12, iOS: .caption))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    #if os(iOS)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    #else
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
+                    #endif
+            }
+            .buttonStyle(.plain)
+            #if os(iOS)
+                .padding(.vertical, -8)
+                .padding(.trailing, -8)
+            #endif
+            .opacity(showsRemoveButton ? 1 : 0)
+            .allowsHitTesting(showsRemoveButton)
+            .accessibilityLabel("Remove queued message")
+            #if os(macOS)
+                .help("Remove queued message")
+            #endif
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        #if os(macOS)
+            .onHover { isHovered = $0 }
+        #endif
     }
 }
 

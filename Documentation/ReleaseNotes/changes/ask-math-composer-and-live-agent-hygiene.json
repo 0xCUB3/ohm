@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "ask-start-page-omnibox-dropdown-position",
+      "category": "fixed",
+      "message": "Position the Start Page command and search suggestions cleanly below the composer instead of overlapping it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-inline-math-markdown-formatting",
+      "category": "fixed",
+      "message": "Keep bold, italic, link, and blockquote formatting intact around inline math in Ask responses.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-ask-queued-followups-visible",
+      "category": "improved",
+      "message": "Show queued follow-up messages above the Ask composer on iPhone and iPad so you can review or remove them before they send.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ask-agent-runtime-step-hygiene",
+      "category": "fixed",
+      "message": "Hide internal agent runtime file reads from the Ask work log and report clear timeout and turn-limit messages.",
+      "platforms": ["mac"]
+    }
+  ]
+}

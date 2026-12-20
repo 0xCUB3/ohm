@@ -37,7 +37,6 @@ struct OrbitMobileAskView: View {
                 OrbitMobileAskContent(
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
-                    core: core,
                     space: effectiveSpace,
                     isPrivateBrowsing: isPrivateBrowsing,
                     lockedSpaceIDs: OrbitMobileTokens.lockedSpaceIDs(in: core),
@@ -68,7 +67,6 @@ private struct OrbitMobileAskContent: View {
 
     let ask: AskSessionStore
     let deviceLink: DeviceLinkSessionStore
-    let core: OhmKernel?
     let space: SpaceModel?
     let isPrivateBrowsing: Bool
     let lockedSpaceIDs: Set<UUID>
@@ -163,10 +161,6 @@ private struct OrbitMobileAskContent: View {
         .animation(
             reduceMotion ? nil : .easeOut(duration: 0.25), value: OrbitAtmosphericBackdrop.spaceTintKey(for: space)
         )
-        .onAppear(perform: installSpaceAuthorizationHooks)
-        .task(id: core.map(ObjectIdentifier.init)) {
-            installSpaceAuthorizationHooks()
-        }
     }
 
     private var askBackdrop: some View {
@@ -299,21 +293,9 @@ private struct OrbitMobileAskContent: View {
                             }
                             OrbitAskTurnView(
                                 turn: turn,
-                                isSteeredTurn: turn.isSteered,
-                                isRemoteHost: thread.hostDeviceID != nil,
-                                showsPrompt: true,
+                                thread: thread,
+                                ask: ask,
                                 isCompact: horizontalSizeClass != .regular,
-                                resolvingApprovalIDs: ask.resolvingApprovalIDs,
-                                approvalErrorsByID: ask.approvalErrorsByID,
-                                pendingApprovalCount: turn.pendingApprovals.count,
-                                answer: { approvalID, allowed, path in
-                                    ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-                                },
-                                takeOver: thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
-                                retry: turn.id == thread.turns.last?.id
-                                    ? { ask.retry(turn.id, in: thread.id) } : nil,
-                                retryBlocker: ask.sendBlocker(in: thread),
-                                allowAlways: thread.hostDeviceID == nil ? { ask.allowAlways($0) } : nil,
                                 onEditAndResend: { prompt in
                                     ask.setDraft(prompt, for: thread.id)
                                     isComposerFocused = true
@@ -382,6 +364,12 @@ private struct OrbitMobileAskContent: View {
 
             if let pageContext {
                 OrbitMobileAskPageChip(pageContext: pageContext, isAttached: $attachesPage)
+            }
+
+            if let thread = activeThread {
+                OrbitAskQueuedFollowUpsStrip(items: ask.visibleQueuedFollowUps(in: thread.id)) {
+                    ask.removeQueuedFollowUp($0, in: thread.id)
+                }
             }
 
             HStack(alignment: .bottom, spacing: 8) {
@@ -555,28 +543,10 @@ private struct OrbitMobileAskContent: View {
         }
     }
 
-    private func installSpaceAuthorizationHooks() {
-        let kernel = core
-        ask.isSpaceLocked = { [weak kernel] spaceID in
-            guard let kernel else { return true }
-            for workspace in kernel.state.workspaces.values {
-                if let space = workspace.spaces.model(spaceID) {
-                    return OrbitMobileTokens.isSpaceLocked(space, in: kernel)
-                }
-            }
-            return true
-        }
-        ask.spaceIDForTab = { [weak kernel] tabID in
-            guard let kernel else { return nil }
-            return OrbitMobileTokens.spaceID(forTab: tabID, in: kernel)
-        }
-    }
-
     private func send() {
         guard !isPrivateBrowsing else { return }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isActiveHostOffline else { return }
-        installSpaceAuthorizationHooks()
         let thread = activeThread ?? ask.startThread(on: defaultMacID)
         ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
         if ask.submit(prompt: trimmed, steer: false, in: thread.id, page: attachesPage ? pageContext : nil) {

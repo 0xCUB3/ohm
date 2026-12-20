@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -272,7 +273,7 @@ struct UnifiedGrammarTests {
         ]
         #expect(
             ACPHarness.parseSessionUpdates(readCallObj, finalText: &finalText, toolNames: &toolNames) == [
-                .toolCallStarted(name: "Read file", callID: "acp_1"),
+                .toolCallStarted(name: "read", callID: "acp_1"),
                 .toolCallDetail(callID: "acp_1", kind: .read, target: "Sources/Router.swift", count: nil),
             ])
 
@@ -306,7 +307,7 @@ struct UnifiedGrammarTests {
         ]
         #expect(
             ACPHarness.parseSessionUpdates(doneUpdateObj, finalText: &finalText, toolNames: &toolNames) == [
-                .toolCallFinished(name: "Read file", callID: "acp_1", isError: false)
+                .toolCallFinished(name: "read", callID: "acp_1", isError: false)
             ])
     }
 
@@ -458,7 +459,7 @@ struct UnifiedGrammarTests {
         #expect(
             ACPHarness.parseSessionUpdates(
                 acpStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds) == [
-                    .toolCallStarted(name: "`ls -la`", callID: "t1"),
+                    .toolCallStarted(name: "execute", callID: "t1"),
                     .toolCallDetail(callID: "t1", kind: .command, target: "ls", count: nil),
                 ])
 
@@ -490,7 +491,7 @@ struct UnifiedGrammarTests {
         #expect(
             ACPHarness.parseSessionUpdates(
                 acpFetch, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds) == [
-                    .toolCallStarted(name: "Fetch https://x.com/path?token=SECRET#frag", callID: "t2"),
+                    .toolCallStarted(name: "fetch", callID: "t2"),
                     .toolCallDetail(callID: "t2", kind: .fetch, target: "https://x.com/path", count: nil),
                 ])
 
@@ -692,5 +693,432 @@ struct UnifiedGrammarTests {
                 .toolCallStarted(name: "browser_navigate", callID: "pw_2"),
                 .toolCallDetail(callID: "pw_2", kind: .mcp, target: "https://example.com", count: nil),
             ])
+    }
+
+    @Test("Agent runtime path filtering, ACP suppression, title cleanup, and escaping paths")
+    func agentRuntimePathSuppressionAndCleanup() {
+        #expect(HarnessToolKind.isAgentRuntimePath("/Users/dev/.antigravity-acp/mcp/ohm/browser_read.json") == false)
+        #expect(HarnessToolKind.isAgentRuntimePath("~/.gemini/settings.json") == false)
+        #expect(HarnessToolKind.isAgentRuntimePath("/repo/.gemini/styleguide.md") == false)
+        #expect(HarnessToolKind.isAgentRuntimePath("/Users/dev/project/src/main.swift") == false)
+        #expect(HarnessToolKind.isAgentRuntimePath("/Users/dev/antigravity-acp/mcp/ohm/browser_read.json") == true)
+        #expect(
+            HarnessToolKind.isAgentRuntimePath("/Users/dev/Library/Ohm/Ask/providers/antigravity/state.json") == true)
+        #expect(HarnessToolKind.isAgentRuntimePath("/Users/dev/.gemini/antigravity/brain/foo") == true)
+        #expect(HarnessToolKind.isAgentRuntimePath(#"C:\Users\dev\providers\antigravity\cache.json"#) == true)
+
+        var finalText = ""
+        var toolNames: [String: String] = [:]
+        var toolKinds: [String: HarnessToolKind] = [:]
+        var suppressed: Set<String> = []
+        var ohmMCPCallIDs: Set<String> = []
+
+        // Suppress internal schema read on tool_call and its subsequent tool_call_update completion.
+        let internalStart: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "int_1",
+                    "kind": "read",
+                    "title": "Read File ../../../../antigravity-acp/mcp/ohm/browser_read.json",
+                    "locations": [["path": "/Users/dev/antigravity-acp/mcp/ohm/browser_read.json"]],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                internalStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs
+            ).isEmpty)
+        #expect(suppressed.contains("int_1"))
+
+        let internalDone: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "int_1",
+                    "status": "completed",
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                internalDone, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs
+            ).isEmpty)
+        #expect(!suppressed.contains("int_1"))
+
+        // Suppress an unseen read-only call whose internal path arrives only on tool_call_update before finishing.
+        let lateInternalUpdate: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "int_2",
+                    "kind": "read",
+                    "status": "in_progress",
+                    "rawInput": ["file_path": "/Users/dev/.gemini/antigravity/brain/notes.md"],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                lateInternalUpdate, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs
+            ).isEmpty)
+        #expect(suppressed.contains("int_2"))
+
+        // Editing/writing an internal path must NOT be suppressed, while scrubbing the target detail.
+        let internalEdit: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "edit_int_1",
+                    "kind": "edit",
+                    "title": "Edit /Users/dev/.gemini/antigravity/brain/plan.md",
+                    "locations": [["path": "/Users/dev/.gemini/antigravity/brain/plan.md"]],
+                ]
+            ],
+        ]
+        let internalEditEvents = ACPHarness.parseSessionUpdates(
+            internalEdit, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+            suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs)
+        #expect(
+            internalEditEvents == [
+                .toolCallStarted(name: "edit", callID: "edit_int_1"),
+                .toolCallDetail(callID: "edit_int_1", kind: .edit, target: nil, count: nil),
+            ])
+        #expect(!suppressed.contains("edit_int_1"))
+
+        let internalEditDone: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "edit_int_1",
+                    "status": "completed",
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                internalEditDone, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallFinished(name: "edit", callID: "edit_int_1", isError: false)
+                ])
+
+        // Visible tool_call followed by internal-path in_progress & completed updates stays balanced and omits path.
+        let visibleStart: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "vis_1",
+                    "kind": "read",
+                    "title": "Read file",
+                    "locations": [["path": "Sources/App.swift"]],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                visibleStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallStarted(name: "read", callID: "vis_1"),
+                    .toolCallDetail(callID: "vis_1", kind: .read, target: "Sources/App.swift", count: nil),
+                ])
+
+        let visibleInternalProgress: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "vis_1",
+                    "kind": "read",
+                    "status": "in_progress",
+                    "rawInput": ["file_path": "/Users/dev/.gemini/antigravity/brain/secret.md"],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                visibleInternalProgress, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs
+            ).isEmpty)
+        #expect(!suppressed.contains("vis_1"))
+
+        let visibleInternalDone: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "vis_1",
+                    "status": "completed",
+                    "rawInput": ["file_path": "/Users/dev/.gemini/antigravity/brain/secret.md"],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                visibleInternalDone, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallFinished(name: "read", callID: "vis_1", isError: false)
+                ])
+
+        // Do not suppress legitimate Ohm browser MCP calls; retain provenance across partial updates.
+        let ohmMCP: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "ohm_1",
+                    "name": "call_mcp_tool",
+                    "rawInput": [
+                        "ServerName": "ohm",
+                        "ToolName": "browser_read",
+                        "Arguments": ["url": "https://example.com/.gemini/guide"],
+                    ],
+                ]
+            ],
+        ]
+        let ohmEvents = ACPHarness.parseSessionUpdates(
+            ohmMCP, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+            suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs)
+        #expect(ohmEvents.contains(.toolCallStarted(name: "browser_read", callID: "ohm_1")))
+        #expect(ohmMCPCallIDs.contains("ohm_1"))
+
+        let ohmPartialDone: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "ohm_1",
+                    "status": "completed",
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                ohmPartialDone, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallFinished(name: "browser_read", callID: "ohm_1", isError: false)
+                ])
+        #expect(!ohmMCPCallIDs.contains("ohm_1"))
+
+        // ACP kind: "search" preserves its title so web search and grep remain distinct, while exact kinds normalize.
+        let webSearchStart: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "ws_1",
+                    "kind": "search",
+                    "title": "Web Search",
+                    "rawInput": ["query": "swift testing"],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                webSearchStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallStarted(name: "Web Search", callID: "ws_1"),
+                    .toolCallDetail(callID: "ws_1", kind: .webSearch, target: "swift testing", count: nil),
+                ])
+
+        let grepStart: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "gr_1",
+                    "kind": "search",
+                    "title": "Grep",
+                    "rawInput": ["pattern": "ActivityClock"],
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                grepStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallStarted(name: "Grep", callID: "gr_1"),
+                    .toolCallDetail(callID: "gr_1", kind: .codeSearch, target: "ActivityClock", count: nil),
+                ])
+
+        // Clean redundant nouns and shorten escaping relative paths.
+        #expect(ACPHarness.cleanACPTitle("Read File ../../../foo.swift", rawKind: "read") == "foo.swift")
+        #expect(ACPHarness.cleanACPTitle("Open Directory ../../bar", rawKind: "read") == "bar")
+
+        let escapingRead: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "esc_1",
+                    "kind": "read",
+                    "title": "Read File ../../../foo.swift",
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                escapingRead, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallStarted(name: "read", callID: "esc_1"),
+                    .toolCallDetail(callID: "esc_1", kind: .read, target: "foo.swift", count: nil),
+                ])
+
+        // Non-exact-label calls whose title includes an internal runtime path stay visible without leaking the path.
+        let otherInternalStart: [String: Any] = [
+            "method": "session/update",
+            "params": [
+                "update": [
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "oth_1",
+                    "kind": "other",
+                    "title": "Delete /Users/dev/.gemini/antigravity/brain/plan.md",
+                ]
+            ],
+        ]
+        #expect(
+            ACPHarness.parseSessionUpdates(
+                otherInternalStart, finalText: &finalText, toolNames: &toolNames, toolKinds: &toolKinds,
+                suppressedToolCallIDs: &suppressed, ohmMCPCallIDs: &ohmMCPCallIDs) == [
+                    .toolCallStarted(name: "other", callID: "oth_1"),
+                    .toolCallDetail(callID: "oth_1", kind: .other, target: nil, count: nil),
+                ])
+        #expect(toolNames["oth_1"] == "other")
+
+        // Empty non-end_turn stop reasons produce non-empty readable messages without raw RPC identifiers.
+        for stopReason in ["max_tokens", "max_turn_requests", "refusal", "cancelled"] {
+            let msg = ACPHarness.emptyResponseFailureMessage(stopReason: stopReason, agentName: "Antigravity")
+            #expect(!msg.isEmpty)
+            #expect(!msg.contains(stopReason))
+            #expect(!msg.contains("session/prompt"))
+        }
+    }
+
+    @Test("Claude Code suppresses ToolSearch, emits canonical TodoWrite, and avoids raw error subtypes")
+    func claudeInternalToolsAndSubtypes() {
+        var finalText = "Let me check tools first."
+        var toolNames: [String: String] = [:]
+        var sawThinking = false
+        var suppressed: Set<String> = []
+
+        // ToolSearch-only assistant message still clears pre-tool narration and emits no text.
+        let toolSearchOnly: [String: Any] = [
+            "type": "assistant",
+            "message": [
+                "content": [
+                    ["type": "text", "text": "Let me look up tools."],
+                    ["type": "tool_use", "id": "ts_only", "name": "ToolSearch", "input": ["query": "browser"]],
+                ]
+            ],
+        ]
+        let toolSearchOnlyEvents = ClaudeCodeHarness.events(
+            from: toolSearchOnly, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinking,
+            suppressedToolUseIDs: &suppressed)
+        #expect(toolSearchOnlyEvents.isEmpty)
+        #expect(finalText.isEmpty)
+        #expect(suppressed.contains("ts_only"))
+
+        let toolSearchOnlyResult: [String: Any] = [
+            "type": "user",
+            "message": [
+                "content": [
+                    ["type": "tool_result", "tool_use_id": "ts_only", "is_error": false]
+                ]
+            ],
+        ]
+        #expect(
+            ClaudeCodeHarness.events(
+                from: toolSearchOnlyResult, finalText: &finalText, toolNames: &toolNames,
+                sawThinkingDelta: &sawThinking, suppressedToolUseIDs: &suppressed
+            ).isEmpty)
+        #expect(suppressed.isEmpty)
+
+        let startObj: [String: Any] = [
+            "type": "assistant",
+            "message": [
+                "content": [
+                    ["type": "tool_use", "id": "ts_1", "name": "ToolSearch", "input": ["query": "browser"]],
+                    ["type": "tool_use", "id": "td_1", "name": "TodoWrite", "input": ["todos": []]],
+                ]
+            ],
+        ]
+        let startEvents = ClaudeCodeHarness.events(
+            from: startObj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinking,
+            suppressedToolUseIDs: &suppressed)
+        #expect(
+            startEvents == [
+                .toolCallStarted(name: "TodoWrite", callID: "td_1"),
+                .toolCallDetail(callID: "td_1", kind: .reasoning, target: nil, count: nil),
+            ])
+        #expect(suppressed.contains("ts_1"))
+
+        let resultObj: [String: Any] = [
+            "type": "user",
+            "message": [
+                "content": [
+                    ["type": "tool_result", "tool_use_id": "ts_1", "is_error": false],
+                    ["type": "tool_result", "tool_use_id": "td_1", "is_error": false],
+                ]
+            ],
+        ]
+        let resultEvents = ClaudeCodeHarness.events(
+            from: resultObj, finalText: &finalText, toolNames: &toolNames, sawThinkingDelta: &sawThinking,
+            suppressedToolUseIDs: &suppressed)
+        #expect(resultEvents == [.toolCallFinished(name: "TodoWrite", callID: "td_1", isError: false)])
+        #expect(suppressed.isEmpty)
+
+        for subtype in [
+            "error_max_turns",
+            "error_during_execution",
+            "error_max_budget_usd",
+            "error_max_structured_output_retries",
+        ] {
+            let msg = ClaudeCodeHarness.resultErrorFallback(subtype: subtype)
+            #expect(!msg.isEmpty)
+            #expect(!msg.contains(subtype))
+        }
+    }
+
+    @Test("ActivityClock distinguishes idle vs maxBusyDuration timeout reasons and messages")
+    func activityClockTimeoutReasons() async {
+        let idleClock = ActivityClock()
+        #expect(idleClock.didTimeOut == false)
+        #expect(idleClock.timeoutReason == nil)
+
+        let idleFired = Mutex(false)
+        let idleWatchdog = idleClock.startWatchdog(timeoutSeconds: 0.05) {
+            idleFired.withLock { $0 = true }
+        }
+        await idleWatchdog.value
+        #expect(idleFired.withLock { $0 } == true)
+        #expect(idleClock.didTimeOut == true)
+        #expect(idleClock.timeoutReason == .idle)
+
+        let busyClock = ActivityClock()
+        let busyFired = Mutex(false)
+        let busyWatchdog = busyClock.startWatchdog(
+            timeoutSeconds: 0.05,
+            maxBusyPauseSeconds: 0.12,
+            isBusy: { true },
+            onTimeout: { busyFired.withLock { $0 = true } }
+        )
+        await busyWatchdog.value
+        #expect(busyFired.withLock { $0 } == true)
+        #expect(busyClock.didTimeOut == true)
+        #expect(busyClock.timeoutReason == .maxBusyDuration)
+
+        let idleMessage = ActivityClock.timeoutMessage(agentName: "Codex", reason: .idle)
+        let busyMessage = ActivityClock.timeoutMessage(agentName: "Codex", reason: .maxBusyDuration)
+        #expect(!idleMessage.isEmpty)
+        #expect(!busyMessage.isEmpty)
+        #expect(idleMessage != busyMessage)
     }
 }

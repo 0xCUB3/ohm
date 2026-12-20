@@ -558,13 +558,36 @@ final class LivePIDBox: Sendable {
 
 /// Thread-safe timestamp tracker shared by subprocess harness watchdogs.
 final class ActivityClock: Sendable {
+    enum TimeoutReason: Sendable, Equatable {
+        case idle
+        case maxBusyDuration
+    }
+
     private struct State {
         var lastActivity = Date()
         var pausedCount = 0
         var pauseStartedAt: Date?
+        var timeoutReason: TimeoutReason?
     }
 
     private let state = Mutex(State())
+
+    var didTimeOut: Bool {
+        timeoutReason != nil
+    }
+
+    var timeoutReason: TimeoutReason? {
+        state.withLock { $0.timeoutReason }
+    }
+
+    static func timeoutMessage(agentName: String, reason: TimeoutReason) -> String {
+        switch reason {
+        case .idle:
+            "\(agentName) stopped responding, so Ohm ended the turn."
+        case .maxBusyDuration:
+            "\(agentName) reached the maximum turn wait time, so Ohm ended the turn."
+        }
+    }
 
     func touch() {
         state.withLock { $0.lastActivity = Date() }
@@ -609,13 +632,18 @@ final class ActivityClock: Sendable {
                         let start = state.pauseStartedAt ?? now
                         state.pauseStartedAt = start
                         if now.timeIntervalSince(start) >= maxBusyPauseSeconds {
+                            state.timeoutReason = .maxBusyDuration
                             return true
                         }
                         if busy { state.lastActivity = now }
                         return false
                     }
                     state.pauseStartedAt = nil
-                    return now.timeIntervalSince(state.lastActivity) >= timeoutSeconds
+                    if now.timeIntervalSince(state.lastActivity) >= timeoutSeconds {
+                        state.timeoutReason = .idle
+                        return true
+                    }
+                    return false
                 }
                 if timedOut {
                     onTimeout()
@@ -683,6 +711,18 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
 
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
     private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "skills_", "workspace_"]
+    private static let agentRuntimePathFragments = [
+        "/ohm/ask/providers/",
+        "/antigravity-acp/",
+        "/providers/antigravity/",
+        "/.gemini/antigravity/",
+    ]
+
+    /// Returns whether `rawPath` points inside an agent harness's internal runtime, MCP schema, or provider directory.
+    public static func isAgentRuntimePath(_ rawPath: String) -> Bool {
+        let normalized = rawPath.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return agentRuntimePathFragments.contains(where: { normalized.contains($0) })
+    }
 
     /// Strips any Ohm MCP server prefix (`mcp__ohm__`, `ohm/`, `ohm__`) and returns the canonical bare tool name.
     /// Non-Ohm tool names are returned trimmed as-is.

@@ -165,4 +165,110 @@ final class BrowserAskMathRendererTests: XCTestCase {
             ]
         )
     }
+
+    func testInlineMathPreservesBoldAndLinkMarkdownAcrossMathSpans() {
+        let boldRuns = BrowserAskRichParagraph.inlineRuns(in: "**$x$ is prime**")
+        var sawBoldMath = false
+        var sawBoldText = false
+        for run in boldRuns {
+            switch run {
+            case .math(let latex, _, _):
+                XCTAssertEqual(latex, "x")
+                sawBoldMath = true
+            case .attributed(let attr):
+                let text = String(attr.characters)
+                XCTAssertFalse(text.contains("**"), "Unexpected literal ** in: \(text)")
+                if text.contains("is prime") {
+                    XCTAssertTrue(attr.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+                    sawBoldText = true
+                }
+            }
+        }
+        XCTAssertTrue(sawBoldMath)
+        XCTAssertTrue(sawBoldText)
+
+        let expectedURL = URL(string: "https://example.com")!
+        let linkRuns = BrowserAskRichParagraph.inlineRuns(in: "[see $f(x)$](https://example.com)")
+        var sawLinkedText = false
+        var sawLinkedMath = false
+        for run in linkRuns {
+            switch run {
+            case .attributed(let attr):
+                if String(attr.characters).contains("see") {
+                    XCTAssertEqual(attr.link, expectedURL)
+                    sawLinkedText = true
+                }
+            case .math(let latex, _, let link):
+                XCTAssertEqual(latex, "f(x)")
+                XCTAssertEqual(link, expectedURL)
+                sawLinkedMath = true
+            }
+        }
+        XCTAssertTrue(sawLinkedText)
+        XCTAssertTrue(sawLinkedMath)
+    }
+
+    func testAdjacentBlockquoteSplitsFromSurroundingParagraphs() {
+        let markdown = """
+            Intro paragraph
+            > Quoted line 1
+            > Quoted line 2
+            Following paragraph
+            """
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: markdown),
+            [
+                .paragraph("Intro paragraph"),
+                .paragraph("> Quoted line 1\n> Quoted line 2"),
+                .paragraph("Following paragraph"),
+            ]
+        )
+    }
+
+    func testCombiningMarkAfterInlineMathKeepsMathRunAndDropsPlaceholder() {
+        let runs = BrowserAskRichParagraph.inlineRuns(in: "a **$x$**\u{0301}b")
+        var mathValues: [String] = []
+        var textChunks: [String] = []
+        for run in runs {
+            switch run {
+            case .math(let latex, _, _):
+                mathValues.append(latex)
+            case .attributed(let attr):
+                let text = String(attr.characters)
+                XCTAssertFalse(
+                    text.unicodeScalars.contains { $0.value >= 0xE000 && $0.value <= 0xF8FF },
+                    "Leaked PUA placeholder scalar into text run: \(text.debugDescription)"
+                )
+                textChunks.append(text)
+            }
+        }
+        XCTAssertEqual(mathValues, ["x"])
+        XCTAssertEqual(textChunks, ["a ", "\u{0301}b"])
+    }
+
+    func testBareQuoteMarkerStartsBlockquoteParagraph() {
+        let markdown = ">\n> quoted"
+        let blocks = BrowserAskMathParser.blocks(in: markdown)
+        XCTAssertEqual(blocks, [.paragraph(">\n> quoted")])
+        let firstLine =
+            markdown.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+            .map(String.init) ?? ""
+        XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
+    }
+
+    func testLinkedMathFallbackPreservesDestinationURL() {
+        let url = URL(string: "https://example.com/formula")!
+        let runs = BrowserAskRichParagraph.inlineRuns(in: "[see $x^2$](https://example.com/formula)")
+        guard
+            case .math(let latex, let raw, let link)? = runs.first(where: {
+                if case .math = $0 { true } else { false }
+            })
+        else {
+            return XCTFail("Expected a .math run")
+        }
+        XCTAssertEqual(link, url)
+        let fallback = BrowserAskRichParagraph.linkedMathFallback(latex: latex, raw: raw, link: url)
+        XCTAssertEqual(String(fallback.characters), "x^2")
+        XCTAssertEqual(fallback.link, url)
+    }
 }

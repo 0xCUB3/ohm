@@ -32,15 +32,13 @@ struct OrbitAskComposerView: View {
     @State private var searchEngine = OrbitPaletteSearchEngine()
     @State private var selectedHybridRowID: String?
     @State private var hybridModeOverride: Bool?
+    @State private var composerCardHeight: CGFloat = 0
 
     private static let hybridDropdownRowHeight: CGFloat = 31
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: thread?.id) }
     private var draftText: String { ask.draft(for: thread?.id) }
     private var trimmedPrompt: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var queuedFollowUps: [QueuedAskFollowUp] {
-        thread.map { ask.queuedFollowUps(in: $0.id) } ?? []
-    }
     private var draftBinding: Binding<String> {
         Binding(
             get: { ask.draft(for: thread?.id) },
@@ -121,7 +119,12 @@ struct OrbitAskComposerView: View {
                 .frame(maxWidth: readingWidth)
             }
 
-            queuedFollowUpsStrip
+            if let thread {
+                OrbitAskQueuedFollowUpsStrip(items: ask.visibleQueuedFollowUps(in: thread.id)) {
+                    ask.removeQueuedFollowUp($0, in: thread.id)
+                }
+                .frame(maxWidth: readingWidth)
+            }
 
             VStack(alignment: .leading, spacing: 10) {
                 mergedContextChipRow
@@ -192,8 +195,13 @@ struct OrbitAskComposerView: View {
                 x: 0,
                 y: isUniversalNewTab ? 4 : 2
             )
-            .overlay(alignment: .bottom) {
-                if !rows.isEmpty, let meta = activeMeta {
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                composerCardHeight = $0
+            }
+            .overlay(alignment: .top) {
+                if !rows.isEmpty, composerCardHeight > 0, let meta = activeMeta {
                     OrbitOmniboxSuggestionList(
                         rows: rows,
                         selectedID: $selectedHybridRowID,
@@ -208,10 +216,8 @@ struct OrbitAskComposerView: View {
                     }
                     .frame(maxWidth: readingWidth)
                     .orbitFloatCard(cornerRadius: OrbitTokens.floatCornerRadius, colorScheme: colorScheme)
+                    .offset(y: composerCardHeight + 6)
                     .transition(.opacity)
-                    .alignmentGuide(.bottom) { dimensions in
-                        dimensions[.top] - 6
-                    }
                 }
             }
         }
@@ -450,21 +456,6 @@ struct OrbitAskComposerView: View {
         .menuIndicator(.hidden)
         .accessibilityLabel("Add Context")
         .help("Attach files, folder, or browser tab")
-    }
-
-    /// Quiet borderless rows of queued follow-up prompts waiting behind the active turn.
-    @ViewBuilder
-    private var queuedFollowUpsStrip: some View {
-        if let thread, !queuedFollowUps.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(queuedFollowUps) { item in
-                    OrbitQueuedFollowUpRow(prompt: item.prompt) {
-                        ask.removeQueuedFollowUp(item.id, in: thread.id)
-                    }
-                }
-            }
-            .frame(maxWidth: readingWidth)
-        }
     }
 
     /// Single horizontal chip row inside the composer card combining workspace, tab, and file attachments.
@@ -987,47 +978,5 @@ struct OrbitAskComposerView: View {
             ask.setDraft("", for: active.id)
             ask.setAttachments([], for: pendingID)
         }
-    }
-}
-
-/// Quiet borderless queued follow-up row with hover-reveal dismiss button.
-private struct OrbitQueuedFollowUpRow: View {
-    // MARK: - Variables
-
-    let prompt: String
-    let onRemove: () -> Void
-
-    @State private var isHovered = false
-
-    // MARK: - Body
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.turn.down.right")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.tertiary)
-            Text(verbatim: prompt)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 4)
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .opacity(isHovered ? 1 : 0)
-            .allowsHitTesting(isHovered)
-            .accessibilityLabel("Remove queued message")
-            .help("Remove queued message")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
     }
 }
