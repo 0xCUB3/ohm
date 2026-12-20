@@ -931,10 +931,12 @@ struct RemoteChatRelayTests {
         await clientSession.start()
         let client = DeviceLinkClient(session: clientSession)
 
+        let attemptsBefore = await serverPipe.sendAttempts
         await serverPipe.setNextSendError(.invalidFrame("simulated post-seal failure"))
         await #expect(throws: DeviceLinkError.transportClosed) {
             try await client.listChatSessions()
         }
+        #expect(await serverPipe.sendAttempts == attemptsBefore + 1)
         await #expect(throws: (any Error).self) {
             try await client.listChatSessions()
         }
@@ -1012,6 +1014,7 @@ private actor FaultInjectingLinkPipe: LinkPipe {
     let maxFrameBytes: Int
     private let wrapped: any LinkPipe
     private var nextSendError: DeviceLinkError?
+    private(set) var sendAttempts = 0
 
     init(wrapping wrapped: any LinkPipe, maxFrameBytes: Int = 4 * 1024 * 1024) {
         self.routeKind = wrapped.routeKind
@@ -1024,6 +1027,7 @@ private actor FaultInjectingLinkPipe: LinkPipe {
     }
 
     func sendFrame(_ data: Data) async throws {
+        sendAttempts += 1
         if let error = nextSendError {
             nextSendError = nil
             throw error

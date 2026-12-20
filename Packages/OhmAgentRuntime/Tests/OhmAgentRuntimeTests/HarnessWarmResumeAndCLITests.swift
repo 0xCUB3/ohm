@@ -1026,8 +1026,8 @@ struct OhmCLIErgonomicsTests {
         import json, os, sys, time
         raw = sys.stdin.readline()
         req = json.loads(raw)
-        print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
         os.close(0)
+        print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
         time.sleep(30)
         """.write(to: closedCodex, atomically: true, encoding: .utf8)
         chmod(closedCodex.path, 0o755)

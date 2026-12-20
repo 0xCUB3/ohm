@@ -1063,8 +1063,22 @@ public final class ProviderAuthController {
                 box.detachAndTerminateAsync(ifGeneration: generation)
             }
             var status: Int32 = 0
-            var waited: pid_t
-            repeat { waited = waitpid(pid, &status, 0) } while waited < 0 && errno == EINTR
+            var waited: pid_t = 0
+            let postEOFGrace = Date().addingTimeInterval(2.0)
+            let reapDeadline = deadline.map { min($0, postEOFGrace) } ?? postEOFGrace
+            while true {
+                waited = waitpid(pid, &status, WNOHANG)
+                if waited == pid || (waited < 0 && errno != EINTR) { break }
+                if isCancelled() || Date() >= reapDeadline {
+                    if let detached = box.detach(ifGeneration: generation), detached.stdinFD >= 0 {
+                        close(detached.stdinFD)
+                    }
+                    SubprocessLifecycle.terminateProcessGroup(pid: pid)
+                    repeat { waited = waitpid(pid, &status, 0) } while waited < 0 && errno == EINTR
+                    break
+                }
+                usleep(10_000)
+            }
             SubprocessLifecycle.reap(pid: pid)
             return waited == pid && (status & 0x7F) == 0 ? ((status >> 8) & 0xFF) : -1
         }.value
