@@ -107,6 +107,7 @@ public sealed class NativeSyncAuthority {
             RequirePending(value);
             if (!value.IsSealed) throw new InvalidOperationException("A sync transaction commits only once it is sealed.");
             journal = value.Journal;
+            if (value.StagesSession) stager.RecordSessionCommit();
             pending = null;
             Monitor.PulseAll(NativeSessionAuthority.Gate);
         }

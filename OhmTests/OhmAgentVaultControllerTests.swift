@@ -452,4 +452,232 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
         XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
     }
+
+    func testSpaceVaultCopyAndDeleteTransfersPasskeysAndClearsSourcePolicy() async throws {
+        let store = InMemoryVaultPasskeyStore()
+        let suiteName = "ohm.tests.vault.space-lifecycle.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            defaults: defaults
+        )
+        let sourceSpace = UUID()
+        let successorSpace = UUID()
+        let privateKey = P256.Signing.PrivateKey()
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: sourceSpace,
+                credentialID: Data([0xAA, 0xBB, 0xCC]),
+                rpId: "example.com",
+                userHandle: Data("user".utf8),
+                userName: "alice",
+                userDisplayName: "Alice"
+            ),
+            privateKeyData: privateKey.derRepresentation
+        )
+        await store.savePasskey(record, in: sourceSpace)
+        controller.setSpaceDefaultPolicy(.always, for: sourceSpace)
+
+        try await controller.copySpaceVault(from: sourceSpace, to: successorSpace)
+        try await controller.deleteSpaceVault(in: sourceSpace)
+
+        let remainingSource = await store.passkeys(in: sourceSpace)
+        let copiedSuccessor = await store.passkeys(in: successorSpace)
+        XCTAssertTrue(remainingSource.isEmpty)
+        XCTAssertEqual(copiedSuccessor.count, 1)
+        XCTAssertEqual(copiedSuccessor.first?.spaceID, successorSpace)
+        XCTAssertEqual(copiedSuccessor.first?.rpId, "example.com")
+        XCTAssertEqual(copiedSuccessor.first?.credentialID, Data([0xAA, 0xBB, 0xCC]))
+        XCTAssertEqual(controller.spaceDefaultPolicy(for: sourceSpace), .never)
+        XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .always)
+    }
+
+    func testPrivateSpaceWebAuthnDenialsDoNotRecordAuditEntries() async {
+        let controller = OhmAgentVaultController(isolated: true)
+        let spaceID = UUID()
+        let payload: [String: Any] = [
+            "kind": "get",
+            "rpId": "private.example",
+            "challenge": VaultBase64URL.encode(Data("challenge".utf8)),
+        ]
+
+        let mainRes = await controller.handleWebAuthnMessage(
+            payload,
+            tabID: UUID(),
+            tabOrigin: "https://private.example",
+            spaceID: spaceID,
+            isPrivate: true,
+            isLocked: false,
+            isMainFrame: true
+        )
+        let subframeRes = await controller.handleWebAuthnMessage(
+            payload,
+            tabID: UUID(),
+            tabOrigin: "https://private.example",
+            spaceID: spaceID,
+            isPrivate: true,
+            isLocked: false,
+            isMainFrame: false
+        )
+
+        XCTAssertEqual(mainRes["fallback"] as? Bool, true)
+        XCTAssertEqual(subframeRes["fallback"] as? Bool, true)
+        let entries = await controller.auditLog.recent()
+        XCTAssertTrue(entries.isEmpty)
+    }
+
+    func testCXFImportEnforcesSpaceBindingLockStateSkipsEmptyPasswordAndDeduplicatesRetry() async throws {
+        let store = InMemoryVaultPasskeyStore()
+        let controller = OhmAgentVaultController(isolated: true, passkeyStore: store)
+        let vault = FailingOnceCredentialVault()
+        let browser = BrowserStore(seed: SessionState.Seed.preview, credentialVault: vault)
+        let spaceID = try XCTUnwrap(browser.selectedSpaceID)
+        let otherSpaceID = UUID()
+
+        let batch = CXFImportBatch(
+            exporterDisplayName: "Passwords",
+            exporterRelyingPartyIdentifier: "com.apple.passwords",
+            timestamp: .now,
+            logins: [
+                CXFImportedLogin(
+                    itemID: Data([1]),
+                    title: "Alpha",
+                    origin: "https://alpha.example",
+                    username: "alice",
+                    password: "secret-alpha"
+                ),
+                CXFImportedLogin(
+                    itemID: Data([2]),
+                    title: "Passwordless",
+                    origin: "https://nopass.example",
+                    username: "ghost",
+                    password: ""
+                ),
+                CXFImportedLogin(
+                    itemID: Data([3]),
+                    title: "Beta",
+                    origin: "https://beta.example",
+                    username: "bob",
+                    password: "secret-beta"
+                ),
+            ],
+            passkeys: []
+        )
+
+        try await controller.stageImportBatch(batch, into: spaceID, browser: browser)
+        XCTAssertEqual(controller.pendingCXFSpaceID, spaceID)
+
+        // Wrong Space is refused.
+        do {
+            _ = try await controller.commitPendingImport(into: otherSpaceID, browser: browser)
+            XCTFail("Expected wrong Space commit to fail")
+        } catch let error as OhmVaultError {
+            if case .fillFailed = error {} else { XCTFail("Unexpected error: \(error)") }
+        }
+
+        // Locked Space is refused.
+        controller.spaceLockChecker = { $0 == spaceID }
+        do {
+            _ = try await controller.commitPendingImport(into: spaceID, browser: browser)
+            XCTFail("Expected locked Space commit to fail")
+        } catch let error as OhmVaultError {
+            XCTAssertEqual(error, .lockedSpaceBlocked)
+        }
+        controller.spaceLockChecker = { (_: UUID) in false }
+
+        // Fail on the 2nd save ("Beta"), then retry: Alpha must not be duplicated and empty-password skipped.
+        await vault.failOnSaveNumber(2)
+        do {
+            _ = try await controller.commitPendingImport(into: spaceID, browser: browser)
+            XCTFail("Expected mid-batch save failure")
+        } catch {}
+        XCTAssertNotNil(controller.pendingCXFPlan)
+
+        let summary = try await controller.commitPendingImport(into: spaceID, browser: browser)
+        XCTAssertNil(controller.pendingCXFPlan)
+        XCTAssertNil(controller.pendingCXFSpaceID)
+        XCTAssertEqual(summary.newLogins, 2)
+        XCTAssertEqual(summary.skippedItems, 1)
+
+        let saved = try await browser.credentialInventory(in: spaceID)
+        XCTAssertEqual(saved.map(\.descriptor.username).sorted(), ["alice", "bob"])
+    }
+}
+
+private enum SimulatedVaultFailure: Error {
+    case writeFailed
+}
+
+private actor FailingOnceCredentialVault: CredentialVault {
+    private let base = InMemoryCredentialVault()
+    private var saveCount = 0
+    private var failOnSave: Int?
+
+    func failOnSaveNumber(_ index: Int) {
+        failOnSave = index
+    }
+
+    func descriptors(in spaceID: UUID) async throws -> [CredentialDescriptor] {
+        await base.descriptors(in: spaceID)
+    }
+
+    func descriptors(matching origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
+        await base.descriptors(matching: origin, in: spaceID)
+    }
+
+    func descriptors(matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace, in spaceID: UUID) async throws
+        -> [CredentialDescriptor]
+    {
+        await base.descriptors(matching: protectionSpace, in: spaceID)
+    }
+
+    func unreadableCredentialCount(in spaceID: UUID) async throws -> Int {
+        await base.unreadableCredentialCount(in: spaceID)
+    }
+
+    func credential(id: UUID, in spaceID: UUID) async throws -> BrowserCredential? {
+        await base.credential(id: id, in: spaceID)
+    }
+
+    func save(_ credential: BrowserCredential, in spaceID: UUID) async throws {
+        saveCount += 1
+        if failOnSave == saveCount {
+            failOnSave = nil
+            throw SimulatedVaultFailure.writeFailed
+        }
+        try await base.save(credential, in: spaceID)
+    }
+
+    func replaceAll(_ credentials: [BrowserCredential], in spaceID: UUID) async throws {
+        try await base.replaceAll(credentials, in: spaceID)
+    }
+
+    func setSynchronizable(_ isSynchronizable: Bool, in spaceID: UUID) async throws {
+        await base.setSynchronizable(isSynchronizable, in: spaceID)
+    }
+
+    func delete(id: UUID, in spaceID: UUID) async throws {
+        await base.delete(id: id, in: spaceID)
+    }
+
+    func deleteAll(in spaceID: UUID) async throws {
+        await base.deleteAll(in: spaceID)
+    }
+
+    func deleteUnreadableCredentials(in spaceID: UUID) async throws {
+        await base.deleteUnreadableCredentials(in: spaceID)
+    }
+
+    func extras(id: UUID, in spaceID: UUID) async throws -> BrowserCredentialExtras? {
+        await base.extras(id: id, in: spaceID)
+    }
+
+    func saveExtras(_ extras: BrowserCredentialExtras, for descriptor: CredentialDescriptor, in spaceID: UUID)
+        async throws
+    {
+        try await base.saveExtras(extras, for: descriptor, in: spaceID)
+    }
 }

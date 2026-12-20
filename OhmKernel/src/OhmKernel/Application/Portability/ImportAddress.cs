@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 
 using OhmKernel.Contracts;
+using OhmKernel.Domain;
 
 namespace OhmKernel.Application;
 
@@ -21,7 +22,7 @@ internal readonly record struct ImportAddress {
     #region Static Variables
 
     /// The longest spelling an import keeps, in characters.
-    public const int MaximumLength = 8_192;
+    public const int MaximumLength = AddressResolution.MaximumUrlLength;
 
     private const string SubDelimiters = "!$&'()*+,;=";
 

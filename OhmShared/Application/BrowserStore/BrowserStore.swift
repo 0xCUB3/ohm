@@ -43,6 +43,7 @@ final class BrowserStore {
     /// The process's core, which every window of every browsing mode shares.
     @ObservationIgnored let core: OhmKernel
     @ObservationIgnored let credentialVault: any CredentialVault
+    @ObservationIgnored weak var agentVault: OhmAgentVaultController?
 
     /// Where this window's addresses and payment cards live: supplied by the
     /// credential vault itself so storage stays polymorphic.
@@ -344,6 +345,7 @@ extension BrowserStore {
             linkPreferences: linkPreferences,
             core: core
         )
+        store.agentVault = agentVault
         store.localSyncErrorDescription = localSyncErrorDescription
         return store
     }

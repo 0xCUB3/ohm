@@ -6,6 +6,13 @@ import OhmCore
 /// private key bytes live solely in the encrypted Keychain secret payload (`kSecValueData`),
 /// never written to plaintext files or logs.
 actor KeychainPasskeyStore: VaultPasskeyStoring {
+    // MARK: - Types
+
+    private struct PasskeyIdentity: Hashable {
+        let rpId: String
+        let credentialID: Data
+    }
+
     // MARK: - Variables
 
     private let store: any CredentialKeychainStoring
@@ -73,6 +80,46 @@ actor KeychainPasskeyStore: VaultPasskeyStoring {
 
     func deletePasskey(id: UUID, in spaceID: UUID) async throws {
         try await store.delete(account: accountKey(for: id), in: service(for: spaceID))
+    }
+
+    func copyAll(from source: UUID, to destination: UUID) async throws {
+        guard source != destination else { return }
+        let sourceMetadata = try await passkeys(in: source)
+        guard !sourceMetadata.isEmpty else { return }
+        var existingKeys = Set(
+            try await passkeys(in: destination).map {
+                PasskeyIdentity(rpId: $0.rpId, credentialID: $0.credentialID)
+            }
+        )
+        for metadata in sourceMetadata {
+            let identity = PasskeyIdentity(rpId: metadata.rpId, credentialID: metadata.credentialID)
+            guard existingKeys.insert(identity).inserted,
+                let record = try await passkeyRecord(id: metadata.id, in: source)
+            else { continue }
+            let copiedMetadata = VaultPasskeyMetadata(
+                id: UUID(),
+                spaceID: destination,
+                credentialID: record.metadata.credentialID,
+                rpId: record.metadata.rpId,
+                userHandle: record.metadata.userHandle,
+                userName: record.metadata.userName,
+                userDisplayName: record.metadata.userDisplayName,
+                signCount: record.metadata.signCount,
+                createdAt: record.metadata.createdAt,
+                lastUsedAt: record.metadata.lastUsedAt,
+                agentPolicy: record.metadata.agentPolicy,
+                hasHMACSecretExtension: record.metadata.hasHMACSecretExtension,
+                hasLargeBlobExtension: record.metadata.hasLargeBlobExtension
+            )
+            try await savePasskey(
+                VaultPasskeyRecord(metadata: copiedMetadata, privateKeyData: record.privateKeyData),
+                in: destination
+            )
+        }
+    }
+
+    func deleteAll(in spaceID: UUID) async throws {
+        try await store.deleteAll(in: service(for: spaceID))
     }
 
     // MARK: - Actions - Helpers

@@ -45,12 +45,14 @@ final class BrowserDownloadTransferTests: XCTestCase {
         return data as Data
     }
 
-    func testFinishingAWebDownloadAppliesSystemQuarantineMetadata() async throws {
+    @MainActor
+    func testFinishingAWebDownloadAppliesSystemQuarantineMetadataWithCleanedSourceLink() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         let staging = directory.appendingPathComponent("staging/source.txt")
         let destination = directory.appendingPathComponent("Downloads/report.txt")
-        let sourceURL = try XCTUnwrap(URL(string: "https://downloads.example/report.txt"))
+        let sourceURL = try XCTUnwrap(URL(string: "https://downloads.example/report.txt?utm_source=newsletter"))
+        let core = OhmKernel()
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(
             at: staging.deletingLastPathComponent(),
@@ -62,21 +64,106 @@ final class BrowserDownloadTransferTests: XCTestCase {
         )
         try Data("hello".utf8).write(to: staging)
 
+        let quarantine = BrowserDownloadQuarantine(
+            sourceLink: core.linkToCopy(sourceURL),
+            timestamp: Date(timeIntervalSince1970: 1_000),
+            agentName: "Ohm Tests",
+            agentBundleIdentifier: "com.pauldavis.ohm.tests"
+        )
+        let builtProperties = BrowserPlatformDownloadQuarantine.properties(for: quarantine)
+        XCTAssertEqual(
+            (builtProperties[kLSQuarantineOriginURLKey as String] as? URL)?.absoluteString,
+            "https://downloads.example/report.txt"
+        )
+        XCTAssertEqual(
+            (builtProperties[kLSQuarantineDataURLKey as String] as? URL)?.absoluteString,
+            "https://downloads.example/report.txt"
+        )
+
         try await BrowserDownloadTransfer.finish(
             from: staging,
             to: destination,
-            quarantine: BrowserDownloadQuarantine(
-                sourceURL: sourceURL,
-                timestamp: Date(timeIntervalSince1970: 1_000),
-                agentName: "Ohm Tests",
-                agentBundleIdentifier: "com.pauldavis.ohm.tests"
-            )
+            quarantine: quarantine
         )
 
         let properties = try destination.resourceValues(forKeys: [.quarantinePropertiesKey])
             .quarantineProperties
         XCTAssertNotNil(properties)
         XCTAssertFalse((properties?["LSQuarantineAgentName"] as? String)?.isEmpty ?? true)
+    }
+
+    func testFinishingAPrivateDownloadOmitsSourceURLFromQuarantineMetadata() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let staging = directory.appendingPathComponent("staging/private.txt")
+        let destination = directory.appendingPathComponent("Downloads/private.txt")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(
+            at: staging.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("secret".utf8).write(to: staging)
+
+        let quarantine = BrowserDownloadQuarantine(
+            sourceLink: nil,
+            timestamp: Date(timeIntervalSince1970: 1_000),
+            agentName: "Ohm Tests",
+            agentBundleIdentifier: "com.pauldavis.ohm.tests"
+        )
+        let builtProperties = BrowserPlatformDownloadQuarantine.properties(for: quarantine)
+        XCTAssertNil(builtProperties[kLSQuarantineOriginURLKey as String])
+        XCTAssertNil(builtProperties[kLSQuarantineDataURLKey as String])
+
+        try await BrowserDownloadTransfer.finish(
+            from: staging,
+            to: destination,
+            quarantine: quarantine
+        )
+
+        let properties = try destination.resourceValues(forKeys: [.quarantinePropertiesKey])
+            .quarantineProperties
+        XCTAssertNotNil(properties)
+        XCTAssertNil(properties?[kLSQuarantineOriginURLKey as String])
+        XCTAssertNil(properties?[kLSQuarantineDataURLKey as String])
+    }
+
+    @MainActor
+    func testPrivateSpaceDataSaveOmitsQuarantineSourceURL() async throws {
+        let core = OhmKernel()
+        let ordinaryChanges = try core.send(OpenWorkspace(kind: .persistent, seed: SessionState.Seed.preview))
+        guard
+            case .workspaceOpened(let ordinaryOpened) = ordinaryChanges.first(where: {
+                if case .workspaceOpened = $0 { return true }
+                return false
+            })
+        else {
+            return XCTFail("Expected ordinary workspace to open")
+        }
+        let privateChanges = try core.send(OpenWorkspace(kind: .private, seed: nil))
+        guard
+            case .workspaceOpened(let privateOpened) = privateChanges.first(where: {
+                if case .workspaceOpened = $0 { return true }
+                return false
+            })
+        else {
+            return XCTFail("Expected private workspace to open")
+        }
+        let ordinarySpace = try XCTUnwrap(ordinaryOpened.session.spaces.first)
+        let privateSpace = try XCTUnwrap(privateOpened.session.spaces.first)
+        let center = BrowserDownloadCenter(core: core)
+        let ordinaryItemID = center.begin(profileID: ordinarySpace.profileID, filename: "public.txt")
+        let privateItemID = center.begin(profileID: privateSpace.profileID, filename: "note.txt")
+        let sourceURL = try XCTUnwrap(URL(string: "https://private.example/note.txt?utm_source=tracker"))
+
+        XCTAssertEqual(
+            center.quarantine(for: ordinaryItemID, originatingURL: sourceURL).sourceURL?.absoluteString,
+            "https://private.example/note.txt"
+        )
+        XCTAssertNil(center.quarantine(for: privateItemID, originatingURL: sourceURL).sourceURL)
     }
 
 }

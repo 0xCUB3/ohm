@@ -11,6 +11,57 @@ public protocol VaultPasskeyStoring: Sendable {
     func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord?
     func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws
     func deletePasskey(id: UUID, in spaceID: UUID) async throws
+    func copyAll(from source: UUID, to destination: UUID) async throws
+    func deleteAll(in spaceID: UUID) async throws
+}
+
+extension VaultPasskeyStoring {
+    public func copyAll(from source: UUID, to destination: UUID) async throws {
+        guard source != destination else { return }
+        let sourceMetadata = try await passkeys(in: source)
+        guard !sourceMetadata.isEmpty else { return }
+        var existingKeys = Set(
+            try await passkeys(in: destination).map {
+                PasskeyDeduplicationKey(rpId: $0.rpId, credentialID: $0.credentialID)
+            }
+        )
+        for metadata in sourceMetadata {
+            let key = PasskeyDeduplicationKey(rpId: metadata.rpId, credentialID: metadata.credentialID)
+            guard existingKeys.insert(key).inserted,
+                let record = try await passkeyRecord(id: metadata.id, in: source)
+            else { continue }
+            let copied = VaultPasskeyRecord(
+                metadata: VaultPasskeyMetadata(
+                    id: UUID(),
+                    spaceID: destination,
+                    credentialID: record.metadata.credentialID,
+                    rpId: record.metadata.rpId,
+                    userHandle: record.metadata.userHandle,
+                    userName: record.metadata.userName,
+                    userDisplayName: record.metadata.userDisplayName,
+                    signCount: record.metadata.signCount,
+                    createdAt: record.metadata.createdAt,
+                    lastUsedAt: record.metadata.lastUsedAt,
+                    agentPolicy: record.metadata.agentPolicy,
+                    hasHMACSecretExtension: record.metadata.hasHMACSecretExtension,
+                    hasLargeBlobExtension: record.metadata.hasLargeBlobExtension
+                ),
+                privateKeyData: record.privateKeyData
+            )
+            try await savePasskey(copied, in: destination)
+        }
+    }
+
+    public func deleteAll(in spaceID: UUID) async throws {
+        for metadata in try await passkeys(in: spaceID) {
+            try await deletePasskey(id: metadata.id, in: spaceID)
+        }
+    }
+}
+
+private struct PasskeyDeduplicationKey: Hashable {
+    let rpId: String
+    let credentialID: Data
 }
 
 /// WebAuthn assertion response produced by `OhmVirtualPasskeyAuthenticator`.
@@ -588,5 +639,41 @@ public actor InMemoryVaultPasskeyStore: VaultPasskeyStoring {
 
     public func deletePasskey(id: UUID, in spaceID: UUID) async {
         recordsBySpace[spaceID]?[id] = nil
+    }
+
+    public func copyAll(from source: UUID, to destination: UUID) async {
+        guard source != destination, let sourceRecords = recordsBySpace[source], !sourceRecords.isEmpty else { return }
+        var existingKeys = Set(
+            recordsBySpace[destination, default: [:]].values.map {
+                PasskeyDeduplicationKey(rpId: $0.metadata.rpId, credentialID: $0.metadata.credentialID)
+            }
+        )
+        for record in sourceRecords.values {
+            let key = PasskeyDeduplicationKey(rpId: record.metadata.rpId, credentialID: record.metadata.credentialID)
+            guard existingKeys.insert(key).inserted else { continue }
+            let copiedMetadata = VaultPasskeyMetadata(
+                id: UUID(),
+                spaceID: destination,
+                credentialID: record.metadata.credentialID,
+                rpId: record.metadata.rpId,
+                userHandle: record.metadata.userHandle,
+                userName: record.metadata.userName,
+                userDisplayName: record.metadata.userDisplayName,
+                signCount: record.metadata.signCount,
+                createdAt: record.metadata.createdAt,
+                lastUsedAt: record.metadata.lastUsedAt,
+                agentPolicy: record.metadata.agentPolicy,
+                hasHMACSecretExtension: record.metadata.hasHMACSecretExtension,
+                hasLargeBlobExtension: record.metadata.hasLargeBlobExtension
+            )
+            recordsBySpace[destination, default: [:]][copiedMetadata.id] = VaultPasskeyRecord(
+                metadata: copiedMetadata,
+                privateKeyData: record.privateKeyData
+            )
+        }
+    }
+
+    public func deleteAll(in spaceID: UUID) async {
+        recordsBySpace[spaceID] = nil
     }
 }

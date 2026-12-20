@@ -1,4 +1,6 @@
 using OhmKernel.Application;
+using OhmKernel.Contracts;
+using OhmKernel.Domain;
 
 using Xunit;
 
@@ -55,5 +57,42 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(kept, ImportAddress.Read(source)?.Spelling);
         // What an import keeps is what a browser-data file may hold.
         if (kept is not null) Assert.True(ImportAddress.TryReadStored(kept, removesFragment: false, out _));
+    }
+
+    [Fact]
+    public void AnImportKeepsLongAddressesUpToOhmsMaximumAndRejectsLongerOnes() {
+        const string prefix = "https://example.com/";
+        var overOldLimit = prefix + new string('a', 8_193 - prefix.Length);
+        var atMaximum = prefix + new string('a', AddressResolution.MaximumUrlLength - prefix.Length);
+        var overMaximum = prefix + new string('a', AddressResolution.MaximumUrlLength + 1 - prefix.Length);
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var valid in new[] { overOldLimit, atMaximum }) {
+            Assert.Equal(valid, ImportAddress.Read(valid)?.Spelling);
+            Assert.True(ImportAddress.TryReadStored(valid, removesFragment: false, out var stored));
+            Assert.Equal(valid, stored?.Spelling);
+
+            var history = BrowserDataHistoryEntry.From(new HistoryEntryState(Guid.NewGuid(), valid, "Long", now, now, 1));
+            var materializedHistory = Assert.Single(BrowserDataHistoryEntry.Materialize([history], maximum: 10, Guid.NewGuid));
+            Assert.Equal(valid, materializedHistory.Url);
+
+            var tab = BrowserDataTab.From(new TabState(Guid.NewGuid(), "Long", valid, NativeContent: null, SavedUrl: valid,
+                "globe", FaviconUrl: null, IconAccent: null, StoredIconMode: null, TabPlacement.Saved, FolderId: null,
+                SplitGroupId: null, now, PositionModifiedAt: null, CustomTitle: null, TitleModifiedAt: null,
+                KeepsPageLoaded: false));
+            var materializedTab = tab.Materialize(Guid.NewGuid(), new Dictionary<Guid, Guid>(), new Dictionary<Guid, Guid>());
+            Assert.Equal(valid, materializedTab.Url);
+            Assert.Equal(valid, materializedTab.SavedUrl);
+        }
+
+        Assert.Null(ImportAddress.Read(overMaximum));
+        Assert.False(ImportAddress.TryReadStored(overMaximum, removesFragment: false, out _));
+        var invalidHistory = new BrowserDataHistoryEntry(overMaximum, "Too long", now, now, 1);
+        Assert.IsType<ArchiveInvalid>(Assert.Throws<Rejected>(() =>
+            BrowserDataHistoryEntry.Materialize([invalidHistory], maximum: 10, Guid.NewGuid)).Rejection);
+        var invalidTab = new BrowserDataTab(Guid.NewGuid(), "Too long", NativeContent: null, overMaximum, overMaximum,
+            "globe", TabPlacement.Saved, FolderId: null, SplitGroupId: null, now);
+        Assert.IsType<ArchiveInvalid>(Assert.Throws<Rejected>(() =>
+            invalidTab.Materialize(Guid.NewGuid(), new Dictionary<Guid, Guid>(), new Dictionary<Guid, Guid>())).Rejection);
     }
 }

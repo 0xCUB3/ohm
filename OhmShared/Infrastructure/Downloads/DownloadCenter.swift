@@ -269,7 +269,7 @@ final class BrowserDownloadCenter: NSObject {
         setDestination(destination, for: itemID)
         try data.write(to: staging, options: .atomic)
         let placed = try await BrowserDownloadTransfer.finish(
-            from: staging, to: destination, quarantine: BrowserDownloadQuarantine(sourceURL: originatingURL))
+            from: staging, to: destination, quarantine: quarantine(for: itemID, originatingURL: originatingURL))
         // The core cancelled the save while its file moved in, so the file
         // goes too.
         guard item(itemID)?.phase.isLive ?? false else {
@@ -277,6 +277,20 @@ final class BrowserDownloadCenter: NSObject {
             throw CancellationError()
         }
         if placed != destination { setDestination(placed, for: itemID) }
+    }
+
+    func quarantine(for itemID: UUID, originatingURL: URL) -> BrowserDownloadQuarantine {
+        guard let profileID = item(itemID)?.profileID, !isPrivateProfile(profileID) else {
+            return BrowserDownloadQuarantine(sourceLink: nil)
+        }
+        return BrowserDownloadQuarantine(sourceLink: core.linkToCopy(originatingURL))
+    }
+
+    private func isPrivateProfile(_ profileID: UUID) -> Bool {
+        core.state.workspaces.values.contains { workspace in
+            workspace.kind.isPrivate
+                && workspace.spaces.models.contains { $0.profileID == profileID }
+        }
     }
 
     // MARK: - Actions - Feedback

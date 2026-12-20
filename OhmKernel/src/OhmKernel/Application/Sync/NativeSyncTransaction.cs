@@ -18,6 +18,8 @@ internal sealed class NativeSyncTransaction : IDisposable {
     /// The queued stage this transaction replaced, queued again if it never
     /// commits.
     internal SyncStager.Request? Superseded { get; set; }
+    /// Whether this transaction staged or adopted a session revision.
+    internal bool StagesSession { get; private set; }
     internal bool IsSealed { get; set; }
     private bool completed, committed;
     internal bool IsReadyToCommit => IsSealed && !completed;
@@ -47,6 +49,7 @@ internal sealed class NativeSyncTransaction : IDisposable {
     internal void Adopt(NativeSyncJournal journal) {
         Journal = journal;
         _ = Journal.Read();
+        StagesSession = true;
     }
 
     /// Stages `session`, deleting each record it lost for the reason `removals`
@@ -57,6 +60,7 @@ internal sealed class NativeSyncTransaction : IDisposable {
         IReadOnlyDictionary<string, SyncDeletionReason> removals, double now, IReadOnlySet<string>? emptied = null) {
         Journal = Journal.Stage(StoredSessionCodec.Encode(session), reason, now, removals, emptied);
         _ = Journal.Read();
+        StagesSession = true;
     }
 
     internal bool Seal() => Owner.Seal(this);

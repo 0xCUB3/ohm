@@ -187,4 +187,28 @@ public sealed partial class BrowserContractsTests {
         Assert.Empty(KeptFields(relaunched, "space:A"));
         Assert.False(File.Exists(marker));
     }
+
+    [Fact]
+    public void AStartOverWhoseSaveFailsKeepsNeedsRecoveryUntilASaveSucceeds() {
+        using var directory = new StorageDirectory();
+        using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
+        long Begin() => Assert.Single(app.Send(new BeginCloudMerge()).OfType<CloudMergeBegan>()).MergeId;
+        Transport(app, new OpenCloudTransport(TransportSchema, Legacy: null));
+        Assert.True(Transport(app, new FinishCloudMerge(Begin(), Succeeded: false, FullSnapshot: false)).RequiresFullPull);
+
+        using (var connection = OhmKernel.Application.SqliteConnection.Open(directory.File, OhmKernel.Application.Sqlite.OpenReadWrite))
+            connection.Execute("CREATE TRIGGER refuse_cloud_transport BEFORE INSERT ON device_cloud_transport "
+                + "BEGIN SELECT RAISE(ABORT, 'refused'); END");
+        var refused = Assert.Throws<Rejected>(() => app.Send(new ResetCloudTransport(OverwritesCloud: false)));
+        Assert.IsType<SaveFailed>(refused.Rejection);
+
+        using (var connection = OhmKernel.Application.SqliteConnection.Open(directory.File, OhmKernel.Application.Sqlite.OpenReadWrite))
+            connection.Execute("DROP TRIGGER refuse_cloud_transport");
+        // Because NeedsRecovery stayed true, a non-full-snapshot merge cannot clear RequiresFullPull.
+        Assert.True(Transport(app, new FinishCloudMerge(Begin(), Succeeded: true, FullSnapshot: false)).RequiresFullPull);
+
+        // Once StartOver saves successfully, NeedsRecovery clears and a normal merge finishes clean.
+        Assert.False(Transport(app, new ResetCloudTransport(OverwritesCloud: false)).RequiresFullPull);
+        Assert.False(Transport(app, new FinishCloudMerge(Begin(), Succeeded: true, FullSnapshot: false)).RequiresFullPull);
+    }
 }

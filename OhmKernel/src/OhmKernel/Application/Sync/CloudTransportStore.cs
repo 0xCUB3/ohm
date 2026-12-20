@@ -104,8 +104,8 @@ internal sealed class CloudTransportStore {
     /// No cursor, no server fields, no full pull and no account decision
     /// waiting, in one save. The caller holds the lock.
     internal void StartOver(bool overwritesCloud) {
-        NeedsRecovery = false;
         Save(CloudTransportRecord.Initial(Record.RecordSchema) with { OverwritesCloud = overwritesCloud }, CloudFieldWrite.Cleared);
+        NeedsRecovery = false;
     }
 
     /// Starts over from a full pull, keeping an account decision that waits,

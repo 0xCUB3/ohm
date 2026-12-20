@@ -129,6 +129,7 @@ private final class BrowserMobileApplication {
         }
         OhmAgentVaultController.active = vault
         self.vault = vault
+        browser.attachAgentVault(vault)
         shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)

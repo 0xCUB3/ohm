@@ -16,7 +16,26 @@
   // with, so a fill lands in the fields of the reading the core chose
   // them from, however the form changed since.
   const readings = new Map();
-  let nextReadingID = 1;
+  const makeDocumentToken = () => {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(bytes);
+      return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
+    return Array.from({ length: 16 }, () => Math.floor(Math.random() * 256).toString(16).padStart(2, "0")).join("");
+  };
+  const makeInitialReadingID = () => {
+    const value = new Uint32Array(1);
+    if (globalThis.crypto?.getRandomValues) {
+      globalThis.crypto.getRandomValues(value);
+    } else {
+      value[0] = Math.floor(Math.random() * 0x40000000);
+    }
+    // Keep reading IDs strictly positive Int32 values for both Swift and core decoders.
+    return 1 + (value[0] & 0x3fffffff);
+  };
+  const documentToken = makeDocumentToken();
+  let nextReadingID = makeInitialReadingID();
   // The value the person last typed, pasted or dictated into each
   // input, or took from a password Ohm made for them. A value the
   // page put there afterwards is not theirs.
@@ -157,7 +176,7 @@
   const idFor = (root) => {
     let id = idsByRoot.get(root);
     if (!id) {
-      id = `form-${nextID++}`;
+      id = `form-${documentToken}-${nextID++}`;
       idsByRoot.set(root, id);
       if (root.getRootNode() !== document) {
         outerRoots.add(new WeakRef(root));
@@ -260,7 +279,8 @@
       .filter((input) => isReadable(input) && rootFor(input) === root)
       .slice(0, maximumFields);
     const formID = idFor(root);
-    const readingID = nextReadingID++;
+    const readingID = nextReadingID;
+    nextReadingID = nextReadingID < 0x7fffffff ? nextReadingID + 1 : 1;
     const fields = inputs.map(describe);
     readings.set(readingID, { formID, inputs: inputs.map((input) => new WeakRef(input)), fields });
     if (readings.size > maximumReadings) readings.delete(readings.keys().next().value);
@@ -447,6 +467,9 @@
     input.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
+  const matchesExpectedOrigin = (expectedOrigin) =>
+    typeof expectedOrigin === "string" && window.location.origin === expectedOrigin;
+
   const inputAt = (formID, readingID, index) => {
     const root = rootsByID.get(formID)?.deref();
     if (!root || !root.isConnected) {
@@ -590,7 +613,8 @@
     // Writes each entry's value into the field the core named. A
     // password Ohm made counts as the person's own; a saved one
     // doesn't, so sending it back unchanged asks nothing.
-    fill(formID, readingID, entries, generated) {
+    fill(formID, readingID, entries, generated, expectedOrigin) {
+      if (expectedOrigin !== undefined && (!matchesExpectedOrigin(expectedOrigin) || offeredForm !== formID)) return false;
       if (!Array.isArray(entries) || !entries.length) return false;
       const targets = entries.map((entry) => ({
         index: entry.index,
@@ -606,6 +630,7 @@
         if (generated) enteredValues.set(input, value); else enteredValues.delete(input);
       }
       heldForm = null;
+      offeredForm = null;
       const last = targets[targets.length - 1].input;
       if (isVisible(last)) {
         fillingFocus = true;
@@ -642,7 +667,8 @@
     },
     // Sends the focused field's arrow, Return and Escape keys to
     // Ohm's popup while it is open for the form, or gives them back.
-    holdKeys(formID, hold, watchFields = false) {
+    holdKeys(formID, hold, watchFields = false, expectedOrigin = undefined) {
+      if (expectedOrigin !== undefined && !matchesExpectedOrigin(expectedOrigin)) return false;
       if (hold) {
         // An offer the person typed past while it loaded takes no keys,
         // and none takes them while an agent's input is on its way.
@@ -675,7 +701,8 @@
       }
       return true;
     },
-    valueOf(formID, readingID, index) {
+    valueOf(formID, readingID, index, expectedOrigin) {
+      if (expectedOrigin !== undefined && !matchesExpectedOrigin(expectedOrigin)) return null;
       const input = inputAt(formID, readingID, index);
       return input && !isPassword(input) ? input.value.trim() : null;
     }
@@ -808,6 +835,14 @@
     if (!event.isTrusted || event.isComposing || event.key !== "Enter" || !input) return;
     capture(rootFor(input), "return", null);
   }, true);
+
+  addEventListener("pagehide", () => {
+    dismissOffer();
+    trackedField = null;
+    trackedFieldRect = null;
+    rootsByID.clear();
+    readings.clear();
+  });
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", reportDocumentState, { once: true });
