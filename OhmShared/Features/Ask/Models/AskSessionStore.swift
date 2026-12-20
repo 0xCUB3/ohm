@@ -468,14 +468,22 @@ final class AskSessionStore {
 
     func deleteThread(_ id: UUID) {
         let existing = thread(id)
+        let runningRemoteStop: (turnID: UUID, sessionID: UUID?, hostID: UUID)?
         if let existing {
-            if let turn = existing.runningTurn { stop(id, turn: turn.id) }
+            if let turn = existing.runningTurn {
+                running.removeValue(forKey: turn.id)?.cancel()
+                runningRemoteStop = existing.hostDeviceID.map { (turn.id, existing.remoteSessionID, $0) }
+            } else {
+                runningRemoteStop = nil
+            }
             for turn in existing.turns {
                 for approval in turn.pendingApprovals {
                     resolvingApprovalIDs.remove(approval.id)
                     approvalErrorsByID.removeValue(forKey: approval.id)
                 }
             }
+        } else {
+            runningRemoteStop = nil
         }
         threads.removeAll { $0.id == id }
         draftsByThreadID[id] = nil
@@ -484,7 +492,17 @@ final class AskSessionStore {
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
         local?.forget(threadID: id)
-        remote.forget(threadID: id)
+        if let remoteStop = runningRemoteStop {
+            let remoteBackend = remote
+            Task {
+                await remoteBackend.stop(
+                    threadID: id, turnID: remoteStop.turnID, remoteSessionID: remoteStop.sessionID,
+                    hostDeviceID: remoteStop.hostID)
+                remoteBackend.forget(threadID: id)
+            }
+        } else {
+            remote.forget(threadID: id)
+        }
         if selectedThreadID == id { selectedThreadID = threads.first?.id }
         save()
     }

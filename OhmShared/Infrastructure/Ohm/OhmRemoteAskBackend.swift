@@ -26,9 +26,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     /// racing consumer cancellation still reaches the Mac without stopping a replacement.
     private var lastClaimedTurnBySession: [UUID: UUID] = [:]
     private var activeSubscriptionsBySession: [UUID: (turnID: UUID, task: Task<Void, Never>)] = [:]
-    /// Holds the planned `(hostID, sessionID)` for an unconfirmed first turn so Turn 1
-    /// Stop or Redirect reuses one session ID without persisting it before the Mac confirms.
-    private var pendingSessionByThread: [UUID: (hostID: UUID, sessionID: UUID)] = [:]
+    /// Tracks the latest `(hostID, sessionID)` for each thread so Stop or Redirect can
+    /// resolve the remote session before `AskSessionStore` applies `.remoteSession`.
+    private var sessionByThread: [UUID: (hostID: UUID, sessionID: UUID)] = [:]
     private var knownSessionsByThread: [UUID: Set<UUID>] = [:]
 
     // MARK: - Initializers
@@ -54,12 +54,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let plannedSessionID: UUID
         if let existing = request.remoteSessionID {
             plannedSessionID = existing
-        } else if let pending = pendingSessionByThread[request.threadID], pending.hostID == host {
-            plannedSessionID = pending.sessionID
+        } else if let tracked = sessionByThread[request.threadID], tracked.hostID == host {
+            plannedSessionID = tracked.sessionID
         } else {
             plannedSessionID = UUID()
-            pendingSessionByThread[request.threadID] = (host, plannedSessionID)
         }
+        sessionByThread[request.threadID] = (host, plannedSessionID)
         let turnID = request.turnID
         knownSessionsByThread[request.threadID, default: []].insert(plannedSessionID)
         activeTurnsBySession[plannedSessionID] = turnID
@@ -194,24 +194,25 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         var detailEpoch = sendStartEpoch
         let sessionID = detail.session.id
         if Task.isCancelled || activeTurnsBySession[plannedSessionID] != turnID {
-            if lastClaimedTurnBySession[plannedSessionID] == turnID,
-                sessionID == plannedSessionID || lastClaimedTurnBySession[sessionID] == nil
-                    || lastClaimedTurnBySession[sessionID] == turnID
+            let plannedOwner = lastClaimedTurnBySession[plannedSessionID]
+            let actualOwner = lastClaimedTurnBySession[sessionID]
+            if plannedOwner == nil || plannedOwner == turnID,
+                sessionID == plannedSessionID || actualOwner == nil || actualOwner == turnID
             {
                 let bridge = self.bridge
                 Task { @MainActor [weak self] in
-                    guard let self, self.lastClaimedTurnBySession[plannedSessionID] == turnID,
-                        sessionID == plannedSessionID || self.lastClaimedTurnBySession[sessionID] == nil
-                            || self.lastClaimedTurnBySession[sessionID] == turnID
+                    guard let self else { return }
+                    let currentPlannedOwner = self.lastClaimedTurnBySession[plannedSessionID]
+                    let currentActualOwner = self.lastClaimedTurnBySession[sessionID]
+                    guard currentPlannedOwner == nil || currentPlannedOwner == turnID,
+                        sessionID == plannedSessionID || currentActualOwner == nil || currentActualOwner == turnID
                     else { return }
                     _ = try? await bridge.call(host) { try await $0.stopChatSession(sessionID) }
                 }
             }
             return
         }
-        if pendingSessionByThread[request.threadID]?.sessionID == plannedSessionID {
-            pendingSessionByThread.removeValue(forKey: request.threadID)
-        }
+        sessionByThread[request.threadID] = (host, sessionID)
         knownSessionsByThread[request.threadID, default: []].insert(sessionID)
         if sessionID != plannedSessionID {
             activeTurnsBySession[sessionID] = turnID
@@ -309,12 +310,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         guard let host = hostDeviceID else { return }
-        let pending = pendingSessionByThread[threadID]
-        let session = remoteSessionID ?? (pending?.hostID == host ? pending?.sessionID : nil)
+        let tracked = sessionByThread[threadID]
+        let session = remoteSessionID ?? (tracked?.hostID == host ? tracked?.sessionID : nil)
         guard let session else { return }
         guard lastClaimedTurnBySession[session] == turnID else { return }
-        if pending?.sessionID == session {
-            pendingSessionByThread.removeValue(forKey: threadID)
+        if remoteSessionID == nil, tracked?.sessionID == session {
+            sessionByThread.removeValue(forKey: threadID)
         }
         if activeTurnsBySession[session] == turnID {
             activeTurnsBySession.removeValue(forKey: session)
@@ -332,7 +333,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     func forget(threadID: UUID) {
-        pendingSessionByThread.removeValue(forKey: threadID)
+        sessionByThread.removeValue(forKey: threadID)
         for sessionID in knownSessionsByThread.removeValue(forKey: threadID) ?? [] {
             activeTurnsBySession.removeValue(forKey: sessionID)
             lastClaimedTurnBySession.removeValue(forKey: sessionID)
