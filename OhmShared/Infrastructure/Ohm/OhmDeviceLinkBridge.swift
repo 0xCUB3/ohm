@@ -38,6 +38,7 @@ final class OhmDeviceLinkBridge {
     // MARK: - Static Variables
 
     private static let handshakeTimeout: Duration = .seconds(6)
+    private static let maxInviteHostNameLength = 64
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
@@ -168,6 +169,33 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Actions - Linking
 
+    /// Returns the displayable host name encoded in an unexpired invite URL, if readable.
+    static func inviteHostName(from url: URL, now: Date = Date()) -> String? {
+        guard let invite = DeviceInvitePayload.fromUniversalURL(url), !invite.isExpired(now: now) else {
+            return nil
+        }
+        let cleaned = invite.hostName.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
+            if scalar == "\"" || scalar == "\u{201C}" || scalar == "\u{201D}"
+                || scalar == "\u{0009}" || scalar == "\u{000A}" || scalar == "\u{000D}"
+                || scalar.properties.isWhitespace
+            {
+                return " "
+            }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:
+                return nil
+            default:
+                return scalar
+            }
+        }
+        let normalized = String(String.UnicodeScalarView(cleaned))
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+            .prefix(maxInviteHostNameLength)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return normalized.isEmpty ? nil : normalized
+    }
+
     /// Pairs with the Mac an invite link, QR payload or address names.
     func link(using input: String) async throws -> BrowserLinkedDevice {
         switch UniversalLinkInputParser.parse(input) {
@@ -232,8 +260,12 @@ final class OhmDeviceLinkBridge {
             await link.session.close()
             throw lastError
         }
+        dialGenerations[paired.id, default: 0] &+= 1
         links[paired.id] = link
         reachable.insert(paired.id)
+        if unreachable.remove(paired.id) != nil {
+            onChange?()
+        }
         guard let shown = pairedDevices.first(where: { $0.id == paired.id }) else { throw Failure.unknownDevice }
         return shown
     }
@@ -340,9 +372,31 @@ final class OhmDeviceLinkBridge {
     }
 
     private func connect(_ device: LinkedDevice) async throws -> Link {
-        if let link = links[device.id] { return link }
         let epoch = closeEpoch
         let generation = dialGenerations[device.id, default: 0]
+        if let link = links[device.id] {
+            let isPeerRevoked = await link.session.isPeerRevoked
+            let isOpen = await link.session.isOpen
+            guard isCurrentDial(device.id, epoch: epoch, generation: generation) else {
+                throw CancellationError()
+            }
+            guard links[device.id]?.session === link.session else {
+                try Task.checkCancellation()
+                return try await connect(device)
+            }
+            if isPeerRevoked {
+                links.removeValue(forKey: device.id)
+                reachable.remove(device.id)
+                unreachable.insert(device.id)
+                onChange?()
+                throw DeviceLinkError.peerRevoked
+            }
+            if isOpen {
+                return link
+            }
+            links.removeValue(forKey: device.id)
+            reachable.remove(device.id)
+        }
         if let pending = dials[device.id] {
             let link = try await pending.value
             guard isCurrentDial(device.id, epoch: epoch, generation: generation) else {
@@ -408,8 +462,18 @@ final class OhmDeviceLinkBridge {
                         over: pipe, localIdentity: identity, isInitiator: true, expectedPeerFingerprint: pinned,
                         preSharedSecret: preSharedSecret)
                     try Task.checkCancellation()
+                    let peerID = await channel.peer.deviceID
                     // A client serves nothing, so the Mac can't call into it.
-                    let session = LinkSession(channel: channel, grantedScope: .tabsOnly, hostTrustDial: .look)
+                    let session = LinkSession(
+                        channel: channel,
+                        grantedScope: .tabsOnly,
+                        hostTrustDial: .look,
+                        onClosed: { [weak self] in
+                            Task { @MainActor [weak self] in
+                                await self?.pruneClosedLink(for: peerID)
+                            }
+                        }
+                    )
                     await session.start()
                     return Link(session: session, route: route.kind)
                 } catch {
@@ -431,6 +495,21 @@ final class OhmDeviceLinkBridge {
         unreachable.insert(id)
         onChange?()
         await link.session.close()
+    }
+
+    private func pruneClosedLink(for id: UUID) async {
+        guard let link = links[id] else { return }
+        let isOpen = await link.session.isOpen
+        let isPeerRevoked = await link.session.isPeerRevoked
+        guard !isOpen, links[id]?.session === link.session else { return }
+        if !isPeerRevoked {
+            links.removeValue(forKey: id)
+        }
+        let removedReachable = reachable.remove(id) != nil
+        let insertedUnreachable = unreachable.insert(id).inserted
+        if removedReachable || insertedUnreachable {
+            onChange?()
+        }
     }
 
     private func seen(_ id: UUID) {

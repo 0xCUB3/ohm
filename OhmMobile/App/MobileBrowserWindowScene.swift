@@ -11,6 +11,7 @@ struct MobileBrowserWindowScene: View {
     @State private var runtime = Runtime()
     private let makeModel: @MainActor () -> MobileBrowserWindowSceneModel
     @State private var workspaceKind: WorkspaceKind = .persistent
+    @State private var pendingPairInviteURL: URL?
 
     init(
         id: UUID,
@@ -75,6 +76,31 @@ struct MobileBrowserWindowScene: View {
             .onAppear(perform: activateWindow)
             .onDisappear(perform: closeWindowRuntime)
             .onOpenURL(perform: openExternalURL)
+            .alert(
+                String(localized: "Link with this Mac?"),
+                isPresented: Binding(
+                    get: { pendingPairInviteURL != nil },
+                    set: { isPresented in
+                        if !isPresented { pendingPairInviteURL = nil }
+                    }
+                ),
+                presenting: pendingPairInviteURL
+            ) { url in
+                Button(String(localized: "Cancel"), role: .cancel) {
+                    pendingPairInviteURL = nil
+                }
+                Button(String(localized: "Link")) {
+                    pendingPairInviteURL = nil
+                    let deviceLink = ohm.activate().deviceLink
+                    Task { await deviceLink.link(using: url.absoluteString) }
+                }
+            } message: { url in
+                if let hostName = OhmDeviceLinkBridge.inviteHostName(from: url) {
+                    Text(String(localized: "Linking connects this device to “\(hostName)” in Ohm."))
+                } else {
+                    Text(String(localized: "Linking connects this device to that Mac’s Ohm browser."))
+                }
+            }
             .onReceive(
                 NotificationCenter.default.publisher(
                     for: UIApplication.didReceiveMemoryWarningNotification
@@ -166,8 +192,8 @@ struct MobileBrowserWindowScene: View {
 
     private func openExternalURL(_ url: URL) {
         if url.scheme?.lowercased() == "ohm", url.host?.lowercased() == "pair" {
-            let deviceLink = ohm.activate().deviceLink
-            Task { await deviceLink.link(using: url.absoluteString) }
+            guard pendingPairInviteURL == nil else { return }
+            pendingPairInviteURL = url
             return
         }
         BrowserPlatformDefaultBrowserSystem.noteOpenedLink(url)

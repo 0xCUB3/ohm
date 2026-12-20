@@ -25,6 +25,9 @@ public actor LinkSession {
     private var onClosed: (@Sendable () async -> Void)?
     private var isClosed = false
 
+    public var isOpen: Bool { !isClosed }
+    public var isPeerRevoked: Bool { gate.peerRevoked }
+
     public init(
         channel: SecureChannel,
         grantedScope: DeviceLinkScope,
@@ -74,8 +77,11 @@ public actor LinkSession {
         payload: Data = Data(),
         timeoutSeconds: Double = 10.0
     ) async throws -> LinkReply {
-        guard !isClosed, !gate.peerRevoked else {
+        guard !gate.peerRevoked else {
             throw DeviceLinkError.peerRevoked
+        }
+        guard !isClosed else {
+            throw DeviceLinkError.transportClosed
         }
         let call = LinkCall(capability: capability, method: method, payload: payload)
         return try await withCheckedThrowingContinuation { cont in
@@ -100,8 +106,11 @@ public actor LinkSession {
 
     /// Sends a live server-pushed streaming event frame to the remote peer when authorized by `DeviceLinkGate`.
     public func emit(event: LinkStreamEvent, requiredScope: DeviceLinkScope = .tabsOnly) async throws {
-        guard !isClosed, !gate.peerRevoked else {
+        guard !gate.peerRevoked else {
             throw DeviceLinkError.peerRevoked
+        }
+        guard !isClosed else {
+            throw DeviceLinkError.transportClosed
         }
         guard gate.authorizeCapability(requiredScope: requiredScope.rank, targetIsPrivate: false) else {
             return
@@ -197,6 +206,7 @@ public actor LinkSession {
                 case .pong:
                     break
                 case .goodbye:
+                    gate.revokePeer()
                     await close()
                     return
                 }
