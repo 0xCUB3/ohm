@@ -33,11 +33,6 @@ enum BrowserMacAppIconAssets {
         return image
     }
 
-    @MainActor
-    static func invalidateSystemAppearanceCache() {
-        cachedDefaultIcons.removeAll(keepingCapacity: true)
-    }
-
     /// The icon `name` names, in the appearance kept in `defaults`, the icon
     /// choice's own: following the system's, or kept light or dark. The
     /// custom icon is drawn from the colors kept there too; the houses'

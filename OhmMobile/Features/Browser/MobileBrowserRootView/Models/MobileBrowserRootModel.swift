@@ -88,10 +88,9 @@ extension MobileBrowserRootModel {
         navigation.adapt(to: presentation)
         settings.adapt(to: presentation)
         guard !presentation.presentsPageOverTabViewer else { return }
-        // A sidebar put away for a folded split keeps the person's choice.
         windowState?.captureSidebar(
             width: Double(sidebarWidth),
-            isPresented: navigation.hidSidebarForFoldedSplit ? nil : navigation.regularSidebarIsDocked
+            isPresented: navigation.regularSidebarIsDocked
         )
     }
 
@@ -153,9 +152,7 @@ extension MobileBrowserRootModel {
     func regularSidebarPresentationChanged(
         _ presentation: BrowserSidebarPresentation
     ) {
-        if !navigation.hidSidebarForFoldedSplit {
-            windowState?.captureSidebar(isPresented: presentation.reservesSidebarWidth)
-        }
+        windowState?.captureSidebar(isPresented: presentation.reservesSidebarWidth)
     }
 }
 
@@ -169,20 +166,6 @@ extension MobileBrowserRootModel {
         isSceneActive = phase == .active
         guard isSceneActive else { return }
         BrowserNoticeCenter.shared.register(pages.notices) { [weak self] in self?.isSceneActive == true }
-    }
-}
-
-// MARK: - Bindings
-
-extension MobileBrowserRootModel {
-    var addressBinding: Binding<String> {
-        Binding(
-            get: { self.address },
-            set: { address in
-                guard self.address != address else { return }
-                self.address = address
-            }
-        )
     }
 }
 
@@ -238,27 +221,6 @@ extension MobileBrowserRootModel {
         return true
     }
 
-    func openURL(_ url: URL) {
-        browser.openNewTab(url: url)
-        pages.select()
-        address = url.absoluteString
-        navigation.selectTab()
-    }
-
-    func beginCompactNewTab() {
-        browser.openNewTab()
-        pages.select()
-        address = ""
-        navigation.selectTab()
-        if navigation.regularSidebarPresentation == .floating {
-            navigation.hideRegularSidebar()
-        }
-    }
-
-    func showTabViewer() {
-        navigation.dismissPageToTabViewer()
-    }
-
     func activateSelectedTab() {
         if routeSelectedSettingsAction() { return }
         pages.select()
@@ -305,10 +267,6 @@ extension MobileBrowserRootModel {
             pages.select()
             address = browser.shownTab?.url ?? ""
         }
-    }
-
-    func focusStartPageAddress() {
-        address = ""
     }
 
 }
@@ -476,26 +434,6 @@ extension MobileBrowserRootModel {
         for member in presentedSplitMembers {
             pages.prepareResidentPage(for: member.id)
         }
-    }
-}
-
-// MARK: - Command Palette
-
-extension MobileBrowserRootModel {
-    func paletteDidCommit() {
-        pages.select()
-        address = browser.shownTab?.url ?? ""
-    }
-}
-
-// MARK: - Animation
-
-extension MobileBrowserRootModel {
-    func accessibleAnimation(
-        _ animation: Animation,
-        _ reduceMotion: Bool
-    ) -> Animation? {
-        reduceMotion ? nil : animation
     }
 }
 

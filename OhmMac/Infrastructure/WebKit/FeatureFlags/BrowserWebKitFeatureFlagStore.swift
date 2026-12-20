@@ -102,16 +102,6 @@ final class BrowserWebKitFeatureFlagStore {
         flagOverrides != ohmDefaultOverrides.filter { $0.key != Self.preferPageRenderingUpdatesNear60FPSKey }
     }
 
-    /// How many of the flags WebKit offers this device overrode, leaving out
-    /// the 60 frames a second flag.
-    var activeOverrideCount: Int {
-        let availableKeys = Set(features.map(\.key))
-        return flagOverrides.lazy.filter { key, override in
-            availableKeys.contains(key)
-                && self.ohmDefaultOverrides[key] != override
-        }.count
-    }
-
     /// The flags this device overrode, without the 60 frames a second flag,
     /// which is the page preference the core keeps.
     private var flagOverrides: [String: BrowserWebKitFeatureFlagOverride] {
@@ -134,16 +124,6 @@ final class BrowserWebKitFeatureFlagStore {
             _ = try? core.send(SetHighFrameRate(allowed: newValue))
             overrides[key] = newValue ? .disabled : .enabled
             requiresRestart = true
-        }
-    }
-
-    var availableStatuses: [BrowserWebKitFeatureStatus] {
-        Array(Set(features.map(\.status))).sorted { $0.rawValue < $1.rawValue }
-    }
-
-    var availableCategories: [BrowserWebKitFeatureCategory] {
-        Array(Set(features.map(\.category))).sorted {
-            $0.title.localizedStandardCompare($1.title) == .orderedAscending
         }
     }
 
@@ -182,22 +162,6 @@ final class BrowserWebKitFeatureFlagStore {
     func apply(to preferences: WKPreferences) {
         preferences.inactiveSchedulingPolicy = backgroundActivity.webKitValue
         registry.apply(overrides, to: preferences)
-    }
-
-    /// Keeps `activity` as what a page out of sight keeps doing, from the
-    /// next page WebKit makes.
-    func setBackgroundActivity(_ activity: BackgroundPageActivity) {
-        guard backgroundActivity != activity else { return }
-        _ = try? core.send(SetBackgroundPageActivity(activity: activity))
-        requiresRestart = true
-    }
-
-    /// Keeps the live WebKit override and restart notice in step with the core's preferences.
-    func performancePreferencesChanged() {
-        if canConfigureAllow120FPS {
-            overrides[Self.preferPageRenderingUpdatesNear60FPSKey] = allows120FPS ? .disabled : .enabled
-        }
-        requiresRestart = true
     }
 
     /// Saves the flags this device overrode, leaving out the 60 frames a

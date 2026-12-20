@@ -25,12 +25,6 @@ struct BrowserShareSourceOffer: Identifiable, Equatable {
         }
     }
 
-    /// Where a page's tab sits in its Space and what the sidebar calls it.
-    struct TabPlacement: Equatable {
-        let position: Int
-        let name: String
-    }
-
     /// What the person chose, as the engine's answer carries it.
     struct Choice: Equatable {
         // MARK: - Static Variables
@@ -71,25 +65,6 @@ struct BrowserShareSourceOffer: Identifiable, Equatable {
     /// The offer with only the tabs whose page `keeps` keeps.
     func keeping(_ keeps: (UUID) -> Bool) -> BrowserShareSourceOffer {
         BrowserShareSourceOffer(id: id, site: site, tabs: tabs.filter { keeps($0.id) }, asksAudio: asksAudio)
-    }
-
-    /// The offer's tabs in the order the sidebar lists them, named as it
-    /// names them. `placement` answers where the tab holding a page sits in
-    /// its Space and what it is called; a page it cannot place keeps the
-    /// engine's order after the rest, under the page's own title.
-    func tabsInSidebarOrder(placement: (UUID) -> TabPlacement?) -> [Tab] {
-        tabs.map { tab in (tab: tab, placement: placement(tab.id)) }
-            .enumerated()
-            .sorted { lhs, rhs in
-                let left = lhs.element.placement?.position ?? Int.max
-                let right = rhs.element.placement?.position ?? Int.max
-                return left == right ? lhs.offset < rhs.offset : left < right
-            }
-            .map { entry in
-                guard let name = entry.element.placement?.name, !name.isEmpty else { return entry.element.tab }
-                return Tab(
-                    id: entry.element.tab.id, title: name, url: entry.element.tab.url, icon: entry.element.tab.icon)
-            }
     }
 }
 
