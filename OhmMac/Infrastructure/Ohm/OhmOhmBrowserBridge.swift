@@ -51,10 +51,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The console and network sequence each tab's reads start after.
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
-    /// Per-tab document counters enforcing two-way Vault isolation against custom scripts.
-    private var customEvalDocumentByTab: [UUID: Int] = [:]
-    private var inFlightEvalCountByTab: [UUID: Int] = [:]
-    private var vaultFilledDocumentByTab: [UUID: Int] = [:]
     /// Ask's session in Ohm's agent badge, and the tabs it shows on.
     private var agentSessionID: UUID?
     private var badged: Set<UUID> = []
@@ -132,9 +128,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func closeTab(id: UUID) async -> Bool {
         guard locate(id) != nil else { return false }
         forget(id)
-        customEvalDocumentByTab[id] = nil
-        inFlightEvalCountByTab[id] = nil
-        vaultFilledDocumentByTab[id] = nil
+        application.vault.clearTrackedSecrets(forTab: id)
         return browser.closeTab(id)
     }
 
@@ -253,10 +247,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         credentialID: UUID,
         action: VaultAuditEntry.Action
     ) async throws {
-        guard
-            (inFlightEvalCountByTab[tabID] ?? 0) > 0
-                || customEvalDocumentByTab[tabID] == page.committedNavigationCount
-        else { return }
+        var customScriptDetected = application.vault.hasCustomEvaluationConflict(
+            forTab: tabID, documentToken: page.committedNavigationCount)
+        if !customScriptDetected {
+            // Also check the non-configurable window flag so same-document navigations (pushState/hash)
+            // and back/forward cache restores cannot clear the isolation boundary.
+            let domCustomFlag =
+                (try? await probe(page, world: .agent).evaluateJSON(Self.customScriptMarkerCheckScript)) as? Bool
+            customScriptDetected = domCustomFlag != false
+        }
+        guard customScriptDetected else { return }
         await application.vault.auditLog.record(
             VaultAuditEntry(
                 spaceID: spaceID,
@@ -369,8 +369,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             action: .fillPassword
         )
 
-        vaultFilledDocumentByTab[tabID] = page.committedNavigationCount
+        application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(credential.password, forTab: tabID)
+        _ = try? await probe(page, world: .agent).evaluateJSON(Self.markVaultFilledDocumentScript)
         let script = ProbeScript.vaultFillLoginScript(
             username: credential.descriptor.username,
             password: credential.password,
@@ -473,8 +474,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
 
         let code = totpConfig.generateCode(at: Date())
-        vaultFilledDocumentByTab[tabID] = page.committedNavigationCount
+        application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(code, forTab: tabID)
+        _ = try? await probe(page, world: .agent).evaluateJSON(Self.markVaultFilledDocumentScript)
         let raw =
             try await probe(page).evaluateJSON(
                 ProbeScript.vaultFillTOTPScript(code: code, expectedOrigin: expectedOrigin)) as? [String: Any]
@@ -1092,18 +1094,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             "Custom JavaScript evaluation is blocked on tabs with Vault-filled credentials.")
         if application.vault.hasTrackedSecrets(forTab: tabID) { throw blocked }
         let targetPage = try page(tabID)
-        if vaultFilledDocumentByTab[tabID] == targetPage.committedNavigationCount { throw blocked }
+        if application.vault.isVaultFilledDocument(forTab: tabID, documentToken: targetPage.committedNavigationCount) {
+            throw blocked
+        }
         let hasVaultFilledField =
             (try await probe(targetPage, world: .agent).evaluateJSON(Self.vaultFilledDOMCheckScript)) as? Bool
         if hasVaultFilledField != false
-            || vaultFilledDocumentByTab[tabID] == targetPage.committedNavigationCount
+            || application.vault.isVaultFilledDocument(
+                forTab: tabID, documentToken: targetPage.committedNavigationCount)
             || application.vault.hasTrackedSecrets(forTab: tabID)
         {
             throw blocked
         }
-        inFlightEvalCountByTab[tabID, default: 0] += 1
-        defer { inFlightEvalCountByTab[tabID] = max(0, (inFlightEvalCountByTab[tabID] ?? 1) - 1) }
-        customEvalDocumentByTab[tabID] = targetPage.committedNavigationCount
+        application.vault.beginCustomEvaluation(forTab: tabID, documentToken: targetPage.committedNavigationCount)
+        defer { application.vault.endCustomEvaluation(forTab: tabID) }
+        // Stamp an immutable window flag before running custom JS so pushState, hash changes, and
+        // BFCache restores preserve the isolation boundary against subsequent Vault autofill.
+        let stamped =
+            (try await probe(targetPage, world: .agent).evaluateJSON(Self.markCustomScriptDocumentScript)) as? Bool
+        guard stamped == true else { throw blocked }
         let wrapped = ProbeScript.redactedEvaluateScript(expression)
         let raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluate(wrapped)
         let knownSecrets = application.vault.recentSecrets(forTab: tabID)
@@ -1541,9 +1550,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Checks whether the document, any open shadow root, or any same-origin iframe holds a Vault-filled input.
+    /// Checks whether the document holds an immutable Vault-fill marker or any Vault-filled input
+    /// across open shadow roots and same-origin iframes.
     private static let vaultFilledDOMCheckScript = """
         (() => {
+          if (globalThis.__ohmVaultDocumentFilled === true) return true;
           const hasFilled = (root) => {
             if (!root || typeof root.querySelector !== 'function') return false;
             if (root.querySelector('[data-ohm-vault-filled]')) return true;
@@ -1559,6 +1570,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
           };
           return hasFilled(document);
         })()
+        """
+
+    private static let markVaultFilledDocumentScript = """
+        (() => {
+          if (globalThis.__ohmVaultDocumentFilled !== true) {
+            Object.defineProperty(globalThis, '__ohmVaultDocumentFilled', {
+              value: true, writable: false, configurable: false
+            });
+          }
+          return true;
+        })()
+        """
+
+    private static let markCustomScriptDocumentScript = """
+        (() => {
+          if (globalThis.__ohmVaultDocumentFilled === true) return false;
+          if (globalThis.__ohmCustomScriptRan !== true) {
+            Object.defineProperty(globalThis, '__ohmCustomScriptRan', {
+              value: true, writable: false, configurable: false
+            });
+          }
+          return true;
+        })()
+        """
+
+    private static let customScriptMarkerCheckScript = """
+        (() => globalThis.__ohmCustomScriptRan === true)()
         """
 
     /// What the focused element takes: an input's type, `text` for a text

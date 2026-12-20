@@ -95,10 +95,12 @@ public enum BrowserFetchService {
             didFinishCollecting metrics: URLSessionTaskMetrics
         ) {
             for transaction in metrics.transactionMetrics {
-                guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty else {
+                guard transaction.resourceFetchType == .networkLoad, !transaction.isProxyConnection else {
                     continue
                 }
-                if !WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL) {
+                guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty,
+                    WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL)
+                else {
                     blocked.withLock { $0 = true }
                     task.cancel()
                     return

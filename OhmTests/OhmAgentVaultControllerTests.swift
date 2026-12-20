@@ -428,4 +428,28 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(entries.last?.outcome, .denied)
         XCTAssertEqual(entries.last?.detail, "Locked Space blocked")
     }
+
+    func testSharedVaultControllerEnforcesCrossConnectionDocumentIsolation() {
+        let controller = OhmAgentVaultController(isolated: true)
+        let tabID = UUID()
+
+        // Connection A starts a custom script on document 3; Connection B sees conflict both while
+        // in flight (even on another token) and after completion on document 3.
+        controller.beginCustomEvaluation(forTab: tabID, documentToken: 3)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 4))
+
+        controller.endCustomEvaluation(forTab: tabID)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 4))
+
+        // Connection A marks document 4 as Vault-filled; Connection B sees it until navigation or tab close.
+        controller.markVaultFilled(forTab: tabID, documentToken: 4)
+        XCTAssertTrue(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
+        XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 5))
+
+        controller.clearTrackedSecrets(forTab: tabID)
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
+        XCTAssertFalse(controller.isVaultFilledDocument(forTab: tabID, documentToken: 4))
+    }
 }

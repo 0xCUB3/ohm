@@ -980,10 +980,13 @@ private final class WatchHTTPDelegate: NSObject, URLSessionDataDelegate, @unchec
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
         for transaction in metrics.transactionMetrics {
-            guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty else {
+            // Only validate direct network loads; proxies resolve DNS themselves and local cache hits have no peer IP.
+            guard transaction.resourceFetchType == .networkLoad, !transaction.isProxyConnection else {
                 continue
             }
-            if !WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL) {
+            guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty,
+                WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL)
+            else {
                 state.withLock {
                     $0.overrideError = URLError(.noPermissionsToReadFile)
                     $0.data.removeAll(keepingCapacity: false)

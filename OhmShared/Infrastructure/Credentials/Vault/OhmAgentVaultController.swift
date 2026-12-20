@@ -49,6 +49,11 @@ final class OhmAgentVaultController {
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var recentSecretsByTab: [UUID: [TrackedSecret]] = [:]
     @ObservationIgnored private var armedPasskeysByTab: [UUID: ArmedPasskeyRequest] = [:]
+    /// Shared across all browser-agent bridges (Ask and every external MCP client) so two-way
+    /// custom-script / Vault isolation cannot be bypassed across separate connections.
+    @ObservationIgnored private var customEvalDocumentByTab: [UUID: Int] = [:]
+    @ObservationIgnored private var inFlightEvalCountByTab: [UUID: Int] = [:]
+    @ObservationIgnored private var vaultFilledDocumentByTab: [UUID: Int] = [:]
 
     /// Incoming Apple Passwords / FIDO CXF import awaiting user review in Settings.
     var pendingCXFPlan: CXFImportPlan?
@@ -154,13 +159,41 @@ final class OhmAgentVaultController {
         !recentSecrets(forTab: tabID).isEmpty
     }
 
+    func beginCustomEvaluation(forTab tabID: UUID, documentToken: Int) {
+        inFlightEvalCountByTab[tabID, default: 0] += 1
+        customEvalDocumentByTab[tabID] = documentToken
+    }
+
+    func endCustomEvaluation(forTab tabID: UUID) {
+        let remaining = max(0, (inFlightEvalCountByTab[tabID] ?? 1) - 1)
+        inFlightEvalCountByTab[tabID] = remaining == 0 ? nil : remaining
+    }
+
+    func hasCustomEvaluationConflict(forTab tabID: UUID, documentToken: Int) -> Bool {
+        (inFlightEvalCountByTab[tabID] ?? 0) > 0 || customEvalDocumentByTab[tabID] == documentToken
+    }
+
+    func markVaultFilled(forTab tabID: UUID, documentToken: Int) {
+        vaultFilledDocumentByTab[tabID] = documentToken
+    }
+
+    func isVaultFilledDocument(forTab tabID: UUID, documentToken: Int) -> Bool {
+        vaultFilledDocumentByTab[tabID] == documentToken
+    }
+
     func clearTrackedSecrets(forTab tabID: UUID? = nil) {
         if let tabID {
             recentSecretsByTab[tabID] = nil
             armedPasskeysByTab[tabID] = nil
+            customEvalDocumentByTab[tabID] = nil
+            inFlightEvalCountByTab[tabID] = nil
+            vaultFilledDocumentByTab[tabID] = nil
         } else {
             recentSecretsByTab.removeAll()
             armedPasskeysByTab.removeAll()
+            customEvalDocumentByTab.removeAll()
+            inFlightEvalCountByTab.removeAll()
+            vaultFilledDocumentByTab.removeAll()
         }
     }
 

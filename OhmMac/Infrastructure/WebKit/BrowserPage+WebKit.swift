@@ -91,8 +91,8 @@ extension BrowserPage {
     /// popup's message, which arrives through its opener's controller, to the
     /// popup's own page.
     func receiveWebAuthnScriptMessage(_ scriptMessage: WKScriptMessage) {
-        guard let webView = webKitView else { return }
-        if let source = scriptMessage.webView, source !== webView {
+        guard let webView = webKitView, let source = scriptMessage.webView else { return }
+        if source !== webView {
             (webKitEnginePage?.binding?.page(showing: source)?.host as? BrowserPage)?
                 .receiveWebAuthnScriptMessage(scriptMessage)
             return
