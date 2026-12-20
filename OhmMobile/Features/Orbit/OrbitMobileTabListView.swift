@@ -203,12 +203,18 @@ struct OrbitMobileTabMenu: View {
             Button("Split with Current Tab", systemImage: "rectangle.split.2x1", action: onSplitWithTab)
         }
 
-        if tab.splitGroupID != nil {
+        if tab.splitGroupID != nil,
+            !OrbitMobileTokens.isSpaceLocked(space, in: browser.core),
+            tab.id != browser.shownTab?.id || browser.allows(.separateSplitTabs)
+        {
             Button("Separate Tabs", systemImage: "rectangle.split.2x1.slash") {
-                _ = browser.dissolveSplit(
-                    containing: tab.id,
-                    matching: BrowserSpaceRuntimeAssignment(space: space)
-                )
+                guard !OrbitMobileTokens.isSpaceLocked(space, in: browser.core),
+                    tab.id != browser.shownTab?.id || browser.allows(.separateSplitTabs),
+                    browser.dissolveSplit(
+                        containing: tab.id,
+                        matching: BrowserSpaceRuntimeAssignment(space: space)
+                    )
+                else { return }
                 pages.reconcile()
                 pages.select()
             }
@@ -351,11 +357,11 @@ struct OrbitUnboxedTabListView: View {
         }
     }
 
-    /// Drawer-order non-pinned visible tabs (saved followed by current), matching what the tab list displays.
+    /// Sidebar-order non-pinned visible tabs (saved followed by current), including tabs inside collapsed folders.
     static func orderedTabs(in space: SpaceModel) -> [TabStateModel] {
         let entries =
-            flattenRows(space.sidebar.section(.saved).rows, in: space, depth: 0)
-            + flattenRows(space.sidebar.section(.current).rows, in: space, depth: 0)
+            flattenRows(space.sidebar.section(.saved).rows, in: space, depth: 0, includeCollapsedFolders: true)
+            + flattenRows(space.sidebar.section(.current).rows, in: space, depth: 0, includeCollapsedFolders: true)
         return entries.flatMap { entry -> [TabStateModel] in
             switch entry {
             case .folder: []
@@ -365,14 +371,26 @@ struct OrbitUnboxedTabListView: View {
         }
     }
 
-    private static func flattenRows(_ rows: [SidebarRow], in space: SpaceModel, depth: Int) -> [FlattenedSidebarEntry] {
+    private static func flattenRows(
+        _ rows: [SidebarRow],
+        in space: SpaceModel,
+        depth: Int,
+        includeCollapsedFolders: Bool = false
+    ) -> [FlattenedSidebarEntry] {
         var result: [FlattenedSidebarEntry] = []
         for row in rows {
             if row.kind.opensList, let folder = space.folders.model(row.id) {
                 result.append(.folder(folder, depth: depth))
-                if !folder.isCollapsed {
+                if includeCollapsedFolders || !folder.isCollapsed {
                     let children = space.sidebar.inside(folder.id).rows
-                    result.append(contentsOf: flattenRows(children, in: space, depth: depth + 1))
+                    result.append(
+                        contentsOf: flattenRows(
+                            children,
+                            in: space,
+                            depth: depth + 1,
+                            includeCollapsedFolders: includeCollapsedFolders
+                        )
+                    )
                 }
             } else if row.kind.groupsTabs {
                 let members = row.members.compactMap { space.shownTab($0) }.filter(OrbitMobileTokens.isVisibleMobileTab)
@@ -561,7 +579,7 @@ private struct OrbitSwipeableTabRow: View {
     @State private var closeHapticCount = 0
 
     private static let closeThreshold: CGFloat = -68
-    private static let predictedCloseThreshold: CGFloat = -140
+    private static let predictedCloseThreshold: CGFloat = -220
 
     private func isHorizontalLeftDrag(_ value: DragGesture.Value) -> Bool {
         canClose
@@ -691,6 +709,7 @@ private struct OrbitSpaceHeaderSwipeModifier: ViewModifier {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var dragOffset: CGFloat = 0
+    @State private var swipeHapticCount = 0
 
     private static let commitThreshold: CGFloat = 44
     private static let predictedCommitThreshold: CGFloat = 110
@@ -735,10 +754,11 @@ private struct OrbitSpaceHeaderSwipeModifier: ViewModifier {
                         let dominantDelta = abs(pdx) > abs(dx) ? pdx : dx
                         let direction = dominantDelta < 0 ? 1 : -1
                         guard let targetID = adjacentSpaceID(direction: direction) else { return }
+                        swipeHapticCount += 1
                         onSelectSpace(targetID)
                     }
             )
-            .sensoryFeedback(.selection, trigger: browser.selectedSpaceID)
+            .sensoryFeedback(.selection, trigger: swipeHapticCount)
     }
 }
 

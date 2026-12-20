@@ -15,7 +15,7 @@
     {
       "id": "iphone-orbit-touch-physics-and-haptics",
       "category": "improved",
-      "message": "Improved iPhone capsule tab swiping with linear drawer order, rubber-band ends, neighbor previews, tucked swiping, long-press Space switching, drawer Space swiping, smoother tab closing, and haptic feedback.",
+      "message": "Made iPhone capsule swiping, Space switching, and tab closing feel smoother and more predictable with subtle haptic feedback.",
       "platforms": ["ios"]
     }
   ]

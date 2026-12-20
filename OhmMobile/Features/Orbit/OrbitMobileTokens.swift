@@ -26,6 +26,8 @@ enum OrbitMobileTokens {
     static let ipadCommandPaletteWidth: CGFloat = 456
     static let ipadCommandPaletteAskWidth: CGFloat = 540
     static let ipadPeekButtonSize: CGFloat = 32
+    /// Shared fill for drag grabber capsules (Split resize, Peek, compact Command Palette).
+    static let grabberFill = Color.secondary.opacity(0.45)
 
     // MARK: - iOS Geometry (Thumb-Zone Orbit Analog)
 
@@ -737,12 +739,10 @@ struct OrbitMobilePeekOverlay: View {
                             }
                             .overlay(alignment: .top) {
                                 Capsule()
-                                    .fill(Color.secondary.opacity(0.45))
+                                    .fill(OrbitMobileTokens.grabberFill)
                                     .frame(width: 36, height: 5)
-                                    .padding(.top, 8)
-                                    .padding(.bottom, 10)
-                                    .frame(maxWidth: .infinity)
-                                    .contentShape(Rectangle().inset(by: -10))
+                                    .frame(width: 60, height: 28)
+                                    .contentShape(Rectangle())
                                     .gesture(
                                         DragGesture(minimumDistance: 12)
                                             .updating($peekDragOffset) { value, state, _ in

@@ -59,6 +59,10 @@ struct OrbitIPhoneShellView: View {
         return activePage?.live.displayURL ?? browser.shownTab?.url.flatMap(URL.init(string:))
     }
 
+    private var isShowingAsk: Bool {
+        !isSpaceLocked && browser.shownTab?.nativeView == .ask
+    }
+
     private var hidesCapsuleForKeyboard: Bool {
         isKeyboardVisible && !isPalettePresented && !isTabDrawerPresented && activePage?.isFindPresented != true
     }
@@ -102,7 +106,7 @@ struct OrbitIPhoneShellView: View {
                 onOpenDevicesSettings: onOpenDevicesSettings
             )
             .padding(OrbitMobileTokens.iphoneBezel)
-            .ignoresSafeArea(.container, edges: .bottom)
+            .ignoresSafeArea(isShowingAsk ? .container : .all, edges: .bottom)
 
             // Thumb-reachable Find-in-Page pill anchored at bottom above keyboard / home indicator.
             if !isSpaceLocked, let page = activePage, page.isFindPresented {
@@ -153,9 +157,6 @@ struct OrbitIPhoneShellView: View {
         .sensoryFeedback(.selection, trigger: capsuleHapticCount)
         .sensoryFeedback(.selection, trigger: capsuleDrag.armedDirection) { old, new in
             new != 0 && old != new
-        }
-        .sensoryFeedback(.selection, trigger: browser.selectedSpaceID) { _, _ in
-            !isTabDrawerPresented
         }
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
@@ -244,12 +245,10 @@ struct OrbitIPhoneShellView: View {
                 }
             }
 
-            // Trailing: borderless-safe agent beads (0 px when idle, hidden in Private/locked Spaces) + quiet `+` button.
-            if !browser.isPrivateBrowsing, !isSpaceLocked {
-                OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
-                    guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
-                    model.openAskTab()
-                }
+            // Trailing: borderless-safe agent beads (0 px when idle/blocked, kept mounted so `.onChange(of: isBlocked)` dismisses sheet) + quiet `+` button.
+            OrbitMobileAgentBeadsPill(ohm: ohm, isBlocked: browser.isPrivateBrowsing || isSpaceLocked) {
+                guard !browser.isPrivateBrowsing, !isSpaceLocked else { return }
+                model.openAskTab()
             }
 
             Button {
@@ -390,7 +389,7 @@ struct OrbitIPhoneShellView: View {
             Button {
                 guard space.id != currentSpaceID else { return }
                 browser.selectSpace(space.id)
-                pages.select()
+                model.synchronizeSelection()
             } label: {
                 Label(space.settings.name, systemImage: symbol)
             }
@@ -476,7 +475,7 @@ struct OrbitIPhoneShellView: View {
             .padding(.bottom, 10)
             .orbitSpaceHeaderSwipe(browser: browser) { id in
                 browser.selectSpace(id)
-                pages.select()
+                model.synchronizeSelection()
             }
 
             Rectangle()

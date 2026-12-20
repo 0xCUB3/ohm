@@ -241,7 +241,7 @@ struct OrbitMobileCommandPalette: View {
             if isCompact {
                 if isAskExpandedAndAllowed {
                     Capsule()
-                        .fill(Color.secondary.opacity(0.35))
+                        .fill(OrbitMobileTokens.grabberFill)
                         .frame(width: 36, height: 5)
                         .padding(.top, 8)
                         .padding(.bottom, 4)
@@ -250,9 +250,15 @@ struct OrbitMobileCommandPalette: View {
                         .gesture(
                             DragGesture(minimumDistance: 10)
                                 .updating($compactDismissDragY) { value, state, _ in
+                                    guard abs(value.translation.height) > abs(value.translation.width) * 1.35 else {
+                                        return
+                                    }
                                     state = max(0, value.translation.height)
                                 }
                                 .onEnded { value in
+                                    guard abs(value.translation.height) > abs(value.translation.width) * 1.35 else {
+                                        return
+                                    }
                                     if value.translation.height > 80 || value.velocity.height > 600 {
                                         onDismiss()
                                     }
