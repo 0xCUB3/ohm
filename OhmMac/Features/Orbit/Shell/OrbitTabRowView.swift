@@ -906,6 +906,10 @@ struct OrbitTabContextMenuContent: View {
     let model: BrowserRootModel
     let onClose: () -> Void
 
+    private var isSpaceLocked: Bool {
+        model.spaceAccess.isLocked(space)
+    }
+
     private var spaceAssignment: BrowserSpaceRuntimeAssignment {
         BrowserSpaceRuntimeAssignment(space: space)
     }
@@ -922,6 +926,34 @@ struct OrbitTabContextMenuContent: View {
         residentPage?.live.documentURL ?? tab.address
     }
 
+    private var copiedLink: BrowserCopiedLink? {
+        guard let url = tabURL else { return nil }
+        let link = model.browser.core.linkToCopy(url, title: tab.displayTitle)
+        return link.url == nil ? nil : link
+    }
+
+    private var moveDestinationSpaces: [SpaceModel] {
+        guard !model.browser.isPrivateBrowsing else { return [] }
+        return model.browser.spaceModels.filter { otherSpace in
+            otherSpace.id != space.id
+                && !model.browser.isDeleting(otherSpace.id)
+                && !model.spaceAccess.isLocked(otherSpace)
+                && model.browser.canMoveTab(
+                    tab.id,
+                    matching: spaceAssignment,
+                    into: BrowserSpaceRuntimeAssignment(space: otherSpace)
+                )
+        }
+    }
+
+    private var canUnloadTab: Bool {
+        tab.placement == .current
+            && residentPage != nil
+            && tab.id != model.browser.shownTab?.id
+            && !model.browser.shownCards.contains(where: { $0.id == tab.id })
+            && !model.pages.presentedTabIDsAcrossWindows.contains(tab.id)
+    }
+
     private var adBlockAction: OrbitAdBlockAction? {
         OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: tabURL)
     }
@@ -931,138 +963,220 @@ struct OrbitTabContextMenuContent: View {
     }
 
     var body: some View {
-        Group {
-            Button {
-                if let page = residentPage {
-                    page.performReload(.standard)
-                } else {
-                    model.browser.selectTab(tab.id)
-                    model.pages.select()
-                    model.pages.reload(.standard)
-                }
-            } label: {
-                Label("Reload", systemImage: "arrow.clockwise")
-            }
-
-            if model.browser.canSplitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+        if !isSpaceLocked {
+            Group {
                 Button {
-                    if model.browser.splitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+                    guard !isSpaceLocked else { return }
+                    if let page = residentPage {
+                        page.performReload(.standard)
+                    } else {
+                        model.browser.selectTab(tab.id)
+                        model.pages.select()
+                        model.pages.reload(.standard)
+                    }
+                } label: {
+                    Label("Reload", systemImage: "arrow.clockwise")
+                }
+
+                if let link = copiedLink {
+                    Button {
+                        guard !isSpaceLocked, BrowserPageLinkClipboard.copy(link) else { return }
+                        model.chrome.showURLCopiedFeedback()
+                    } label: {
+                        Label("Copy Link", systemImage: "link")
+                    }
+                }
+
+                Divider()
+
+                if model.browser.canSplitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+                    Button {
+                        guard !isSpaceLocked else { return }
+                        if model.browser.splitTabWithSelectedTab(tab.id, matching: spaceAssignment) {
+                            model.pages.select()
+                        }
+                    } label: {
+                        Label("Open in Split", systemImage: "rectangle.split.2x1")
+                    }
+                } else if tab.splitGroupID != nil {
+                    if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) {
+                        Button {
+                            guard !isSpaceLocked else { return }
+                            _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
+                        } label: {
+                            Label("Move Left", systemImage: "arrow.left")
+                        }
+                    }
+                    if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) {
+                        Button {
+                            guard !isSpaceLocked else { return }
+                            _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
+                        } label: {
+                            Label("Move Right", systemImage: "arrow.right")
+                        }
+                    }
+                    Button {
+                        guard !isSpaceLocked else { return }
+                        if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) {
+                            model.pages.select()
+                        }
+                    } label: {
+                        Label("Remove from Split", systemImage: "rectangle.split.2x1.slash")
+                    }
+                }
+
+                Button {
+                    guard !isSpaceLocked else { return }
+                    if model.browser.duplicateTab(tab.id, matching: spaceAssignment) != nil {
+                        model.pages.reconcile()
                         model.pages.select()
                     }
                 } label: {
-                    Label("Open in Split", systemImage: "rectangle.split.2x1")
+                    Label("Duplicate", systemImage: "plus.square.on.square")
                 }
-            } else if tab.splitGroupID != nil {
-                if model.browser.canMoveSplitMember(tab.id, by: -1, matching: spaceAssignment) {
+
+                if tab.placement != .pinned, !tab.isStartPage {
+                    let isSaved = tab.placement == .saved
                     Button {
-                        _ = model.browser.moveSplitMember(tab.id, by: -1, matching: spaceAssignment)
+                        guard !isSpaceLocked else { return }
+                        if model.browser.moveTab(
+                            tab.id,
+                            matching: spaceAssignment,
+                            to: isSaved ? .current : .saved
+                        ) {
+                            model.pages.select()
+                        }
                     } label: {
-                        Label("Move Left", systemImage: "arrow.left")
-                    }
-                }
-                if model.browser.canMoveSplitMember(tab.id, by: 1, matching: spaceAssignment) {
-                    Button {
-                        _ = model.browser.moveSplitMember(tab.id, by: 1, matching: spaceAssignment)
-                    } label: {
-                        Label("Move Right", systemImage: "arrow.right")
-                    }
-                }
-                Button {
-                    if model.browser.removeTabFromSplit(tab.id, matching: spaceAssignment) {
-                        model.pages.select()
-                    }
-                } label: {
-                    Label("Remove from Split", systemImage: "rectangle.split.2x1.slash")
-                }
-            }
-
-            Button {
-                if model.browser.duplicateTab(tab.id, matching: spaceAssignment) != nil {
-                    model.pages.reconcile()
-                    model.pages.select()
-                }
-            } label: {
-                Label("Duplicate", systemImage: "plus.square.on.square")
-            }
-
-            Button {
-                do {
-                    _ = try model.browser.togglePin(tab.id)
-                    model.pages.select()
-                } catch {
-                    BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
-                }
-            } label: {
-                Label(
-                    tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
-                    systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
-                )
-            }
-
-            if let adBlockAction {
-                Divider()
-                Button {
-                    adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: residentPage)
-                } label: {
-                    Label(adBlockAction.title, systemImage: adBlockAction.systemImage)
-                }
-            }
-
-            if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
-                Divider()
-                Menu {
-                    Group {
                         Label(
-                            "Using \(String(localized: currentEngine.title))",
-                            systemImage: "checkmark"
+                            isSaved ? "Move to Current Tabs" : "Save Tab",
+                            systemImage: isSaved ? "rectangle.stack" : "bookmark"
                         )
-                        .disabled(true)
-                        Divider()
-                        ForEach(otherEngines, id: \.self) { engine in
-                            let engineName = String(localized: engine.title)
-                            Button {
-                                page.corePage.move(to: engine)
-                            } label: {
-                                Label("Open Page in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            if let origin = page.corePage.currentSiteOrigin {
+                    }
+                }
+
+                Button {
+                    guard !isSpaceLocked else { return }
+                    do {
+                        _ = try model.browser.togglePin(tab.id)
+                        model.pages.select()
+                    } catch {
+                        BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
+                    }
+                } label: {
+                    Label(
+                        tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
+                        systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
+                    )
+                }
+
+                let destinations = moveDestinationSpaces
+                if !destinations.isEmpty {
+                    Menu {
+                        Group {
+                            ForEach(destinations) { otherSpace in
                                 Button {
-                                    page.corePage.openCurrentSite(on: engine)
+                                    guard !isSpaceLocked, !model.spaceAccess.isLocked(otherSpace) else { return }
+                                    let destination = BrowserSpaceRuntimeAssignment(space: otherSpace)
+                                    if model.browser.moveTab(tab.id, matching: spaceAssignment, into: destination) {
+                                        model.pages.reconcile()
+                                        model.pages.select()
+                                    }
+                                } label: {
+                                    let symbol =
+                                        otherSpace.settings.symbol.isEmpty
+                                        ? "circle.grid.2x2"
+                                        : otherSpace.settings.symbol
+                                    Label(otherSpace.settings.name, systemImage: symbol)
+                                }
+                            }
+                        }
+                        .labelStyle(.titleAndIcon)
+                    } label: {
+                        Label("Move to Space", systemImage: "arrow.right.square")
+                    }
+                }
+
+                if let adBlockAction {
+                    Divider()
+                    Button {
+                        guard !isSpaceLocked else { return }
+                        adBlockAction.perform(core: model.browser.core, pages: model.pages, targetPage: residentPage)
+                    } label: {
+                        Label(adBlockAction.title, systemImage: adBlockAction.systemImage)
+                    }
+                }
+
+                if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
+                    Divider()
+                    Menu {
+                        Group {
+                            Label(
+                                "Using \(String(localized: currentEngine.title))",
+                                systemImage: "checkmark"
+                            )
+                            .disabled(true)
+                            Divider()
+                            ForEach(otherEngines, id: \.self) { engine in
+                                let engineName = String(localized: engine.title)
+                                Button {
+                                    guard !isSpaceLocked else { return }
+                                    page.corePage.move(to: engine)
+                                } label: {
+                                    Label("Open Page in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                if let origin = page.corePage.currentSiteOrigin {
+                                    Button {
+                                        guard !isSpaceLocked else { return }
+                                        page.corePage.openCurrentSite(on: engine)
+                                    } label: {
+                                        Label(
+                                            page.corePage.isInPrivateWorkspace
+                                                ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
+                                                : "Always Open \(origin.shortDisplayName) in \(engineName)",
+                                            systemImage: "globe"
+                                        )
+                                    }
+                                }
+                            }
+                            if let rule = page.corePage.savedSiteEngineRule {
+                                Divider()
+                                Button {
+                                    guard !isSpaceLocked else { return }
+                                    page.corePage.forgetSavedSiteEngineRule()
                                 } label: {
                                     Label(
-                                        page.corePage.isInPrivateWorkspace
-                                            ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
-                                            : "Always Open \(origin.shortDisplayName) in \(engineName)",
-                                        systemImage: "globe"
+                                        "Use Default Engine for \(rule.origin.shortDisplayName)",
+                                        systemImage: "arrow.uturn.backward"
                                     )
                                 }
                             }
                         }
-                        if let rule = page.corePage.savedSiteEngineRule {
-                            Divider()
-                            Button {
-                                page.corePage.forgetSavedSiteEngineRule()
-                            } label: {
-                                Label(
-                                    "Use Default Engine for \(rule.origin.shortDisplayName)",
-                                    systemImage: "arrow.uturn.backward"
-                                )
-                            }
-                        }
+                        .labelStyle(.titleAndIcon)
+                    } label: {
+                        Label("Engine", systemImage: "arrow.triangle.2.circlepath")
                     }
-                    .labelStyle(.titleAndIcon)
+                }
+
+                Divider()
+
+                if canUnloadTab {
+                    Button {
+                        guard !isSpaceLocked, canUnloadTab else { return }
+                        _ = model.pages.unloadPage(for: tab.id, matching: spaceAssignment)
+                    } label: {
+                        Label("Unload Tab", systemImage: "minus")
+                    }
+                }
+
+                Button(role: .destructive) {
+                    guard !isSpaceLocked else { return }
+                    onClose()
                 } label: {
-                    Label("Engine", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Close Tab", systemImage: "xmark")
                 }
             }
-
-            Divider()
-
-            Button(role: .destructive, action: onClose) {
-                Label("Close Tab", systemImage: "xmark")
-            }
+            .labelStyle(.titleAndIcon)
         }
-        .labelStyle(.titleAndIcon)
     }
 }
 
