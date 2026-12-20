@@ -13,11 +13,6 @@ struct BrowserTranslationDocument {
     /// result, or nil when the document is gone.
     typealias Evaluate = @MainActor (_ body: String, _ arguments: [String: Any]) async throws -> Any?
 
-    struct Sample: Sendable {
-        let text: String
-        let declaredLanguage: String
-    }
-
     struct Capture {
         let texts: [String]
         let isLimited: Bool
@@ -47,11 +42,6 @@ struct BrowserTranslationDocument {
     }
 
     // MARK: - Actions - Document
-
-    func sample() async throws -> Sample {
-        let value = try await perform("sample") as? [String: Any]
-        return Sample(text: value?["text"] as? String ?? "", declaredLanguage: value?["language"] as? String ?? "")
-    }
 
     func capture(token: String) async throws -> Capture {
         let value = try await perform("capture", token: token) as? [String: Any]

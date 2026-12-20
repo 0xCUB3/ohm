@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ipad-hardware-keyboard-menu-parity",
+      "category": "improved",
+      "platforms": ["ios"],
+      "message": "Added Show History (Command-Y), Archive, Save Tab, Private Window, Clear Site Data, Translation, and Ask commands to iPad hardware-keyboard menus."
+    }
+  ]
+}

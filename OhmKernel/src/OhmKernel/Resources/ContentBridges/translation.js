@@ -30,16 +30,6 @@ const makeBridge = () => {
   const route = () => location.href.split("#")[0];
   const walker = () => document.body && document.contentType === "text/html"
     ? document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT) : null;
-  const sample = () => {
-    const tree = walker();
-    if (!tree) return {text:"",language:""};
-    const start = performance.now();
-    let node, count = 0, value = "";
-    while ((node = tree.nextNode()) && count++ < 400 && value.length < 3000 && performance.now() - start < 8) {
-      if (node.data.trim() && eligible(node)) value += " " + node.data.trim();
-    }
-    return {text:value.slice(0, 3000), language:document.documentElement.lang.trim()};
-  };
   const discardSiteChanges = records => {
     if (!current) return;
     for (const mutation of records) {
@@ -109,10 +99,9 @@ const makeBridge = () => {
   };
   // Restore before WebKit freezes a document in its back/forward cache.
   window.addEventListener("pagehide", () => { if (current) restore(current.id); });
-  return {sample,capture,apply,restore};
+  return {capture,apply,restore};
 };
 const bridge = window.__ohmPageTranslation ??= makeBridge();
-if (action === "sample") return bridge.sample();
 if (action === "capture") return await bridge.capture(token);
 if (action === "apply") return bridge.apply(token,texts,offset,indices);
 if (action === "restore") return bridge.restore(token);

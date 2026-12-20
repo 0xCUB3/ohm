@@ -642,23 +642,6 @@
       }
       return true;
     },
-    // Moves focus to the form control before, -1, or after, 1, the
-    // focused one, as the phone's previous and next buttons do.
-    focusAdjacent(step) {
-      const skipped = ["button", "submit", "reset", "image", "checkbox", "radio", "file", "range", "color", "hidden"];
-      const controls = Array.from(document.querySelectorAll("input, select, textarea, [contenteditable='true']"))
-        .filter((control) => !control.disabled && !control.closest("[inert]") && control.tabIndex >= 0
-          && control.getClientRects().length && !(control instanceof HTMLInputElement && skipped.includes(control.type)));
-      // A control that still can't take focus, such as a hidden one,
-      // is passed over for the one after it.
-      const start = controls.indexOf(document.activeElement);
-      if (start < 0) return false;
-      for (let index = start + step; index >= 0 && index < controls.length; index += step) {
-        controls[index].focus();
-        if (document.activeElement === controls[index]) return true;
-      }
-      return false;
-    },
     // Offers the page's password field to Ohm as if it were focused,
     // for the password step after a username step where the person
     // chose a login, which fills it. It moves no focus itself.

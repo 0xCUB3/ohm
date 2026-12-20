@@ -169,7 +169,6 @@ private struct OrbitTabCellView: View {
     let closeIconSize: CGFloat
     let trailingFadeWidth: CGFloat
     let trailingClearWidth: CGFloat
-    var showsAudio: Bool = true
     let minWidth: CGFloat?
     let maxWidth: CGFloat?
     let maxHeight: CGFloat?
@@ -191,8 +190,7 @@ private struct OrbitTabCellView: View {
     }
 
     private var audioSession: BrowserMediaSessionSnapshot? {
-        guard showsAudio,
-            let session = model.pages.mediaSession(matching: assignment),
+        guard let session = model.pages.mediaSession(matching: assignment),
             session.isAudible || session.isMuted
         else { return nil }
         return session
@@ -282,7 +280,7 @@ private struct OrbitTabCellView: View {
                         .accessibilityLabel("Close Tab")
                     }
                 }
-                .padding(.trailing, showsAudio ? 5 : 4)
+                .padding(.trailing, 5)
             }
         }
         .draggable(
@@ -379,7 +377,6 @@ struct OrbitTabRowView: View {
             closeIconSize: 9,
             trailingFadeWidth: 14,
             trailingClearWidth: 16,
-            showsAudio: true,
             minWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMinWidth : nil,
             maxWidth: layoutMode == .topbar ? OrbitTokens.topbarTabMaxWidth : .infinity,
             maxHeight: nil,
