@@ -49,11 +49,13 @@ class VersionContractTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
-    def run_check(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+    def run_check(
+        self, *arguments: str, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [str(CHECK_SCRIPT), *arguments],
             cwd=self.fixture_root,
-            env=self.environment,
+            env=self.environment | (extra_env or {}),
             capture_output=True,
             text=True,
             check=False,
@@ -120,6 +122,81 @@ class VersionContractTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Release must inherit Config/Version.xcconfig", result.stderr)
+
+    def write_fake_xcodebuild(self, script: str) -> pathlib.Path:
+        bin_dir = self.fixture_root / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "xcodebuild"
+        fake.write_text(script)
+        fake.chmod(0o755)
+        return bin_dir
+
+    @REQUIRES_PLUTIL
+    def test_resolves_both_targets_per_configuration_and_catches_scoped_mismatch(self) -> None:
+        log_file = self.fixture_root / "xcodebuild-calls.log"
+        bin_dir = self.write_fake_xcodebuild(
+            "#!/bin/zsh\n"
+            "printf '%s\\n' \"$*\" >> \"$OHM_TEST_XCODEBUILD_LOG\"\n"
+            "config=\"\"\n"
+            "prev=\"\"\n"
+            "for arg in \"$@\"; do\n"
+            "  [[ \"$prev\" == \"-configuration\" ]] && config=\"$arg\"\n"
+            "  prev=\"$arg\"\n"
+            "done\n"
+            "mobile_version=\"$OHM_TEST_MARKETING_VERSION\"\n"
+            "[[ \"$config\" == \"Release\" && \"${OHM_TEST_MISMATCH_MOBILE_RELEASE:-0}\" == \"1\" ]] && mobile_version=\"9.9.9\"\n"
+            "cat <<EOF\n"
+            "Build settings for action build and target Ohm:\n"
+            "    CURRENT_PROJECT_VERSION = 1\n"
+            "    MARKETING_VERSION = $OHM_TEST_MARKETING_VERSION\n"
+            "Build settings for action build and target OhmMobile:\n"
+            "    CURRENT_PROJECT_VERSION = 1\n"
+            "    MARKETING_VERSION = $mobile_version\n"
+            "EOF\n"
+        )
+        env = {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "OHM_TEST_XCODEBUILD_LOG": str(log_file),
+            "OHM_TEST_MARKETING_VERSION": self.current_version,
+        }
+
+        passed = self.run_check(extra_env=env)
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        calls = log_file.read_text().splitlines()
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertIn("-target Ohm -target OhmMobile", call)
+
+        failed = self.run_check(extra_env=env | {"OHM_TEST_MISMATCH_MOBILE_RELEASE": "1"})
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("OhmMobile Release resolves MARKETING_VERSION as '9.9.9'", failed.stderr)
+
+    @REQUIRES_PLUTIL
+    def test_surfaces_parallel_configuration_failure_output(self) -> None:
+        bin_dir = self.write_fake_xcodebuild(
+            "#!/bin/zsh\n"
+            "if [[ \"$*\" == *\"-configuration Release\"* ]]; then\n"
+            "  print -u2 'simulated release resolution failure'\n"
+            "  exit 17\n"
+            "fi\n"
+            "cat <<EOF\n"
+            "Build settings for action build and target Ohm:\n"
+            "    CURRENT_PROJECT_VERSION = 1\n"
+            "    MARKETING_VERSION = $OHM_TEST_MARKETING_VERSION\n"
+            "Build settings for action build and target OhmMobile:\n"
+            "    CURRENT_PROJECT_VERSION = 1\n"
+            "    MARKETING_VERSION = $OHM_TEST_MARKETING_VERSION\n"
+            "EOF\n"
+        )
+        env = {
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "OHM_TEST_MARKETING_VERSION": self.current_version,
+        }
+
+        result = self.run_check(extra_env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated release resolution failure", result.stderr)
+        self.assertIn("Unable to resolve Release build settings", result.stderr)
 
 
 class ComputedVersionTests(unittest.TestCase):
