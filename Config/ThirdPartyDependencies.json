@@ -6,6 +6,14 @@
       "version": "2.9.6",
       "license": "MIT",
       "notice": "ThirdParty/Sparkle-LICENSE.txt"
+    },
+    {
+      "identity": "swiftui-math",
+      "name": "SwiftUIMath",
+      "version": "0.1.0",
+      "license": "MIT",
+      "notice": "ThirdParty/SwiftUI-Math-LICENSE.txt",
+      "source": "https://github.com/gonzalezreal/swiftui-math"
     }
   ],
   "bundledData": [

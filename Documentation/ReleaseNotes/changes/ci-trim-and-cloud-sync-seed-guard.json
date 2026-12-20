@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {
+      "id": "guard-first-launch-cloud-seed-replacement",
+      "category": "fixed",
+      "message": "Prevent a first-launch iCloud seed sync from replacing local browsing data after sync is disabled or the iCloud account changes.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ci-routing-and-dotnet-lint-speedup",
+      "category": "internal",
+      "message": "Exclude Apple-only Swift packages and credential provider extension from desktop and Windows CI routing, keep shared Vite assets routed to desktop, add core and Help Center change flags, consolidate .NET lint restore and formatting, and register SwiftUIMath in the third-party dependency catalog."
+    }
+  ]
+}

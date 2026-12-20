@@ -81,6 +81,7 @@ final class BrowserCloudSyncController {
     /// The cloud's records a comparison loaded, which the device takes when
     /// it holds nothing.
     @ObservationIgnored private var comparedRecords: [SyncRecord] = []
+    @ObservationIgnored private var comparedGeneration = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
     /// Whether the core opened the transport's state in this process.
@@ -313,31 +314,48 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     }
 
     func replaceSeed(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { observed in
-            let records = try await self.remote().loadSnapshot()
+        let capturedGeneration = accountGeneration
+        var observed: Int?
+        do {
+            let records = try await remote().loadSnapshot()
             observed = records.count
-            try await self.deliver(ReplaceSeedWithCloudRecords(records: records))
+            guard isCurrent(step, generation: capturedGeneration) else {
+                return staleStep(
+                    step, observed: observed,
+                    message: String(localized: "iCloud account changed before replacing local seed."))
+            }
+            try await deliver(ReplaceSeedWithCloudRecords(records: records))
             // The device's first search catalog waited for the seed to give way
             // and now takes the default the cloud's Spaces follow.
-            BrowserSearchCatalog.restore(into: self.core)
-            return CloudSeedReplaced(attempt: step.attempt, cloudRecords: records.count)
+            BrowserSearchCatalog.restore(into: core)
+            return advance(CloudSeedReplaced(attempt: step.attempt, cloudRecords: records.count))
+        } catch {
+            return failed(step, error, observed: observed)
         }
     }
 
     func compareContent(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { observed in
+        let capturedGeneration = accountGeneration
+        return await reporting(step) { observed in
             let records = try await self.remote().loadSnapshot()
             observed = records.count
             self.comparedRecords = records
+            self.comparedGeneration = capturedGeneration
             let comparison = try await self.compare(with: records)
             return CloudContentCompared(attempt: step.attempt, cloudRecords: records.count, comparison: comparison)
         }
     }
 
     func takeCloudContent(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        await reporting(step) { _ in
-            let records = self.comparedRecords
-            self.comparedRecords = []
+        let records = comparedRecords
+        let capturedGeneration = comparedGeneration
+        comparedRecords = []
+        guard isCurrent(step, generation: capturedGeneration) else {
+            return staleStep(
+                step, observed: records.count,
+                message: String(localized: "iCloud account changed before applying cloud content."))
+        }
+        return await reporting(step) { _ in
             try await self.deliver(ReplaceWithCloudRecords(records: records))
             return CloudContentTaken(attempt: step.attempt)
         }
@@ -349,12 +367,10 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
         do {
             let records = try await remote().loadSnapshot()
             observed = records.count
-            guard capturedGeneration == accountGeneration, step.attempt >= latestAttempt, status.isEnabled else {
-                return advance(
-                    CloudStepFailed(
-                        attempt: step.attempt, step: step.kind,
-                        message: String(localized: "iCloud account changed before applying your choice."),
-                        observedCloudRecords: observed))
+            guard isCurrent(step, generation: capturedGeneration) else {
+                return staleStep(
+                    step, observed: observed,
+                    message: String(localized: "iCloud account changed before applying your choice."))
             }
             if step.usesCloud {
                 try await deliver(ReplaceWithCloudRecords(records: records))
@@ -366,6 +382,18 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
         } catch {
             return failed(step, error, observed: observed)
         }
+    }
+
+    private func isCurrent(_ step: CloudSyncStep, generation: Int) -> Bool {
+        generation == accountGeneration && step.attempt >= latestAttempt && status.isEnabled
+    }
+
+    private func staleStep(_ step: CloudSyncStep, observed: Int?, message: String) -> [CloudSyncStep] {
+        advance(
+            CloudStepFailed(
+                attempt: step.attempt, step: step.kind,
+                message: message,
+                observedCloudRecords: observed))
     }
 
     /// Creates and starts the transport, whose reports name the attempt it
