@@ -203,6 +203,17 @@ struct OrbitMobileTabMenu: View {
             Button("Split with Current Tab", systemImage: "rectangle.split.2x1", action: onSplitWithTab)
         }
 
+        if tab.splitGroupID != nil {
+            Button("Separate Tabs", systemImage: "rectangle.split.2x1.slash") {
+                _ = browser.dissolveSplit(
+                    containing: tab.id,
+                    matching: BrowserSpaceRuntimeAssignment(space: space)
+                )
+                pages.reconcile()
+                pages.select()
+            }
+        }
+
         if !tab.placement.isDurable, let onCloseTab {
             Divider()
             Button("Close Tab", systemImage: "xmark", role: .destructive, action: onCloseTab)
@@ -305,7 +316,7 @@ struct OrbitUnboxedTabListView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !savedRows.isEmpty {
-                ForEach(flattenRows(savedRows, in: space, depth: 0)) { entry in
+                ForEach(Self.flattenRows(savedRows, in: space, depth: 0)) { entry in
                     flattenedEntryView(entry, in: space)
                 }
 
@@ -334,13 +345,27 @@ struct OrbitUnboxedTabListView: View {
             }
             .buttonStyle(.plain)
 
-            ForEach(flattenRows(currentRows, in: space, depth: 0)) { entry in
+            ForEach(Self.flattenRows(currentRows, in: space, depth: 0)) { entry in
                 flattenedEntryView(entry, in: space)
             }
         }
     }
 
-    private func flattenRows(_ rows: [SidebarRow], in space: SpaceModel, depth: Int) -> [FlattenedSidebarEntry] {
+    /// Drawer-order non-pinned visible tabs (saved followed by current), matching what the tab list displays.
+    static func orderedTabs(in space: SpaceModel) -> [TabStateModel] {
+        let entries =
+            flattenRows(space.sidebar.section(.saved).rows, in: space, depth: 0)
+            + flattenRows(space.sidebar.section(.current).rows, in: space, depth: 0)
+        return entries.flatMap { entry -> [TabStateModel] in
+            switch entry {
+            case .folder: []
+            case .split(_, let members, _): members.filter { $0.placement != .pinned }
+            case .tab(let tab, _): tab.placement == .pinned ? [] : [tab]
+            }
+        }
+    }
+
+    private static func flattenRows(_ rows: [SidebarRow], in space: SpaceModel, depth: Int) -> [FlattenedSidebarEntry] {
         var result: [FlattenedSidebarEntry] = []
         for row in rows {
             if row.kind.opensList, let folder = space.folders.model(row.id) {
@@ -533,15 +558,25 @@ private struct OrbitSwipeableTabRow: View {
     @GestureState private var dragOffset: CGFloat = 0
     @State private var closingOffset: CGFloat = 0
     @State private var didCrossCloseThreshold = false
+    @State private var closeHapticCount = 0
 
     private static let closeThreshold: CGFloat = -68
+    private static let predictedCloseThreshold: CGFloat = -140
 
-    private func clampedLeftDrag(_ value: DragGesture.Value) -> CGFloat? {
-        guard canClose,
-            value.translation.width < 0,
-            abs(value.translation.width) > abs(value.translation.height) * 1.5
-        else { return nil }
-        return max(-84, value.translation.width)
+    private func isHorizontalLeftDrag(_ value: DragGesture.Value) -> Bool {
+        canClose
+            && value.translation.width < 0
+            && abs(value.translation.width) > abs(value.translation.height) * 1.5
+    }
+
+    private func rubberBandLeftDrag(_ value: DragGesture.Value) -> CGFloat? {
+        guard isHorizontalLeftDrag(value) else { return nil }
+        let distance = abs(value.translation.width)
+        let threshold = abs(Self.closeThreshold)
+        if distance <= threshold {
+            return -distance
+        }
+        return Self.closeThreshold - 28 * tanh((distance - threshold) / 60)
     }
 
     var body: some View {
@@ -600,20 +635,32 @@ private struct OrbitSwipeableTabRow: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 16)
                     .updating($dragOffset) { value, state, transaction in
-                        guard let clamped = clampedLeftDrag(value) else { return }
+                        guard let offset = rubberBandLeftDrag(value) else { return }
                         transaction.disablesAnimations = true
-                        state = clamped
+                        state = offset
                     }
                     .onChanged { value in
-                        guard let clamped = clampedLeftDrag(value) else { return }
-                        didCrossCloseThreshold = clamped <= Self.closeThreshold
+                        guard let offset = rubberBandLeftDrag(value) else {
+                            didCrossCloseThreshold = false
+                            return
+                        }
+                        let crossed = offset <= Self.closeThreshold
+                        if crossed, !didCrossCloseThreshold {
+                            closeHapticCount += 1
+                        }
+                        didCrossCloseThreshold = crossed
                     }
                     .onEnded { value in
+                        let crossedDistance = (rubberBandLeftDrag(value) ?? 0) <= Self.closeThreshold
+                        let crossedVelocity =
+                            isHorizontalLeftDrag(value)
+                            && value.predictedEndTranslation.width <= Self.predictedCloseThreshold
                         defer { didCrossCloseThreshold = false }
-                        guard let clamped = clampedLeftDrag(value), canClose, closingOffset == 0,
-                            clamped <= Self.closeThreshold
-                        else {
+                        guard canClose, closingOffset == 0, crossedDistance || crossedVelocity else {
                             return
+                        }
+                        if !crossedDistance {
+                            closeHapticCount += 1
                         }
                         if reduceMotion {
                             onClose()
@@ -627,13 +674,76 @@ private struct OrbitSwipeableTabRow: View {
                         }
                     }
             )
-            .sensoryFeedback(.impact(weight: .light), trigger: didCrossCloseThreshold) { _, crossed in
-                crossed
-            }
+            .sensoryFeedback(.impact(weight: .light), trigger: closeHapticCount)
         }
         .animation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring, value: dragOffset)
         .onChange(of: dragOffset) { _, offset in
             if offset == 0 { didCrossCloseThreshold = false }
         }
+    }
+}
+
+/// Adds horizontal swipe-to-step-Spaces on the drawer's Space header with horizontal dominance
+/// (so it never fights vertical scrolling or sheet detent drags) and rubber-band walls at both ends.
+private struct OrbitSpaceHeaderSwipeModifier: ViewModifier {
+    let browser: BrowserStore
+    let onSelectSpace: (UUID) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var dragOffset: CGFloat = 0
+
+    private static let commitThreshold: CGFloat = 44
+    private static let predictedCommitThreshold: CGFloat = 110
+
+    private func adjacentSpaceID(direction: Int) -> UUID? {
+        let spaces = browser.spaceModels
+        guard spaces.count > 1 else { return nil }
+        let currentID = browser.shownSpace?.id ?? browser.selectedSpaceID
+        guard let index = spaces.firstIndex(where: { $0.id == currentID }) else { return nil }
+        let targetIndex = index + direction
+        guard spaces.indices.contains(targetIndex) else { return nil }
+        return spaces[targetIndex].id
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: reduceMotion ? 0 : dragOffset)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.capsuleSpring, value: dragOffset)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16)
+                    .updating($dragOffset) { value, state, transaction in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard abs(dx) > abs(dy) * 1.35, browser.spaceModels.count > 1 else { return }
+                        transaction.disablesAnimations = true
+                        let direction = dx < 0 ? 1 : -1
+                        if adjacentSpaceID(direction: direction) != nil {
+                            state = max(-36, min(36, dx * 0.4))
+                        } else {
+                            let damped = 12 * tanh(abs(dx) / 52)
+                            state = dx < 0 ? -damped : damped
+                        }
+                    }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        let pdx = value.predictedEndTranslation.width
+                        guard abs(dx) > abs(dy) * 1.35,
+                            abs(dx) >= Self.commitThreshold || abs(pdx) >= Self.predictedCommitThreshold
+                        else { return }
+                        let dominantDelta = abs(pdx) > abs(dx) ? pdx : dx
+                        let direction = dominantDelta < 0 ? 1 : -1
+                        guard let targetID = adjacentSpaceID(direction: direction) else { return }
+                        onSelectSpace(targetID)
+                    }
+            )
+            .sensoryFeedback(.selection, trigger: browser.selectedSpaceID)
+    }
+}
+
+extension View {
+    func orbitSpaceHeaderSwipe(browser: BrowserStore, onSelectSpace: @escaping (UUID) -> Void) -> some View {
+        modifier(OrbitSpaceHeaderSwipeModifier(browser: browser, onSelectSpace: onSelectSpace))
     }
 }

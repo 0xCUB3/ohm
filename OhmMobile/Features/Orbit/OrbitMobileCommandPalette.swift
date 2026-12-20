@@ -59,10 +59,20 @@ struct OrbitMobileCommandPalette: View {
     @State private var attachesPage = true
     @State private var selectedMacID: UUID?
     @State private var selectedIndex: Int?
+    @GestureState private var compactDismissDragY: CGFloat = 0
     @FocusState private var isInputFocused: Bool
 
     private var palette: OrbitMobilePalette { OrbitMobilePalette(colorScheme: colorScheme) }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var hasActiveInlineAsk: Bool {
+        guard isAskExpandedAndAllowed else { return false }
+        if !trimmedQuery.isEmpty { return true }
+        guard let ask = ohm?.intelligence?.ask,
+            let thread = askThreadID.flatMap({ ask.thread($0) })
+        else { return false }
+        return !thread.turns.isEmpty || thread.isRunning
+    }
 
     private var isActiveSpaceLocked: Bool {
         guard let space = browser.shownSpace else { return false }
@@ -116,7 +126,10 @@ struct OrbitMobileCommandPalette: View {
         ZStack(alignment: isCompact ? .bottom : .top) {
             Color.black.opacity(0.24)
                 .ignoresSafeArea()
-                .onTapGesture(perform: onDismiss)
+                .onTapGesture {
+                    guard !(isCompact && hasActiveInlineAsk) else { return }
+                    onDismiss()
+                }
 
             GeometryReader { proxy in
                 let maxWidth: CGFloat =
@@ -226,6 +239,27 @@ struct OrbitMobileCommandPalette: View {
     private func cardSurface(maxAskHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if isCompact {
+                if isAskExpandedAndAllowed {
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.35))
+                        .frame(width: 36, height: 5)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle().inset(by: -10))
+                        .gesture(
+                            DragGesture(minimumDistance: 10)
+                                .updating($compactDismissDragY) { value, state, _ in
+                                    state = max(0, value.translation.height)
+                                }
+                                .onEnded { value in
+                                    if value.translation.height > 80 || value.velocity.height > 600 {
+                                        onDismiss()
+                                    }
+                                }
+                        )
+                        .accessibilityLabel(Text("Swipe down to dismiss"))
+                }
                 expandedOrSuggestionsBody(maxAskHeight: maxAskHeight, dividerAtBottom: true)
                 inputRow
             } else {
@@ -242,6 +276,11 @@ struct OrbitMobileCommandPalette: View {
                 .strokeBorder(palette.paletteRim, lineWidth: 0.5)
         )
         .shadow(color: palette.paletteShadow, radius: 28, x: 0, y: 12)
+        .offset(y: isCompact ? max(0, compactDismissDragY) : 0)
+        .animation(
+            reduceMotion || compactDismissDragY != 0 ? nil : OrbitMobileTokens.paletteSpring,
+            value: compactDismissDragY
+        )
     }
 
     @ViewBuilder
@@ -399,13 +438,23 @@ struct OrbitMobileCommandPalette: View {
                 Spacer(minLength: 4)
 
                 if isCompact {
-                    Button("Open as Tab") {
-                        promoteAsk(to: onPromoteAskToTab)
+                    HStack(spacing: 12) {
+                        Button("Open as Tab") {
+                            promoteAsk(to: onPromoteAskToTab)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.secondaryText)
+                        .contentShape(Rectangle().inset(by: -8))
+                        .buttonStyle(.plain)
+
+                        Button("Done") {
+                            onDismiss()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                        .contentShape(Rectangle().inset(by: -8))
+                        .buttonStyle(.plain)
                     }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(palette.secondaryText)
-                    .contentShape(Rectangle().inset(by: -8))
-                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 14)
@@ -662,6 +711,30 @@ struct OrbitMobileCommandPalette: View {
                     title: String(localized: "Ask Ohm"),
                     tab: nil,
                     action: { launchInlineAsk(prompt: "") }
+                )
+            )
+        }
+
+        if supportsSplit,
+            let space = activeUnlockedSpace,
+            browser.allows(.separateSplitTabs),
+            let selectedTabID = browser.shownTab?.id
+        {
+            commands.append(
+                SuggestionRow(
+                    id: "cmd-separate-tabs",
+                    icon: "rectangle.split.2x1.slash",
+                    title: String(localized: "Separate Tabs"),
+                    tab: nil,
+                    action: {
+                        let assignment = BrowserSpaceRuntimeAssignment(space: space)
+                        if browser.dissolveSplit(containing: selectedTabID, matching: assignment) {
+                            pages.reconcile()
+                            pages.select()
+                            onDidNavigate()
+                        }
+                        onDismiss()
+                    }
                 )
             )
         }

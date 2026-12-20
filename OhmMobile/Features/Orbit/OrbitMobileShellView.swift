@@ -68,6 +68,8 @@ struct OrbitMobileShellView: View {
     var body: some View {
         let commandContext = buildCommandContext()
         shellStack
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.paletteSpring, value: browser.isPrivateBrowsing)
             .animation(reduceMotion ? nil : OrbitMobileTokens.paletteSpring, value: paletteRequest != nil)
             .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
             .environment(\.mobileBrowserCommandContext, commandContext)
@@ -120,39 +122,43 @@ struct OrbitMobileShellView: View {
 
     private var shellStack: some View {
         ZStack {
-            if isCompact {
-                OrbitIPhoneShellView(
-                    model: model,
-                    transientBrowsing: transientBrowsing,
-                    hasActiveDownloads: hasActiveOrRecentDownloads,
-                    isPalettePresented: paletteRequest != nil,
-                    onOpenPalette: { openPalette($0) },
-                    onOpenSettings: { model.openSettings() },
-                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
-                    onOpenDownloads: { presentDownloads() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab, blockingSwitch in
-                        Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
-                    }
-                )
-            } else {
-                OrbitIPadShellView(
-                    model: model,
-                    transientBrowsing: transientBrowsing,
-                    hasActiveDownloads: hasActiveOrRecentDownloads,
-                    isPalettePresented: paletteRequest != nil,
-                    layoutMode: ipadLayoutMode,
-                    onToggleLayout: { toggleIPadLayout() },
-                    onOpenPalette: { openPalette($0) },
-                    onOpenSettings: { model.openSettings() },
-                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
-                    onOpenDownloads: { presentDownloads() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab, blockingSwitch in
-                        Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
-                    }
-                )
+            Group {
+                if isCompact {
+                    OrbitIPhoneShellView(
+                        model: model,
+                        transientBrowsing: transientBrowsing,
+                        hasActiveDownloads: hasActiveOrRecentDownloads,
+                        isPalettePresented: paletteRequest != nil,
+                        onOpenPalette: { openPalette($0) },
+                        onOpenSettings: { model.openSettings() },
+                        onOpenDevicesSettings: { model.openSettings(section: .devices) },
+                        onOpenDownloads: { presentDownloads() },
+                        onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                        onToggleAdBlockerForTab: { tab, blockingSwitch in
+                            Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
+                        }
+                    )
+                } else {
+                    OrbitIPadShellView(
+                        model: model,
+                        transientBrowsing: transientBrowsing,
+                        hasActiveDownloads: hasActiveOrRecentDownloads,
+                        isPalettePresented: paletteRequest != nil,
+                        layoutMode: ipadLayoutMode,
+                        onToggleLayout: { toggleIPadLayout() },
+                        onOpenPalette: { openPalette($0) },
+                        onOpenSettings: { model.openSettings() },
+                        onOpenDevicesSettings: { model.openSettings(section: .devices) },
+                        onOpenDownloads: { presentDownloads() },
+                        onTogglePrivateBrowsing: { togglePrivateBrowsing() },
+                        onToggleAdBlockerForTab: { tab, blockingSwitch in
+                            Task { await toggleAdBlocker(blockingSwitch, for: tab.id) }
+                        }
+                    )
+                }
             }
+            .id(browser.isPrivateBrowsing)
+            .transition(.opacity)
 
             if let request = paletteRequest {
                 OrbitMobileCommandPalette(
