@@ -155,7 +155,8 @@ final class MobileBrowserNavigationState {
 
     func finishLockedSpaceTransition() -> MobileBrowserSpaceSwitchDestination {
         lockedSpaceKeepsSidebarVisible = false
-        return presentation.presentsPageOverTabViewer && !compactShowsPage ? .tabViewer : .page
+        compactPagePresentationPhase = .page
+        return .page
     }
 
     /// The stable view state changes

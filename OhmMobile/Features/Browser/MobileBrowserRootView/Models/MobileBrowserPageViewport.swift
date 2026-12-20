@@ -7,14 +7,15 @@ import UIKit
 ///
 /// The three travel together because they are only ever right together. A tab
 /// presented on its own and the same tab presented as a split card resolve one
-/// value in `MobileBrowserDetailView` and hand it to one page view, so a card
-/// cannot drift into a different viewport treatment than the plain tab it is.
+/// value in `OrbitMobileWebHostRepresentable` and hand it to one page view, so
+/// a card cannot drift into a different viewport treatment than the plain tab
+/// it is.
 ///
 /// `systemSafeAreaInsets` is carried as data rather than read from the hosting
 /// view for the same reason. Every page the content area draws — the shown
-/// tab, an iPad split column, a tab the iPhone address bar's swipe slides in —
-/// is handed the one measurement `MobileBrowserDetailView` takes, so none of
-/// them can lay its web content out on a different row from the others.
+/// tab, an iPad split column, a tab the iPhone capsule's swipe slides in —
+/// is handed the one measurement `OrbitMobileWebHostRepresentable` takes, so
+/// none of them can lay its web content out on a different row from the others.
 struct MobileBrowserPageViewport: Equatable {
     // MARK: - Static Variables
 
