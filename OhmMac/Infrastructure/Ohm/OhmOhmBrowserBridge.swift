@@ -127,9 +127,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func closeTab(id: UUID) async -> Bool {
         guard locate(id) != nil else { return false }
+        guard browser.closeTab(id) else { return false }
         forget(id)
         application.vault.clearTrackedSecrets(forTab: id)
-        return browser.closeTab(id)
+        return true
     }
 
     func focusTab(id: UUID) async -> Bool {
@@ -1232,16 +1233,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         if inPageWorld {
             // While `inFlightEvalCountByTab` still blocks Vault fills, stamp `.agent` on the live
-            // document and record its navigation token; fail closed by tainting the tab if stamping fails.
-            application.vault.recordCustomEvaluationDocument(
-                forTab: tabID, documentToken: targetPage.committedNavigationCount)
+            // document and verify document identity did not shift across eval or post-stamping;
+            // fail closed by tainting the tab if stamping failed or navigation occurred.
+            let postEvalToken = targetPage.committedNavigationCount
             let postStamped =
                 (try? await probe(targetPage, world: .agent).evaluateJSON(
                     "(async () => {\n" + Self.agentWorldPostStampBody + "\n})()"
                 )) as? Bool
-            if postStamped != true {
-                application.vault.markCustomEvaluationTainted(forTab: tabID)
-            }
+            let postStampToken = targetPage.committedNavigationCount
+            application.vault.finalizePageWorldEvaluation(
+                forTab: tabID,
+                expectedDocumentToken: documentToken,
+                postEvalDocumentToken: postEvalToken,
+                postStampDocumentToken: postStampToken,
+                postStampSucceeded: postStamped == true
+            )
         }
         if let evalError {
             let knownSecrets = application.vault.recentSecrets(forTab: tabID)

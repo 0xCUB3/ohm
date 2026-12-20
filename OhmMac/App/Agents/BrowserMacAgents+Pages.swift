@@ -551,14 +551,23 @@ extension BrowserMacAgents {
             )
             let evaluated = await page.enginePage.evaluate(atomicSource, in: .page, timeout: Self.scriptTimeout)
 
-            // Stamp `.agent` on the live document and record its token before releasing `endCustomEvaluation`;
-            // if stamping fails, taint the tab so Vault refuses fills until the tab closes.
-            vault.recordCustomEvaluationDocument(forTab: script.tab, documentToken: page.committedNavigationCount)
+            // Stamp `.agent` on the live document and verify document identity did not shift across
+            // evaluation or post-stamping before releasing `endCustomEvaluation`; fail closed by
+            // tainting the tab whenever stamping fails or a navigation occurred.
+            let postEvalToken = page.committedNavigationCount
             let postStamp = await page.enginePage.evaluate(
                 OhmOhmBrowserBridge.agentWorldPostStampBody, in: .agent, timeout: Self.scriptTimeout)
-            if postStamp?.error != nil || postStamp?.json?.trimmingCharacters(in: .whitespacesAndNewlines) != "true" {
-                vault.markCustomEvaluationTainted(forTab: script.tab)
-            }
+            let postStampToken = page.committedNavigationCount
+            let postStampSucceeded =
+                postStamp?.error == nil
+                && postStamp?.json?.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
+            vault.finalizePageWorldEvaluation(
+                forTab: script.tab,
+                expectedDocumentToken: documentToken,
+                postEvalDocumentToken: postEvalToken,
+                postStampDocumentToken: postStampToken,
+                postStampSucceeded: postStampSucceeded
+            )
 
             guard let evaluated else { throw .timedOut }
             let knownSecrets = vault.recentSecrets(forTab: script.tab)

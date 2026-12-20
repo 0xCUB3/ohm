@@ -532,17 +532,59 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(replacedFill?["error"] as? String, "custom_script_ran")
 
         let controller = OhmAgentVaultController(isolated: true)
-        let tabID = UUID()
-        controller.beginCustomEvaluation(forTab: tabID, documentToken: 1)
-        controller.recordCustomEvaluationDocument(forTab: tabID, documentToken: 2)
-        controller.endCustomEvaluation(forTab: tabID)
-        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 1))
-        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 2))
-        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 3))
-        controller.markCustomEvaluationTainted(forTab: tabID)
-        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 99))
-        controller.clearTrackedSecrets(forTab: tabID)
-        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: tabID, documentToken: 99))
+        let stableTab = UUID()
+        controller.beginCustomEvaluation(forTab: stableTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: stableTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 1,
+            postStampDocumentToken: 1,
+            postStampSucceeded: true
+        )
+        controller.endCustomEvaluation(forTab: stableTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: stableTab, documentToken: 1))
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: stableTab, documentToken: 2))
+
+        // Even when the post-stamp reports true, a navigation during eval or post-stamping makes
+        // document identity uncertain and must taint the entire tab until confirmed removal.
+        let shiftedEvalTab = UUID()
+        controller.beginCustomEvaluation(forTab: shiftedEvalTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: shiftedEvalTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 2,
+            postStampDocumentToken: 2,
+            postStampSucceeded: true
+        )
+        controller.endCustomEvaluation(forTab: shiftedEvalTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: shiftedEvalTab, documentToken: 99))
+
+        let shiftedPostStampTab = UUID()
+        controller.beginCustomEvaluation(forTab: shiftedPostStampTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: shiftedPostStampTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 1,
+            postStampDocumentToken: 2,
+            postStampSucceeded: true
+        )
+        controller.endCustomEvaluation(forTab: shiftedPostStampTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: shiftedPostStampTab, documentToken: 99))
+
+        let failedStampTab = UUID()
+        controller.beginCustomEvaluation(forTab: failedStampTab, documentToken: 1)
+        controller.finalizePageWorldEvaluation(
+            forTab: failedStampTab,
+            expectedDocumentToken: 1,
+            postEvalDocumentToken: 1,
+            postStampDocumentToken: 1,
+            postStampSucceeded: false
+        )
+        controller.endCustomEvaluation(forTab: failedStampTab)
+        XCTAssertTrue(controller.hasCustomEvaluationConflict(forTab: failedStampTab, documentToken: 99))
+
+        controller.clearTrackedSecrets(forTab: failedStampTab)
+        XCTAssertFalse(controller.hasCustomEvaluationConflict(forTab: failedStampTab, documentToken: 99))
     }
 
     func testSpaceVaultCopyAndDeleteTransfersPasskeysAndClearsSourcePolicy() async throws {

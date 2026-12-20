@@ -211,6 +211,27 @@ final class OhmAgentVaultController {
         taintedEvalTabs.insert(tabID)
     }
 
+    /// Finalizes a `.page`-world script evaluation before `endCustomEvaluation` releases the Vault
+    /// exclusion lock. Fails closed by tainting the tab whenever the post-eval `.agent` stamp failed
+    /// or the document token changed across evaluation or post-stamping (meaning document identity
+    /// across the async engine hops is uncertain).
+    func finalizePageWorldEvaluation(
+        forTab tabID: UUID,
+        expectedDocumentToken: Int,
+        postEvalDocumentToken: Int,
+        postStampDocumentToken: Int,
+        postStampSucceeded: Bool
+    ) {
+        recordCustomEvaluationDocument(forTab: tabID, documentToken: postEvalDocumentToken)
+        recordCustomEvaluationDocument(forTab: tabID, documentToken: postStampDocumentToken)
+        if !postStampSucceeded
+            || postEvalDocumentToken != expectedDocumentToken
+            || postStampDocumentToken != expectedDocumentToken
+        {
+            markCustomEvaluationTainted(forTab: tabID)
+        }
+    }
+
     func endCustomEvaluation(forTab tabID: UUID) {
         let remaining = max(0, (inFlightEvalCountByTab[tabID] ?? 1) - 1)
         inFlightEvalCountByTab[tabID] = remaining == 0 ? nil : remaining
