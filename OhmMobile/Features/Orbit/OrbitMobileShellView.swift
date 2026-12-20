@@ -195,18 +195,22 @@ struct OrbitMobileShellView: View {
                     .transition(.opacity)
             }
 
-            if let notice = pages.notices.shown {
-                OrbitMobileNoticeToastView(notice: notice)
-                    .padding(
-                        .top, isCompact ? 10 : (ipadLayoutMode == .topbar ? OrbitMobileTokens.ipadTopbarHeight + 8 : 12)
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .allowsHitTesting(notice.action != nil)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                    .zIndex(40)
+            Group {
+                if !model.selectedSpaceIsLocked, let notice = pages.notices.shown {
+                    OrbitMobileNoticeToastView(notice: notice)
+                        .padding(.horizontal, 16)
+                        .padding(
+                            .top,
+                            isCompact ? 10 : (ipadLayoutMode == .topbar ? OrbitMobileTokens.ipadTopbarHeight + 8 : 12)
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .allowsHitTesting(notice.action != nil)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                        .zIndex(40)
+                }
             }
+            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: pages.notices.shown)
         }
-        .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: pages.notices.shown)
     }
 
     private func commandPaletteView(for request: OrbitCommandPaletteRequest) -> some View {
@@ -402,6 +406,9 @@ private struct OrbitMobileShellObservers: ViewModifier {
             }
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 if isLocked {
+                    if let notice = pages.notices.shown {
+                        pages.notices.dismiss(notice)
+                    }
                     paletteSession.clearSensitiveContent()
                     paletteRequest = nil
                     pendingSettingsSection = nil

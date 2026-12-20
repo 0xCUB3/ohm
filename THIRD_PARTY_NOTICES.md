@@ -5,7 +5,7 @@ Crest ships these third-party runtime components:
 | Component | Version | Use | License |
 | --- | --- | --- | --- |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) | 2.9.6 | Signed software updates on macOS | MIT-style license with bundled BSD, MIT, and zlib-style notices |
-| [SwiftUIMath](https://github.com/gonzalezreal/swiftui-math) | 0.1.0 | Native math typesetting in Ask answers on macOS and iOS | MIT |
+| [SwiftUIMath](https://github.com/gonzalezreal/swiftui-math) | 0.1.0 | Native math typesetting in Ask answers on macOS and iOS | MIT, with bundled math fonts under SIL OFL 1.1, STIX, and GUST font licenses |
 | [.NET runtime](https://github.com/dotnet/runtime) (Native AOT) | 10.0.5 | Crest's core, compiled ahead of time into every app | MIT, with bundled third-party notices |
 | [adblock-rust](https://github.com/brave/adblock-rust), Brave's ad-block engine | 0.13.5 | Crest's content filter, compiled into the core on every platform | MPL-2.0, built from MIT, Apache-2.0, Unicode-3.0 and Unlicense Rust crates |
 | [Chromium](https://www.chromium.org/), with Crest's patches, some adapted from [ungoogled-chromium](https://github.com/ungoogled-software/ungoogled-chromium) | 156.0.8078.80 | The Chromium engine in Crest's Chromium build for macOS | BSD-3-Clause, with bundled third-party licenses |
@@ -16,7 +16,7 @@ The complete notices are preserved in
 [`ThirdParty/SwiftUI-Math-LICENSE.txt`](ThirdParty/SwiftUI-Math-LICENSE.txt),
 [`ThirdParty/DotNet-LICENSE.txt`](ThirdParty/DotNet-LICENSE.txt),
 [`ThirdParty/ContentFilter-LICENSES.txt`](ThirdParty/ContentFilter-LICENSES.txt) and
-[`ThirdParty/Chromium-LICENSE.txt`](ThirdParty/Chromium-LICENSE.txt). Allo's license
+[`ThirdParty/Chromium-LICENSE.txt`](ThirdParty/Chromium-LICENSE.txt). SwiftUIMath's bundled math font licenses ship beside the fonts in its `mathFonts.bundle` resource. Allo's license
 ships beside the font, in
 [`CrestShared/Resources/Fonts/AlloVariable-OFL.txt`](CrestShared/Resources/Fonts/AlloVariable-OFL.txt)
 and the Help Center's font folder. The content
