@@ -483,9 +483,8 @@ final class AskSessionStore {
         attachmentsByThreadID[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
-        if let existing {
-            backend(for: existing.hostDeviceID).forget(threadID: id)
-        }
+        local?.forget(threadID: id)
+        remote.forget(threadID: id)
         if selectedThreadID == id { selectedThreadID = threads.first?.id }
         save()
     }

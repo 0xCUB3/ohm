@@ -342,6 +342,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         {
             await evicted.transport.stop()
         }
+        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
+            return
+        }
         guard let providerID = request.providerID ?? preferredProviderID,
             let active = transport(for: request.threadID, providerID: providerID)
         else {
@@ -356,11 +359,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
         do {
             host = try await openHost(for: request.threadID)
         } catch {
+            guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID) else {
+                return
+            }
             sawTerminal = true
             continuation.yield(.failed(error.localizedDescription))
             return
         }
-        guard !Task.isCancelled, turns.activate(threadID: request.threadID, turnID: request.turnID) else {
+        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
+            turns.activate(threadID: request.threadID, turnID: request.turnID)
+        else {
             return
         }
         host.activeTurn = (request.turnID, policy)
@@ -380,6 +388,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         var prompt = await Self.prompt(for: request)
+        guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
+            turns.isActive(threadID: request.threadID, turnID: request.turnID)
+        else {
+            return
+        }
         if active.needsHandoff, !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
             let activeURLs = [request.page?.address].compactMap { $0 }
@@ -451,12 +464,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async {
         approvals.deny(turnID: turnID)
         // A delayed stop for an earlier turn never stops its replacement;
-        // stopping a claimed-but-pending turn revokes its claim immediately.
+        // stopping a claimed-but-pending turn cancels it immediately.
         guard turns.isLatest(threadID: threadID, turnID: turnID) else { return }
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
-        finish(threadID: threadID, turnID: turnID)
+        if let host = threadHosts[threadID], host.activeTurn?.turnID == turnID {
+            host.activeTurn = nil
+        }
+        let stoppingTransport = transports[threadID]?.transport
         await threadHosts[threadID]?.server.cancelAllInFlightRequests()
-        await transports[threadID]?.transport.stop()
+        guard turns.isLatest(threadID: threadID, turnID: turnID) else { return }
+        finish(threadID: threadID, turnID: turnID)
+        guard let stoppingTransport, transports[threadID]?.transport === stoppingTransport else { return }
+        await stoppingTransport.stop()
     }
 
     func revokeLease(threadID: UUID, tabID: UUID?) async {
@@ -629,7 +648,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         openingHosts[threadID] = task
         defer { openingHosts[threadID] = nil }
         let host = try await task.value
-        if task.isCancelled {
+        if Task.isCancelled || task.isCancelled {
             await Self.close(host)
             throw CancellationError()
         }

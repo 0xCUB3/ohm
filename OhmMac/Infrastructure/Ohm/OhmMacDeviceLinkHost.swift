@@ -208,6 +208,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func nextSequence(for threadID: UUID, turnID: UUID, event: RemoteAgentStreamEvent) -> Int {
         let previous = streamSequenceByThread[threadID]
+        if previous == nil, let store = ask() {
+            let liveThreadIDs = Set(store.threads.map(\.id))
+            streamSequenceByThread = streamSequenceByThread.filter { liveThreadIDs.contains($0.key) }
+        }
         let next = previous?.turnID == turnID ? (previous?.sequence ?? 0) + 1 : 1
         switch event {
         case .completed, .failed, .stopped:
