@@ -678,6 +678,155 @@ final class OrbitCommandPaletteTests: XCTestCase {
                     remember: nil)))
         XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedSpaceSwitch, in: model))
     }
+
+    func testSubSpaceAllowsGroupHistoryAndSharedPinsWhileBlockingLockedSpace() throws {
+        let joinedAt = Date(timeIntervalSince1970: 1_000)
+        let sharedPin = TabState.Seed(
+            title: "Shared Pin", url: URL(string: "https://pin.example"), placement: .pinned)
+        let primaryNormalTab = TabState.Seed(
+            title: "Primary Only", url: URL(string: "https://primary.example"), placement: .current)
+        let subSpaceTab = TabState.Seed(
+            title: "Sub-Space Tab", url: URL(string: "https://subspace.example"), placement: .current)
+        let lockedTab = TabState.Seed(
+            title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
+
+        let primarySeed = SpaceState.Seed(
+            name: "Work",
+            symbol: "briefcase",
+            accent: .indigo,
+            folders: [],
+            tabs: [sharedPin, primaryNormalTab],
+            history: [
+                HistoryEntryState(
+                    id: UUID(),
+                    url: "https://group-visit.example",
+                    title: "Group Visit",
+                    firstVisitedAt: joinedAt,
+                    lastVisitedAt: joinedAt,
+                    visitCount: 1
+                )
+            ]
+        )
+        var subSpaceSeed = SpaceState.Seed(
+            name: "Client",
+            symbol: "folder",
+            accent: .indigo,
+            folders: [],
+            tabs: [subSpaceTab]
+        )
+        subSpaceSeed.membership = SpaceMembership(
+            primaryID: primarySeed.id, sharedProfileID: primarySeed.ownProfileID, modifiedAt: joinedAt)
+        let lockedSeed = SpaceState.Seed(
+            name: "Vault",
+            symbol: "lock",
+            accent: .teal,
+            folders: [],
+            tabs: [lockedTab],
+            history: [
+                HistoryEntryState(
+                    id: UUID(),
+                    url: "https://vault-only.example",
+                    title: "Vault Only",
+                    firstVisitedAt: joinedAt,
+                    lastVisitedAt: joinedAt,
+                    visitCount: 1
+                )
+            ],
+            accessPolicy: .deviceOwnerAuthentication
+        )
+
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [primarySeed, subSpaceSeed, lockedSeed]))
+        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
+        browser.attachSpaceAccess(spaceAccess)
+        let model = BrowserRootModel(
+            browser: browser,
+            pages: BrowserPagePool(browser: browser),
+            chrome: BrowserChromeState(),
+            spaceAccess: spaceAccess,
+            windowState: nil,
+            startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+        )
+
+        let primaryModel = try XCTUnwrap(browser.spaceModel(primarySeed.id))
+        let subSpaceModel = try XCTUnwrap(browser.spaceModel(subSpaceSeed.id))
+        let lockedModel = try XCTUnwrap(browser.spaceModel(lockedSeed.id))
+        browser.selectSpace(subSpaceModel.id)
+        XCTAssertTrue(spaceAccess.isLocked(lockedModel))
+
+        let origin = PaletteOrigin(
+            windowID: browser.windowID, spaceID: subSpaceModel.id, tabID: subSpaceTab.id, pageID: nil,
+            surface: .location)
+        let groupHistoryItem = OrbitPaletteNavigationItem(
+            id: "history-group", title: "Group Visit", subtitle: "group-visit.example", symbol: "clock",
+            faviconData: nil, kind: .history,
+            action: .commitPick(
+                CommitPalettePick(
+                    origin: origin,
+                    text: "group",
+                    target: .paletteAddressTarget(
+                        PaletteAddressTarget(address: "https://group-visit.example", httpFallback: nil)),
+                    opening: .here,
+                    remember: nil),
+                fallbackInput: "https://group-visit.example"))
+        let sharedPinSwitch = OrbitPaletteNavigationItem(
+            id: "pin-switch", title: "Shared Pin", subtitle: "pin.example", symbol: "pin",
+            faviconData: nil, kind: .tab, action: .switchToTab(sharedPin.id))
+        let sharedPinTarget = OrbitPaletteNavigationItem(
+            id: "pin-target", title: "Shared Pin", subtitle: "pin.example", symbol: "pin",
+            faviconData: nil, kind: .tab,
+            action: .commitDirect(
+                CommitPalettePick(
+                    origin: origin,
+                    text: "pin",
+                    target: .paletteTabTarget(PaletteTabTarget(tabID: sharedPin.id)),
+                    opening: .here,
+                    remember: nil)))
+        let primaryNormalTabSwitch = OrbitPaletteNavigationItem(
+            id: "primary-tab", title: "Primary Only", subtitle: "primary.example", symbol: "globe",
+            faviconData: nil, kind: .tab, action: .switchToTab(primaryNormalTab.id))
+        let lockedTabItem = OrbitPaletteNavigationItem(
+            id: "tab-locked", title: "Secret", subtitle: "vault.example", symbol: "globe",
+            faviconData: nil, kind: .tab, action: .switchToTab(lockedTab.id))
+        let lockedHistoryItem = OrbitPaletteNavigationItem(
+            id: "history-locked", title: "Vault Only", subtitle: "vault-only.example", symbol: "clock",
+            faviconData: nil, kind: .history,
+            action: .commitPick(
+                CommitPalettePick(
+                    origin: origin,
+                    text: "vault",
+                    target: .paletteAddressTarget(
+                        PaletteAddressTarget(address: "https://vault-only.example", httpFallback: nil)),
+                    opening: .here,
+                    remember: nil),
+                fallbackInput: "https://vault-only.example"))
+
+        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(groupHistoryItem, in: model))
+        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(sharedPinSwitch, in: model))
+        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(sharedPinTarget, in: model))
+        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedTabItem, in: model))
+        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedHistoryItem, in: model))
+
+        let perSpaceLocked: (SpaceModel) -> Bool = { $0.id == primaryModel.id || $0.id == lockedModel.id }
+        XCTAssertTrue(
+            groupHistoryItem.isAllowed(
+                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+        XCTAssertTrue(
+            sharedPinSwitch.isAllowed(
+                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+        XCTAssertTrue(
+            sharedPinTarget.isAllowed(
+                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+        XCTAssertFalse(
+            primaryNormalTabSwitch.isAllowed(
+                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+        XCTAssertFalse(
+            lockedTabItem.isAllowed(
+                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+        XCTAssertFalse(
+            lockedHistoryItem.isAllowed(
+                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+    }
 }
 
 @MainActor

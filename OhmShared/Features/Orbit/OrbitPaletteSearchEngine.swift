@@ -123,9 +123,10 @@ struct OrbitPaletteNavigationItem: Identifiable {
 
         switch action {
         case .switchToTab(let tabID):
-            return !lockedSpaces.contains { candidate in
-                candidate.tabs.model(tabID) != nil || candidate.folders.model(tabID) != nil
-            }
+            return shownSpace.shownTab(tabID) != nil
+                || !lockedSpaces.contains { candidate in
+                    candidate.tabs.model(tabID) != nil || candidate.folders.model(tabID) != nil
+                }
         case .switchToSpace(let targetSpaceID, let commit):
             return !lockedIDs.contains(targetSpaceID) && !lockedIDs.contains(commit.origin.spaceID)
         case .commitDirect(let commit), .commitPick(let commit, _):
@@ -136,9 +137,10 @@ struct OrbitPaletteNavigationItem: Identifiable {
                     candidate.archive.entries.contains { $0.tab.id == archiveTarget.tabID }
                 }
             case .paletteTabTarget(let tabTarget):
-                return !lockedSpaces.contains { candidate in
-                    candidate.tabs.model(tabTarget.tabID) != nil || candidate.folders.model(tabTarget.tabID) != nil
-                }
+                return shownSpace.shownTab(tabTarget.tabID) != nil
+                    || !lockedSpaces.contains { candidate in
+                        candidate.tabs.model(tabTarget.tabID) != nil || candidate.folders.model(tabTarget.tabID) != nil
+                    }
             case .paletteSpaceTarget(let spaceTarget):
                 return !lockedIDs.contains(spaceTarget.spaceID)
             case .paletteAddressTarget(let addressTarget):
@@ -160,10 +162,10 @@ struct OrbitPaletteNavigationItem: Identifiable {
         lockedSpaces: [SpaceModel],
         unlockedSpaces: [SpaceModel]
     ) -> Bool {
-        if unlockedSpaces.contains(where: { $0.history.entries.contains { $0.url == url } }) {
+        if unlockedSpaces.contains(where: { $0.groupHistory.contains { $0.url == url } }) {
             return true
         }
-        return !lockedSpaces.contains(where: { $0.history.entries.contains { $0.url == url } })
+        return !lockedSpaces.contains(where: { $0.groupHistory.contains { $0.url == url } })
     }
 }
 

@@ -704,7 +704,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
         var lists: [[RecallHit]] = []
         if sources.contains(.browserHistory) {
-            let pages = space.history.entries.compactMap { entry -> (entry: HistoryEntryState, score: Int)? in
+            let pages = space.groupHistory.compactMap { entry -> (entry: HistoryEntryState, score: Int)? in
                 guard URL(string: entry.url)?.webScheme != nil else { return nil }
                 let text = (entry.url + " " + entry.title).lowercased()
                 let score = words.count { text.contains($0) }

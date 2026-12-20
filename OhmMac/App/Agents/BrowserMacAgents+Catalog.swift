@@ -76,9 +76,11 @@ extension BrowserMacAgents {
         }
         let terms = (query.query ?? "").lowercased().split(whereSeparator: { $0.isWhitespace })
         let domain = query.domain?.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        var seen = Set<UUID>()
         let entries = reach.spaces.filter { !$0.isLocked }.flatMap { reached -> [HistoryList.Entry] in
             guard let space = workspace.spaces.model(reached.spaceID) else { return [] }
-            return space.history.entries.compactMap { entry in
+            return space.groupHistory.compactMap { entry in
+                guard seen.insert(entry.id).inserted else { return nil }
                 let text = (entry.url + " " + entry.title).lowercased()
                 guard terms.allSatisfy({ text.contains($0) }) else { return nil }
                 // Browser and extension pages are outside the agent's reach, even if persisted as history.

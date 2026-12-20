@@ -4,7 +4,7 @@ import SwiftUI
 struct MobileBrowserCommandController {
     let browser: BrowserStore
     let pages: MobileBrowserPageStore
-    var spaceAccess = BrowserSpaceAccessController()
+    var spaceAccess: BrowserSpaceAccessController
 
     // MARK: - Variables
 
