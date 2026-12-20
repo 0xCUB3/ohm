@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "fast-tab-state-archive-and-deduped-writes",
+      "category": "improved",
+      "message": "Tabs Ohm had unloaded reopen faster.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
