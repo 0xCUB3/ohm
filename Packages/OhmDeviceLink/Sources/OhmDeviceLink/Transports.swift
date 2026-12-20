@@ -453,7 +453,7 @@ private final class PendingAcceptCounter: @unchecked Sendable {
     }
 }
 
-private actor BoundedAcceptBuffer {
+actor BoundedAcceptBuffer {
     private let capacity: Int
     private var queued: [any LinkPipe] = []
     private var waiter: CheckedContinuation<(any LinkPipe)?, Error>?
@@ -474,11 +474,11 @@ private actor BoundedAcceptBuffer {
             waiter.resume(returning: pipe)
             return
         }
-        if queued.count >= capacity {
-            let evicted = queued.removeFirst()
+        let evicted: (any LinkPipe)? = queued.count >= capacity ? queued.removeFirst() : nil
+        queued.append(pipe)
+        if let evicted {
             await evicted.close()
         }
-        queued.append(pipe)
     }
 
     func next() async throws -> (any LinkPipe)? {
@@ -514,10 +514,11 @@ private actor BoundedAcceptBuffer {
     }
 }
 
-private final class ResumeOnceBox<T: Sendable>: @unchecked Sendable {
+final class ResumeOnceBox<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, Error>?
     private var pendingResult: Result<T, Error>?
+    private var resolved = false
 
     init() {}
 
@@ -527,6 +528,7 @@ private final class ResumeOnceBox<T: Sendable>: @unchecked Sendable {
                 self.pendingResult = nil
                 return pendingResult
             }
+            guard !resolved else { return nil }
             self.continuation = continuation
             return nil
         }
@@ -547,15 +549,14 @@ private final class ResumeOnceBox<T: Sendable>: @unchecked Sendable {
 
     private func resolve(_ result: Result<T, Error>) -> Bool {
         let action: (Bool, CheckedContinuation<T, Error>?) = lock.withLock {
+            guard !resolved else { return (false, nil) }
+            resolved = true
             if let cont = continuation {
                 continuation = nil
                 return (true, cont)
             }
-            if pendingResult == nil {
-                pendingResult = result
-                return (true, nil)
-            }
-            return (false, nil)
+            pendingResult = result
+            return (true, nil)
         }
         action.1?.resume(with: result)
         return action.0

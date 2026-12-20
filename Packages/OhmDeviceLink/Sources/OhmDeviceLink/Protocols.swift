@@ -241,6 +241,43 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case goodbye(reason: String)
 }
 
+/// Interprocess exclusive `flock` wrapper protecting shared `paired.json` read-modify-write cycles
+/// between `Ohm.app` and headless `ohmd`.
+public enum PairedDevicesFileLock {
+    public static func withExclusiveLock<T>(for fileURL: URL, _ body: () throws -> T) throws -> T {
+        let dir = fileURL.deletingLastPathComponent()
+        let dirExisted = FileManager.default.fileExists(atPath: dir.path)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !dirExisted {
+            chmod(dir.path, 0o700)
+        }
+        let lockURL = fileURL.appendingPathExtension("lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to open paired devices lock file at \(lockURL.path)"]
+            )
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            let code = errno
+            close(fd)
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to acquire paired devices lock at \(lockURL.path)"]
+            )
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        return try body()
+    }
+}
+
 /// Canonical Device Link storage shared by `Ohm.app` and headless `ohmd` so each Mac has ONE identity
 /// and ONE paired-device archive.
 public enum DeviceLinkSharedStorage {
@@ -303,6 +340,7 @@ public enum DeviceLinkSharedStorage {
         switch readKeychain(service: service) {
         case .found(let data):
             if let restored = decodeIdentity(from: data, name: name, kind: kind) {
+                try? FileManager.default.removeItem(at: fallbackURL)
                 return restored
             }
             // Do not overwrite an unreadable Keychain entry silently; fall back if available.
@@ -321,7 +359,7 @@ public enum DeviceLinkSharedStorage {
             {
                 return restored
             }
-            return DeviceIdentity(name: name, kind: kind)
+            return DeviceIdentity(name: name, kind: kind, isEphemeralFallback: true)
 
         case .notFound:
             if let data = try? Data(contentsOf: fallbackURL),

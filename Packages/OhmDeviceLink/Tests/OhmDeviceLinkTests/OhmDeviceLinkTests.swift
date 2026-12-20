@@ -1,8 +1,10 @@
 import Foundation
+import Network
 import OhmCore
-import OhmDeviceLink
 import OhmDeviceLinkHost
 import Testing
+
+@testable import OhmDeviceLink
 
 @Suite("OhmDeviceLink Modular Crypto, Privacy Wall, Scopes & RPC")
 struct OhmDeviceLinkTests {
@@ -408,6 +410,120 @@ struct OhmDeviceLinkTests {
         #expect(sNewCh.peer.fingerprint == newPhone.fingerprint)
         await cNewCh.close()
         await sNewCh.close()
+    }
+
+    @Test("ResumeOnceBox ignores subsequent resolutions after first success (both after and before install)")
+    func resumeOnceBoxIgnoresDoubleResolution() async throws {
+        // 1. Resolve after install (healthy ready arrives before timeout).
+        let boxAfter = ResumeOnceBox<Void>()
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            boxAfter.install(cont)
+            #expect(boxAfter.resume(returning: ()) == true)
+            #expect(boxAfter.resume(throwing: DeviceLinkError.timeout) == false)
+            #expect(boxAfter.resume(throwing: CancellationError()) == false)
+        }
+
+        // 2. Resolve before install (ready arrives before continuation is installed).
+        let boxBefore = ResumeOnceBox<Void>()
+        #expect(boxBefore.resume(returning: ()) == true)
+        #expect(boxBefore.resume(throwing: DeviceLinkError.timeout) == false)
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            boxBefore.install(cont)
+        }
+
+        // 3. Real NWConnectionPipe over loopback stays open past waitUntilReady timeout deadline.
+        let listener = try NWListener(using: .tcp)
+        let serverPipeBox = AsyncStream<NWConnection>.makeStream()
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: DispatchQueue(label: "test.loopback.server"))
+            serverPipeBox.continuation.yield(conn)
+        }
+        let portStream = AsyncStream<NWEndpoint.Port>.makeStream()
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port {
+                portStream.continuation.yield(port)
+            }
+        }
+        let q = DispatchQueue(label: "test.loopback.client")
+        listener.start(queue: q)
+        defer {
+            listener.cancel()
+            serverPipeBox.continuation.finish()
+            portStream.continuation.finish()
+        }
+        var portIterator = portStream.stream.makeAsyncIterator()
+        let port = try #require(await portIterator.next())
+        let clientConn = NWConnection(host: .ipv4(.loopback), port: port, using: .tcp)
+        let clientPipe = NWConnectionPipe(connection: clientConn, routeKind: .bonjourLAN, queue: q)
+        defer { Task { await clientPipe.close() } }
+        try await clientPipe.waitUntilReady(timeoutSeconds: 0.15)
+        var serverIterator = serverPipeBox.stream.makeAsyncIterator()
+        let serverConn = try #require(await serverIterator.next())
+        let serverPipe = NWConnectionPipe(connection: serverConn, routeKind: .bonjourLAN, queue: q)
+        defer { Task { await serverPipe.close() } }
+
+        // Wait well past the 0.15s timeout timer so a regressed ResumeOnceBox would have cancelled clientConn.
+        try await Task.sleep(for: .milliseconds(300))
+        let payload = Data("still-alive".utf8)
+        try await clientPipe.sendFrame(payload)
+        #expect(try await serverPipe.receiveFrame() == payload)
+    }
+
+    @Test("BoundedAcceptBuffer evicts oldest pipe without losing newer accepted pipe")
+    func boundedAcceptBufferEvictionIsAtomic() async throws {
+        let buffer = BoundedAcceptBuffer(capacity: 2)
+        let (c1, s1) = await InMemoryLinkPipe.makePair()
+        let (c2, s2) = await InMemoryLinkPipe.makePair()
+        let (c3, s3) = await InMemoryLinkPipe.makePair()
+        defer {
+            Task {
+                await c1.close()
+                await c2.close()
+                await c3.close()
+            }
+        }
+
+        await buffer.enqueue(s1)
+        await buffer.enqueue(s2)
+        await buffer.enqueue(s3)
+
+        // Oldest pipe (s1) must have been evicted and closed.
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            try await c1.sendFrame(Data("closed".utf8))
+        }
+        let first = try #require(await buffer.next())
+        let second = try #require(await buffer.next())
+        let msg2 = Data("p2".utf8)
+        let msg3 = Data("p3".utf8)
+        try await c2.sendFrame(msg2)
+        try await c3.sendFrame(msg3)
+        #expect(try await first.receiveFrame() == msg2)
+        #expect(try await second.receiveFrame() == msg3)
+        await buffer.finish(throwing: nil)
+    }
+
+    @Test("PairedDevicesFileLock serializes concurrent read-modify-write updates")
+    func pairedDevicesFileLockSerializesUpdates() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fileURL = dir.appendingPathComponent("paired.json")
+        let iterations = 20
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<iterations {
+                group.addTask {
+                    try? PairedDevicesFileLock.withExclusiveLock(for: fileURL) {
+                        let current =
+                            (try? Data(contentsOf: fileURL))
+                            .flatMap { String(data: $0, encoding: .utf8) }
+                            .flatMap(Int.init) ?? 0
+                        try Data(String(current + 1).utf8).write(to: fileURL, options: .atomic)
+                    }
+                }
+            }
+        }
+        let finalValue = try Int(String(decoding: Data(contentsOf: fileURL), as: UTF8.self))
+        #expect(finalValue == iterations)
     }
 }
 

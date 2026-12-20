@@ -1496,6 +1496,174 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await host.close()
     }
+
+    @Test("Control calls (stop, approvals.respond) bypass the 16-slot regular RPC limit and overflow fails cleanly")
+    func controlCallsBypassRegularBackpressure() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let startedCount = LockedBox(0)
+        let stopCalled = LockedBox(false)
+        let approvalCalled = LockedBox(false)
+        let allStarted = AsyncStream<Void>.makeStream()
+
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                let count = {
+                    var value = 0
+                    startedCount.mutate {
+                        $0 += 1
+                        value = $0
+                    }
+                    return value
+                }()
+                if count == 16 {
+                    allStarted.continuation.yield(())
+                }
+                for await _ in gate.stream {
+                    break
+                }
+                return []
+            },
+            onStopChatSession: { _, _ in
+                stopCalled.mutate { $0 = true }
+                return true
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { _, _ in
+            approvalCalled.mutate { $0 = true }
+            return true
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Fill all 16 regular slots with slow calls.
+        var slowTasks: [Task<[RemoteChatSessionSummary], Error>] = []
+        for _ in 0..<16 {
+            slowTasks.append(Task { try await client.listChatSessions() })
+        }
+        var startedIterator = allStarted.stream.makeAsyncIterator()
+        _ = await startedIterator.next()
+
+        // 17th regular call must fail with busy message instead of queueing unboundedly.
+        do {
+            _ = try await client.listChatSessions()
+            Issue.record("17th concurrent regular call must fail with busy error")
+        } catch {
+            #expect(error.localizedDescription.contains("Too many concurrent requests"))
+        }
+
+        // Control calls must still succeed immediately while all 16 regular calls are blocked.
+        #expect(try await client.stopChatSession(UUID()) == true)
+        try await client.respondApproval(approvalID: UUID(), approved: true)
+        #expect(stopCalled.value == true)
+        #expect(approvalCalled.value == true)
+
+        gate.continuation.finish()
+        for task in slowTasks {
+            _ = try await task.value
+        }
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("DeviceLinkHostServer drops reconnect when hosting stops or peer is revoked mid-handshake")
+    func hostServerRejectsStaleHostingGenerationAndMidHandshakeRevoke() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let trustReached = AsyncStream<Void>.makeStream()
+        let releaseTrust = AsyncStream<Void>.makeStream()
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: {
+                trustReached.continuation.yield(())
+                for await _ in releaseTrust.stream {
+                    break
+                }
+                return .ask
+            },
+            onPeerPaired: { _ in }
+        )
+
+        // Case 1: peer revoked while acceptIncoming is suspended on lookupTrustDial.
+        await server.startHosting()
+        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe1)
+        let ch1 = try await SecureChannel.establish(
+            over: cPipe1,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        var trustIter = trustReached.stream.makeAsyncIterator()
+        _ = await trustIter.next()
+        paired.mutate { $0.removeAll() }
+        releaseTrust.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server.connectedPeerCount == 0)
+        await ch1.close()
+        await server.stopHosting()
+
+        // Case 2: stopHosting + restartHosting during lookupTrustDial must not admit the stale generation.
+        paired.mutate {
+            $0[peerIdentity.fingerprint] = LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        }
+        let trustReached2 = AsyncStream<Void>.makeStream()
+        let releaseTrust2 = AsyncStream<Void>.makeStream()
+        let server2 = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: {
+                trustReached2.continuation.yield(())
+                for await _ in releaseTrust2.stream {
+                    break
+                }
+                return .ask
+            },
+            onPeerPaired: { _ in }
+        )
+        await server2.startHosting()
+        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe2)
+        let ch2 = try await SecureChannel.establish(
+            over: cPipe2,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        var trustIter2 = trustReached2.stream.makeAsyncIterator()
+        _ = await trustIter2.next()
+        await server2.stopHosting()
+        await server2.startHosting()
+        releaseTrust2.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server2.connectedPeerCount == 0)
+        await ch2.close()
+        await server2.stopHosting()
+    }
 }
 
 private actor TestApprovalHost {

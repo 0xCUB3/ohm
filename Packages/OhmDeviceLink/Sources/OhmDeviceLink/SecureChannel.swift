@@ -12,12 +12,14 @@ public struct DeviceIdentity: Sendable {
     public let signingKeyData: Data
     public let publicKeyData: Data
     public let fingerprint: String
+    public let isEphemeralFallback: Bool
 
     public init(
         deviceID: UUID = UUID(),
         name: String,
         kind: DeviceKind,
-        signingKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
+        signingKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey(),
+        isEphemeralFallback: Bool = false
     ) {
         self.deviceID = deviceID
         self.name = name
@@ -25,11 +27,24 @@ public struct DeviceIdentity: Sendable {
         self.signingKeyData = signingKey.rawRepresentation
         self.publicKeyData = signingKey.publicKey.x963Representation
         self.fingerprint = Self.fingerprint(for: self.publicKeyData)
+        self.isEphemeralFallback = isEphemeralFallback
     }
 
-    public init?(deviceID: UUID, name: String, kind: DeviceKind, signingKeyData: Data) {
+    public init?(
+        deviceID: UUID,
+        name: String,
+        kind: DeviceKind,
+        signingKeyData: Data,
+        isEphemeralFallback: Bool = false
+    ) {
         guard let key = try? P256.Signing.PrivateKey(rawRepresentation: signingKeyData) else { return nil }
-        self.init(deviceID: deviceID, name: name, kind: kind, signingKey: key)
+        self.init(
+            deviceID: deviceID,
+            name: name,
+            kind: kind,
+            signingKey: key,
+            isEphemeralFallback: isEphemeralFallback
+        )
     }
 
     public func sign(_ data: Data) throws -> Data {

@@ -3,7 +3,7 @@
     {
       "id": "device-link-crypto-auth-and-revocation-hardening",
       "category": "fixed",
-      "message": "Device Link now protects against replayed messages, authenticates the full pairing handshake, revokes forgotten devices immediately without reconnect races, and applies Trust Dial changes live to connected peers.",
+      "message": "Device Link now protects against replayed messages, authenticates the full pairing handshake, revokes forgotten devices immediately, and applies Trust Dial changes live to connected peers. Both paired devices must update to connect using the upgraded handshake.",
       "platforms": [
         "mac",
         "ios"

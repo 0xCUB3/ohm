@@ -68,7 +68,7 @@ struct OhmDaemonMain {
             identity: identity,
             transport: LANLinkTransport(localDeviceID: identity.deviceID),
             lookupPeer: { fingerprint in await state.device(fingerprint: fingerprint) },
-            lookupTrustDial: { .ask },
+            lookupTrustDial: { Self.currentTrustDial() },
             onPeerPaired: { device in await state.remember(device) }
         )
 
@@ -136,7 +136,7 @@ struct OhmDaemonMain {
             directoryURL: state.deviceLinkDir,
             fileURL: state.pairedURL,
             onChange: {
-                Task { await server.updateAllTrustDials(.ask) }
+                Task { await server.updateAllTrustDials(Self.currentTrustDial()) }
             }
         )
         pairedWatcher.start()
@@ -202,16 +202,32 @@ struct OhmDaemonMain {
 
     // MARK: - Live Ohm.app Bridge
 
+    static func currentTrustDial() -> TrustDialMode {
+        let defaults = UserDefaults(suiteName: "app.ohm.browser") ?? .standard
+        return defaults.string(forKey: "ohm.ask.trustDial")
+            .flatMap(TrustDialMode.init(rawValue:)) ?? .ask
+    }
+
+    private struct DaemonLiveTabSummary: Decodable {
+        let id: UUID
+        let spaceName: String?
+        let title: String
+        let copiedURLString: String?
+        let isPrivate: Bool
+        let isActive: Bool
+    }
+
     private static func fetchLiveAppTabs() -> [ShareableTab] {
         let client = OhmSocketClient(timeoutSeconds: 3)
         guard let json = try? client.callTool("browser_tabs"),
-            let tabs = try? JSONDecoder().decode([AgentTabSummary].self, from: Data(json.utf8))
+            let tabs = try? JSONDecoder().decode([DaemonLiveTabSummary].self, from: Data(json.utf8))
         else { return [] }
         return
             tabs
             .filter { !$0.isPrivate }
             .compactMap { tab in
-                guard let url = URL(string: tab.urlString),
+                guard let copiedURLString = tab.copiedURLString,
+                    let url = URL(string: copiedURLString),
                     let scheme = url.scheme?.lowercased(),
                     scheme == "http" || scheme == "https"
                 else { return nil }
@@ -219,7 +235,7 @@ struct OhmDaemonMain {
                     id: tab.id,
                     spaceName: tab.spaceName ?? "",
                     title: tab.title,
-                    urlString: CleanURL.clean(url).url.absoluteString,
+                    urlString: url.absoluteString,
                     isActive: tab.isActive
                 )
             }
@@ -277,16 +293,22 @@ private actor OhmDaemonState {
     }
 
     func remember(_ device: LinkedDevice) {
-        devices = Self.readPaired(from: pairedURL)
-        devices.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
-        devices.insert(device, at: 0)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(devices) {
-            try? FileManager.default.createDirectory(at: deviceLinkDir, withIntermediateDirectories: true)
-            chmod(deviceLinkDir.path, 0o700)
-            try? data.write(to: pairedURL, options: .atomic)
-            chmod(pairedURL.path, 0o600)
+        do {
+            try PairedDevicesFileLock.withExclusiveLock(for: pairedURL) {
+                var current = try Self.readPairedOrThrowIfCorrupt(from: pairedURL)
+                current.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
+                current.insert(device, at: 0)
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(current)
+                try FileManager.default.createDirectory(at: deviceLinkDir, withIntermediateDirectories: true)
+                chmod(deviceLinkDir.path, 0o700)
+                try data.write(to: pairedURL, options: .atomic)
+                chmod(pairedURL.path, 0o600)
+                devices = current
+            }
+        } catch {
+            fputs("ohmd: failed to persist paired devices: \(error.localizedDescription)\n", stderr)
         }
     }
 
@@ -295,6 +317,14 @@ private actor OhmDaemonState {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([LinkedDevice].self, from: data)) ?? []
+    }
+
+    private static func readPairedOrThrowIfCorrupt(from url: URL) throws -> [LinkedDevice] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode([LinkedDevice].self, from: data)
     }
 }
 
@@ -517,8 +547,14 @@ private actor HeadlessAgentRunner {
         } else if let requestedPath = request.workspacePath {
             guard let clean = Self.validatedWorkspaceDirectory(requestedPath) else { return nil }
             validatedWorkspace = clean
+        } else if let storedPath = request.sessionID.flatMap({ sessions[$0]?.summary.workspacePath }) {
+            guard let clean = Self.validatedWorkspaceDirectory(storedPath) else {
+                fputs("ohmd: rejected stored workspace path that failed revalidation: \(storedPath)\n", stderr)
+                return nil
+            }
+            validatedWorkspace = clean
         } else {
-            validatedWorkspace = request.sessionID.flatMap { sessions[$0]?.summary.workspacePath }
+            validatedWorkspace = nil
         }
 
         let sessionID = request.sessionID ?? UUID()
@@ -724,7 +760,7 @@ private actor HeadlessAgentRunner {
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         // Remote turns always run in Guard mode; never escalate to `.fullAccess` from a peer request.
         let policy = AgentPolicyContext(
-            trustDialMode: .ask,
+            trustDialMode: OhmDaemonMain.currentTrustDial(),
             approvalHandler: { [weak self] request in
                 guard let self else { return false }
                 return await self.requestApproval(
@@ -999,7 +1035,7 @@ private actor HeadlessAgentRunner {
         let isHidden = segments.contains { $0.hasPrefix(".") }
         let systemRoots = [
             "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library",
-            "/private/var/db", "/cores", "/Applications",
+            "/var/db", "/private/var/db", "/cores", "/Applications",
         ]
         let sharedRoots: Set<String> = [
             "/private", "/private/var", "/private/tmp", "/private/var/folders", "/tmp", "/var",

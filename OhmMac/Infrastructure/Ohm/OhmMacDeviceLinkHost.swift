@@ -23,7 +23,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let ask: @MainActor () -> AskSessionStore?
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
-    private var eventContinuation: AsyncStream<LinkStreamEvent>.Continuation?
+    private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
     private var eventBroadcastTask: Task<Void, Never>?
     private var trustDialObserver: NSObjectProtocol?
     private var trustDialTask: Task<Void, Never>?
@@ -95,12 +95,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func startEventBroadcaster(for server: DeviceLinkHostServer) {
         stopEventBroadcaster()
-        let (stream, continuation) = AsyncStream<LinkStreamEvent>.makeStream(bufferingPolicy: .unbounded)
+        let (stream, continuation) = AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.makeStream(
+            bufferingPolicy: .bufferingNewest(256)
+        )
         eventContinuation = continuation
-        eventBroadcastTask = Task {
-            for await frame in stream {
+        eventBroadcastTask = Task { [weak self] in
+            for await item in stream {
                 guard !Task.isCancelled else { break }
-                await server.broadcastEvent(frame, requiredScope: .approve)
+                guard let self, self.isHosting,
+                    let thread = self.ask()?.thread(item.threadID),
+                    self.isShareableThread(thread)
+                else { continue }
+                await server.broadcastEvent(item.event, requiredScope: .approve)
             }
         }
     }
@@ -143,52 +149,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         trustDialTask = nil
     }
 
-    nonisolated private static func hasHostLocalFields(_ patch: RemoteProviderSettingsPatch) -> Bool {
-        patch.customBinaryPath != nil || patch.customArguments != nil || patch.homePath != nil
-            || patch.apiKey != nil || patch.addProviderKindID != nil || patch.removeProvider == true
-            || patch.resetProvider == true || patch.authMethod != nil || patch.gcpProject != nil
-            || patch.gcpLocation != nil
-    }
-
-    nonisolated private static func scrubbedForRemote(
-        _ snapshot: RemoteProviderSettingsSnapshot
-    ) -> RemoteProviderSettingsSnapshot {
-        RemoteProviderSettingsSnapshot(
-            checkedAt: snapshot.checkedAt,
-            defaultProviderID: snapshot.defaultProviderID,
-            providers: snapshot.providers.map { status in
-                RemoteProviderStatus(
-                    id: status.id,
-                    baseKindID: status.baseKindID,
-                    title: status.title,
-                    displayNameOverride: status.displayNameOverride,
-                    symbol: status.symbol,
-                    isInstalled: status.isInstalled,
-                    isEnabled: status.isEnabled,
-                    version: status.version,
-                    authStatus: status.authStatus,
-                    authDetail: nil,
-                    signInHint: status.signInHint,
-                    detectedBinaryPath: nil,
-                    customBinaryPath: nil,
-                    defaultArguments: status.defaultArguments,
-                    customArguments: [],
-                    supportsCustomArguments: status.supportsCustomArguments,
-                    isRemovable: status.isRemovable,
-                    defaultModelID: status.defaultModelID,
-                    defaultEffortID: status.defaultEffortID,
-                    authMethod: status.authMethod,
-                    homePath: nil,
-                    gcpProject: nil,
-                    gcpLocation: nil,
-                    hasAPIKey: status.hasAPIKey,
-                    models: status.models
-                )
-            },
-            catalog: snapshot.catalog
-        )
-    }
-
     private static func currentTrustDial() -> TrustDialMode {
         switch OhmAskTrust.saved.dial {
         case .look: return .look
@@ -217,12 +177,15 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onStopChatSession: { [weak self] id, _ in await self?.stop(id) ?? false },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
-                        Self.scrubbedForRemote(providerSettings.snapshot(forceRefresh: forceRefresh))
+                        providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
                 },
                 onUpdateProviderSettings: { [weak self] patch, _ in
-                    guard !Self.hasHostLocalFields(patch) else {
-                        Self.logger.warning("Rejected remote provider settings patch with host-local fields")
+                    let localOnlyFields = patch.localOnlyRemoteFields
+                    guard localOnlyFields.isEmpty else {
+                        Self.logger.warning(
+                            "Rejected remote provider settings patch with host-local fields: \(localOnlyFields.joined(separator: ", "), privacy: .public)"
+                        )
                         return nil
                     }
                     let updated: RemoteProviderSettingsSnapshot
@@ -245,7 +208,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                             Task { await store.refreshProviders() }
                         }
                     }
-                    return Self.scrubbedForRemote(updated)
+                    return updated.redactedForRemote()
                 },
                 onRunRemoteAsk: { [weak self] request, _ in
                     await self?.run(request)
@@ -350,7 +313,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             let sequence = self.nextSequence(for: threadID, turnID: turnID, event: wire)
             guard let frame = try? wire.toLinkEvent(sessionID: threadID, turnID: turnID.uuidString, sequence: sequence)
             else { return }
-            continuation.yield(frame)
+            continuation.yield((threadID: threadID, event: frame))
         }
     }
 
@@ -445,9 +408,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             let thread = ask.threads.first(where: { thread in
                 thread.turns.last?.pendingApprovals.contains { $0.id == decision.approvalID } == true
             }),
+            let approval = thread.turns.last?.pendingApprovals.first(where: { $0.id == decision.approvalID }),
             thread.hostDeviceID == nil,
             isShareableThread(thread)
         else { return false }
+        if let chosen = decision.chosenWorkspacePath {
+            guard let candidate = approval.candidatePath, chosen == candidate else {
+                Self.logger.warning("Rejected remote approval with non-matching workspace path")
+                return false
+            }
+        }
         ask.answer(decision.approvalID, allowed: decision.approved, chosenWorkspacePath: decision.chosenWorkspacePath)
         return true
     }

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import OhmCore
 import OhmDeviceLink
 import Security
@@ -37,6 +38,7 @@ final class OhmDeviceLinkBridge {
     // MARK: - Static Variables
 
     private static let handshakeTimeout: Duration = .seconds(6)
+    nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
 
@@ -44,7 +46,8 @@ final class OhmDeviceLinkBridge {
     var onChange: (() -> Void)?
 
     private let archive = OhmLocalArchive<[LinkedDevice]>("DeviceLink", "paired.json")
-    private lazy var devices: [LinkedDevice] = archive.read() ?? []
+    private lazy var devices: [LinkedDevice] = (try? loadDevicesUnlocked()) ?? []
+    private(set) var lastError: Error?
     private var reachable: Set<UUID> = []
     private var unreachable: Set<UUID> = []
     private var links: [UUID: Link] = [:]
@@ -54,7 +57,8 @@ final class OhmDeviceLinkBridge {
     private var lanTransport: LANLinkTransport?
     private lazy var directTransport = DirectURLLinkTransport()
     private var candidates: [String: LinkCandidate] = [:]
-    private var identityTask: Task<DeviceIdentity, Never>?
+    private var cachedIdentity: DeviceIdentity?
+    private var identityTask: (id: UUID, task: Task<DeviceIdentity, Never>)?
 
     var pairedDevices: [BrowserLinkedDevice] {
         reloadDevices()
@@ -77,10 +81,19 @@ final class OhmDeviceLinkBridge {
 
     /// Keeps `device`, replacing one with its ID or key.
     func remember(_ device: LinkedDevice) {
-        reloadDevices()
-        devices.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
-        devices.insert(device, at: 0)
-        save()
+        do {
+            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
+                var current = try loadDevicesUnlocked()
+                current.removeAll { $0.id == device.id || $0.publicKeyFingerprint == device.publicKeyFingerprint }
+                current.insert(device, at: 0)
+                try writeDevicesUnlocked(current)
+                devices = current
+            }
+            lastError = nil
+            onChange?()
+        } catch {
+            recordPersistenceError(error, action: "save")
+        }
     }
 
     func forget(_ id: UUID) async {
@@ -90,12 +103,27 @@ final class OhmDeviceLinkBridge {
     /// Synchronously removes device `id` from paired state and disk, cancelling
     /// pending dials and returning the detached link-close task, if any.
     func detach(_ id: UUID) -> Task<Void, Never>? {
-        reloadDevices()
         dialGenerations[id, default: 0] &+= 1
-        devices.removeAll { $0.id == id }
         reachable.remove(id)
         unreachable.remove(id)
-        save()
+        if FileManager.default.fileExists(atPath: archive.url.path) {
+            do {
+                try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
+                    var current = try loadDevicesUnlocked()
+                    current.removeAll { $0.id == id }
+                    try writeDevicesUnlocked(current)
+                    devices = current
+                }
+                lastError = nil
+            } catch {
+                // Still evict the device in memory and tear down its link immediately.
+                devices.removeAll { $0.id == id }
+                recordPersistenceError(error, action: "remove")
+            }
+        } else {
+            devices.removeAll { $0.id == id }
+        }
+        onChange?()
         let pending = dials.removeValue(forKey: id)
         pending?.cancel()
         guard let link = links.removeValue(forKey: id) else { return nil }
@@ -103,10 +131,30 @@ final class OhmDeviceLinkBridge {
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) {
-        reloadDevices()
-        guard let index = devices.firstIndex(where: { $0.id == id }) else { return }
-        devices[index].grantedScope = Self.scope(for: access)
-        save()
+        guard FileManager.default.fileExists(atPath: archive.url.path) else {
+            devices = []
+            return
+        }
+        var updated = false
+        do {
+            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
+                var current = try loadDevicesUnlocked()
+                guard let index = current.firstIndex(where: { $0.id == id }) else {
+                    devices = current
+                    return
+                }
+                current[index].grantedScope = Self.scope(for: access)
+                try writeDevicesUnlocked(current)
+                devices = current
+                updated = true
+            }
+            lastError = nil
+        } catch {
+            recordPersistenceError(error, action: "update access for")
+        }
+        if updated {
+            onChange?()
+        }
     }
 
     static func scope(for access: BrowserDeviceLinkAccess) -> DeviceLinkScope {
@@ -174,9 +222,13 @@ final class OhmDeviceLinkBridge {
         let paired = LinkedDevice(
             id: peer.deviceID, name: peer.name, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
             publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+        remember(paired)
+        if let lastError {
+            await link.session.close()
+            throw lastError
+        }
         links[paired.id] = link
         reachable.insert(paired.id)
-        remember(paired)
         guard let shown = pairedDevices.first(where: { $0.id == paired.id }) else { throw Failure.unknownDevice }
         return shown
     }
@@ -379,13 +431,28 @@ final class OhmDeviceLinkBridge {
     private func seen(_ id: UUID) {
         let wasUnreachable = unreachable.remove(id) != nil
         let becameReachable = reachable.insert(id).inserted || wasUnreachable
-        reloadDevices()
-        if let index = devices.firstIndex(where: { $0.id == id }),
-            Date().timeIntervalSince(devices[index].lastSeenAt) > 60
-        {
-            devices[index].lastSeenAt = Date()
-            save()
-        } else if becameReachable {
+        var updated = false
+        if FileManager.default.fileExists(atPath: archive.url.path) {
+            do {
+                try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
+                    var current = try loadDevicesUnlocked()
+                    if let index = current.firstIndex(where: { $0.id == id }),
+                        Date().timeIntervalSince(current[index].lastSeenAt) > 60
+                    {
+                        current[index].lastSeenAt = Date()
+                        try writeDevicesUnlocked(current)
+                        updated = true
+                    }
+                    devices = current
+                }
+                lastError = nil
+            } catch {
+                recordPersistenceError(error, action: "update last-seen time for")
+            }
+        } else {
+            devices = []
+        }
+        if updated || becameReachable {
             onChange?()
         }
     }
@@ -395,9 +462,45 @@ final class OhmDeviceLinkBridge {
             devices = []
             return
         }
-        if let onDisk = archive.read() {
-            devices = onDisk
+        do {
+            devices = try loadDevicesUnlocked()
+        } catch {
+            recordPersistenceError(error, action: "reload")
         }
+    }
+
+    private func loadDevicesUnlocked() throws -> [LinkedDevice] {
+        guard FileManager.default.fileExists(atPath: archive.url.path) else {
+            return []
+        }
+        let data = try Data(contentsOf: archive.url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode([LinkedDevice].self, from: data)
+    }
+
+    private func writeDevicesUnlocked(_ updated: [LinkedDevice]) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(updated)
+        guard let data = SecretRedactor.redactStrings(inJSON: encoded) else {
+            throw CocoaError(
+                .fileWriteUnknown,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to redact paired devices archive."]
+            )
+        }
+        try FileManager.default.createDirectory(
+            at: archive.url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try data.write(to: archive.url, options: .atomic)
+    }
+
+    private func recordPersistenceError(_ error: Error, action: String) {
+        lastError = error
+        Self.logger.error(
+            "Device Link failed to \(action, privacy: .public) paired devices: \(error.localizedDescription, privacy: .public)"
+        )
     }
 
     private func transport(for kind: LinkRouteKind, deviceID: UUID) -> (any LinkTransport)? {
@@ -410,11 +513,6 @@ final class OhmDeviceLinkBridge {
         case .tailscaleHTTPS, .directURL: return directTransport
         case .cloudMailbox: return nil
         }
-    }
-
-    private func save() {
-        archive.write(devices)
-        onChange?()
     }
 
     private static func rank(_ kind: LinkRouteKind) -> Int {
@@ -440,11 +538,25 @@ final class OhmDeviceLinkBridge {
     // MARK: - Actions - Identity
 
     /// This device's Device Link identity, shared with `ohmd` via Keychain.
+    /// Ephemeral fallback identities are never cached so a later call can
+    /// recover the real Keychain identity once Keychain becomes accessible.
     func identity() async -> DeviceIdentity {
-        if let identityTask { return await identityTask.value }
-        let service = ProductIdentity.bundleIdentifier + ".devicelink"
-        let task = Self.loadLocalIdentity(service: service)
-        identityTask = task
-        return await task.value
+        if let cachedIdentity { return cachedIdentity }
+        let entry: (id: UUID, task: Task<DeviceIdentity, Never>)
+        if let existing = identityTask {
+            entry = existing
+        } else {
+            let service = ProductIdentity.bundleIdentifier + ".devicelink"
+            entry = (UUID(), Self.loadLocalIdentity(service: service))
+            identityTask = entry
+        }
+        let loaded = await entry.task.value
+        if !loaded.isEphemeralFallback {
+            cachedIdentity = loaded
+        }
+        if identityTask?.id == entry.id {
+            identityTask = nil
+        }
+        return loaded
     }
 }

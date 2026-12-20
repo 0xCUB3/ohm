@@ -496,6 +496,7 @@ public actor DeviceLinkHostServer {
     private var activePairingID: UUID?
     private var listenerTask: Task<Void, Never>?
     private var listenerTaskID: UUID?
+    private var hostingGeneration: UInt64 = 0
     private var lookupPeer: @Sendable (String) async -> LinkedDevice?
     private var lookupTrustDial: @Sendable () async -> TrustDialMode
     private var onPeerPaired: @Sendable (LinkedDevice) async -> Void
@@ -534,6 +535,7 @@ public actor DeviceLinkHostServer {
 
     public func startHosting() {
         guard listenerTask == nil else { return }
+        hostingGeneration &+= 1
         let stream = transport.listen(
             serviceName: identity.name,
             deviceKind: identity.kind,
@@ -558,6 +560,7 @@ public actor DeviceLinkHostServer {
     }
 
     public func stopHosting() async {
+        hostingGeneration &+= 1
         listenerTaskID = nil
         listenerTask?.cancel()
         listenerTask = nil
@@ -724,6 +727,7 @@ public actor DeviceLinkHostServer {
     private func acceptIncoming(pipe: any LinkPipe, handshakeID: UUID) async {
         defer { pendingHandshakes.removeValue(forKey: handshakeID) }
 
+        let expectedGeneration = hostingGeneration
         let activeInvite = activePairing?.invite.isExpired() == false ? activePairing?.invite : nil
         let pairingSecret = activeInvite?.preSharedSecretData
         let pairingID = activeInvite == nil ? nil : activePairingID
@@ -743,22 +747,27 @@ public actor DeviceLinkHostServer {
                 }
             )
 
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, hostingGeneration == expectedGeneration, listenerTask != nil else {
                 await channel.close()
                 return
             }
 
             let peer = channel.peer
+            let isNewPairing: Bool
             let authoritativePeerID: UUID
             let grantedScope: DeviceLinkScope
             if let existing = await lookupPeer(peer.fingerprint) {
+                isNewPairing = false
                 authoritativePeerID = existing.id
                 grantedScope = existing.grantedScope
             } else if pairingSecret != nil,
                 let pairingID,
                 activePairingID == pairingID,
-                activePairing?.invite.isExpired() == false
+                activePairing?.invite.isExpired() == false,
+                hostingGeneration == expectedGeneration,
+                listenerTask != nil
             {
+                isNewPairing = true
                 // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
                 activePairing = nil
                 activePairingID = nil
@@ -781,7 +790,7 @@ public actor DeviceLinkHostServer {
                 return
             }
 
-            guard !Task.isCancelled else {
+            guard !Task.isCancelled, hostingGeneration == expectedGeneration, listenerTask != nil else {
                 await channel.close()
                 return
             }
@@ -800,22 +809,41 @@ public actor DeviceLinkHostServer {
                 }
                 await session.register(guarded)
             }
+            let watchStream = await session.subscribeEvents(capability: Self.lifecycleEventCapability)
+
+            let recheckedPeer: LinkedDevice?
+            if isNewPairing {
+                recheckedPeer = nil
+            } else {
+                recheckedPeer = await lookupPeer(peer.fingerprint)
+            }
+
+            guard !Task.isCancelled,
+                hostingGeneration == expectedGeneration,
+                listenerTask != nil,
+                isNewPairing || recheckedPeer != nil
+            else {
+                await session.close()
+                return
+            }
+
             let entry = ActivePeerSession(
                 sessionID: sessionID,
-                peerID: authoritativePeerID,
+                peerID: recheckedPeer?.id ?? authoritativePeerID,
                 fingerprint: peer.fingerprint,
                 session: session
             )
-            if let displaced = activeSessions.removeValue(forKey: peer.fingerprint) {
-                await displaced.session.close()
-            }
-            activeSessions[peer.fingerprint] = entry
-            let watchStream = await session.subscribeEvents(capability: Self.lifecycleEventCapability)
+            // Atomically replace any existing session before awaiting displaced teardown so no await
+            // can interleave between validation, map installation, and replacement.
+            let displaced = activeSessions.updateValue(entry, forKey: peer.fingerprint)
             Task { [weak self] in
                 for await _ in watchStream {}
                 _ = await self?.removeSessionIfCurrent(fingerprint: peer.fingerprint, sessionID: sessionID)
             }
             await session.start()
+            if let displaced {
+                await displaced.session.close()
+            }
         } catch {
             await pipe.close()
         }

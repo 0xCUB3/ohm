@@ -8,6 +8,8 @@ import OhmCore
 /// before dispatching to a modular `LinkCapability`.
 public actor LinkSession {
     private static let maxConcurrentCalls = 16
+    private static let maxConcurrentControlCalls = 16
+    private static let controlMethods: Set<String> = ["stop", "answerApproval", "answer"]
 
     public let channel: SecureChannel
     public private(set) var gate: DeviceLinkGate
@@ -15,6 +17,8 @@ public actor LinkSession {
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
     private var pendingTimeouts: [UUID: Task<Void, Never>] = [:]
     private var inFlightCallTasks: [UUID: Task<Void, Never>] = [:]
+    private var regularInFlightCallIDs: Set<UUID> = []
+    private var controlInFlightCallIDs: Set<UUID> = []
     private var eventSubscribers:
         [UUID: (capability: String, sessionID: UUID?, continuation: AsyncStream<LinkStreamEvent>.Continuation)] = [:]
     private var receiveTask: Task<Void, Never>?
@@ -144,6 +148,8 @@ public actor LinkSession {
             task.cancel()
         }
         inFlightCallTasks.removeAll()
+        regularInFlightCallIDs.removeAll()
+        controlInFlightCallIDs.removeAll()
         for (_, task) in pendingTimeouts {
             task.cancel()
         }
@@ -177,7 +183,7 @@ public actor LinkSession {
                 let message = try await channel.receive()
                 switch message {
                 case .call(let call):
-                    dispatchIncomingCall(call)
+                    await dispatchIncomingCall(call)
                 case .reply(let reply):
                     pendingTimeouts.removeValue(forKey: reply.callID)?.cancel()
                     if let cont = pendingReplies.removeValue(forKey: reply.callID) {
@@ -206,16 +212,28 @@ public actor LinkSession {
     }
 
     /// Dispatches incoming RPC calls concurrently (bounded and tracked by `callID`) so a slow
-    /// request never blocks control calls (`stop`, `answerApproval`), `ping`, or `goodbye`, while
-    /// `.event` frames stay strictly ordered on the receive loop.
-    private func dispatchIncomingCall(_ call: LinkCall) {
+    /// request never blocks control calls (`stop`, `answerApproval`, `answer`, `approvals.respond`),
+    /// `ping`, or `goodbye`, while `.event` frames stay strictly ordered on the receive loop.
+    private static func isControlCall(_ call: LinkCall) -> Bool {
+        controlMethods.contains(call.method) || (call.capability == "approvals" && call.method == "respond")
+    }
+
+    private func dispatchIncomingCall(_ call: LinkCall) async {
         guard !isClosed, inFlightCallTasks[call.callID] == nil else { return }
-        guard inFlightCallTasks.count < Self.maxConcurrentCalls else {
+        let isControl = Self.isControlCall(call)
+        let hasSlot =
+            isControl
+            ? controlInFlightCallIDs.count < Self.maxConcurrentControlCalls
+            : regularInFlightCallIDs.count < Self.maxConcurrentCalls
+        guard hasSlot else {
             let reply = LinkReply.failure(callID: call.callID, message: "Too many concurrent requests.")
-            Task { [weak self] in
-                await self?.sendReply(reply, forCallID: call.callID)
-            }
+            await sendReply(reply, forCallID: call.callID)
             return
+        }
+        if isControl {
+            controlInFlightCallIDs.insert(call.callID)
+        } else {
+            regularInFlightCallIDs.insert(call.callID)
         }
         inFlightCallTasks[call.callID] = Task { [weak self] in
             await self?.serveAndReply(call)
@@ -223,7 +241,11 @@ public actor LinkSession {
     }
 
     private func serveAndReply(_ call: LinkCall) async {
-        defer { inFlightCallTasks.removeValue(forKey: call.callID) }
+        defer {
+            inFlightCallTasks.removeValue(forKey: call.callID)
+            regularInFlightCallIDs.remove(call.callID)
+            controlInFlightCallIDs.remove(call.callID)
+        }
         guard !isClosed, !Task.isCancelled else { return }
         let reply = await handleIncomingCall(call)
         guard !isClosed, !Task.isCancelled else { return }
