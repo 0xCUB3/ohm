@@ -31,20 +31,12 @@ extension BrowserCredentialSession {
         try await fillGeneratedPassword(password, for: requestID, evaluate: Self.evaluator(in: webView))
     }
 
-    func fillValues(_ values: [BrowserAutofillValue], for requestID: UUID, in webView: WKWebView) async throws {
-        try await fillValues(values, for: requestID, evaluate: Self.evaluator(in: webView))
-    }
-
     func currentUsername(for requestID: UUID, in webView: WKWebView) async -> String? {
         await currentUsername(for: requestID, evaluate: Self.evaluator(in: webView))
     }
 
     func holdKeys(_ hold: Bool, for requestID: UUID, in webView: WKWebView) async {
         await holdKeys(hold, for: requestID, evaluate: Self.evaluator(in: webView))
-    }
-
-    func focusAdjacentField(_ step: Int, in webView: WKWebView) async -> Bool? {
-        await focusAdjacentField(step, evaluate: Self.evaluator(in: webView))
     }
 
     /// Evaluates in the credential bridge's world of `webView`'s current main

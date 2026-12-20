@@ -32,16 +32,6 @@ final class BrowserAppPreferenceStore {
         set { set { $0.startup = newValue } }
     }
 
-    var offersTranslation: Bool {
-        get { preferences.offersTranslation }
-        set { set { $0.offersTranslation = newValue } }
-    }
-
-    var automaticallyTranslates: Bool {
-        get { preferences.automaticallyTranslates }
-        set { set { $0.automaticallyTranslates = newValue } }
-    }
-
     var checksSpelling: Bool {
         get { preferences.checksSpelling }
         set { set { $0.checksSpelling = newValue } }
@@ -167,31 +157,6 @@ final class BrowserAppPreferenceStore {
         self.browser = browser
         guard browser.workspaceModel?.appPreferences == nil else { return }
         browser.sendAppPreferences(ImportAppPreferences(workspaceID: browser.family.workspaceID, legacy: legacy))
-    }
-
-    // MARK: - Actions - Translation
-
-    /// Records a source language's choice through the core's alias rules. An
-    /// unbound store has no core to apply them and keeps its rules.
-    func setTranslationRule(sourceID: String, targetID: String, isEnabled: Bool) {
-        guard let browser else { return }
-        browser.sendAppPreferences(
-            SetTranslationRule(
-                workspaceID: browser.family.workspaceID, sourceLanguage: sourceID, targetLanguage: targetID,
-                isEnabled: isEnabled))
-    }
-
-    /// Whether pages in `translation`'s source language translate into its
-    /// target by themselves, as Always Translate turns on.
-    func alwaysTranslates(_ translation: BrowserPageTranslation) -> Bool {
-        automaticallyTranslates && preferences.translationRules.decision(for: translation.sourceID)?.target != nil
-    }
-
-    /// Turns Always Translate on or off for `translation`'s source language,
-    /// which turns automatic translation on too.
-    func setAlwaysTranslates(_ enabled: Bool, _ translation: BrowserPageTranslation) {
-        setTranslationRule(sourceID: translation.sourceID, targetID: translation.targetID, isEnabled: enabled)
-        if enabled { automaticallyTranslates = true }
     }
 
     // MARK: - Actions - Commands

@@ -86,15 +86,7 @@ extension BrowserPlatformPage {
     var credentialFillRequest: BrowserCredentialFillRequest? { credentialState.fillRequest }
     var credentialSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.saveCandidate }
     var credentialHeldSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.heldSaveCandidate }
-    var autofillSaveCandidate: BrowserAutofillSaveCandidate? { credentialState.autofillSaveCandidate }
     var credentialKeyPress: BrowserCredentialKeyPress? { credentialState.keyPress }
-
-    /// The login the page last filled, whose code a code step offers first.
-    var lastFilledCredentialID: UUID? { credentialState.lastFilledCredentialID }
-
-    func dismissAutofillSaveCandidate() {
-        credentialState.dismissAutofillSaveCandidate()
-    }
 
     func dismissCredentialFillRequest() {
         credentialState.dismissFillRequest()
@@ -120,11 +112,6 @@ extension BrowserPlatformPage {
     func fillCredential(_ credential: BrowserCredential, for requestID: UUID) async throws {
         guard let evaluate = credentialEvaluator else { throw CredentialVaultError.credentialManagerDisabled }
         try await credentialSession.fill(credential, for: requestID, evaluate: evaluate)
-    }
-
-    func fillAutofillValues(_ values: [BrowserAutofillValue], for requestID: UUID) async throws {
-        guard let evaluate = credentialEvaluator else { throw CredentialVaultError.credentialManagerDisabled }
-        try await credentialSession.fillValues(values, for: requestID, evaluate: evaluate)
     }
 
     func fillGeneratedPassword(_ password: String, for requestID: UUID) async throws {
