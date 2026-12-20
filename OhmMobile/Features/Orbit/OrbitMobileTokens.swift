@@ -714,6 +714,9 @@ struct OrbitMobilePeekOverlay: View {
                 .task(id: request.id) {
                     prepareLease(for: request, in: space)
                 }
+                .onDisappear {
+                    activeLease = nil
+                }
             }
         }
         .sensoryFeedback(.impact(weight: .light), trigger: dismissHapticCount)

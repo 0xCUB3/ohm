@@ -207,7 +207,7 @@ struct OrbitMobileCommandPalette: View {
             refreshSearch()
             adoptInlineAskDraftIfNeeded()
         }
-        .onChange(of: inlineAskRestoredDraft) { _, _ in
+        .onChange(of: inlineAskRestoredDraft, initial: true) { _, _ in
             adoptInlineAskDraftIfNeeded()
         }
         .onAppear {
@@ -519,6 +519,7 @@ struct OrbitMobileCommandPalette: View {
                                     session.query = prompt
                                     isInputFocused = true
                                 },
+                                onOpenSettings: onOpenDevicesSettings,
                                 showsShareButton: true
                             )
                             .id(turn.id)
@@ -1081,6 +1082,8 @@ struct OrbitMobileCommandPalette: View {
         switch action {
         case .copyText(let text):
             UIPasteboard.general.string = text
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            pages.notices.show(.copied)
             onDismiss()
         case .switchToTab(let tabID):
             switchToUnlockedTab(tabID)

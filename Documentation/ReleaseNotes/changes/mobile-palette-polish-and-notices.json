@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mobile-palette-ask-and-copy-polish",
+      "category": "improved",
+      "message": "Open Settings directly from failed inline Ask turns in the command palette, restore queued drafts immediately when reopening an active Ask session, and show transient notices with haptic feedback when copying results or page items.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mobile-locked-space-downloads-and-peek-cleanup",
+      "category": "fixed",
+      "message": "Dismiss the Downloads sheet when its Space locks and release Peek page previews as soon as they close or lock.",
+      "platforms": ["ios"]
+    }
+  ]
+}
