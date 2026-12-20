@@ -9,7 +9,6 @@ enum OrbitSettingsPlatform {
     static let applicationDidBecomeActiveNotification = NSApplication.didBecomeActiveNotification
     static let windowBackgroundColor = Color(nsColor: .windowBackgroundColor)
     static let underPageBackgroundColor = Color(nsColor: .underPageBackgroundColor)
-    static let controlBackgroundColor = Color(nsColor: .controlBackgroundColor)
     static let separatorColor = Color(nsColor: .separatorColor)
 
     // MARK: - Actions - Pasteboard & System

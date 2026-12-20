@@ -1,0 +1,297 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Native Keyboard-Driven Input Field
+
+struct OrbitPaletteTextField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    var inlineSuffix: String = ""
+    let focusRevision: Int
+    let selectAllOnFocus: Bool
+    var onMoveUp: (() -> Void)?
+    var onMoveDown: (() -> Void)?
+    let onReturn: (NSEvent.ModifierFlags) -> Void
+    let onEscape: () -> Void
+    /// Tab's own action; returning false lets Tab move the selection down as before.
+    var onTab: (() -> Bool)? = nil
+    var onAcceptInlineCompletion: (() -> Void)? = nil
+    var onDeleteInlineCompletion: (() -> Void)? = nil
+    var onFieldChange: ((NSTextField?) -> Void)? = nil
+
+    func makeNSView(context: Context) -> FocusablePaletteTextField {
+        let field = FocusablePaletteTextField(string: text)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 15, weight: .regular)
+        field.placeholderString = placeholder
+        field.lineBreakMode = .byClipping
+        field.maximumNumberOfLines = 1
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.delegate = context.coordinator
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        context.coordinator.field = field
+        onFieldChange?(field)
+        return field
+    }
+
+    func updateNSView(_ field: FocusablePaletteTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.placeholderString != placeholder {
+            field.placeholderString = placeholder
+        }
+
+        let desiredDisplay = text + inlineSuffix
+        if let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() {
+            let currentSelection = editor.selectedRange()
+            let typedLen = text.utf16.count
+            let suffixLen = inlineSuffix.utf16.count
+            let desiredSelection = NSRange(location: typedLen, length: suffixLen)
+
+            if suffixLen > 0 {
+                let caretAtEndOfTyped =
+                    currentSelection.location == typedLen
+                    && (currentSelection.length == 0
+                        || currentSelection.location + currentSelection.length == editor.string.utf16.count)
+                if editor.string != desiredDisplay || currentSelection != desiredSelection {
+                    if caretAtEndOfTyped || editor.string == text {
+                        context.coordinator.applyProgrammatic(
+                            field: field, editor: editor, value: desiredDisplay, selection: desiredSelection)
+                    }
+                }
+            } else if editor.string != text {
+                context.coordinator.applyProgrammatic(
+                    field: field,
+                    editor: editor,
+                    value: text,
+                    selection: NSRange(location: typedLen, length: 0)
+                )
+            }
+        } else if field.stringValue != desiredDisplay {
+            context.coordinator.isApplyingProgrammatic = true
+            field.stringValue = desiredDisplay
+            context.coordinator.isApplyingProgrammatic = false
+        }
+
+        if context.coordinator.lastFocusRevision != focusRevision {
+            context.coordinator.lastFocusRevision = focusRevision
+            field.requestFocus(selectAll: selectAllOnFocus)
+        }
+    }
+
+    static func dismantleNSView(_ field: FocusablePaletteTextField, coordinator: Coordinator) {
+        coordinator.stopMonitor()
+        coordinator.parent.onFieldChange?(nil)
+        if field.delegate === coordinator { field.delegate = nil }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    // MARK: - Types
+
+    @MainActor
+    final class FocusablePaletteTextField: NSTextField {
+        private var pendingFocus = false
+        private var pendingSelectAll = false
+
+        func requestFocus(selectAll: Bool) {
+            pendingFocus = true
+            pendingSelectAll = selectAll
+            applyFocusIfInWindow()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil && pendingFocus {
+                applyFocusIfInWindow()
+            }
+        }
+
+        private func applyFocusIfInWindow() {
+            guard let window else { return }
+            let selectAll = pendingSelectAll
+            let expectedText = stringValue
+            pendingFocus = false
+            window.makeFirstResponder(self)
+            applySelection(selectAll: selectAll)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let win = self.window, self.stringValue == expectedText else { return }
+                if win.firstResponder !== self.currentEditor() {
+                    win.makeFirstResponder(self)
+                    self.applySelection(selectAll: selectAll)
+                }
+            }
+        }
+
+        private func applySelection(selectAll: Bool) {
+            if selectAll {
+                currentEditor()?.selectAll(nil)
+            } else if let editor = currentEditor() {
+                let len = stringValue.utf16.count
+                editor.selectedRange = NSRange(location: len, length: 0)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        private static let returnKeyCodes: Set<UInt16> = [36, 76]
+
+        var parent: OrbitPaletteTextField
+        weak var field: NSTextField?
+        var lastFocusRevision: Int = -1
+        var isApplyingProgrammatic = false
+        private var keyMonitor: Any?
+
+        init(parent: OrbitPaletteTextField) {
+            self.parent = parent
+        }
+
+        func applyProgrammatic(
+            field: NSTextField,
+            editor: NSTextView,
+            value: String,
+            selection: NSRange
+        ) {
+            isApplyingProgrammatic = true
+            field.stringValue = value
+            editor.string = value
+            editor.setSelectedRange(selection)
+            isApplyingProgrammatic = false
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            if let editor = field?.currentEditor() as? NSTextView {
+                editor.isAutomaticQuoteSubstitutionEnabled = false
+                editor.isAutomaticDashSubstitutionEnabled = false
+                editor.isAutomaticTextCompletionEnabled = false
+                editor.isAutomaticSpellingCorrectionEnabled = false
+            }
+            startMonitor()
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard !isApplyingProgrammatic, let field else { return }
+            let value = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+            if parent.text != value {
+                parent.text = value
+            }
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            stopMonitor()
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
+            let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+            switch selector {
+            case #selector(NSResponder.deleteBackward(_:)) where hasHighlightedInlineSuffix(in: textView):
+                if let field {
+                    applyProgrammatic(
+                        field: field,
+                        editor: textView,
+                        value: parent.text,
+                        selection: NSRange(location: parent.text.utf16.count, length: 0)
+                    )
+                }
+                parent.onDeleteInlineCompletion?()
+                return true
+            case #selector(NSResponder.moveRight(_:)) where hasHighlightedInlineSuffix(in: textView):
+                let accepted = parent.text + parent.inlineSuffix
+                if let field {
+                    applyProgrammatic(
+                        field: field,
+                        editor: textView,
+                        value: accepted,
+                        selection: NSRange(location: accepted.utf16.count, length: 0)
+                    )
+                }
+                parent.onAcceptInlineCompletion?()
+                return true
+            case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
+                if let up = parent.onMoveUp {
+                    up()
+                    return true
+                }
+                return selector == #selector(NSResponder.insertBacktab(_:)) && parent.onTab?() == true
+            case #selector(NSResponder.insertTab(_:)) where parent.onTab?() == true:
+                return true
+            case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
+                guard let down = parent.onMoveDown else { return false }
+                down()
+                return true
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                syncLiveText()
+                parent.onReturn(modifiers)
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onEscape()
+                return true
+            default:
+                return false
+            }
+        }
+
+        func stopMonitor() {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+            }
+            keyMonitor = nil
+        }
+
+        private func hasHighlightedInlineSuffix(in textView: NSTextView) -> Bool {
+            guard !parent.inlineSuffix.isEmpty else { return false }
+            let range = textView.selectedRange()
+            return range.location == parent.text.utf16.count && range.length == parent.inlineSuffix.utf16.count
+                && textView.string == parent.text + parent.inlineSuffix
+        }
+
+        private func syncLiveText() {
+            guard let field else { return }
+            if let editor = field.currentEditor() as? NSTextView, hasHighlightedInlineSuffix(in: editor) {
+                return
+            }
+            let latest = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+            if parent.text != latest {
+                parent.text = latest
+            }
+        }
+
+        private func startMonitor() {
+            guard keyMonitor == nil else { return }
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let window = event.window
+                let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                let keyCode = event.keyCode
+                let consumed = MainActor.assumeIsolated { () -> Bool in
+                    guard let self, let field = self.field, let editor = field.currentEditor(),
+                        window === field.window, window?.firstResponder === editor
+                    else { return false }
+
+                    if Self.returnKeyCodes.contains(keyCode),
+                        !mods.intersection([.command, .shift, .option]).isEmpty,
+                        (editor as? NSTextInputClient)?.hasMarkedText() != true
+                    {
+                        self.syncLiveText()
+                        self.parent.onReturn(mods)
+                        return true
+                    }
+
+                    return false
+                }
+                return consumed ? nil : event
+            }
+        }
+
+        isolated deinit {
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+            }
+        }
+    }
+}
