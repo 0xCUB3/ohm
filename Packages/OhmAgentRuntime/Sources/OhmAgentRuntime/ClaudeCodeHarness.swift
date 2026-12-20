@@ -4,7 +4,7 @@ import Synchronization
 
 /// Transport A: Claude Code (`2.1.x`) NDJSON streaming subprocess adapter.
 /// Spawns `claude` in its own process group (`POSIX_SPAWN_SETPGROUP`), passes `--mcp-config`
-/// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + 60s idle hibernation.
+/// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + warm-session idle hibernation.
 public actor ClaudeCodeHarness: HarnessTransport {
     public nonisolated let kind: HarnessKind = .claudeCode
 
@@ -66,6 +66,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let warmIdleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
     private var activePID: pid_t?
     private var mcpConfigTempDir: URL?
@@ -84,13 +85,15 @@ public actor ClaudeCodeHarness: HarnessTransport {
         executablePath: String,
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 60.0,
+        idleTimeoutSeconds: TimeInterval = 180.0,
+        warmIdleTimeoutSeconds: TimeInterval = 600.0,
         extraEnvironment: [String: String] = [:]
     ) {
         self.executablePath = executablePath
         self.ohmBinaryPath = ohmBinaryPath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
         self.extraEnvironment = extraEnvironment
     }
 
@@ -179,13 +182,21 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         await self.setActivePID(warmPID)
                         var state = StreamState()
                         var sawResult = false
+                        var markedStarted = false
                         let lastActivity = ActivityClock()
-                        let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
+                        let watchdog = lastActivity.startWatchdog(
+                            timeoutSeconds: idleTimeout,
+                            isBusy: request.isToolCallBusy
+                        ) {
                             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
                         }
                         while !Task.isCancelled,
                             let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: lastActivity)
                         {
+                            if !markedStarted, request.persistSession {
+                                markedStarted = true
+                                await self.markSessionStarted(request.sessionID)
+                            }
                             let isResult = Self.processLine(
                                 line, request: request, state: &state, deferFailure: true, continuation: continuation)
                             if state.sawFailure { break }
@@ -197,7 +208,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         watchdog.cancel()
 
                         let canPark = sawResult && !state.sawFailure && !Task.isCancelled && request.persistSession
-                        if canPark { await self.markSessionStarted(request.sessionID) }
+                        if canPark, !markedStarted { await self.markSessionStarted(request.sessionID) }
                         if canPark, SubprocessLifecycle.isRunning(warm.child.pid) {
                             if !(await self.parkWarmSession(warm)) { Self.cleanupWarm(warm) }
                         } else {
@@ -275,7 +286,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 await self.recordSpawn(pid: childPID)
                 var state = StreamState()
                 let lastActivity = ActivityClock()
-                let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
+                let watchdog = lastActivity.startWatchdog(
+                    timeoutSeconds: idleTimeout,
+                    isBusy: request.isToolCallBusy
+                ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
                 var overflowBytes: Int?
@@ -361,7 +375,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
 
     private func scheduleIdleReap() {
         idleReapTask?.cancel()
-        let timeoutNs = UInt64(idleTimeoutSeconds * 1_000_000_000)
+        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }

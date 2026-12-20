@@ -106,4 +106,34 @@ struct MultiTurnAnswerHygieneTests {
         #expect(deltas(events) == ["Let me check the table.", "Jensen first, Jackson last"])
         #expect(events.last == .completed(finalText: "Jensen first, Jackson last"))
     }
+
+    @Test("Codex app-server: commentary routes to reasoningDelta and stays out of final answer")
+    func codexAppServerCommentaryRoutesToReasoning() {
+        var state = CodexHarness.AppServerTurnState()
+        let started = state.processNotification(
+            method: "item/started",
+            params: ["item": ["id": "c1", "type": "agentMessage", "phase": "commentary"]])
+        #expect(started.isEmpty)
+
+        let delta = state.processNotification(
+            method: "item/agentMessage/delta",
+            params: ["itemId": "c1", "delta": "Checking the table first."])
+        #expect(delta == [.reasoningDelta("Checking the table first.")])
+
+        let completed = state.processNotification(
+            method: "item/completed",
+            params: [
+                "item": [
+                    "id": "c1", "type": "agentMessage", "phase": "commentary", "text": "Checking the table first.",
+                ]
+            ])
+        #expect(completed.isEmpty)
+        #expect(state.finalText.isEmpty)
+
+        let finalCompleted = state.processNotification(
+            method: "item/completed",
+            params: ["item": ["id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "42"]])
+        #expect(finalCompleted == [.textDelta("42")])
+        #expect(state.finalText == "42")
+    }
 }

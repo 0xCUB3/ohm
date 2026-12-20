@@ -799,4 +799,84 @@ struct AgentRuntimeHardeningTests {
         await replacement.stop()
         #expect(lstat(socketURL.path, &replacementStat) != 0)
     }
+
+    @Test("ActivityClock watchdog stays alive while isBusy returns true, then fires once idle")
+    func watchdogPausesWhileToolCallBusy() async {
+        let clock = ActivityClock()
+        let busy = Mutex(true)
+        let fired = Mutex(false)
+        let watchdog = clock.startWatchdog(
+            timeoutSeconds: 0.12,
+            isBusy: { busy.withLock { $0 } }
+        ) {
+            fired.withLock { $0 = true }
+        }
+        defer { watchdog.cancel() }
+
+        try? await Task.sleep(for: .milliseconds(260))
+        #expect(!fired.withLock { $0 })
+
+        busy.withLock { $0 = false }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(!fired.withLock { $0 })
+
+        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(fired.withLock { $0 })
+    }
+
+    @Test("Claude marks persisted session started on first stdout line so an interrupted turn resumes")
+    func claudeMarksSessionStartedOnFirstStdoutLine() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ohm-claude-steer-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("argv.log")
+        let scriptURL = dir.appendingPathComponent("fake-claude.py")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, time
+        with open(\(String(reflecting: logURL.path)), "a") as f:
+            f.write(json.dumps(sys.argv[1:]) + "\\n")
+        _ = sys.stdin.readline()
+        print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
+        if "--resume" in sys.argv:
+            print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
+        else:
+            time.sleep(5)
+        """.write(to: scriptURL, atomically: true, encoding: .utf8)
+        chmod(scriptURL.path, 0o755)
+
+        let harness = ClaudeCodeHarness(executablePath: scriptURL.path, idleTimeoutSeconds: 10.0)
+        let sessionID = UUID()
+        let stream1 = await harness.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "turn 1", persistSession: true))
+        var sawInit = false
+        for await event in stream1 {
+            if case .modelResolved = event {
+                sawInit = true
+                await harness.stop()
+                break
+            }
+        }
+        #expect(sawInit)
+
+        let stream2 = await harness.start(
+            request: HarnessRequest(sessionID: sessionID, prompt: "turn 2", persistSession: true))
+        var finalText: String?
+        for await event in stream2 {
+            if case .completed(let text) = event { finalText = text }
+        }
+        #expect(finalText == "resumed")
+
+        let lines = try String(contentsOf: logURL, encoding: .utf8)
+            .split(separator: "\n")
+            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
+        #expect(lines.count == 2)
+        #expect(lines[0].contains("--session-id") && !lines[0].contains("--resume"))
+        #expect(lines[1].contains("--resume") && lines[1].contains(sessionID.uuidString))
+    }
 }

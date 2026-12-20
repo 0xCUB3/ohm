@@ -45,7 +45,7 @@ public struct CodexThreadUsage: Sendable, Equatable {
 
 /// Transport B: Codex adapter supporting persistent `app-server` (`stdio://`) and `exec --json` fallback.
 /// Spawns `codex` in its own process group (`POSIX_SPAWN_SETPGROUP`), parses JSONL events,
-/// and supports `stop()` (`killpg` + reap) and 60s idle hibernation.
+/// and supports `stop()` (`killpg` + reap) and warm-session idle hibernation.
 public actor CodexHarness: HarnessTransport {
     public nonisolated let kind: HarnessKind = .codex
 
@@ -133,6 +133,7 @@ public actor CodexHarness: HarnessTransport {
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
+    private let warmIdleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
     private var activePID: pid_t?
     private let liveHandshakePID = LivePIDBox()
@@ -156,7 +157,8 @@ public actor CodexHarness: HarnessTransport {
         mode: CodexTransportMode = .execJSON,
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
-        idleTimeoutSeconds: TimeInterval = 60.0,
+        idleTimeoutSeconds: TimeInterval = 180.0,
+        warmIdleTimeoutSeconds: TimeInterval = 600.0,
         priorThreadUsage: CodexThreadUsage? = nil,
         extraEnvironment: [String: String] = [:]
     ) {
@@ -167,6 +169,7 @@ public actor CodexHarness: HarnessTransport {
         self.ohmBinaryPath = ohmBinaryPath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
+        self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
         self.priorThreadUsage = priorThreadUsage
         self.extraEnvironment = extraEnvironment
     }
@@ -332,7 +335,10 @@ public actor CodexHarness: HarnessTransport {
                 var stderrOrRawTail = ""
                 var sawFailure = false
                 let lastActivity = ActivityClock()
-                let watchdog = lastActivity.startWatchdog(timeoutSeconds: idleTimeout) {
+                let watchdog = lastActivity.startWatchdog(
+                    timeoutSeconds: idleTimeout,
+                    isBusy: request.isToolCallBusy
+                ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
                 var overflowBytes: Int?
@@ -494,7 +500,7 @@ public actor CodexHarness: HarnessTransport {
 
     private func scheduleIdleReap() {
         idleReapTask?.cancel()
-        let timeoutNs = UInt64(idleTimeoutSeconds * 1_000_000_000)
+        let timeoutNs = UInt64(warmIdleTimeoutSeconds * 1_000_000_000)
         idleReapTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: timeoutNs)
             guard !Task.isCancelled else { return }
@@ -975,7 +981,10 @@ public actor CodexHarness: HarnessTransport {
         var turnErrorMessage: String?
 
         let clock = ActivityClock()
-        let watchdog = clock.startWatchdog(timeoutSeconds: idleTimeout) {
+        let watchdog = clock.startWatchdog(
+            timeoutSeconds: idleTimeout,
+            isBusy: request.isToolCallBusy
+        ) {
             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
         }
         defer { watchdog.cancel() }
@@ -1130,7 +1139,10 @@ public actor CodexHarness: HarnessTransport {
                     let phase = item["phase"] as? String
                     if phase == "commentary" {
                         commentaryItemIDs.insert(itemID)
-                        bufferedDeltasByItemID.removeValue(forKey: itemID)
+                        if let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID), !buffered.isEmpty {
+                            streamedReasoningItemIDs.insert(itemID)
+                            return [.reasoningDelta(buffered)]
+                        }
                     } else if phase == nil || phase == "final_answer" || phase == "partial_answer" {
                         streamableItemIDs.insert(itemID)
                         if let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID), !buffered.isEmpty {
@@ -1165,7 +1177,10 @@ public actor CodexHarness: HarnessTransport {
             case "item/agentMessage/delta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                if !itemID.isEmpty && commentaryItemIDs.contains(itemID) { return [] }
+                if !itemID.isEmpty && commentaryItemIDs.contains(itemID) {
+                    streamedReasoningItemIDs.insert(itemID)
+                    return [.reasoningDelta(delta)]
+                }
                 if !itemID.isEmpty && !streamableItemIDs.contains(itemID) {
                     bufferedDeltasByItemID[itemID, default: ""].append(delta)
                     return []
@@ -1197,7 +1212,17 @@ public actor CodexHarness: HarnessTransport {
                 } else if itemType == "agentMessage" {
                     let phase = item["phase"] as? String
                     let buffered = bufferedDeltasByItemID.removeValue(forKey: itemID) ?? ""
-                    if phase == "commentary" || commentaryItemIDs.contains(itemID) { return [] }
+                    if phase == "commentary" || commentaryItemIDs.contains(itemID) {
+                        if !streamedReasoningItemIDs.contains(itemID) {
+                            let commentaryText =
+                                (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? buffered
+                            if !commentaryText.isEmpty {
+                                streamedReasoningItemIDs.insert(itemID)
+                                return [.reasoningDelta(commentaryText)]
+                            }
+                        }
+                        return []
+                    }
                     if !streamedItemIDs.contains(itemID) {
                         let completedText = (item["text"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? buffered
                         if !completedText.isEmpty {
@@ -1576,6 +1601,9 @@ public actor CodexHarness: HarnessTransport {
                 itemType == "agent_message" || itemType == "message"
             {
                 if let text = item["text"] as? String, !text.isEmpty {
+                    if (item["phase"] as? String) == "commentary" {
+                        return [.reasoningDelta(text)]
+                    }
                     let delta = finalText.isEmpty ? text : "\n\n\(text)"
                     finalText.append(delta)
                     return [.textDelta(delta)]

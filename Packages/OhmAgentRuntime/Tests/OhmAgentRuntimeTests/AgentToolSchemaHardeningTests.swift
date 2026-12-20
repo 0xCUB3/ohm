@@ -16,6 +16,7 @@ private actor HardeningTestBridge: OhmBrowserBridge {
     var recordedExpectedGenerations: [Int?] = []
     var rejectStaleGeneration = false
     var recordedEvaluations: [(expression: String, inPageWorld: Bool, expectedOrigin: String?)] = []
+    var recordedEngineSwitches: [(tabID: UUID, compatibility: Bool)] = []
     var seenApprovalRequests: [AgentApprovalRequest] = []
 
     init(url: String = "https://app.example/home", title: String = "App", paragraphs: [String] = ["Hello"]) {
@@ -174,7 +175,10 @@ private actor HardeningTestBridge: OhmBrowserBridge {
     }
     func closeTab(id: UUID) async -> Bool { true }
     func focusTab(id: UUID) async -> Bool { true }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { true }
+    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
+        recordedEngineSwitches.append((tabID: tabID, compatibility: compatibility))
+        return true
+    }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {
@@ -683,5 +687,63 @@ struct AgentToolSchemaHardeningTests {
         #expect(approvals.count == 1)
         #expect(approvals[0].ref == "g2-f2-e1")
         #expect(await bridge.recordedActions.map(\.ref) == ["g2-f0-e1", "g2-f2-e1"])
+    }
+
+    @Test("Actionable AgentDispatchError descriptions, tabOutOfScope, and read-only loop-breaker exemption")
+    func actionableErrorsAndReadOnlyExemption() async {
+        let bridge = HardeningTestBridge()
+        let otherTab = UUID()
+        let dispatcher = AgentToolDispatcher(bridge: bridge, loopThreshold: 3)
+
+        // Read-only polling never trips the loop breaker.
+        for _ in 0..<5 {
+            let res = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"))
+            #expect(!res.isError)
+        }
+        for _ in 0..<5 {
+            let res = await dispatcher.dispatch(AgentToolCall(name: "browser_tabs", argumentsJSON: "{}"))
+            #expect(!res.isError)
+        }
+
+        // A non-private tab outside attachedTabIDs reports tabOutOfScope, not privateSpaceReadBlocked.
+        let desc = AgentDispatchError.tabOutOfScope(tabID: otherTab).description
+        #expect(desc.contains(otherTab.uuidString) && desc.contains("outside this turn's attached tab scope"))
+        #expect(!AgentDispatchError.unknownTool("foo").description.contains("unknownTool("))
+        #expect(!AgentDispatchError.noTabSelected.description.contains("noTabSelected"))
+    }
+
+    @Test("browser_navigate reload with engine calls switchEngine")
+    func navigateReloadSwitchesEngine() async {
+        let bridge = HardeningTestBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let compat = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"action":"reload","engine":"compatibility"}"#))
+        #expect(!compat.isError)
+        #expect(compat.contentJSON.contains("compatibility"))
+
+        let def = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"action":"reload","engine":"default"}"#))
+        #expect(!def.isError)
+
+        let switches = await bridge.recordedEngineSwitches
+        #expect(switches.count == 2)
+        #expect(switches[0].compatibility == true && switches[0].tabID == bridge.tabID)
+        #expect(switches[1].compatibility == false && switches[1].tabID == bridge.tabID)
+    }
+
+    @Test("OhmContextLayer.turnContext includes tabID when provided")
+    func turnContextIncludesTabID() {
+        let id = UUID()
+        let text = OhmContextLayer.turnContext(
+            pageTitle: "Docs", pageAddress: "https://example.com", tabID: id, memory: .empty, isPrivateSpace: false)
+        #expect(text?.contains(id.uuidString) == true)
+        #expect(
+            OhmContextLayer.turnContext(
+                pageTitle: "Docs", pageAddress: "https://example.com", tabID: id, memory: .empty, isPrivateSpace: true)
+                == nil)
     }
 }

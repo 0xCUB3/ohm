@@ -499,6 +499,9 @@ public actor OhmUnixMCPServer {
     /// Authenticated connections, oldest first.
     public nonisolated var connectedClients: [MCPConnectedClient] { registry.connectedClients() }
 
+    /// True while any client session currently has at least one in-flight MCP request.
+    public nonisolated var hasActiveRequests: Bool { registry.hasActiveRequests() }
+
     /// Stop / `⌥⌘.`: answers every in-flight call with `{"kind": reason, ...}`, drops every connection, and keeps
     /// answering later calls the same way (so agents stop retrying) until `resumeClients()` or the next `start()`.
     public nonisolated func revokeAllClients(reason: String = OhmMCPProtocol.stoppedByUserKind) {
@@ -956,6 +959,7 @@ final class ClientSession: Sendable {
     }
 
     var identity: MCPClientIdentity? { state.withLock { $0.identity } }
+    var hasInFlightRequests: Bool { state.withLock { !$0.inFlight.isEmpty } }
 
     func authenticate(_ identity: MCPClientIdentity) {
         state.withLock { $0.identity = identity }
@@ -1186,5 +1190,10 @@ private final class ClientRegistry: Sendable {
                 session.identity.map { MCPConnectedClient(identity: $0, connectedAt: session.connectedAt) }
             }
             .sorted { $0.connectedAt < $1.connectedAt }
+    }
+
+    func hasActiveRequests() -> Bool {
+        let sessions = state.withLock { Array($0.sessions.values) }
+        return sessions.contains { $0.hasInFlightRequests }
     }
 }

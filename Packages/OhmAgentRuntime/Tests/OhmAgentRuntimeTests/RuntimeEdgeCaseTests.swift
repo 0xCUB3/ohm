@@ -357,7 +357,7 @@ struct ScopedReadAndApprovalWordTests {
         let error = await #expect(throws: (any Error).self) {
             _ = try await repl.evaluate("await page.locator('e5').click()", context: handsFree)
         }
-        #expect("\(String(describing: error))".contains("approvalRequired"), "\(String(describing: error))")
+        #expect("\(String(describing: error))".contains("Approval required"), "\(String(describing: error))")
         #expect(await bridge.base.recordedActions.isEmpty)
 
         _ = try await repl.evaluate("await page.locator('e1').click()", context: handsFree)

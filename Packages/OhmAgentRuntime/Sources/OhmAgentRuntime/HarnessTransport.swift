@@ -588,6 +588,7 @@ final class ActivityClock: Sendable {
 
     func startWatchdog(
         timeoutSeconds: TimeInterval,
+        isBusy: (@Sendable () -> Bool)? = nil,
         onTimeout: @escaping @Sendable () -> Void
     ) -> Task<Void, Never> {
         let pollNanoseconds = UInt64(min(0.5, max(0.01, timeoutSeconds / 4)) * 1_000_000_000)
@@ -595,6 +596,10 @@ final class ActivityClock: Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: pollNanoseconds)
                 if Task.isCancelled { break }
+                if isBusy?() == true {
+                    self.touch()
+                    continue
+                }
                 let timedOut = self.state.withLock {
                     $0.pausedCount == 0 && Date().timeIntervalSince($0.lastActivity) >= timeoutSeconds
                 }
@@ -890,6 +895,7 @@ public struct HarnessRequest: Sendable {
     public let mcpNonce: String?
     public let resumeSessionID: String?
     public let persistSession: Bool
+    public var isToolCallBusy: (@Sendable () -> Bool)?
 
     /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
     /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
@@ -1037,7 +1043,8 @@ public struct HarnessRequest: Sendable {
         mcpSocketPath: String? = nil,
         mcpNonce: String? = nil,
         resumeSessionID: String? = nil,
-        persistSession: Bool = false
+        persistSession: Bool = false,
+        isToolCallBusy: (@Sendable () -> Bool)? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -1054,6 +1061,7 @@ public struct HarnessRequest: Sendable {
         self.mcpNonce = mcpNonce
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.isToolCallBusy = isToolCallBusy
     }
 }
 

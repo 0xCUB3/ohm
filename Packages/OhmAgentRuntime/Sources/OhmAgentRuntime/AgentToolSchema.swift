@@ -224,12 +224,13 @@ public struct AgentPolicyContext: Sendable {
     }
 }
 
-public enum AgentDispatchError: Error, Sendable, Equatable {
+public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConvertible, LocalizedError {
     case unknownTool(String)
     case invalidArguments(String)
     case deniedByTrustDial(mode: TrustDialMode, tool: String)
     case privateSpaceMemoryBlocked
     case privateSpaceReadBlocked
+    case tabOutOfScope(tabID: UUID)
     case outOfScopeEgressBlocked(origin: String)
     case humanDriving
     case sessionStopped
@@ -239,6 +240,44 @@ public enum AgentDispatchError: Error, Sendable, Equatable {
     case noTabSelected
     case replUnavailable
     case computerUseBlocked(String)
+
+    public var description: String {
+        switch self {
+        case .unknownTool(let name):
+            return "Unknown tool '\(name)'. Call tools/list to see the available Ohm tools."
+        case .invalidArguments(let detail):
+            return detail
+        case .deniedByTrustDial(let mode, let tool):
+            return "'\(tool)' is not allowed in \(mode.rawValue) mode. Switch to Act or Full Access to run it."
+        case .privateSpaceMemoryBlocked:
+            return "Sovereign Memory is disabled inside Private Spaces."
+        case .privateSpaceReadBlocked:
+            return "Private Space tabs and data cannot be read or modified by agents."
+        case .tabOutOfScope(let tabID):
+            return
+                "Tab \(tabID.uuidString) is outside this turn's attached tab scope. Attach it or call browser_tabs to pick an attached tab."
+        case .outOfScopeEgressBlocked(let origin):
+            return "Action blocked because '\(origin)' is outside the allowed scope for this turn."
+        case .humanDriving:
+            return "Paused because the user is interacting with the tab. Wait for them to resume."
+        case .sessionStopped:
+            return "This agent session has been stopped. Start a new turn to continue."
+        case .dispatchGrantInvalidated:
+            return "A pending action grant was invalidated by a page change. Capture a fresh snapshot and retry."
+        case .approvalRequired(let request):
+            return "Approval required before running '\(request.toolName)': \(request.actionSummary)."
+        case .loopBreakerTripped(let tool, let count):
+            return "Stopped after \(count) identical consecutive '\(tool)' calls. Change arguments or inspect state."
+        case .noTabSelected:
+            return "No active browser tab is selected. Call browser_open or pass a tabID from browser_tabs."
+        case .replUnavailable:
+            return "The JavaScript REPL is unavailable in this environment."
+        case .computerUseBlocked(let detail):
+            return detail
+        }
+    }
+
+    public var errorDescription: String? { description }
 }
 
 extension DrivingSession {
@@ -374,9 +413,10 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "browser_navigate",
-            description: "Navigate a tab: `action` is goto (requires `url`), back, forward, or reload.",
+            description:
+                "Navigate a tab: `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default).",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"action":{"type":"string","enum":["goto","back","forward","reload"],"default":"goto"},"url":{"type":"string"}}}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"action":{"type":"string","enum":["goto","back","forward","reload"],"default":"goto"},"url":{"type":"string"},"engine":{"type":"string","enum":["compatibility","default"]}}}"#
         ),
         AgentToolDefinition(
             name: "browser_snapshot",
@@ -798,6 +838,12 @@ public actor AgentToolDispatcher {
 
     // MARK: - Actions - Dispatch
 
+    private static let loopBreakerExemptTools: Set<String> = [
+        "browser_snapshot", "browser_read", "browser_tabs", "browser_console", "browser_network",
+        "browser_screenshot", "memory_read", "memory_list", "workspace_read", "workspace_search",
+        "workspace_status", "vault_list",
+    ]
+
     public func dispatch(
         _ call: AgentToolCall,
         context: AgentPolicyContext = AgentPolicyContext()
@@ -808,15 +854,17 @@ public actor AgentToolDispatcher {
             }
             let args = try decodeArguments(call.argumentsJSON)
 
-            let signature = Self.callSignature(name: call.name, argumentsJSON: call.argumentsJSON)
-            if signature == lastCallSignature {
-                identicalCallStreak += 1
-            } else {
-                lastCallSignature = signature
-                identicalCallStreak = 1
-            }
-            if identicalCallStreak >= loopThreshold {
-                throw AgentDispatchError.loopBreakerTripped(tool: call.name, consecutiveCount: identicalCallStreak)
+            if !Self.loopBreakerExemptTools.contains(call.name) {
+                let signature = Self.callSignature(name: call.name, argumentsJSON: call.argumentsJSON)
+                if signature == lastCallSignature {
+                    identicalCallStreak += 1
+                } else {
+                    lastCallSignature = signature
+                    identicalCallStreak = 1
+                }
+                if identicalCallStreak >= loopThreshold {
+                    throw AgentDispatchError.loopBreakerTripped(tool: call.name, consecutiveCount: identicalCallStreak)
+                }
             }
 
             try enforceTrustDial(toolName: call.name, mode: context.trustDialMode)
@@ -848,8 +896,9 @@ public actor AgentToolDispatcher {
             return AgentToolResult(
                 callID: call.id, toolName: call.name, isError: true, contentJSON: encodeJSON(pausePayload))
         } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
             return AgentToolResult(
-                callID: call.id, toolName: call.name, isError: true, contentJSON: encodeJSON(["error": "\(error)"]))
+                callID: call.id, toolName: call.name, isError: true, contentJSON: encodeJSON(["error": message]))
         }
     }
 
@@ -890,6 +939,25 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let action = ((args["action"] as? String) ?? "goto").lowercased()
+            if action == "reload",
+                let rawEngine = (args["engine"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased(),
+                !rawEngine.isEmpty
+            {
+                let compatibility: Bool
+                switch rawEngine {
+                case "compatibility": compatibility = true
+                case "default", "webkit": compatibility = false
+                default:
+                    throw AgentDispatchError.invalidArguments(
+                        "browser_navigate reload engine must be 'compatibility' or 'default'")
+                }
+                let ok = await bridge.switchEngine(tabID: tabID, compatibility: compatibility)
+                invalidatePendingGrantsOnMutation()
+                return encodeJSON([
+                    "ok": ok, "tabID": tabID.uuidString, "engine": compatibility ? "compatibility" : "default",
+                ])
+            }
             let targetURL: URL?
             if action == "goto" {
                 guard let raw = args["url"] as? String, let url = URL(string: raw) else {
@@ -2321,7 +2389,7 @@ public actor AgentToolDispatcher {
             throw AgentDispatchError.privateSpaceReadBlocked
         }
         if !attachedTabIDs.isEmpty && !attachedTabIDs.contains(candidateID) {
-            throw AgentDispatchError.privateSpaceReadBlocked
+            throw AgentDispatchError.tabOutOfScope(tabID: candidateID)
         }
         return candidateID
     }

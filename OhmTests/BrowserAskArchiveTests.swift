@@ -762,6 +762,40 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testPreToolNarrationMovesIntoReasoningAndBufferedDeltasFlushBeforeTerminalEvents() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let thread = store.startThread()
+        store.send("Check the page", in: thread.id)
+        let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.reasoningDelta("Thinking first."))
+        backend.emit(.textDelta("Checking "))
+        backend.emit(.textDelta("the page."))
+        backend.emit(.stepStarted(id: "call-1", toolName: "browser_snapshot"))
+        backend.emit(.stepFinished(id: "call-1", isError: false))
+        backend.emit(.textDelta("Final "))
+        backend.emit(.textDelta("answer."))
+        backend.emit(.completed(nil))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == turnID }?.state == .done }
+
+        let turn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == turnID })
+        XCTAssertEqual(turn.reasoning, "Thinking first.\n\nChecking the page.")
+        XCTAssertEqual(turn.reply, "Final answer.")
+        XCTAssertEqual(turn.steps.count, 1)
+        XCTAssertTrue(turn.steps[0].isFinished)
+    }
+
+    @MainActor
     private func waitUntil(_ condition: @MainActor () -> Bool) async {
         for _ in 0..<200 {
             if condition() { return }

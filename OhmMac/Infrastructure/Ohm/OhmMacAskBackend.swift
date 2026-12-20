@@ -286,11 +286,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         // exit completely so it can no longer call `start`,
                         // then stop once more to join any late worker.
                         if let oldTransport = self.transports[request.threadID]?.transport {
-                            await oldTransport.stop()
+                            await self.stopCachedTransport(for: request.threadID, matching: oldTransport)
                         }
                         await prior.task.value
                         if let oldTransport = self.transports[request.threadID]?.transport {
-                            await oldTransport.stop()
+                            await self.stopCachedTransport(for: request.threadID, matching: oldTransport)
                         }
                     }
                 }
@@ -372,7 +372,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         host.activeTurn = (request.turnID, policy)
-        await prepareDispatcher(host.dispatcher, for: request.boundTabID)
+        await prepareDispatcher(host.dispatcher, for: request.boundTabID ?? request.page?.tabID)
         let validatedWorkspace = await host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
             return
@@ -405,17 +405,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 prompt = packet.wrapping(prompt)
             }
         }
+        let server = host.server
         let harnessRequest = HarnessRequest(
             sessionID: active.sessionID, prompt: prompt,
             dynamicContextPrompt: OhmContextLayer.turnContext(
-                pageTitle: request.page?.title, pageAddress: request.page?.address, memory: bundle,
+                pageTitle: request.page?.title, pageAddress: request.page?.address,
+                tabID: request.page?.tabID ?? request.boundTabID, memory: bundle,
                 isPrivateSpace: origin.access.isPrivateSpace),
             model: request.modelID,
             reasoningEffort: request.effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             workingDirectory: validatedWorkspace,
             policyContext: policy, permissionMode: request.fullAccess ? .fullAccess : .guardMode,
             mcpSocketPath: mcpSocketPath, mcpNonce: mcpNonce,
-            persistSession: true)
+            persistSession: true,
+            isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false })
         for await event in await active.transport.start(request: harnessRequest) {
             guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
             switch event {
@@ -473,7 +476,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         await threadHosts[threadID]?.server.cancelAllInFlightRequests()
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         guard let stoppingTransport, transports[threadID]?.transport === stoppingTransport else { return }
-        await stoppingTransport.stop()
+        await stopCachedTransport(for: threadID, matching: stoppingTransport)
     }
 
     func revokeLease(threadID: UUID, tabID: UUID?) async {
@@ -482,7 +485,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         turns.revoke(threadID: threadID)
         if let host = threadHosts[threadID] { host.activeTurn = nil }
         approvals.deny(threadID: threadID)
-        await transports[threadID]?.transport.stop()
+        await stopCachedTransport(for: threadID)
         if !hasActiveTurns { browser.release() }
     }
 
@@ -502,8 +505,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
             turns.revoke(threadID: threadID)
             threadHosts[threadID]?.activeTurn = nil
             guard let transport = transports[threadID]?.transport else { continue }
+            transports[threadID]?.handoffDelivered = false
             Task { await transport.stop() }
         }
+    }
+
+    /// Marks the thread's cached transport as needing a fresh handoff packet
+    /// before stopping it, so the next cold-started turn keeps full context.
+    private func stopCachedTransport(for threadID: UUID, matching expected: (any HarnessTransport)? = nil) async {
+        guard let entry = transports[threadID], expected == nil || entry.transport === expected else { return }
+        transports[threadID]?.handoffDelivered = false
+        await entry.transport.stop()
     }
 
     @discardableResult

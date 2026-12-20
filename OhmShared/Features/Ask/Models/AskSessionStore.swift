@@ -13,6 +13,7 @@ final class AskSessionStore {
     // MARK: - Static Variables
 
     private static let fullAccessKey = "ohm.ask.fullAccess"
+    private static let deltaBatchInterval: Duration = .milliseconds(50)
 
     // MARK: - Variables
 
@@ -687,10 +688,23 @@ final class AskSessionStore {
         let backend = backend(for: thread.hostDeviceID)
         let events = backend.run(request)
         running[turn.id] = Task { [weak self] in
+            let batcher = DeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
+                self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turn.id, in: id)
+            }
+            defer { batcher.cancel() }
             for await event in events {
                 guard !Task.isCancelled else { return }
-                self?.apply(event, to: turn.id, in: id)
+                switch event {
+                case .textDelta(let text):
+                    batcher.appendText(text)
+                case .reasoningDelta(let text):
+                    batcher.appendReasoning(text)
+                default:
+                    batcher.flush()
+                    self?.apply(event, to: turn.id, in: id)
+                }
             }
+            batcher.flush()
             self?.finish(turn.id, in: id)
         }
     }
@@ -1131,6 +1145,16 @@ final class AskSessionStore {
 
     // MARK: - Actions - Events
 
+    private func applyBufferedDeltas(text: String, reasoning: String, to turnID: UUID, in id: UUID) {
+        guard thread(id)?.turns.first(where: { $0.id == turnID })?.state.isRunning == true else { return }
+        setTurn(turnID, in: id) { turn in
+            if !reasoning.isEmpty { turn.reasoning += reasoning }
+            if !text.isEmpty { turn.reply += text }
+        }
+        if !reasoning.isEmpty { onTurnEvent?(id, turnID, .reasoningDelta(reasoning)) }
+        if !text.isEmpty { onTurnEvent?(id, turnID, .textDelta(text)) }
+    }
+
     private func apply(_ event: BrowserAskEvent, to turnID: UUID, in id: UUID) {
         guard thread(id)?.turns.first(where: { $0.id == turnID })?.state.isRunning == true else { return }
         switch event {
@@ -1147,6 +1171,12 @@ final class AskSessionStore {
             setTurn(turnID, in: id) { $0.modelTitle = title }
         case .stepStarted(let callID, let toolName):
             setTurn(turnID, in: id) { turn in
+                let narration = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !narration.isEmpty {
+                    let existing = turn.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
+                    turn.reasoning = existing.isEmpty ? narration : existing + "\n\n" + narration
+                    turn.reply = ""
+                }
                 if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
                     turn.steps[index].toolName = toolName
                 } else {
@@ -1349,5 +1379,72 @@ final class AskSessionStore {
             return "~" + String(path.dropFirst(home.count))
         }
         return path
+    }
+}
+
+/// Coalesces consecutive text and reasoning deltas so streaming updates
+/// mutate `threads` at most once per `interval` while flushing immediately
+/// before non-delta events and stream completion.
+@MainActor
+private final class DeltaBatcher {
+    // MARK: - Variables
+
+    private var text = ""
+    private var reasoning = ""
+    private var flushTask: Task<Void, Never>?
+    private var lastFlush: ContinuousClock.Instant
+    private let interval: Duration
+    private let onFlush: @MainActor (String, String) -> Void
+
+    // MARK: - Initializers
+
+    init(interval: Duration, onFlush: @escaping @MainActor (String, String) -> Void) {
+        self.interval = interval
+        self.lastFlush = .now - interval
+        self.onFlush = onFlush
+    }
+
+    // MARK: - Actions
+
+    func appendText(_ chunk: String) {
+        text += chunk
+        schedule()
+    }
+
+    func appendReasoning(_ chunk: String) {
+        reasoning += chunk
+        schedule()
+    }
+
+    func flush() {
+        flushTask?.cancel()
+        flushTask = nil
+        guard !text.isEmpty || !reasoning.isEmpty else { return }
+        let flushedText = text
+        let flushedReasoning = reasoning
+        text = ""
+        reasoning = ""
+        lastFlush = .now
+        onFlush(flushedText, flushedReasoning)
+    }
+
+    func cancel() {
+        flushTask?.cancel()
+        flushTask = nil
+    }
+
+    private func schedule() {
+        let elapsed = ContinuousClock.now - lastFlush
+        if elapsed >= interval {
+            flush()
+            return
+        }
+        guard flushTask == nil else { return }
+        let delay = interval - elapsed
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.flush()
+        }
     }
 }

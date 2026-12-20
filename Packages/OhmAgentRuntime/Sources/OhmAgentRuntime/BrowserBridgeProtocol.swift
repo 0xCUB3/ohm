@@ -836,22 +836,14 @@ public protocol OhmBrowserBridge: Sendable {
         async throws -> AgentActResult
     /// Called after a click/press/submit settle; returns once an in-flight navigation finishes or `timeoutMs` elapses.
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
-    func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult
-    func dragPoint(tabID: UUID, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int) async throws
-        -> AgentActResult
-    func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult
     func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor?
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
     /// `fullPage` captures the whole document rather than the viewport.
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
-    func exportPDF(tabID: UUID) async throws -> Data
-    func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool
-    func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
     func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor]
     func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult
-    func performBrowserControl(action: String, params: [String: String]) async throws -> String
     /// Free-form JavaScript for `browser_evaluate`; the dispatcher has already applied the origin and Private Space policy.
     func evaluateScript(tabID: UUID, expression: String) async throws -> String
     /// `inPageWorld` runs the script among the page's own scripts, which editors such as CodeMirror need, rather than
@@ -861,8 +853,6 @@ public protocol OhmBrowserBridge: Sendable {
     /// no longer equals `expectedOrigin` when non-nil.
     func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool, expectedOrigin: String?) async throws
         -> String
-    /// Fetches `url` from the tab's page with its cookies, up to `maxBytes`.
-    func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource
     /// Newest-first pages from the person's history whose address or title holds every word of `query`, on `domain`
     /// or its subdomains when given. Never includes Private Spaces.
     func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry]
@@ -876,29 +866,8 @@ public protocol OhmBrowserBridge: Sendable {
     /// Newest-last request metadata matching the filters. `clear` empties the buffer after reading.
     func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
         -> [AgentNetworkEntry]
-    /// Newest-last redacted JSON/GraphQL response bodies captured by the page-world `NetworkTapScript` tap, newer than
-    /// `sinceMs` (page clock) and whose URL contains `urlContains`. Empty when the tab has no tap installed.
-    func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry]
-    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState
-    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult
     /// Lets a person click one element in the tab; nil when they cancel (Esc) or `timeoutSeconds` passes.
     func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement?
-    /// Ask threads of `access`'s own unlocked Space, most recent first; none for a Private, locked or missing Space.
-    func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary]
-    /// The last `lastTurns` turns of thread `id` that `access`'s Space may read, each text scrubbed and cut to
-    /// `maxChars`. Throws for a thread outside that Space.
-    func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
-        -> AgentThreadReadResult
-    /// Sends `text` as a new turn of thread `id` in `access`'s Space. A running thread is redirected only when
-    /// `steer`; the asking thread never messages itself.
-    func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
-        -> AgentThreadMessageResult
-    /// Routines of `access`'s Space.
-    func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine]
-    func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
-        -> AgentRoutine
-    func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
-        -> AgentRoutineActionResult
     /// Runs one `BrowserComputerAction` on apps outside Ohm and returns a JSON object or array as text. The dispatcher
     /// has already checked the computer use setting, Private Space, approval and `arguments`; the bridge resolves the
     /// target app, refuses a `pid` or `windowId` that isn't that app's, and applies `BrowserComputerAppProtection` to
@@ -939,13 +908,6 @@ extension OhmBrowserBridge {
         throw BrowserBridgeError.unsupportedAction("vault_passkey")
     }
 
-    public func performBrowserControl(action: String, params: [String: String]) async throws -> String {
-        _ = params
-        return OhmJSON.string([
-            "ok": false, "error": "Browser control action '\(action)' is unavailable in this environment.",
-        ])
-    }
-
     public func evaluateScript(tabID: UUID, expression: String) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("evaluateScript")
     }
@@ -963,10 +925,6 @@ extension OhmBrowserBridge {
                 "Origin-verified script evaluation is not supported by this bridge")
         }
         return try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: inPageWorld)
-    }
-
-    public func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
-        throw BrowserBridgeError.unsupportedAction("fetchWithCookies")
     }
 
     public func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
@@ -995,54 +953,8 @@ extension OhmBrowserBridge {
         throw BrowserBridgeError.unsupportedAction("networkEntries")
     }
 
-    public func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry] {
-        []
-    }
-
-    public func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
-        throw BrowserBridgeError.unsupportedAction("manageSplit(\(request.action.rawValue))")
-    }
-
-    public func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
-        throw BrowserBridgeError.unsupportedAction("manageSpace(\(request.action.rawValue))")
-    }
-
     public func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
         throw BrowserBridgeError.unsupportedAction("pickElement")
-    }
-
-    public func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async
-        -> [AgentThreadSummary]
-    {
-        []
-    }
-
-    public func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
-        -> AgentThreadReadResult
-    {
-        throw BrowserBridgeError.unsupportedAction("readThread")
-    }
-
-    public func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
-        -> AgentThreadMessageResult
-    {
-        throw BrowserBridgeError.unsupportedAction("messageThread")
-    }
-
-    public func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine] {
-        throw BrowserBridgeError.unsupportedAction("listRoutines")
-    }
-
-    public func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
-        -> AgentRoutine
-    {
-        throw BrowserBridgeError.unsupportedAction("createRoutine")
-    }
-
-    public func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
-        -> AgentRoutineActionResult
-    {
-        throw BrowserBridgeError.unsupportedAction("updateRoutine(\(action.rawValue))")
     }
 
     public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
@@ -1077,43 +989,10 @@ extension OhmBrowserBridge {
 
     public func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
 
-    public func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
-        throw BrowserBridgeError.unsupportedAction("clickAtPoint")
-    }
-
-    public func dragPoint(
-        tabID: UUID,
-        fromX: Double,
-        fromY: Double,
-        toX: Double,
-        toY: Double,
-        steps: Int
-    ) async throws -> AgentActResult {
-        throw BrowserBridgeError.unsupportedAction("dragPoint")
-    }
-
-    /// Default OCR recognizes the full screenshot; `MacBrowserBridge` crops to the CSS rect.
-    public func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult {
-        let data = try await screenshot(tabID: tabID, annotated: false)
-        return AgentOCRResult(text: TextRecognizer.recognizeText(in: data))
-    }
-
     /// Default detection scans the captured accessibility tree; `MacBrowserBridge` probes the live DOM.
     public func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
         let snap = try await snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
         return ProbeScript.detectChallenge(inTree: snap.tree)
-    }
-
-    public func exportPDF(tabID: UUID) async throws -> Data {
-        throw BrowserBridgeError.unsupportedAction("exportPDF")
-    }
-
-    public func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool {
-        throw BrowserBridgeError.unsupportedAction("setViewportSize")
-    }
-
-    public func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
-        throw BrowserBridgeError.unsupportedAction("waitForSelector")
     }
 
     public func listSpaces() async -> [AgentSpaceSummary] {
