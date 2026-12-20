@@ -72,6 +72,68 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(pages.containsResidentPage(for: tab.id))
     }
 
+    /// Unlocking a protected compact Space while `prepareBrowser()` is suspended
+    /// must clear deferred page activation immediately so the selected tab
+    /// activates once preparation finishes.
+    func testUnlockingLockedCompactSpaceBeforePrepareCompletesActivatesSelectedTab() async throws {
+        var locked = makeSpace(index: 196)
+        let tab = TabState.Seed(
+            id: UUID(fixed: 1969),
+            title: "Protected",
+            url: URL(string: "https://unlock-startup.ohm.test/"),
+            placement: .current
+        )
+        locked.tabs = [tab]
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let contentRules = GatedMobileContentRuleListProvider()
+        defer { contentRules.resume() }
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [locked]),
+            showing: locked.id,
+            tabs: shownTabs(in: [locked]),
+            core: .hostingPages(contentRuleLists: contentRules)
+        )
+        let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
+        let access = BrowserSpaceAccessController()
+        browser.attachSpaceAccess(access)
+        let navigation = MobileBrowserNavigationState()
+        let model = MobileBrowserRootModel(
+            browser: browser,
+            pages: pages,
+            navigation: navigation,
+            spaceAccess: access,
+            windowState: nil,
+            startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+        )
+
+        model.presentationChanged(to: .compact)
+        let lockedSnapshot = model.lockSnapshot(presentation: .compact)
+        XCTAssertTrue(lockedSnapshot.isLocked)
+        model.synchronizeLockTransition(from: lockedSnapshot, to: lockedSnapshot)
+        XCTAssertTrue(navigation.defersPageActivation)
+
+        let prepareTask = Task { await model.prepareBrowser() }
+        try await waitUntil("content blocking started", timeout: .seconds(5)) { contentRules.didStart }
+        XCTAssertFalse(model.hasPreparedBrowser)
+
+        browser.unlockForTesting(locked)
+        let unlockedSnapshot = model.lockSnapshot(presentation: .compact)
+        XCTAssertFalse(unlockedSnapshot.isLocked)
+        model.synchronizeLockTransition(from: lockedSnapshot, to: unlockedSnapshot)
+
+        XCTAssertFalse(navigation.defersPageActivation)
+        XCTAssertFalse(model.hasPreparedBrowser)
+        XCTAssertNil(pages.activePage)
+
+        contentRules.resume()
+        _ = await prepareTask.value
+
+        XCTAssertTrue(model.hasPreparedBrowser)
+        XCTAssertFalse(navigation.defersPageActivation)
+        XCTAssertEqual(pages.activePage?.tabID, tab.id)
+    }
+
     /// A private window's website data lives only as long as private
     /// browsing does: ending it erases each private profile, so no later page
     /// of the profile finds the store its pages browsed in.
@@ -361,6 +423,31 @@ final class MobileBrowserNavigationTests: XCTestCase {
             if let host = firstWebHostView(in: subview) { return host }
         }
         return nil
+    }
+}
+
+@MainActor
+private final class GatedMobileContentRuleListProvider: BrowserContentRuleListProviding {
+    private(set) var didStart = false
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isResumed = false
+
+    func balancedRuleLists() async throws -> [WKContentRuleList] {
+        didStart = true
+        if !isResumed {
+            await withCheckedContinuation { continuation in
+                self.continuation = continuation
+            }
+        }
+        return []
+    }
+
+    func resume() {
+        guard !isResumed else { return }
+        isResumed = true
+        let continuation = self.continuation
+        self.continuation = nil
+        continuation?.resume()
     }
 }
 

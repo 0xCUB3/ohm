@@ -29,8 +29,6 @@ protocol BrowserPageOwner: AnyObject, BrowserTabCopying, BrowserTabLinkProviding
     var permissionCenter: BrowserSitePermissionCenter { get }
     /// The tabs whose content Ohm draws itself rather than a web page.
     var nativeTabs: BrowserNativeTabStore { get }
-    /// The pictures of the tabs the pages showed.
-    var tabPictures: BrowserTabPictures { get }
     /// Advances whenever which pages the owner keeps resident changes.
     var residencyRevision: Int { get }
 
@@ -300,12 +298,8 @@ extension BrowserPageOwner {
 
     /// Releases what memory pressure takes back that the core does not
     /// decide; see `BrowserPageHost.relieveMemoryPressure`.
-    /// Tab pictures go too, all but those of the tabs on screen on critical
-    /// pressure.
     func relieveMemoryPressure(_ level: MemoryPressureLevel) {
-        let presented = presentedTabIDsAcrossWindows
-        host.relieveMemoryPressure(level, presenting: Array(presented))
-        tabPictures.relieveMemoryPressure(level, presenting: presented)
+        host.relieveMemoryPressure(level, presenting: Array(presentedTabIDsAcrossWindows))
     }
 
     func flushPendingTabStateWrites() async {

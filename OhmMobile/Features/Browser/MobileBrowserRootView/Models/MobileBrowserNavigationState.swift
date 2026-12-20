@@ -9,18 +9,6 @@ enum MobileCompactPagePresentationPhase: Equatable, Sendable {
     var showsPage: Bool { self != .tabViewer }
 }
 
-enum MobileBrowserSpaceSwitchDestination: Equatable, Sendable {
-    case tabViewer
-    case page
-
-    @MainActor
-    func settle(on model: MobileBrowserRootModel) {
-        if self == .page {
-            model.synchronizeSelection()
-        }
-    }
-}
-
 @Observable
 @MainActor
 final class MobileBrowserNavigationState {
@@ -111,13 +99,6 @@ final class MobileBrowserNavigationState {
         compactPagePresentationPhase = .presentingPage
     }
 
-    /// Setup can finish before the new browser root has resolved its width.
-    /// Retain the requested page even if the previous presentation was regular.
-    func presentSelectedTabAfterSetup() {
-        dockRegularSidebar()
-        compactPagePresentationPhase = .presentingPage
-    }
-
     func showTabViewer() {
         compactPagePresentationPhase = .tabViewer
         presentation.placeSidebarForTabViewer(on: self)
@@ -153,17 +134,9 @@ final class MobileBrowserNavigationState {
         }
     }
 
-    func finishLockedSpaceTransition() -> MobileBrowserSpaceSwitchDestination {
+    func finishLockedSpaceTransition() {
         lockedSpaceKeepsSidebarVisible = false
         compactPagePresentationPhase = .page
-        return .page
-    }
-
-    /// The stable view state changes
-    /// immediately while SwiftUI supplies only the visual morph between it and
-    /// the selected tab row. There is no modal dismissal phase to stall in.
-    func dismissPageToTabViewer() {
-        showTabViewer()
     }
 
     func showRegularSidebar() {

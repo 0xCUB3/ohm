@@ -328,8 +328,11 @@ extension MobileBrowserRootModel {
             address = ""
             return
         }
-        guard previous.isLocked, hasPreparedBrowser else { return }
-        navigation.finishLockedSpaceTransition().settle(on: self)
+        guard previous.isLocked else { return }
+        navigation.finishLockedSpaceTransition()
+        if hasPreparedBrowser {
+            synchronizeSelection()
+        }
     }
 
     func synchronizeSelection() {
