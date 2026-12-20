@@ -12,12 +12,14 @@ public struct DeviceIdentity: Sendable {
     public let signingKeyData: Data
     public let publicKeyData: Data
     public let fingerprint: String
+    public let isEphemeralFallback: Bool
 
     public init(
         deviceID: UUID = UUID(),
         name: String,
         kind: DeviceKind,
-        signingKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()
+        signingKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey(),
+        isEphemeralFallback: Bool = false
     ) {
         self.deviceID = deviceID
         self.name = name
@@ -25,11 +27,24 @@ public struct DeviceIdentity: Sendable {
         self.signingKeyData = signingKey.rawRepresentation
         self.publicKeyData = signingKey.publicKey.x963Representation
         self.fingerprint = Self.fingerprint(for: self.publicKeyData)
+        self.isEphemeralFallback = isEphemeralFallback
     }
 
-    public init?(deviceID: UUID, name: String, kind: DeviceKind, signingKeyData: Data) {
+    public init?(
+        deviceID: UUID,
+        name: String,
+        kind: DeviceKind,
+        signingKeyData: Data,
+        isEphemeralFallback: Bool = false
+    ) {
         guard let key = try? P256.Signing.PrivateKey(rawRepresentation: signingKeyData) else { return nil }
-        self.init(deviceID: deviceID, name: name, kind: kind, signingKey: key)
+        self.init(
+            deviceID: deviceID,
+            name: name,
+            kind: kind,
+            signingKey: key,
+            isEphemeralFallback: isEphemeralFallback
+        )
     }
 
     public func sign(_ data: Data) throws -> Data {
@@ -60,17 +75,27 @@ public struct DeviceIdentity: Sendable {
     }
 }
 
-/// Handshake hello exchanged in cleartext; the ephemeral ECDH secret + P-256 signatures authenticate
-/// both endpoints above ANY untrusted transport (LAN, Tailscale Serve, WebSocket relay, etc.).
-private struct HandshakeHello: Codable, Sendable {
+/// Handshake hello body exchanged in cleartext; the ephemeral ECDH secret + P-256 signatures over the
+/// full transcript authenticate both endpoints and their metadata above any untrusted transport.
+private struct HandshakeHelloBody: Codable, Sendable {
     let version: Int
+    let role: String
     let deviceID: UUID
     let deviceName: String
     let deviceKind: DeviceKind
     let identityPublicKey: Data
     let ephemeralPublicKey: Data
     let nonce: Data
-    /// Signature by `identityPublicKey` over `("ohm-link-v1" || ephemeralPublicKey || nonce || pskBinding)`.
+}
+
+/// Host's second handshake message binding `body` and the host's signature over the transcript hash.
+private struct HandshakeHello2: Codable, Sendable {
+    let body: HandshakeHelloBody
+    let signature: Data
+}
+
+/// Client's final handshake message proving possession of its identity key over the shared transcript hash.
+private struct HandshakeClientFinish: Codable, Sendable {
     let signature: Data
 }
 
@@ -83,15 +108,30 @@ public struct AuthenticatedPeer: Sendable, Equatable {
 }
 
 /// End-to-end encrypted, replay-protected bidirectional channel layered above any `LinkPipe`.
-/// Uses X25519 ephemeral ECDH + HKDF-SHA256 (mixing optional pairing PSK) + ChaCha20-Poly1305 with
-/// directional keys and strictly monotonic 64-bit counters (no nonce reuse, rejects replayed/tampered frames).
+/// Uses a 3-message transcript-bound P-256 + X25519 + HKDF-SHA256 + ChaCha20-Poly1305 handshake
+/// with directional keys, AAD-bound strictly monotonic 64-bit counters, and serialized wire sends.
 public actor SecureChannel {
+    // MARK: - Static Variables
+
+    private static let protocolVersion = 2
+    private static let handshakeTimeout: Duration = .seconds(10)
+    private static let handshakeNonceLength = 16
+    private static let domainTag = "ohm-link-v2"
+    private static let clientRole = "client"
+    private static let hostRole = "host"
+
+    // MARK: - Variables
+
     private let pipe: any LinkPipe
     private let sendKey: SymmetricKey
     private let recvKey: SymmetricKey
     private var sendCounter: UInt64 = 0
     private var recvCounter: UInt64 = 0
+    private var isSending = false
+    private var sendWaiters: [CheckedContinuation<Void, Never>] = []
     public nonisolated let peer: AuthenticatedPeer
+
+    // MARK: - Initializers
 
     private init(pipe: any LinkPipe, sendKey: SymmetricKey, recvKey: SymmetricKey, peer: AuthenticatedPeer) {
         self.pipe = pipe
@@ -100,112 +140,162 @@ public actor SecureChannel {
         self.peer = peer
     }
 
-    /// Performs the mutual Noise-style handshake over `pipe`.
+    // MARK: - Handshake
+
+    /// Performs the 3-message transcript-bound mutual handshake (`ohm-link-v2`) over `pipe`.
     /// - Parameters:
     ///   - isInitiator: `true` for the dialing client, `false` for the accepting host.
-    ///   - expectedPeerFingerprint: When reconnecting to an already-paired peer, pins its exact P-256 fingerprint!
-    ///   - preSharedSecret: Optional pairing secret / 6-digit code mixed into HKDF + signature binding so a MITM without the code fails!
+    ///   - expectedPeerFingerprint: When reconnecting to an already-paired peer, pins its exact P-256 fingerprint.
+    ///   - preSharedSecret: Optional pairing secret / 6-digit code mixed into the transcript and HKDF keys.
+    ///   - resolvePSK: Optional host-side resolver invoked after receiving the client's `Hello1` fingerprint so
+    ///     already-paired peers can reconnect with an empty `Data()` secret even while a pairing invite is active.
     public static func establish(
         over pipe: any LinkPipe,
         localIdentity: DeviceIdentity,
         isInitiator: Bool,
         expectedPeerFingerprint: String? = nil,
-        preSharedSecret: Data? = nil
+        preSharedSecret: Data? = nil,
+        resolvePSK: (@Sendable (_ peerFingerprint: String) async -> Data)? = nil
     ) async throws -> SecureChannel {
         let ephemeralPrivate = Curve25519.KeyAgreement.PrivateKey()
         let ephemeralPubData = ephemeralPrivate.publicKey.rawRepresentation
-        let nonce = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
-        let pskDigest = preSharedSecret.map { Data(SHA256.hash(data: $0)) } ?? Data()
-
-        let localSignedPayload = transcriptData(
-            ephemeralPub: ephemeralPubData,
-            nonce: nonce,
-            pskDigest: pskDigest
-        )
-        let localSig = try localIdentity.sign(localSignedPayload)
-        let localHello = HandshakeHello(
-            version: 1,
+        let nonce = Data((0..<handshakeNonceLength).map { _ in UInt8.random(in: 0...255) })
+        let localBody = HandshakeHelloBody(
+            version: protocolVersion,
+            role: isInitiator ? clientRole : hostRole,
             deviceID: localIdentity.deviceID,
             deviceName: localIdentity.name,
             deviceKind: localIdentity.kind,
             identityPublicKey: localIdentity.publicKeyData,
             ephemeralPublicKey: ephemeralPubData,
-            nonce: nonce,
-            signature: localSig
+            nonce: nonce
         )
-        let localBytes = try JSONEncoder().encode(localHello)
 
-        let remoteBytes: Data
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let remoteBody: HandshakeHelloBody
+        let transcriptHash: Data
+        let pskDigest: Data
+
         if isInitiator {
-            try await pipe.sendFrame(localBytes)
-            remoteBytes = try await pipe.receiveFrame()
+            try await pipe.sendFrame(try encoder.encode(localBody))
+            let hello2Bytes = try await pipe.receiveFrame(timeout: handshakeTimeout)
+            let hello2: HandshakeHello2
+            do {
+                hello2 = try decoder.decode(HandshakeHello2.self, from: hello2Bytes)
+            } catch {
+                throw DeviceLinkError.handshakeFailed("malformed hello2")
+            }
+            try validateHelloBody(hello2.body, expectedRole: hostRole)
+
+            let remoteFingerprint = DeviceIdentity.fingerprint(for: hello2.body.identityPublicKey)
+            if let expected = expectedPeerFingerprint, expected != remoteFingerprint {
+                throw DeviceLinkError.handshakeFailed("peer key fingerprint mismatch")
+            }
+
+            let resolvedPSK: Data? =
+                if let resolvePSK {
+                    await resolvePSK(remoteFingerprint)
+                } else {
+                    preSharedSecret
+                }
+            pskDigest = pskDigestData(for: resolvedPSK)
+            transcriptHash = computeTranscriptHash(hello1: localBody, hello2: hello2.body, pskDigest: pskDigest)
+
+            guard
+                DeviceIdentity.verify(
+                    signature: hello2.signature,
+                    over: roleSignedPayload(role: hostRole, transcriptHash: transcriptHash),
+                    publicKeyData: hello2.body.identityPublicKey
+                )
+            else {
+                throw DeviceLinkError.handshakeFailed("invalid host signature or wrong pairing code")
+            }
+
+            let clientSig = try localIdentity.sign(
+                roleSignedPayload(role: clientRole, transcriptHash: transcriptHash))
+            try await pipe.sendFrame(try encoder.encode(HandshakeClientFinish(signature: clientSig)))
+            remoteBody = hello2.body
         } else {
-            remoteBytes = try await pipe.receiveFrame()
-            try await pipe.sendFrame(localBytes)
+            let hello1Bytes = try await pipe.receiveFrame(timeout: handshakeTimeout)
+            let hello1: HandshakeHelloBody
+            do {
+                hello1 = try decoder.decode(HandshakeHelloBody.self, from: hello1Bytes)
+            } catch {
+                throw DeviceLinkError.handshakeFailed("malformed hello1")
+            }
+            try validateHelloBody(hello1, expectedRole: clientRole)
+
+            let remoteFingerprint = DeviceIdentity.fingerprint(for: hello1.identityPublicKey)
+            if let expected = expectedPeerFingerprint, expected != remoteFingerprint {
+                throw DeviceLinkError.handshakeFailed("peer key fingerprint mismatch")
+            }
+
+            let resolvedPSK: Data? =
+                if let resolvePSK {
+                    await resolvePSK(remoteFingerprint)
+                } else {
+                    preSharedSecret
+                }
+            pskDigest = pskDigestData(for: resolvedPSK)
+            transcriptHash = computeTranscriptHash(hello1: hello1, hello2: localBody, pskDigest: pskDigest)
+
+            let hostSig = try localIdentity.sign(
+                roleSignedPayload(role: hostRole, transcriptHash: transcriptHash))
+            try await pipe.sendFrame(try encoder.encode(HandshakeHello2(body: localBody, signature: hostSig)))
+
+            let finishBytes = try await pipe.receiveFrame(timeout: handshakeTimeout)
+            let finish: HandshakeClientFinish
+            do {
+                finish = try decoder.decode(HandshakeClientFinish.self, from: finishBytes)
+            } catch {
+                throw DeviceLinkError.handshakeFailed("malformed client finish")
+            }
+            guard
+                DeviceIdentity.verify(
+                    signature: finish.signature,
+                    over: roleSignedPayload(role: clientRole, transcriptHash: transcriptHash),
+                    publicKeyData: hello1.identityPublicKey
+                )
+            else {
+                throw DeviceLinkError.handshakeFailed("invalid client signature or wrong pairing code")
+            }
+            remoteBody = hello1
         }
 
-        let remoteHello: HandshakeHello
-        do {
-            remoteHello = try JSONDecoder().decode(HandshakeHello.self, from: remoteBytes)
-        } catch {
-            throw DeviceLinkError.handshakeFailed("malformed hello")
-        }
-        guard remoteHello.version == 1 else {
-            throw DeviceLinkError.handshakeFailed("unsupported protocol version \(remoteHello.version)")
-        }
-
-        let remoteFingerprint = DeviceIdentity.fingerprint(for: remoteHello.identityPublicKey)
-        if let expected = expectedPeerFingerprint, expected != remoteFingerprint {
-            throw DeviceLinkError.handshakeFailed("peer key fingerprint mismatch")
-        }
-
-        let remoteSignedPayload = transcriptData(
-            ephemeralPub: remoteHello.ephemeralPublicKey,
-            nonce: remoteHello.nonce,
-            pskDigest: pskDigest
-        )
-        guard
-            DeviceIdentity.verify(
-                signature: remoteHello.signature,
-                over: remoteSignedPayload,
-                publicKeyData: remoteHello.identityPublicKey
-            )
-        else {
-            throw DeviceLinkError.handshakeFailed("invalid identity signature or wrong pairing code")
-        }
-
-        let remoteEphemeral = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: remoteHello.ephemeralPublicKey)
+        let remoteFingerprint = DeviceIdentity.fingerprint(for: remoteBody.identityPublicKey)
+        let remoteEphemeral = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: remoteBody.ephemeralPublicKey)
         let shared = try ephemeralPrivate.sharedSecretFromKeyAgreement(with: remoteEphemeral)
 
-        // Bind both nonces + PSK into HKDF salt so every session derives fresh directional keys.
-        var salt = Data("ohm-link-salt-v1".utf8)
-        if isInitiator {
-            salt.append(nonce)
-            salt.append(remoteHello.nonce)
-        } else {
-            salt.append(remoteHello.nonce)
-            salt.append(nonce)
-        }
-        salt.append(pskDigest)
+        var salt = Data("\(domainTag)-salt".utf8)
+        salt.append(transcriptHash)
+
+        var c2sInfo = Data("\(domainTag)-keys:c2s".utf8)
+        c2sInfo.append(transcriptHash)
+        c2sInfo.append(pskDigest)
+
+        var s2cInfo = Data("\(domainTag)-keys:s2c".utf8)
+        s2cInfo.append(transcriptHash)
+        s2cInfo.append(pskDigest)
 
         let initToResp = shared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: salt,
-            sharedInfo: Data("ohm-c2s".utf8),
+            sharedInfo: c2sInfo,
             outputByteCount: 32
         )
         let respToInit = shared.hkdfDerivedSymmetricKey(
             using: SHA256.self,
             salt: salt,
-            sharedInfo: Data("ohm-s2c".utf8),
+            sharedInfo: s2cInfo,
             outputByteCount: 32
         )
 
         let peer = AuthenticatedPeer(
-            deviceID: remoteHello.deviceID,
-            name: remoteHello.deviceName,
-            kind: remoteHello.deviceKind,
-            publicKeyData: remoteHello.identityPublicKey,
+            deviceID: remoteBody.deviceID,
+            name: remoteBody.deviceName,
+            kind: remoteBody.deviceKind,
+            publicKeyData: remoteBody.identityPublicKey,
             fingerprint: remoteFingerprint
         )
 
@@ -217,6 +307,8 @@ public actor SecureChannel {
         )
     }
 
+    // MARK: - Transport Actions
+
     public func send(_ message: LinkWireMessage) async throws {
         let plaintext = try JSONEncoder().encode(message)
         // Reject frames exceeding the pipe's ceiling before consuming `sendCounter` so an
@@ -225,13 +317,31 @@ public actor SecureChannel {
         guard projectedFrameBytes <= pipe.maxFrameBytes else {
             throw DeviceLinkError.frameTooLarge(size: projectedFrameBytes, max: pipe.maxFrameBytes)
         }
+
+        // Serialize counter assignment AND pipe write across actor reentrancy so concurrent
+        // callers cannot overtake each other on the wire and desynchronize counters.
+        if isSending {
+            await withCheckedContinuation { cont in
+                sendWaiters.append(cont)
+            }
+        }
+        isSending = true
+        defer {
+            if !sendWaiters.isEmpty {
+                sendWaiters.removeFirst().resume()
+            } else {
+                isSending = false
+            }
+        }
+
         let counter = sendCounter
         sendCounter += 1
-        let nonce = try makeNonce(counter: counter)
-        let sealed = try ChaChaPoly.seal(plaintext, using: sendKey, nonce: nonce)
-        var frame = Data(capacity: 8 + sealed.combined.count)
         var beCounter = counter.bigEndian
-        frame.append(Data(bytes: &beCounter, count: 8))
+        let counterBytes = Data(bytes: &beCounter, count: 8)
+        let nonce = try makeNonce(counter: counter)
+        let sealed = try ChaChaPoly.seal(plaintext, using: sendKey, nonce: nonce, authenticating: counterBytes)
+        var frame = Data(capacity: 8 + sealed.combined.count)
+        frame.append(counterBytes)
         frame.append(sealed.combined)
         try await pipe.sendFrame(frame)
     }
@@ -241,24 +351,36 @@ public actor SecureChannel {
         guard frame.count > 8 + 28 else {
             throw DeviceLinkError.invalidFrame("frame too short")
         }
-        let counter = frame.prefix(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        let counterBytes = Data(frame.prefix(8))
+        let counter = counterBytes.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         guard counter == recvCounter else {
             throw DeviceLinkError.invalidFrame("out-of-order or replayed counter \(counter)")
         }
-        recvCounter += 1
-        let box = try ChaChaPoly.SealedBox(combined: frame.dropFirst(8))
+        let expectedNonce = try makeNonce(counter: recvCounter)
+        let combinedBox = try ChaChaPoly.SealedBox(combined: frame.dropFirst(8))
+        guard Data(combinedBox.nonce) == Data(expectedNonce) else {
+            throw DeviceLinkError.invalidFrame("nonce mismatch for counter \(counter)")
+        }
+        let box = try ChaChaPoly.SealedBox(
+            nonce: expectedNonce,
+            ciphertext: combinedBox.ciphertext,
+            tag: combinedBox.tag
+        )
         let plaintext: Data
         do {
-            plaintext = try ChaChaPoly.open(box, using: recvKey)
+            plaintext = try ChaChaPoly.open(box, using: recvKey, authenticating: counterBytes)
         } catch {
             throw DeviceLinkError.invalidFrame("authentication tag failed")
         }
+        recvCounter += 1
         return try JSONDecoder().decode(LinkWireMessage.self, from: plaintext)
     }
 
     public func close() async {
         await pipe.close()
     }
+
+    // MARK: - Helpers
 
     private func makeNonce(counter: UInt64) throws -> ChaChaPoly.Nonce {
         var bytes = Data(repeating: 0, count: 12)
@@ -269,11 +391,58 @@ public actor SecureChannel {
         return try ChaChaPoly.Nonce(data: bytes)
     }
 
-    private static func transcriptData(ephemeralPub: Data, nonce: Data, pskDigest: Data) -> Data {
-        var out = Data("ohm-link-v1".utf8)
-        out.append(ephemeralPub)
-        out.append(nonce)
-        out.append(pskDigest)
+    private static func validateHelloBody(_ body: HandshakeHelloBody, expectedRole: String) throws {
+        guard body.version == protocolVersion else {
+            throw DeviceLinkError.handshakeFailed("unsupported protocol version \(body.version)")
+        }
+        guard body.role == expectedRole else {
+            throw DeviceLinkError.handshakeFailed("unexpected peer role \(body.role)")
+        }
+        guard body.nonce.count == handshakeNonceLength else {
+            throw DeviceLinkError.handshakeFailed("invalid handshake nonce length")
+        }
+    }
+
+    private static func pskDigestData(for secret: Data?) -> Data {
+        guard let secret, !secret.isEmpty else { return Data() }
+        return Data(SHA256.hash(data: secret))
+    }
+
+    private static func roleSignedPayload(role: String, transcriptHash: Data) -> Data {
+        var out = Data("\(domainTag):\(role)".utf8)
+        out.append(transcriptHash)
         return out
+    }
+
+    private static func computeTranscriptHash(
+        hello1: HandshakeHelloBody,
+        hello2: HandshakeHelloBody,
+        pskDigest: Data
+    ) -> Data {
+        var out = Data(domainTag.utf8)
+        appendLengthPrefixed(canonicalBytes(for: hello1), to: &out)
+        appendLengthPrefixed(canonicalBytes(for: hello2), to: &out)
+        appendLengthPrefixed(pskDigest, to: &out)
+        return Data(SHA256.hash(data: out))
+    }
+
+    private static func canonicalBytes(for body: HandshakeHelloBody) -> Data {
+        var out = Data()
+        var beVersion = UInt32(body.version).bigEndian
+        out.append(Data(bytes: &beVersion, count: 4))
+        appendLengthPrefixed(Data(body.role.utf8), to: &out)
+        appendLengthPrefixed(Data(body.deviceID.uuidString.utf8), to: &out)
+        appendLengthPrefixed(Data(body.deviceName.utf8), to: &out)
+        appendLengthPrefixed(Data(body.deviceKind.rawValue.utf8), to: &out)
+        appendLengthPrefixed(body.identityPublicKey, to: &out)
+        appendLengthPrefixed(body.ephemeralPublicKey, to: &out)
+        appendLengthPrefixed(body.nonce, to: &out)
+        return out
+    }
+
+    private static func appendLengthPrefixed(_ value: Data, to buffer: inout Data) {
+        var length = UInt32(value.count).bigEndian
+        buffer.append(Data(bytes: &length, count: 4))
+        buffer.append(value)
     }
 }

@@ -73,6 +73,33 @@ public protocol LinkPipe: Sendable {
 extension LinkPipe {
     /// Default transport frame ceiling matching `NWConnectionPipe.maxFrameBytes` (4 MiB).
     public var maxFrameBytes: Int { 4 * 1024 * 1024 }
+
+    /// Receives a frame, closing the pipe and throwing `DeviceLinkError.timeout` if none arrives in time.
+    public func receiveFrame(timeout: Duration) async throws -> Data {
+        try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                try await self.receiveFrame()
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw DeviceLinkError.timeout
+            }
+            do {
+                guard let result = try await group.next() else {
+                    group.cancelAll()
+                    throw DeviceLinkError.transportClosed
+                }
+                group.cancelAll()
+                return result
+            } catch {
+                if error as? DeviceLinkError == .timeout || Task.isCancelled {
+                    await self.close()
+                }
+                group.cancelAll()
+                throw error
+            }
+        }
+    }
 }
 
 /// Swappable discovery source (Bonjour LAN, Tailscale probe, saved routes, or future iCloud roster).
@@ -214,6 +241,43 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case goodbye(reason: String)
 }
 
+/// Interprocess exclusive `flock` wrapper protecting shared `paired.json` read-modify-write cycles
+/// between `Ohm.app` and headless `ohmd`.
+public enum PairedDevicesFileLock {
+    public static func withExclusiveLock<T>(for fileURL: URL, _ body: () throws -> T) throws -> T {
+        let dir = fileURL.deletingLastPathComponent()
+        let dirExisted = FileManager.default.fileExists(atPath: dir.path)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !dirExisted {
+            chmod(dir.path, 0o700)
+        }
+        let lockURL = fileURL.appendingPathExtension("lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else {
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to open paired devices lock file at \(lockURL.path)"]
+            )
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno == EINTR { continue }
+            let code = errno
+            close(fd)
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to acquire paired devices lock at \(lockURL.path)"]
+            )
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        return try body()
+    }
+}
+
 /// Canonical Device Link storage shared by `Ohm.app` and headless `ohmd` so each Mac has ONE identity
 /// and ONE paired-device archive.
 public enum DeviceLinkSharedStorage {
@@ -250,48 +314,105 @@ public enum DeviceLinkSharedStorage {
         directoryURL(homeDirectory: homeDirectory).appendingPathComponent("paired.json")
     }
 
+    private enum KeychainReadResult {
+        case found(Data)
+        case notFound
+        case failure(OSStatus)
+    }
+
+    private enum KeychainWriteResult {
+        case added
+        case duplicate
+        case failure(OSStatus)
+    }
+
     /// Loads or creates this device's persistent signing identity from Keychain (matching `Ohm.app`),
-    /// falling back to a `0600` file under `DeviceLink/` only when Keychain access is unavailable.
+    /// falling back to a `0600` file under `DeviceLink/` only when the Keychain item is absent and
+    /// Keychain writes fail. Transient Keychain read errors never overwrite an existing item.
     public static func loadOrCreateIdentity(
         service: String = defaultKeychainService,
         name: String,
         kind: DeviceKind,
         fallbackDirectory: URL? = nil
     ) -> DeviceIdentity {
-        if let data = readKeychain(service: service),
-            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
-            let restored = DeviceIdentity(
-                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
-        {
-            return restored
-        }
-
         let fallbackURL = (fallbackDirectory ?? directoryURL()).appendingPathComponent("identity.v1.json")
-        if let data = try? Data(contentsOf: fallbackURL),
-            let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
-            let restored = DeviceIdentity(
-                deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
-        {
-            _ = writeKeychain(service: service, data: data)
-            return restored
-        }
 
-        let fresh = DeviceIdentity(name: name, kind: kind)
-        if let data = try? JSONEncoder().encode(
-            StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
-        {
-            if !writeKeychain(service: service, data: data) {
-                let dir = fallbackURL.deletingLastPathComponent()
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                chmod(dir.path, 0o700)
-                try? data.write(to: fallbackURL, options: .atomic)
-                chmod(fallbackURL.path, 0o600)
+        switch readKeychain(service: service) {
+        case .found(let data):
+            if let restored = decodeIdentity(from: data, name: name, kind: kind) {
+                try? FileManager.default.removeItem(at: fallbackURL)
+                return restored
             }
+            // Do not overwrite an unreadable Keychain entry silently; fall back if available.
+            if let data = try? Data(contentsOf: fallbackURL),
+                let restored = decodeIdentity(from: data, name: name, kind: kind)
+            {
+                return restored
+            }
+            return DeviceIdentity(name: name, kind: kind)
+
+        case .failure:
+            // Transient Keychain error (e.g. locked device / interaction not allowed):
+            // never overwrite Keychain or destroy an existing fallback file.
+            if let data = try? Data(contentsOf: fallbackURL),
+                let restored = decodeIdentity(from: data, name: name, kind: kind)
+            {
+                return restored
+            }
+            return DeviceIdentity(name: name, kind: kind, isEphemeralFallback: true)
+
+        case .notFound:
+            if let data = try? Data(contentsOf: fallbackURL),
+                let restored = decodeIdentity(from: data, name: name, kind: kind)
+            {
+                switch addKeychain(service: service, data: data) {
+                case .added:
+                    try? FileManager.default.removeItem(at: fallbackURL)
+                    return restored
+                case .duplicate:
+                    if case .found(let existingData) = readKeychain(service: service),
+                        let existing = decodeIdentity(from: existingData, name: name, kind: kind)
+                    {
+                        try? FileManager.default.removeItem(at: fallbackURL)
+                        return existing
+                    }
+                    return restored
+                case .failure:
+                    return restored
+                }
+            }
+
+            let fresh = DeviceIdentity(name: name, kind: kind)
+            if let data = try? JSONEncoder().encode(
+                StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
+            {
+                switch addKeychain(service: service, data: data) {
+                case .added:
+                    break
+                case .duplicate:
+                    if case .found(let existingData) = readKeychain(service: service),
+                        let existing = decodeIdentity(from: existingData, name: name, kind: kind)
+                    {
+                        return existing
+                    }
+                case .failure:
+                    let dir = fallbackURL.deletingLastPathComponent()
+                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    chmod(dir.path, 0o700)
+                    try? data.write(to: fallbackURL, options: .atomic)
+                    chmod(fallbackURL.path, 0o600)
+                }
+            }
+            return fresh
         }
-        return fresh
     }
 
-    private static func readKeychain(service: String) -> Data? {
+    private static func decodeIdentity(from data: Data, name: String, kind: DeviceKind) -> DeviceIdentity? {
+        guard let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data) else { return nil }
+        return DeviceIdentity(deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
+    }
+
+    private static func readKeychain(service: String) -> KeychainReadResult {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -300,26 +421,31 @@ public enum DeviceLinkSharedStorage {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            guard let data = result as? Data else { return .failure(errSecDecode) }
+            return .found(data)
+        case errSecItemNotFound:
+            return .notFound
+        default:
+            return .failure(status)
+        }
     }
 
-    @discardableResult
-    private static func writeKeychain(service: String, data: Data) -> Bool {
-        let query: [String: Any] = [
+    private static func addKeychain(service: String, data: Data) -> KeychainWriteResult {
+        let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: keychainAccount,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        var item = query
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = SecItemAdd(item as CFDictionary, nil)
-        if addStatus == errSecSuccess { return true }
-        if addStatus == errSecDuplicateItem {
-            return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-                == errSecSuccess
+        let status = SecItemAdd(item as CFDictionary, nil)
+        switch status {
+        case errSecSuccess: return .added
+        case errSecDuplicateItem: return .duplicate
+        default: return .failure(status)
         }
-        return false
     }
 }

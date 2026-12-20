@@ -21,6 +21,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
     public let customTitle: String?
     /// Opened by an agent (background agent tab or agent-attached tab).
     public let isAgentTab: Bool
+    /// Core-prepared Super Copy URL for sharing outside Ohm; nil for Private Spaces.
+    public let copiedURLString: String?
 
     public init(
         id: UUID,
@@ -37,7 +39,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         isMuted: Bool = false,
         isPlayingAudio: Bool = false,
         customTitle: String? = nil,
-        isAgentTab: Bool = false
+        isAgentTab: Bool = false,
+        copiedURLString: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -54,11 +57,13 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         self.isPlayingAudio = isPlayingAudio
         self.customTitle = customTitle
         self.isAgentTab = isAgentTab
+        self.copiedURLString = copiedURLString
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, urlString, isPrivate, isActive, isBackground, engine
         case spaceID, spaceName, splitSide, isPinned, isMuted, isPlayingAudio, customTitle, isAgentTab
+        case copiedURLString
     }
 
     public init(from decoder: Decoder) throws {
@@ -78,6 +83,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         self.isPlayingAudio = try c.decodeIfPresent(Bool.self, forKey: .isPlayingAudio) ?? false
         self.customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
         self.isAgentTab = try c.decodeIfPresent(Bool.self, forKey: .isAgentTab) ?? false
+        self.copiedURLString = try c.decodeIfPresent(String.self, forKey: .copiedURLString)
     }
 
     /// The newer fields are written only when set, so tab lists stay compact for models.
@@ -94,7 +100,11 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         try c.encodeIfPresent(spaceName, forKey: .spaceName)
         try c.encodeIfPresent(splitSide, forKey: .splitSide)
         try c.encodeIfPresent(customTitle, forKey: .customTitle)
-        for (flag, key) in [(isPinned, CodingKeys.isPinned), (isMuted, .isMuted), (isPlayingAudio, .isPlayingAudio), (isAgentTab, .isAgentTab)] where flag {
+        try c.encodeIfPresent(copiedURLString, forKey: .copiedURLString)
+        for (flag, key) in [
+            (isPinned, CodingKeys.isPinned), (isMuted, .isMuted), (isPlayingAudio, .isPlayingAudio),
+            (isAgentTab, .isAgentTab),
+        ] where flag {
             try c.encode(true, forKey: key)
         }
     }
@@ -104,7 +114,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         AgentTabSummary(
             id: id, title: title, urlString: urlString, isPrivate: isPrivate, isActive: false, isBackground: true,
             engine: engine, spaceID: spaceID, spaceName: spaceName, splitSide: splitSide, isPinned: isPinned,
-            isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true
+            isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true,
+            copiedURLString: copiedURLString
         )
     }
 }
@@ -252,7 +263,9 @@ public struct AgentOCRResult: Sendable, Codable, Hashable {
 
     public init(text: String?, wordCount: Int? = nil) {
         self.text = text
-        self.wordCount = wordCount ?? (text.map { $0.split(whereSeparator: { $0 == " " || $0 == "\n" }).filter { !$0.isEmpty }.count } ?? 0)
+        self.wordCount =
+            wordCount
+            ?? (text.map { $0.split(whereSeparator: { $0 == " " || $0 == "\n" }).filter { !$0.isEmpty }.count } ?? 0)
     }
 }
 
@@ -269,7 +282,10 @@ public struct AgentConsoleEntry: Sendable, Codable, Hashable {
     /// Milliseconds since 1970.
     public let timestampMs: Double
 
-    public init(level: AgentConsoleLevel, message: String, source: String? = nil, timestampMs: Double = Date().timeIntervalSince1970 * 1000) {
+    public init(
+        level: AgentConsoleLevel, message: String, source: String? = nil,
+        timestampMs: Double = Date().timeIntervalSince1970 * 1000
+    ) {
         self.level = level
         self.message = message
         self.source = source
@@ -333,7 +349,9 @@ public struct AgentSplitRequest: Sendable, Equatable {
     /// Leading pane fraction, clamped to 0.2...0.8.
     public let ratio: Double?
 
-    public init(action: AgentSplitAction, tabID: UUID? = nil, url: URL? = nil, side: AgentSplitSide? = nil, ratio: Double? = nil) {
+    public init(
+        action: AgentSplitAction, tabID: UUID? = nil, url: URL? = nil, side: AgentSplitSide? = nil, ratio: Double? = nil
+    ) {
         self.action = action
         self.tabID = tabID
         self.url = url
@@ -351,7 +369,10 @@ public struct AgentSplitState: Sendable, Codable, Hashable {
     public let openedTabID: UUID?
     public let detail: String
 
-    public init(isSplit: Bool, leadingTabID: UUID? = nil, trailingTabID: UUID? = nil, ratio: Double? = nil, openedTabID: UUID? = nil, detail: String = "") {
+    public init(
+        isSplit: Bool, leadingTabID: UUID? = nil, trailingTabID: UUID? = nil, ratio: Double? = nil,
+        openedTabID: UUID? = nil, detail: String = ""
+    ) {
         self.isSplit = isSplit
         self.leadingTabID = leadingTabID
         self.trailingTabID = trailingTabID
@@ -376,7 +397,9 @@ public struct AgentSpaceRequest: Sendable, Equatable {
     /// Switch to the Space after `create` / `move_tab`.
     public let select: Bool
 
-    public init(action: AgentSpaceAction, spaceID: UUID? = nil, name: String? = nil, tabID: UUID? = nil, select: Bool = false) {
+    public init(
+        action: AgentSpaceAction, spaceID: UUID? = nil, name: String? = nil, tabID: UUID? = nil, select: Bool = false
+    ) {
         self.action = action
         self.spaceID = spaceID
         self.name = name
@@ -538,7 +561,10 @@ public struct AgentPickedElement: Sendable, Codable, Hashable {
     public let text: String
     public let url: String
 
-    public init(ref: String? = nil, selector: String, role: String? = nil, name: String? = nil, tagName: String, text: String = "", url: String = "") {
+    public init(
+        ref: String? = nil, selector: String, role: String? = nil, name: String? = nil, tagName: String,
+        text: String = "", url: String = ""
+    ) {
         self.ref = ref
         self.selector = selector
         self.role = role
@@ -670,7 +696,7 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             if !kept.isEmpty { out[name] = .string(kept) }
         }
         for (name, range) in [
-            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...30), ("maxNodes", 1...2_000)
+            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...30), ("maxNodes", 1...2_000),
         ] {
             guard let value = given[name] else { continue }
             guard let number = value.intValue, number >= range.lowerBound else {
@@ -687,12 +713,13 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
         }
         if let value = given["modifiers"] {
             let names = value.arrayValue?.map { $0.stringValue?.lowercased() ?? "" } ?? [""]
-            out["modifiers"] = .array(try names.map { name in
-                guard let modifier = Self.modifierNames[name] else {
-                    throw invalid("`modifiers` must list command, shift, option, control or fn")
-                }
-                return .string(modifier)
-            })
+            out["modifiers"] = .array(
+                try names.map { name in
+                    guard let modifier = Self.modifierNames[name] else {
+                        throw invalid("`modifiers` must list command, shift, option, control or fn")
+                    }
+                    return .string(modifier)
+                })
         }
 
         if self != .apps, self != .windows, out["app"] == nil, out["bundleId"] == nil {
@@ -733,8 +760,9 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
     }
 
     private static let modifierNames: [String: String] = [
-        "command": "command", "cmd": "command", "meta": "command", "shift": "shift", "option": "option", "opt": "option",
-        "alt": "option", "control": "control", "ctrl": "control", "fn": "fn", "function": "fn"
+        "command": "command", "cmd": "command", "meta": "command", "shift": "shift", "option": "option",
+        "opt": "option",
+        "alt": "option", "control": "control", "ctrl": "control", "fn": "fn", "function": "fn",
     ]
 }
 
@@ -766,22 +794,23 @@ public enum BrowserComputerAppProtection: Sendable, Equatable {
     }
 
     private static let refusedBundles = [
-        OhmUnixMCPServer.appBundleIdentifier, "com.apple.passwords", "com.apple.keychainaccess", "com.apple.securityagent",
+        OhmUnixMCPServer.appBundleIdentifier, "com.apple.passwords", "com.apple.keychainaccess",
+        "com.apple.securityagent",
         "com.apple.loginwindow", "com.apple.localauthentication", "com.1password", "com.agilebits", "com.bitwarden",
-        "com.dashlane", "com.lastpass", "org.keepassxc", "com.markmcguill.strongbox"
+        "com.dashlane", "com.lastpass", "org.keepassxc", "com.markmcguill.strongbox",
     ]
     private static let refusedNames: Set<String> = [
         "ohm", "passwords", "keychain access", "securityagent", "loginwindow", "1password", "1password 7", "bitwarden",
-        "dashlane", "lastpass", "keepassxc", "strongbox"
+        "dashlane", "lastpass", "keepassxc", "strongbox",
     ]
     private static let alwaysAskBundles = [
         "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty",
         "com.github.wez.wezterm", "dev.warp", "com.apple.systempreferences", "com.apple.scripteditor2",
-        "com.apple.automator", "com.apple.shortcuts"
+        "com.apple.automator", "com.apple.shortcuts",
     ]
     private static let alwaysAskNames: Set<String> = [
         "terminal", "iterm", "iterm2", "ghostty", "kitty", "alacritty", "wezterm", "warp", "system settings",
-        "system preferences", "script editor", "automator", "shortcuts"
+        "system preferences", "script editor", "automator", "shortcuts",
     ]
 }
 
@@ -796,15 +825,18 @@ public protocol OhmBrowserBridge: Sendable {
     func focusTab(id: UUID) async -> Bool
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws -> AgentSnapshotResult
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
     func readPage(tabID: UUID) async throws -> AgentPageReadResult
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
     /// Called after a click/press/submit settle; returns once an in-flight navigation finishes or `timeoutMs` elapses.
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
     func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult
-    func dragPoint(tabID: UUID, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int) async throws -> AgentActResult
+    func dragPoint(tabID: UUID, fromX: Double, fromY: Double, toX: Double, toY: Double, steps: Int) async throws
+        -> AgentActResult
     func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult
     func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor?
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
@@ -833,9 +865,11 @@ public protocol OhmBrowserBridge: Sendable {
     func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     /// Newest-last console entries; `level` nil means all levels. `clear` empties the buffer after reading.
-    func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws -> [AgentConsoleEntry]
+    func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
+        -> [AgentConsoleEntry]
     /// Newest-last request metadata matching the filters. `clear` empties the buffer after reading.
-    func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws -> [AgentNetworkEntry]
+    func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
+        -> [AgentNetworkEntry]
     /// Newest-last redacted JSON/GraphQL response bodies captured by the page-world `NetworkTapScript` tap, newer than
     /// `sinceMs` (page clock) and whose URL contains `urlContains`. Empty when the tab has no tap installed.
     func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry]
@@ -878,142 +912,154 @@ public protocol OhmBrowserBridge: Sendable {
     func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult
 }
 
-public extension OhmBrowserBridge {
-    func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
+extension OhmBrowserBridge {
+    public func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
 
-    func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
+    public func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
         throw BrowserBridgeError.unsupportedAction("vault_list")
     }
 
-    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+    public func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
         throw BrowserBridgeError.unsupportedAction("vault_fill")
     }
 
-    func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+    public func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
         throw BrowserBridgeError.unsupportedAction("vault_totp")
     }
 
-    func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
+    public func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
         throw BrowserBridgeError.unsupportedAction("vault_passkey")
     }
 
-    func performBrowserControl(action: String, params: [String: String]) async throws -> String {
+    public func performBrowserControl(action: String, params: [String: String]) async throws -> String {
         _ = params
-        return OhmJSON.string(["ok": false, "error": "Browser control action '\(action)' is unavailable in this environment."])
+        return OhmJSON.string([
+            "ok": false, "error": "Browser control action '\(action)' is unavailable in this environment.",
+        ])
     }
 
-    func evaluateScript(tabID: UUID, expression: String) async throws -> String {
+    public func evaluateScript(tabID: UUID, expression: String) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("evaluateScript")
     }
 
-    func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
+    public func evaluateScript(tabID: UUID, expression: String, inPageWorld: Bool) async throws -> String {
         guard !inPageWorld else { throw BrowserBridgeError.unsupportedAction("evaluateScript(world: page)") }
         return try await evaluateScript(tabID: tabID, expression: expression)
     }
 
-    func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
+    public func fetchWithCookies(tabID: UUID, url: URL, maxBytes: Int) async throws -> AgentFetchedResource {
         throw BrowserBridgeError.unsupportedAction("fetchWithCookies")
     }
 
-    func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
+    public func searchHistory(query: String, domain: String?, limit: Int) async throws -> [AgentHistoryEntry] {
         throw BrowserBridgeError.unsupportedAction("searchHistory")
     }
 
-    func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
+    public func recall(query: String, sources: Set<RecallHit.Source>, access: MemoryAccessContext, limit: Int) async
         -> [[RecallHit]]
     {
         []
     }
 
-    func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
+    public func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         try await screenshot(tabID: tabID, annotated: annotated)
     }
 
-    func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws -> [AgentConsoleEntry] {
+    public func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws
+        -> [AgentConsoleEntry]
+    {
         throw BrowserBridgeError.unsupportedAction("consoleEntries")
     }
 
-    func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws -> [AgentNetworkEntry] {
+    public func networkEntries(tabID: UUID, statusMin: Int?, urlContains: String?, limit: Int, clear: Bool) async throws
+        -> [AgentNetworkEntry]
+    {
         throw BrowserBridgeError.unsupportedAction("networkEntries")
     }
 
-    func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry] {
+    public func networkTap(tabID: UUID, sinceMs: Double?, urlContains: String?) async throws -> [NetworkTapEntry] {
         []
     }
 
-    func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
+    public func manageSplit(_ request: AgentSplitRequest) async throws -> AgentSplitState {
         throw BrowserBridgeError.unsupportedAction("manageSplit(\(request.action.rawValue))")
     }
 
-    func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
+    public func manageSpace(_ request: AgentSpaceRequest) async throws -> AgentSpaceActionResult {
         throw BrowserBridgeError.unsupportedAction("manageSpace(\(request.action.rawValue))")
     }
 
-    func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
+    public func pickElement(tabID: UUID, prompt: String?, timeoutSeconds: Int) async throws -> AgentPickedElement? {
         throw BrowserBridgeError.unsupportedAction("pickElement")
     }
 
-    func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async -> [AgentThreadSummary] {
+    public func listThreads(access: MemoryAccessContext, includeArchived: Bool, limit: Int) async
+        -> [AgentThreadSummary]
+    {
         []
     }
 
-    func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
+    public func readThread(id: UUID, lastTurns: Int, maxChars: Int, access: MemoryAccessContext) async throws
         -> AgentThreadReadResult
     {
         throw BrowserBridgeError.unsupportedAction("readThread")
     }
 
-    func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
+    public func messageThread(id: UUID, text: String, steer: Bool, access: MemoryAccessContext) async throws
         -> AgentThreadMessageResult
     {
         throw BrowserBridgeError.unsupportedAction("messageThread")
     }
 
-    func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine] {
+    public func listRoutines(access: MemoryAccessContext) async throws -> [AgentRoutine] {
         throw BrowserBridgeError.unsupportedAction("listRoutines")
     }
 
-    func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
+    public func createRoutine(title: String, prompt: String, schedule: String, access: MemoryAccessContext) async throws
         -> AgentRoutine
     {
         throw BrowserBridgeError.unsupportedAction("createRoutine")
     }
 
-    func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
+    public func updateRoutine(id: UUID, action: AgentRoutineAction, access: MemoryAccessContext) async throws
         -> AgentRoutineActionResult
     {
         throw BrowserBridgeError.unsupportedAction("updateRoutine(\(action.rawValue))")
     }
 
-    func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
+    public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
         try await openTab(url: url, background: true).asBackgroundAgentTab()
     }
 
-    func bringBackgroundTabToFront(id: UUID) async -> Bool {
+    public func bringBackgroundTabToFront(id: UUID) async -> Bool {
         await focusTab(id: id)
     }
 
-    func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
+    public func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
         throw BrowserBridgeError.unsupportedAction("navigate(\(action))")
     }
 
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?) async throws -> AgentSnapshotResult {
+    public func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
+        async throws -> AgentSnapshotResult
+    {
         try await snapshot(tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector)
     }
 
-    func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult {
+    public func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws
+        -> AgentActResult
+    {
         try await act(tabID: tabID, ref: ref, action: action, text: text)
     }
 
-    func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
+    public func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
 
-    func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
+    public func clickAtPoint(tabID: UUID, x: Double, y: Double) async throws -> AgentActResult {
         throw BrowserBridgeError.unsupportedAction("clickAtPoint")
     }
 
-    func dragPoint(
+    public func dragPoint(
         tabID: UUID,
         fromX: Double,
         fromY: Double,
@@ -1025,38 +1071,38 @@ public extension OhmBrowserBridge {
     }
 
     /// Default OCR recognizes the full screenshot; `MacBrowserBridge` crops to the CSS rect.
-    func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult {
+    public func recognizeText(tabID: UUID, cssRect: CGRect?) async throws -> AgentOCRResult {
         let data = try await screenshot(tabID: tabID, annotated: false)
         return AgentOCRResult(text: TextRecognizer.recognizeText(in: data))
     }
 
     /// Default detection scans the captured accessibility tree; `MacBrowserBridge` probes the live DOM.
-    func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
+    public func detectChallenge(tabID: UUID) async throws -> ChallengeDescriptor? {
         let snap = try await snapshot(tabID: tabID, interactiveOnly: true, showHidden: false, selector: nil)
         return ProbeScript.detectChallenge(inTree: snap.tree)
     }
 
-    func exportPDF(tabID: UUID) async throws -> Data {
+    public func exportPDF(tabID: UUID) async throws -> Data {
         throw BrowserBridgeError.unsupportedAction("exportPDF")
     }
 
-    func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool {
+    public func setViewportSize(tabID: UUID, width: Int, height: Int) async throws -> Bool {
         throw BrowserBridgeError.unsupportedAction("setViewportSize")
     }
 
-    func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
+    public func waitForSelector(tabID: UUID, selector: String, timeoutMs: Int) async throws -> Bool {
         throw BrowserBridgeError.unsupportedAction("waitForSelector")
     }
 
-    func listSpaces() async -> [AgentSpaceSummary] {
+    public func listSpaces() async -> [AgentSpaceSummary] {
         []
     }
 
-    func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor] {
+    public func listWebMCPTools(tabID: UUID) async throws -> [WebMCPToolDescriptor] {
         []
     }
 
-    func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
+    public func callWebMCPTool(tabID: UUID, name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
         throw BrowserBridgeError.unsupportedAction("callWebMCPTool(\(name))")
     }
 }

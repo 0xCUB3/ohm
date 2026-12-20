@@ -88,12 +88,22 @@ final class DeviceLinkSessionStore {
 
     /// Forgets device `id` and ends its link.
     func revoke(_ id: UUID) async {
+        let closing = bridge.detach(id)
+        let persistenceError = bridge.lastError
         await hosting?.revoke(id)
-        await bridge.forget(id)
+        await closing?.value
+        if let persistenceError {
+            lifecycle = .failed(persistenceError.localizedDescription)
+        }
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
-        bridge.setAccess(access, for: id)
+        guard bridge.setAccess(access, for: id) else {
+            if let persistenceError = bridge.lastError {
+                lifecycle = .failed(persistenceError.localizedDescription)
+            }
+            return
+        }
         await hosting?.setAccess(access, for: id)
     }
 

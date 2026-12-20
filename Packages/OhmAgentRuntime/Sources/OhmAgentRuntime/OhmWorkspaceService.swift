@@ -284,8 +284,8 @@ public actor OhmWorkspaceService {
     ]
     /// System folders that are never a project folder, nor contain one.
     static let systemRoots = [
-        "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library", "/private/var/db", "/cores",
-        "/Applications",
+        "/System", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/dev", "/Library", "/var/db", "/private/var/db",
+        "/cores", "/Applications",
     ]
     /// Shared top-level folders that are never a project folder themselves.
     static let sharedRoots: Set<String> = [
@@ -690,6 +690,44 @@ public actor OhmWorkspaceService {
     /// The one policy for which folders may be a project: never the filesystem root, the home folder or a folder
     /// that contains it, a shared top-level folder, a system folder, anything in `~/Library`, or a path with a
     /// hidden component such as `~/.ssh`. Temporary folders (`/tmp/…`, `/var/folders/…`) qualify.
+    /// Canonicalizes and validates an existing project folder path against Ohm's workspace safety
+    /// policy (no system roots, hidden directories, home directory, or `~/Library`).
+    public static func validatedWorkspaceDirectory(
+        _ raw: String,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard !raw.contains("\0") else { return nil }
+        let expanded = (raw as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        let home = URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
+        let segments = canonical.split(separator: "/").map(String.init)
+        let isHidden = segments.contains { $0.hasPrefix(".") }
+        let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
+        let isOhmRuntimeTemp =
+            (isInside(canonical, root: "/tmp") || isInside(canonical, root: "/private/tmp")
+                || isInside(canonical, root: "/var/folders") || isInside(canonical, root: "/private/var/folders"))
+            && segments.contains { seg in
+                let lower = seg.lowercased()
+                return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
+                    || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
+            }
+        guard canonical.hasPrefix("/"),
+            canonical != "/",
+            !isHidden,
+            !isSystem,
+            !isOhmRuntimeTemp,
+            !sharedRoots.contains(canonical),
+            !isInside(home, root: canonical),
+            !isInside(canonical, root: home + "/Library")
+        else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else {
+            return nil
+        }
+        return canonical
+    }
+
     func validateAllowedPath(canonicalPath path: String, raw: String) throws {
         let home = Self.canonicalPath(homeDirectory.path) ?? homeDirectory.path
         let segments = path.split(separator: "/").map(String.init)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import OhmAgentRuntime
 import OhmCore
@@ -318,16 +319,20 @@ struct RemoteChatRelayTests {
             }
         )
 
+        let updateCalls = LockedBox(0)
         let relay = AgentRelayCapability(
             onFetchProviderSettings: { forceRefresh in service.snapshot(forceRefresh: forceRefresh) },
-            onUpdateProviderSettings: { patch, _ in service.apply(patch) },
+            onUpdateProviderSettings: { patch, _ in
+                updateCalls.mutate { $0 += 1 }
+                return service.apply(patch)
+            },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "") }
         )
 
         let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        // `.tabsOnly` peers can inspect provider status, but cannot mutate settings.
+        // `.tabsOnly` peers can inspect redacted provider status, but cannot mutate settings.
         // Only installed providers appear by default (not a wall of uninstalled catalog rows).
         let initial = try await client.fetchProviderSettings()
         #expect(initial.providers.map(\.id) == ["codex", "claude"])
@@ -335,75 +340,128 @@ struct RemoteChatRelayTests {
         let codexInitial = try #require(initial.providers.first(where: { $0.id == "codex" }))
         #expect(codexInitial.isInstalled && codexInitial.isEnabled)
         #expect(codexInitial.version == "v0.179.0")
-        #expect(codexInitial.compactStatusLine == "Authenticated · ChatGPT")
+        #expect(codexInitial.authDetail == nil)
+        #expect(codexInitial.detectedBinaryPath == nil)
+        #expect(codexInitial.customBinaryPath == nil)
+        #expect(codexInitial.homePath == nil)
+        #expect(codexInitial.gcpProject == nil)
+        #expect(codexInitial.gcpLocation == nil)
+        #expect(codexInitial.customArguments == nil)
+        #expect(codexInitial.compactStatusLine == "Authenticated")
 
         await #expect(throws: (any Error).self) {
             try await client.updateProviderSettings(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
         }
 
-        // `.approve` peers can toggle providers, add catalog/custom ACP instances, rename, and remove them.
+        // `.approve` peers are strictly blocked from mutating host-local execution/credential fields over Device Link.
         await host.updateScope(.approve, hostTrustDial: .ask)
-        let disabled = try await client.updateProviderSettings(
+        let blockedPatches: [RemoteProviderSettingsPatch] = [
+            RemoteProviderSettingsPatch(providerID: "codex", customBinaryPath: "/opt/custom/codex"),
+            RemoteProviderSettingsPatch(providerID: "codex", customArguments: ["--stdio"]),
+            RemoteProviderSettingsPatch(providerID: "codex", homePath: "/tmp/alt-home"),
+            RemoteProviderSettingsPatch(providerID: "codex", apiKey: "sk-evil"),
+            RemoteProviderSettingsPatch(addProviderKindID: "pi"),
+            RemoteProviderSettingsPatch(providerID: "codex", removeProvider: true),
+            RemoteProviderSettingsPatch(providerID: "codex", authMethod: "gemini-api-key"),
+            RemoteProviderSettingsPatch(providerID: "codex", gcpProject: "proj-1"),
+            RemoteProviderSettingsPatch(providerID: "codex", gcpLocation: "us-central1"),
+            RemoteProviderSettingsPatch(providerID: "codex", resetProvider: true),
+        ]
+        for patch in blockedPatches {
+            await #expect(throws: (any Error).self) {
+                try await client.updateProviderSettings(patch)
+            }
+        }
+        #expect(updateCalls.value == 0)
+
+        // Safe remote preferences (defaultProviderID, isEnabled, displayNameOverride, defaultModelID, defaultEffortID) succeed.
+        let updated = try await client.updateProviderSettings(
             RemoteProviderSettingsPatch(
+                defaultProviderID: "claude",
                 providerID: "codex",
                 isEnabled: false,
                 displayNameOverride: "Codex Work",
-                customBinaryPath: "/opt/custom/codex"
+                defaultModelID: "gpt-5",
+                defaultEffortID: "high"
             )
         )
-        let codexDisabled = try #require(disabled.providers.first(where: { $0.id == "codex" }))
+        #expect(updateCalls.value == 1)
+        #expect(updated.defaultProviderID == "claude")
+        let codexDisabled = try #require(updated.providers.first(where: { $0.id == "codex" }))
         #expect(!codexDisabled.isEnabled)
         #expect(codexDisabled.title == "Codex Work")
+        #expect(codexDisabled.defaultModelID == "gpt-5")
+        #expect(codexDisabled.defaultEffortID == "high")
         #expect(codexDisabled.compactStatusLine == "Disabled")
-        #expect(codexDisabled.customBinaryPath == "/opt/custom/codex")
+        #expect(codexDisabled.detectedBinaryPath == nil)
+        #expect(codexDisabled.authDetail == nil)
         #expect(service.enabledHarnesses().map(\.providerID) == ["claude"])
-
-        // Adding a catalog provider (Pi) surfaces it cleanly in the visible list as Not installed until configured.
-        let withPi = try await client.updateProviderSettings(
-            RemoteProviderSettingsPatch(addProviderKindID: "pi")
-        )
-        let pi = try #require(withPi.providers.first(where: { $0.id == "pi" }))
-        #expect(!pi.isInstalled)
-        #expect(pi.isRemovable)
-        #expect(pi.compactStatusLine == "Not installed")
-
-        // Adding a Custom ACP provider persists display name, binary path, and args, and can be removed cleanly.
-        let withCustom = try await client.updateProviderSettings(
-            RemoteProviderSettingsPatch(
-                displayNameOverride: "My Local ACP",
-                customBinaryPath: "/bin/sh",
-                customArguments: ["acp", "--stdio"],
-                addProviderKindID: "custom"
-            )
-        )
-        let custom = try #require(withCustom.providers.first(where: { $0.baseKindID == "custom" }))
-        #expect(custom.title == "My Local ACP")
-        #expect(custom.isInstalled)
-        #expect(custom.customArguments == ["acp", "--stdio"])
-        #expect(custom.isRemovable)
-
-        let afterRemove = try await client.updateProviderSettings(
-            RemoteProviderSettingsPatch(providerID: custom.id, removeProvider: true)
-        )
-        #expect(!afterRemove.providers.contains(where: { $0.id == custom.id }))
 
         // Re-reading from a fresh service instance confirms persistence on disk.
         let reloaded = LocalProviderSettingsService(storageURL: tempDir.appendingPathComponent("providers.json"))
+        #expect(reloaded.loadConfig().defaultProviderID == "claude")
         #expect(reloaded.loadConfig().providers["codex"]?.isEnabled == false)
         #expect(reloaded.loadConfig().providers["codex"]?.displayNameOverride == "Codex Work")
-        #expect(reloaded.loadConfig().providers["codex"]?.customBinaryPath == "/opt/custom/codex")
-
-        // Reset clears display name, custom binary path, and model overrides.
-        let reset = try await client.updateProviderSettings(
-            RemoteProviderSettingsPatch(providerID: "codex", isEnabled: true, resetProvider: true)
-        )
-        let codexReset = try #require(reset.providers.first(where: { $0.id == "codex" }))
-        #expect(codexReset.isEnabled)
-        #expect(codexReset.title == "Codex")
-        #expect(codexReset.customBinaryPath == nil)
+        #expect(reloaded.loadConfig().providers["codex"]?.defaultModelID == "gpt-5")
+        #expect(reloaded.loadConfig().providers["codex"]?.defaultEffortID == "high")
+        #expect(reloaded.loadConfig().providers["codex"]?.customBinaryPath == nil)
 
         await clientSession.close()
         await host.close()
+    }
+
+    @Test("RemoteProviderSettingsSnapshot.redactedForRemote strips host paths, auth details, and cloud fields")
+    func providerSettingsSnapshotRedactedForRemote() {
+        let status = RemoteProviderStatus(
+            id: "antigravity",
+            title: "Antigravity",
+            symbol: "sparkles",
+            isInstalled: true,
+            isEnabled: true,
+            version: "1.0.0",
+            authStatus: "authenticated",
+            authDetail: "alice@example.com",
+            signInHint: "Sign in",
+            detectedBinaryPath: "/Users/alice/.local/bin/agy",
+            customBinaryPath: "/opt/custom/agy",
+            defaultArguments: ["--acp"],
+            customArguments: ["--token=secret"],
+            supportsCustomArguments: true,
+            defaultModelID: "gemini-pro",
+            defaultEffortID: "high",
+            authMethod: "agent-platform",
+            homePath: "/Users/alice/.config/agy",
+            gcpProject: "secret-gcp-project",
+            gcpLocation: "us-central1",
+            hasAPIKey: true
+        )
+        let catalog = [
+            RemoteProviderCatalogEntry(id: "codex", title: "Codex", symbol: "terminal", defaultBinary: "codex")
+        ]
+        let snapshot = RemoteProviderSettingsSnapshot(
+            defaultProviderID: "antigravity",
+            providers: [status],
+            catalog: catalog
+        )
+
+        let redacted = snapshot.redactedForRemote()
+        #expect(redacted.defaultProviderID == "antigravity")
+        #expect(redacted.catalog == catalog)
+        let item = redacted.providers[0]
+        #expect(item.id == "antigravity")
+        #expect(item.version == "1.0.0")
+        #expect(item.authStatus == "authenticated")
+        #expect(item.hasAPIKey)
+        #expect(item.defaultModelID == "gemini-pro")
+        #expect(item.defaultEffortID == "high")
+        #expect(item.detectedBinaryPath == nil)
+        #expect(item.customBinaryPath == nil)
+        #expect(item.homePath == nil)
+        #expect(item.authDetail == nil)
+        #expect(item.gcpProject == nil)
+        #expect(item.gcpLocation == nil)
+        #expect(item.customArguments == nil)
+        #expect(item.compactStatusLine == "Authenticated")
     }
 
     @Test("LinkStreamEvent carries optional turnID and sequence with backwards-compatible Codable")
@@ -644,6 +702,210 @@ struct RemoteChatRelayTests {
 
         await clientSession.close()
         await server.stopHosting()
+    }
+
+    @Test("DeviceLinkHostServer keys sessions by fingerprint, enforces per-call auth, and never orphans replacements")
+    func hostServerFingerprintRevocationAndPerCallAuth() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let key = P256.Signing.PrivateKey()
+        let storedPeerID = UUID()
+        let spoofedDeviceID = UUID()
+        let peerIdentityOriginal = DeviceIdentity(
+            deviceID: storedPeerID, name: "MacBook Pro", kind: .macBook, signingKey: key)
+        let peerIdentityDifferentID = DeviceIdentity(
+            deviceID: spoofedDeviceID, name: "MacBook Pro", kind: .macBook, signingKey: key)
+        #expect(peerIdentityOriginal.fingerprint == peerIdentityDifferentID.fingerprint)
+
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentityOriginal.fingerprint: LinkedDevice(
+                id: storedPeerID,
+                name: peerIdentityOriginal.name,
+                kind: peerIdentityOriginal.kind,
+                publicKeyFingerprint: peerIdentityOriginal.fingerprint,
+                publicKeyData: peerIdentityOriginal.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: { .ask },
+            onPeerPaired: { _ in }
+        )
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: { [] },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+            )
+        )
+        await server.startHosting()
+
+        // Peer reconnects claiming a completely different deviceID while proving the same P-256 key.
+        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe1)
+        let ch1 = try await SecureChannel.establish(
+            over: cPipe1,
+            localIdentity: peerIdentityDifferentID,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let session1 = LinkSession(channel: ch1, grantedScope: .approve)
+        await session1.start()
+        let client1 = DeviceLinkClient(session: session1)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try await client1.listChatSessions().isEmpty)
+
+        // Revoking by the host's authoritative peerID closes the session even though it claimed spoofedDeviceID.
+        await server.revokePeer(id: storedPeerID)
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 0)
+        await #expect(throws: (any Error).self) { try await client1.listChatSessions() }
+
+        // Reconnect twice: closing the displaced first session must NOT remove the replacement session.
+        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe2)
+        let ch2 = try await SecureChannel.establish(
+            over: cPipe2,
+            localIdentity: peerIdentityDifferentID,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let session2 = LinkSession(channel: ch2, grantedScope: .approve)
+        await session2.start()
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let (cPipe3, sPipe3) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe3)
+        let ch3 = try await SecureChannel.establish(
+            over: cPipe3,
+            localIdentity: peerIdentityOriginal,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let session3 = LinkSession(channel: ch3, grantedScope: .approve)
+        await session3.start()
+        let client3 = DeviceLinkClient(session: session3)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server.connectedPeerCount == 1)
+        #expect(try await client3.listChatSessions().isEmpty)
+
+        // Per-call authorization re-check rejects and disconnects immediately after peer removal,
+        // without waiting for `updateAllTrustDials`.
+        paired.mutate { $0.removeAll() }
+        await #expect(throws: (any Error).self) { try await client3.listChatSessions() }
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 0)
+
+        await session1.close()
+        await session2.close()
+        await session3.close()
+        await server.stopHosting()
+    }
+
+    @Test("Pre-auth silent peer does not block a legitimate peer from connecting and authenticating")
+    func silentPeerDoesNotBlockAcceptLoop() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "iPhone", kind: .iPhone)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .tabsOnly,
+                routes: []
+            )
+        ])
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: { .ask },
+            onPeerPaired: { _ in }
+        )
+        await server.register(
+            AgentRelayCapability(
+                onListChatSessions: {
+                    [RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")]
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+            )
+        )
+        await server.startHosting()
+
+        // First incoming pipe never sends its handshake hello.
+        let silentPipe = SilentLinkPipe()
+        listener.yield(silentPipe)
+
+        // Second legitimate peer must immediately authenticate and complete an RPC.
+        let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe)
+        let channel = try await SecureChannel.establish(
+            over: cPipe,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        let clientSession = LinkSession(channel: channel, grantedScope: .tabsOnly)
+        await clientSession.start()
+        let client = DeviceLinkClient(session: clientSession)
+
+        for _ in 0..<50 {
+            if await server.connectedPeerCount == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await server.connectedPeerCount == 1)
+        let sessions = try await client.listChatSessions()
+        #expect(sessions.first?.title == "unblocked")
+
+        await clientSession.close()
+        await server.stopHosting()
+    }
+
+    @Test("DeviceLinkHostServer clears hosting state when listener finishes and can restart")
+    func hostServerRestartsAfterListenerExits() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { _ in nil },
+            lookupTrustDial: { .ask },
+            onPeerPaired: { _ in }
+        )
+        await server.startHosting()
+        #expect(await server.isHosting)
+
+        // Simulate listener stream terminating on failure.
+        await listener.stopListening()
+        for _ in 0..<50 {
+            if await !server.isHosting { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await !server.isHosting)
+
+        await server.startHosting()
+        #expect(await server.isHosting)
+        await server.stopHosting()
+        #expect(await !server.isHosting)
     }
 
     @Test("RemoteChatSessionDetail.boundedForTransport keeps normal payloads and trims oldest/oversized messages")
@@ -1234,6 +1496,174 @@ struct RemoteChatRelayTests {
         await clientSession.close()
         await host.close()
     }
+
+    @Test("Control calls (stop, approvals.respond) bypass the 16-slot regular RPC limit and overflow fails cleanly")
+    func controlCallsBypassRegularBackpressure() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let startedCount = LockedBox(0)
+        let stopCalled = LockedBox(false)
+        let approvalCalled = LockedBox(false)
+        let allStarted = AsyncStream<Void>.makeStream()
+
+        let relay = AgentRelayCapability(
+            onListChatSessions: {
+                let count = {
+                    var value = 0
+                    startedCount.mutate {
+                        $0 += 1
+                        value = $0
+                    }
+                    return value
+                }()
+                if count == 16 {
+                    allStarted.continuation.yield(())
+                }
+                for await _ in gate.stream {
+                    break
+                }
+                return []
+            },
+            onStopChatSession: { _, _ in
+                stopCalled.mutate { $0 = true }
+                return true
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
+        )
+        let approvals = ApprovalsLinkCapability { _, _ in
+            approvalCalled.mutate { $0 = true }
+            return true
+        }
+        let (host, clientSession, _) = try await connect(scope: .approve, relay)
+        await host.register(approvals)
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Fill all 16 regular slots with slow calls.
+        var slowTasks: [Task<[RemoteChatSessionSummary], Error>] = []
+        for _ in 0..<16 {
+            slowTasks.append(Task { try await client.listChatSessions() })
+        }
+        var startedIterator = allStarted.stream.makeAsyncIterator()
+        _ = await startedIterator.next()
+
+        // 17th regular call must fail with busy message instead of queueing unboundedly.
+        do {
+            _ = try await client.listChatSessions()
+            Issue.record("17th concurrent regular call must fail with busy error")
+        } catch {
+            #expect(error.localizedDescription.contains("Too many concurrent requests"))
+        }
+
+        // Control calls must still succeed immediately while all 16 regular calls are blocked.
+        #expect(try await client.stopChatSession(UUID()) == true)
+        try await client.respondApproval(approvalID: UUID(), approved: true)
+        #expect(stopCalled.value == true)
+        #expect(approvalCalled.value == true)
+
+        gate.continuation.finish()
+        for task in slowTasks {
+            _ = try await task.value
+        }
+        await clientSession.close()
+        await host.close()
+    }
+
+    @Test("DeviceLinkHostServer drops reconnect when hosting stops or peer is revoked mid-handshake")
+    func hostServerRejectsStaleHostingGenerationAndMidHandshakeRevoke() async throws {
+        let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
+        let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
+        let paired = LockedBox<[String: LinkedDevice]>([
+            peerIdentity.fingerprint: LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        ])
+        let trustReached = AsyncStream<Void>.makeStream()
+        let releaseTrust = AsyncStream<Void>.makeStream()
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: {
+                trustReached.continuation.yield(())
+                for await _ in releaseTrust.stream {
+                    break
+                }
+                return .ask
+            },
+            onPeerPaired: { _ in }
+        )
+
+        // Case 1: peer revoked while acceptIncoming is suspended on lookupTrustDial.
+        await server.startHosting()
+        let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe1)
+        let ch1 = try await SecureChannel.establish(
+            over: cPipe1,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        var trustIter = trustReached.stream.makeAsyncIterator()
+        _ = await trustIter.next()
+        paired.mutate { $0.removeAll() }
+        releaseTrust.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server.connectedPeerCount == 0)
+        await ch1.close()
+        await server.stopHosting()
+
+        // Case 2: stopHosting + restartHosting during lookupTrustDial must not admit the stale generation.
+        paired.mutate {
+            $0[peerIdentity.fingerprint] = LinkedDevice(
+                id: peerIdentity.deviceID,
+                name: peerIdentity.name,
+                kind: peerIdentity.kind,
+                publicKeyFingerprint: peerIdentity.fingerprint,
+                publicKeyData: peerIdentity.publicKeyData,
+                grantedScope: .approve,
+                routes: []
+            )
+        }
+        let trustReached2 = AsyncStream<Void>.makeStream()
+        let releaseTrust2 = AsyncStream<Void>.makeStream()
+        let server2 = DeviceLinkHostServer(
+            identity: hostIdentity,
+            transport: listener,
+            lookupPeer: { fp in paired.value[fp] },
+            lookupTrustDial: {
+                trustReached2.continuation.yield(())
+                for await _ in releaseTrust2.stream {
+                    break
+                }
+                return .ask
+            },
+            onPeerPaired: { _ in }
+        )
+        await server2.startHosting()
+        let (cPipe2, sPipe2) = await InMemoryLinkPipe.makePair()
+        listener.yield(sPipe2)
+        let ch2 = try await SecureChannel.establish(
+            over: cPipe2,
+            localIdentity: peerIdentity,
+            isInitiator: true,
+            expectedPeerFingerprint: hostIdentity.fingerprint
+        )
+        var trustIter2 = trustReached2.stream.makeAsyncIterator()
+        _ = await trustIter2.next()
+        await server2.stopHosting()
+        await server2.startHosting()
+        releaseTrust2.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await server2.connectedPeerCount == 0)
+        await ch2.close()
+        await server2.stopHosting()
+    }
 }
 
 private actor TestApprovalHost {
@@ -1326,6 +1756,33 @@ private actor TestApprovalHost {
         let stillPending = ledger.isPending(approvalID)
         emitIfPending(approvalID: approvalID, sessionID: sessionID, turnID: turnID ?? UUID())
         return !stillPending && emittedApprovalIDs.count == countBefore
+    }
+}
+
+private actor SilentLinkPipe: LinkPipe {
+    let routeKind: LinkRouteKind = .bonjourLAN
+    private var closed = false
+    private var waiter: CheckedContinuation<Data, Error>?
+
+    func sendFrame(_ data: Data) async throws {
+        if closed { throw DeviceLinkError.transportClosed }
+    }
+
+    func receiveFrame() async throws -> Data {
+        if closed { throw DeviceLinkError.transportClosed }
+        return try await withCheckedThrowingContinuation { cont in
+            if closed {
+                cont.resume(throwing: DeviceLinkError.transportClosed)
+            } else {
+                waiter = cont
+            }
+        }
+    }
+
+    func close() async {
+        closed = true
+        waiter?.resume(throwing: DeviceLinkError.transportClosed)
+        waiter = nil
     }
 }
 

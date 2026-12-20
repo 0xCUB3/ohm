@@ -338,6 +338,37 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         isInstalled && isEnabled
             && (authStatus == "authenticated" || authStatus == "configured" || authStatus == "unknown")
     }
+
+    /// Returns a copy with host-local filesystem paths, custom arguments, auth details, and cloud project IDs stripped.
+    public func redactedForRemote() -> RemoteProviderStatus {
+        RemoteProviderStatus(
+            id: id,
+            baseKindID: baseKindID,
+            title: title,
+            displayNameOverride: displayNameOverride,
+            symbol: symbol,
+            isInstalled: isInstalled,
+            isEnabled: isEnabled,
+            version: version,
+            authStatus: authStatus,
+            authDetail: nil,
+            signInHint: signInHint,
+            detectedBinaryPath: nil,
+            customBinaryPath: nil,
+            defaultArguments: defaultArguments,
+            customArguments: nil,
+            supportsCustomArguments: supportsCustomArguments,
+            isRemovable: isRemovable,
+            defaultModelID: defaultModelID,
+            defaultEffortID: defaultEffortID,
+            authMethod: authMethod,
+            homePath: nil,
+            gcpProject: nil,
+            gcpLocation: nil,
+            hasAPIKey: hasAPIKey,
+            models: models
+        )
+    }
 }
 
 /// Snapshot of a Mac's visible CLI providers, configuration, and `+ Add provider` catalog.
@@ -365,6 +396,16 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         defaultProviderID = try c.decodeIfPresent(String.self, forKey: .defaultProviderID)
         providers = try c.decodeIfPresent([RemoteProviderStatus].self, forKey: .providers) ?? []
         catalog = try c.decodeIfPresent([RemoteProviderCatalogEntry].self, forKey: .catalog) ?? []
+    }
+
+    /// Returns a copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
+    public func redactedForRemote() -> RemoteProviderSettingsSnapshot {
+        RemoteProviderSettingsSnapshot(
+            checkedAt: checkedAt,
+            defaultProviderID: defaultProviderID,
+            providers: providers.map { $0.redactedForRemote() },
+            catalog: catalog
+        )
     }
 }
 
@@ -445,5 +486,21 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         customBinaryPath != nil || customArguments != nil || authMethod != nil
             || apiKey != nil || homePath != nil || gcpProject != nil || gcpLocation != nil
             || resetProvider == true || isEnabled == false
+    }
+
+    /// Host-local fields present in this patch that must never be modified over Device Link.
+    public var localOnlyRemoteFields: [String] {
+        var fields: [String] = []
+        if customBinaryPath != nil { fields.append("customBinaryPath") }
+        if customArguments != nil { fields.append("customArguments") }
+        if homePath != nil { fields.append("homePath") }
+        if apiKey != nil { fields.append("apiKey") }
+        if addProviderKindID != nil { fields.append("addProviderKindID") }
+        if removeProvider != nil { fields.append("removeProvider") }
+        if authMethod != nil { fields.append("authMethod") }
+        if gcpProject != nil { fields.append("gcpProject") }
+        if gcpLocation != nil { fields.append("gcpLocation") }
+        if resetProvider == true { fields.append("resetProvider") }
+        return fields
     }
 }

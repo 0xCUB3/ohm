@@ -1541,11 +1541,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     private func summary(of tab: TabStateModel, in space: SpaceModel, activeID: UUID?) -> AgentTabSummary {
         let engine = application.pages.residentPage(ofTab: tab.id)?.corePage.state?.engine
+        let isPrivate =
+            core.state.workspaces.values.first { $0.spaces.model(space.id) != nil }?.kind.isPrivate ?? true
+        let copiedURLString: String? =
+            isPrivate
+            ? nil
+            : tab.url.flatMap(URL.init(string:)).flatMap {
+                $0.webScheme != nil ? core.linkToCopy($0, title: tab.displayTitle).url?.absoluteString : nil
+            }
         return AgentTabSummary(
-            id: tab.id, title: tab.displayTitle, urlString: tab.url ?? "", isActive: tab.id == activeID,
+            id: tab.id, title: tab.displayTitle, urlString: tab.url ?? "", isPrivate: isPrivate,
+            isActive: tab.id == activeID,
             engine: engine.map { $0 == defaultEngine ? .webkit : .compatibility } ?? .webkit,
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
-            customTitle: tab.customTitle, isAgentTab: badged.contains(tab.id))
+            customTitle: tab.customTitle, isAgentTab: badged.contains(tab.id), copiedURLString: copiedURLString)
     }
 
     // MARK: - Actions - Parsing
