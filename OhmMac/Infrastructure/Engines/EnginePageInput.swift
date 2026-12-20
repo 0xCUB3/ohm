@@ -5,11 +5,18 @@ import Foundation
 struct EnginePageInput: Sendable {
     // MARK: - Variables
 
+    /// Whether delivering this input can start a navigation, such as a click,
+    /// a key press, or typing a newline that can submit a form.
+    let mayStartLoad: Bool
     private let request: @MainActor @Sendable (any EnginePages, _ pageID: UUID, _ inputID: UUID) -> Bool
 
     // MARK: - Initializers
 
-    private init(request: @escaping @MainActor @Sendable (any EnginePages, UUID, UUID) -> Bool) {
+    private init(
+        mayStartLoad: Bool,
+        request: @escaping @MainActor @Sendable (any EnginePages, UUID, UUID) -> Bool
+    ) {
+        self.mayStartLoad = mayStartLoad
         self.request = request
     }
 
@@ -19,7 +26,7 @@ struct EnginePageInput: Sendable {
     static func click(
         at point: PagePoint, button: PointerButton = .primary, count: Int = 1, modifiers: KeyModifiers = []
     ) -> Self {
-        Self { pages, pageID, inputID in
+        Self(mayStartLoad: true) { pages, pageID, inputID in
             pages.request(
                 ClickPage(
                     pageID: pageID, inputID: inputID, point: point, button: button, count: count,
@@ -29,14 +36,14 @@ struct EnginePageInput: Sendable {
 
     /// Moves the pointer to `point`.
     static func hover(at point: PagePoint) -> Self {
-        Self { pages, pageID, inputID in
+        Self(mayStartLoad: false) { pages, pageID, inputID in
             pages.request(HoverPage(pageID: pageID, inputID: inputID, point: point))
         }
     }
 
     /// Scrolls `deltaX` and `deltaY` CSS pixels at `point`.
     static func scroll(at point: PagePoint, deltaX: Double, deltaY: Double) -> Self {
-        Self { pages, pageID, inputID in
+        Self(mayStartLoad: false) { pages, pageID, inputID in
             pages.request(
                 ScrollPage(pageID: pageID, inputID: inputID, point: point, deltaX: deltaX, deltaY: deltaY))
         }
@@ -44,14 +51,14 @@ struct EnginePageInput: Sendable {
 
     /// Types `text` into whatever the page has focused.
     static func type(_ text: String) -> Self {
-        Self { pages, pageID, inputID in
+        Self(mayStartLoad: text.contains(where: \.isNewline)) { pages, pageID, inputID in
             pages.request(TypeInPage(pageID: pageID, inputID: inputID, text: text))
         }
     }
 
     /// Presses and releases `key` with `modifiers` held.
     static func press(_ key: PageKey, modifiers: KeyModifiers = []) -> Self {
-        Self { pages, pageID, inputID in
+        Self(mayStartLoad: true) { pages, pageID, inputID in
             pages.request(PressKeyInPage(pageID: pageID, inputID: inputID, key: key, modifiers: modifiers))
         }
     }

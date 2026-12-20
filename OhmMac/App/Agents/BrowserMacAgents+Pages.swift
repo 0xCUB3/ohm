@@ -726,9 +726,9 @@ extension BrowserMacAgents {
         return located
     }
 
-    /// Delivers `input` to `page` of tab `tabID`, which the agent's next call
-    /// on the tab gives a moment to start a load. Ohm's credential
-    /// suggestions take none of it.
+    /// Delivers `input` to `page` of tab `tabID`. When `input.mayStartLoad`,
+    /// the agent's next call on the tab gives it a moment to start a load.
+    /// Ohm's credential suggestions take none of it.
     private func deliver(_ input: EnginePageInput, to page: BrowserPage, tab tabID: UUID, _ call: BrowserAgentCall)
         async throws(BrowserAgentFailure) -> PageInputDelivered
     {
@@ -743,7 +743,9 @@ extension BrowserMacAgents {
             }
             return delivered
         }
-        call.link.lastInput[tabID] = .now
+        if input.mayStartLoad {
+            call.link.lastInput[tabID] = .now
+        }
         return delivered
     }
 

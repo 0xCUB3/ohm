@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "fast-agent-input-no-load-grace",
+      "category": "improved",
+      "message": "Agents act on pages faster after typing, scrolling, or hovering.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}
