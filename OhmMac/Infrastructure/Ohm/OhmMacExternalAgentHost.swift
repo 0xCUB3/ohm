@@ -1,5 +1,6 @@
 import Foundation
 import OhmAgentRuntime
+import OhmCore
 import OhmMemory
 
 /// Lets the `ohm` command line tool, and the agents that run it, reach the
@@ -68,6 +69,7 @@ final class OhmMacExternalAgentHost {
     private unowned let application: BrowserMacApplication
     private let approvals: BrowserAgentApprovals
     private var server: OhmUnixMCPServer?
+    private var controlServer: LocalUnixJSONControlServer?
     private var clients: [UUID: Client] = [:]
     /// The socket opened, or being opened.
     private var socket: URL?
@@ -187,6 +189,17 @@ final class OhmMacExternalAgentHost {
             sweepStaleArtifacts(
                 in: folder, keeping: artifacts.lastPathComponent, removeLegacyArtifacts: isDefaultFolder)
             self.server = server
+            if isDefaultFolder {
+                let control = LocalUnixJSONControlServer(
+                    socketURL: OhmServiceManager().appControlSocketURL,
+                    requiredNonce: key
+                ) { [weak self] action, rawJSON in
+                    guard let self else { return OhmJSON.string(["ok": false, "error": "Ohm is shutting down."]) }
+                    return await self.handleDeviceControl(action: action, rawJSON: rawJSON)
+                }
+                try? control.start()
+                self.controlServer = control
+            }
             application.ohm.commandLineFailure = nil
         } catch {
             application.ohm.commandLineFailure = error.localizedDescription
@@ -195,6 +208,8 @@ final class OhmMacExternalAgentHost {
 
     private func close() async {
         application.ohm.commandLineFailure = nil
+        controlServer?.stop()
+        controlServer = nil
         if let server {
             self.server = nil
             await server.stop()
@@ -325,6 +340,377 @@ final class OhmMacExternalAgentHost {
             }
         } onCancel: {
             Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
+        }
+    }
+
+    // MARK: - Actions - Local Device Link & Sync Control
+
+    /// Handles local `0600` control socket commands from the `ohm` CLI so agents can
+    /// enable hosting/sync, generate Tailscale+LAN invites, pair, and trigger sync
+    /// without UI clicks.
+    private func handleDeviceControl(action: String, rawJSON: String) async -> String {
+        let params = OhmJSON.parseObject(rawJSON) ?? [:]
+        return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
+    }
+
+    private func confirmDeviceControl(summary: String, isUndoable: Bool = true) async -> Bool {
+        if OhmAskTrust.saved.dial == .handsFree {
+            return true
+        }
+        let action = BrowserAgentAction(
+            agentName: String(localized: "Command Line"),
+            summary: summary,
+            site: "Device Link",
+            isUndoable: isUndoable
+        )
+        let question = Question()
+        return await withTaskCancellationHandler {
+            await approvals.allows(action, for: ObjectIdentifier(question)) {}
+        } onCancel: {
+            Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
+        }
+    }
+
+    private func dispatchDeviceControl(action: String, params: [String: Any]) async -> [String: Any] {
+        let iso = ISO8601DateFormatter()
+
+        // `status` never wakes Device Link if it has not been activated yet.
+        if action == "status" {
+            guard let deviceLink = application.intelligence?.deviceLink else {
+                let defaults = UserDefaults.standard
+                let hostingPref = defaults.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey)
+                let peerSyncPref = defaults.bool(forKey: DeviceLinkSessionStore.peerSyncPreferenceKey)
+                return [
+                    "ok": true,
+                    "source": "ohm-app",
+                    "pid": Int(getpid()),
+                    "host": Host.current().localizedName ?? "This Mac",
+                    "isHosting": false,
+                    "hostingConfigured": hostingPref,
+                    "peerSyncEnabled": peerSyncPref,
+                    "pairedCount": 0,
+                    "paired": [],
+                ]
+            }
+            await deviceLink.refreshTailscaleStatus()
+            let identity = await deviceLink.bridge.identity()
+            var reply: [String: Any] = [
+                "ok": true,
+                "source": "ohm-app",
+                "pid": Int(getpid()),
+                "host": identity.name,
+                "deviceID": identity.deviceID.uuidString,
+                "fingerprint": identity.shortFingerprint,
+                "isHosting": deviceLink.isHosting,
+                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
+                "pairedCount": deviceLink.paired.count,
+                "paired": deviceLink.paired.map { peer -> [String: Any] in
+                    var row: [String: Any] = [
+                        "id": peer.id.uuidString,
+                        "name": peer.name,
+                        "isMac": peer.isMac,
+                        "access": peer.access.rawValue,
+                        "syncGranted": peer.syncGranted,
+                        "isReachable": peer.isReachable,
+                        "pairedAt": iso.string(from: peer.pairedAt),
+                        "lastSeenAt": iso.string(from: peer.lastSeenAt),
+                    ]
+                    if let route = deviceLink.bridge.activeRouteKind(for: peer.id) {
+                        row["activeRoute"] = route.rawValue
+                    }
+                    return row
+                },
+            ]
+            if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
+            if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }
+            if let ip = deviceLink.tailscaleIPv4 { reply["tailscaleIPv4"] = ip }
+            if let last = deviceLink.lastPeerSyncSummary {
+                var lastObj: [String: Any] = [
+                    "peerID": last.peerID.uuidString,
+                    "peerName": last.peerName,
+                    "pulled": last.pulled,
+                    "pushed": last.pushed,
+                    "skippedLocked": last.skippedLocked,
+                    "syncedAt": iso.string(from: last.syncedAt),
+                ]
+                if let routeKind = last.routeKind { lastObj["routeKind"] = routeKind }
+                reply["lastSync"] = lastObj
+            }
+            if let error = deviceLink.lastPeerSyncError { reply["lastSyncError"] = error }
+            return reply
+        }
+
+        let deviceLink = application.ohm.activate().deviceLink
+
+        func resolvePeer(_ query: String) -> BrowserLinkedDevice? {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            return deviceLink.paired.first {
+                $0.id.uuidString.caseInsensitiveCompare(trimmed) == .orderedSame
+                    || $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
+            }
+        }
+
+        switch action {
+        case "host":
+            guard let enabled = params["enabled"] as? Bool else {
+                return ["ok": false, "error": "Missing boolean 'enabled'."]
+            }
+            let summary =
+                enabled
+                ? String(localized: "Turn on Device Link hosting on this Mac")
+                : String(localized: "Turn off Device Link hosting on this Mac")
+            guard await confirmDeviceControl(summary: summary) else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            await deviceLink.setHosting(enabled)
+            if let peerSync = params["peerSync"] as? Bool {
+                await deviceLink.setPeerSyncEnabled(peerSync)
+            }
+            var reply: [String: Any] = [
+                "ok": true,
+                "isHosting": deviceLink.isHosting,
+                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
+            ]
+            if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
+            if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }
+            if let ip = deviceLink.tailscaleIPv4 { reply["tailscaleIPv4"] = ip }
+            return reply
+
+        case "sync-enable":
+            guard let enabled = params["enabled"] as? Bool else {
+                return ["ok": false, "error": "Missing boolean 'enabled'."]
+            }
+            let summary =
+                enabled
+                ? String(localized: "Turn on Direct Sync over Device Link")
+                : String(localized: "Turn off Direct Sync over Device Link")
+            guard await confirmDeviceControl(summary: summary) else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            await deviceLink.setPeerSyncEnabled(enabled)
+            return [
+                "ok": true,
+                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
+                "isHosting": deviceLink.isHosting,
+            ]
+
+        case "sync-grant":
+            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
+                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+            }
+            guard let enabled = params["enabled"] as? Bool else {
+                return ["ok": false, "error": "Missing boolean 'enabled'."]
+            }
+            let summary =
+                enabled
+                ? String(localized: "Allow “\(peer.name)” to sync unlocked Spaces and tabs")
+                : String(localized: "Stop syncing unlocked Spaces and tabs with “\(peer.name)”")
+            guard await confirmDeviceControl(summary: summary) else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            await deviceLink.setSyncGranted(enabled, for: peer.id)
+            return ["ok": true, "device": peer.name, "syncGranted": enabled]
+
+        case "pair":
+            if let inviteURL = params["url"] as? String,
+                !inviteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                let enableSync = params["enableSync"] as? Bool ?? false
+                let hostLabel =
+                    URL(string: inviteURL.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) } ?? String(localized: "this Mac")
+                let summary =
+                    enableSync
+                    ? String(localized: "Pair with “\(hostLabel)” and enable Direct Sync")
+                    : String(localized: "Pair with “\(hostLabel)” over Device Link")
+                guard await confirmDeviceControl(summary: summary, isUndoable: false) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                if enableSync && !deviceLink.isPeerSyncEnabled {
+                    await deviceLink.setPeerSyncEnabled(true)
+                }
+                guard let device = await deviceLink.link(using: inviteURL, grantSync: enableSync) else {
+                    let message: String
+                    if case .failed(let detail) = deviceLink.lifecycle {
+                        message = detail
+                    } else {
+                        message = "Pairing failed."
+                    }
+                    return ["ok": false, "error": message]
+                }
+                var deviceObj: [String: Any] = [
+                    "id": device.id.uuidString,
+                    "name": device.name,
+                    "isMac": device.isMac,
+                    "access": device.access.rawValue,
+                    "syncGranted": device.syncGranted,
+                    "isReachable": device.isReachable,
+                ]
+                if let route = deviceLink.bridge.activeRouteKind(for: device.id) {
+                    deviceObj["activeRoute"] = route.rawValue
+                }
+                return [
+                    "ok": true,
+                    "device": deviceObj,
+                    "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
+                ]
+            }
+            let grantsPeerSync = params["enableSync"] as? Bool == true
+            let summary =
+                grantsPeerSync
+                ? String(localized: "Create a pairing invite that grants Direct Sync")
+                : String(localized: "Create a Device Link pairing invite")
+            guard await confirmDeviceControl(summary: summary) else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            if !deviceLink.isHosting {
+                if params["autoHost"] as? Bool == true {
+                    await deviceLink.setHosting(true)
+                } else {
+                    return [
+                        "ok": false,
+                        "error": "Hosting is off. Run `ohm sync host --on` (or `ohm devices host --on`) first.",
+                    ]
+                }
+            }
+            if grantsPeerSync && !deviceLink.isPeerSyncEnabled {
+                await deviceLink.setPeerSyncEnabled(true)
+            }
+            await deviceLink.beginPairing(grantsPeerSync: grantsPeerSync)
+            guard let invite = deviceLink.invite else {
+                return ["ok": false, "error": "Could not create a pairing invite."]
+            }
+            await deviceLink.refreshTailscaleStatus()
+            var reply: [String: Any] = [
+                "ok": true,
+                "code": invite.code,
+                "url": invite.url.absoluteString,
+                "expiresAt": iso.string(from: invite.expiresAt),
+                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
+                "grantsPeerSync": grantsPeerSync,
+            ]
+            if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
+            if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }
+            if let ip = deviceLink.tailscaleIPv4 { reply["tailscaleIPv4"] = ip }
+            return reply
+
+        case "sync-now":
+            if !deviceLink.isPeerSyncEnabled {
+                return [
+                    "ok": false,
+                    "error": "Direct Sync is off. Run `ohm sync enable` first.",
+                ]
+            }
+            var targetID: UUID?
+            if let target = params["device"] as? String, !target.isEmpty {
+                guard let peer = resolvePeer(target) else {
+                    return ["ok": false, "error": "No paired device matching '\(target)'."]
+                }
+                guard peer.syncGranted else {
+                    return [
+                        "ok": false,
+                        "error":
+                            "Direct Sync is not granted for '\(peer.name)'. Run `ohm sync allow \"\(peer.name)\"` first.",
+                    ]
+                }
+                targetID = peer.id
+            }
+            switch await deviceLink.runPeerSync(peerID: targetID) {
+            case .busy:
+                return ["ok": true, "busy": true, "summaries": []]
+            case .completed(let summaries):
+                if summaries.isEmpty, let error = deviceLink.lastPeerSyncError {
+                    return ["ok": false, "error": error]
+                }
+                return [
+                    "ok": true,
+                    "busy": false,
+                    "summaries": summaries.map { s -> [String: Any] in
+                        var obj: [String: Any] = [
+                            "peerID": s.peerID.uuidString,
+                            "peerName": s.peerName,
+                            "pulled": s.pulled,
+                            "pushed": s.pushed,
+                            "skippedLocked": s.skippedLocked,
+                            "syncedAt": iso.string(from: s.syncedAt),
+                        ]
+                        if let routeKind = s.routeKind { obj["routeKind"] = routeKind }
+                        return obj
+                    },
+                ]
+            }
+
+        case "access":
+            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
+                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+            }
+            guard let rawAccess = params["access"] as? String else {
+                return ["ok": false, "error": "Missing access ('tabs' or 'ask')."]
+            }
+            let access: BrowserDeviceLinkAccess
+            switch rawAccess.lowercased() {
+            case "tabs", "tabsonly", "tabs-only": access = .tabsOnly
+            case "ask", "askandtabs", "ask+tabs": access = .askAndTabs
+            default: return ["ok": false, "error": "Unknown access '\(rawAccess)'. Use 'tabs' or 'ask'."]
+            }
+            guard await confirmDeviceControl(summary: String(localized: "Change Device Link access for “\(peer.name)”"))
+            else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            await deviceLink.setAccess(access, for: peer.id)
+            return ["ok": true, "device": peer.name, "access": access.rawValue]
+
+        case "revoke":
+            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
+                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+            }
+            guard await confirmDeviceControl(summary: String(localized: "Remove linked device “\(peer.name)”")) else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            await deviceLink.revoke(peer.id)
+            return ["ok": true, "revoked": peer.id.uuidString, "name": peer.name]
+
+        case "tabs":
+            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
+                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+            }
+            do {
+                let tabs = try await deviceLink.tabs(on: peer.id)
+                return [
+                    "ok": true,
+                    "tabs": tabs.map {
+                        [
+                            "id": $0.id.uuidString,
+                            "title": $0.title,
+                            "urlString": $0.address,
+                            "spaceName": $0.spaceName,
+                            "isActive": $0.isActive,
+                        ]
+                    },
+                ]
+            } catch {
+                return ["ok": false, "error": error.localizedDescription]
+            }
+
+        case "open":
+            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
+                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+            }
+            guard let urlString = params["url"] as? String else {
+                return ["ok": false, "error": "Missing url."]
+            }
+            guard await confirmDeviceControl(summary: String(localized: "Send a tab to “\(peer.name)”")) else {
+                return ["ok": false, "error": "Cancelled in Ohm."]
+            }
+            do {
+                try await deviceLink.bridge.sendTab(address: urlString, title: nil, to: peer.id)
+                return ["ok": true]
+            } catch {
+                return ["ok": false, "error": error.localizedDescription]
+            }
+
+        default:
+            return ["ok": false, "error": "Unknown device control action '\(action)'."]
         }
     }
 }

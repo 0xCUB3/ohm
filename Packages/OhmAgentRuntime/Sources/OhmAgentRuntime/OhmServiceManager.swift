@@ -46,6 +46,10 @@ public struct OhmServiceManager: Sendable {
         homeDirectory.appendingPathComponent("Library/Application Support/Ohm/run/ohmd.sock")
     }
 
+    public var appControlSocketURL: URL {
+        homeDirectory.appendingPathComponent("Library/Application Support/Ohm/run/ohm-app.sock")
+    }
+
     // MARK: - Initializers
 
     public init(homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -191,9 +195,79 @@ public struct OhmServiceManager: Sendable {
 
     /// Sends one JSON command to the running `ohmd` local control socket (`0600`).
     public func callControl(_ payload: [String: Any], timeoutSeconds: Int = 30) throws -> [String: Any] {
-        guard let fd = OhmMCPStdioBridge.connectUnixSocket(path: controlSocketURL.path) else {
-            throw OhmSocketClientError.toolFailed("ohmd isn't running. Start it with `ohm service install` or `ohmd`.")
+        try callSocket(
+            at: controlSocketURL.path,
+            payload: payload,
+            timeoutSeconds: timeoutSeconds,
+            notRunningMessage: "ohmd isn't running. Start it with `ohm service install` or `ohmd`."
+        )
+    }
+
+    /// Sends one JSON command to the running `Ohm.app` local Device Link & Sync control socket (`0600`),
+    /// attaching the user's `0600` Ohm session key automatically.
+    public func callAppControl(
+        _ payload: [String: Any],
+        nonce: String? = nil,
+        timeoutSeconds: Int = 60
+    ) throws -> [String: Any] {
+        var signed = payload
+        if let resolvedNonce = resolveSessionNonce(override: nonce) {
+            signed["nonce"] = resolvedNonce
         }
+        return try callSocket(
+            at: appControlSocketURL.path,
+            payload: signed,
+            timeoutSeconds: timeoutSeconds,
+            notRunningMessage:
+                "Ohm isn't running with Command Line enabled. Open Ohm (Settings → AI & Memory → Command Line) and try again."
+        )
+    }
+
+    /// Prefers the running `Ohm.app` control socket and falls back to `ohmd` ONLY when
+    /// connecting to `Ohm.app`'s socket fails (never after the app already received the request).
+    public func callAppOrDaemonControl(
+        _ payload: [String: Any],
+        nonce: String? = nil,
+        timeoutSeconds: Int = 60
+    ) throws -> [String: Any] {
+        if let fd = OhmMCPStdioBridge.connectUnixSocket(path: appControlSocketURL.path) {
+            var signed = payload
+            if let resolvedNonce = resolveSessionNonce(override: nonce) {
+                signed["nonce"] = resolvedNonce
+            }
+            return try exchange(fd: fd, payload: signed, timeoutSeconds: timeoutSeconds)
+        }
+        return try callSocket(
+            at: controlSocketURL.path,
+            payload: payload,
+            timeoutSeconds: timeoutSeconds,
+            notRunningMessage:
+                "Neither Ohm nor ohmd is running. Open Ohm or start `ohmd` (`ohm service install`)."
+        )
+    }
+
+    private func resolveSessionNonce(override: String?) -> String? {
+        if let override, !override.isEmpty { return override }
+        if let env = ProcessInfo.processInfo.environment["OHM_MCP_NONCE"], !env.isEmpty { return env }
+        let keyURL = homeDirectory.appendingPathComponent("Library/Application Support/Ohm/mcp.key")
+        guard let raw = try? String(contentsOf: keyURL, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func callSocket(
+        at socketPath: String,
+        payload: [String: Any],
+        timeoutSeconds: Int,
+        notRunningMessage: String
+    ) throws -> [String: Any] {
+        guard let fd = OhmMCPStdioBridge.connectUnixSocket(path: socketPath) else {
+            throw OhmSocketClientError.toolFailed(notRunningMessage)
+        }
+        return try exchange(fd: fd, payload: payload, timeoutSeconds: timeoutSeconds)
+    }
+
+    private func exchange(fd: Int32, payload: [String: Any], timeoutSeconds: Int) throws -> [String: Any] {
         defer { close(fd) }
         SubprocessLifecycle.disableSigpipe(fd: fd)
         var timeout = timeval(tv_sec: max(1, timeoutSeconds), tv_usec: 0)

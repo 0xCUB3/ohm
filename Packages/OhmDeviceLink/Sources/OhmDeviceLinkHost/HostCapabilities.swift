@@ -141,6 +141,54 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     }
 }
 
+/// Peer browser-state sync capability over authenticated Device Link (Bonjour LAN & Tailscale).
+/// Host callbacks enforce `PeerSyncGate` (explicit opt-in, Private and locked Space isolation,
+/// echo suppression, and monotonic revocation epochs).
+public final class SyncLinkCapability: LinkCapability, @unchecked Sendable {
+    public let id = "sync"
+    private let onManifest: @Sendable (PeerSyncManifestRequest, PeerContext) async throws -> PeerSyncManifestResponse
+    private let onPull: @Sendable (PeerSyncPullRequest, PeerContext) async throws -> PeerSyncPullResponse
+    private let onPush: @Sendable (PeerSyncPushRequest, PeerContext) async throws -> PeerSyncPushResponse
+
+    public init(
+        onManifest: @escaping @Sendable (PeerSyncManifestRequest, PeerContext) async throws -> PeerSyncManifestResponse,
+        onPull: @escaping @Sendable (PeerSyncPullRequest, PeerContext) async throws -> PeerSyncPullResponse,
+        onPush: @escaping @Sendable (PeerSyncPushRequest, PeerContext) async throws -> PeerSyncPushResponse
+    ) {
+        self.onManifest = onManifest
+        self.onPull = onPull
+        self.onPush = onPush
+    }
+
+    public func minimumScope(for method: String) -> DeviceLinkScope {
+        .tabsOnly
+    }
+
+    public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
+        switch call.method {
+        case "manifest":
+            let request: PeerSyncManifestRequest
+            if call.payload.isEmpty {
+                request = PeerSyncManifestRequest()
+            } else {
+                request = try JSONDecoder().decode(PeerSyncManifestRequest.self, from: call.payload)
+            }
+            let response = try await onManifest(request, peer)
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+        case "pull":
+            let request = try JSONDecoder().decode(PeerSyncPullRequest.self, from: call.payload)
+            let response = try await onPull(request, peer)
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+        case "push":
+            let request = try JSONDecoder().decode(PeerSyncPushRequest.self, from: call.payload)
+            let response = try await onPush(request, peer)
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+        default:
+            return .failure(callID: call.callID, message: "Unknown sync method '\(call.method)'")
+        }
+    }
+}
+
 /// Remote Approval capability letting a paired iPhone (with Face ID) or Mac approve/deny commit gates.
 /// Requires `.approve` scope.
 public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable {
@@ -337,12 +385,28 @@ public actor DeviceLinkHostServer {
 
     public var isHosting: Bool { listenerTask != nil }
 
+    public var listeningPort: UInt16? { transport.listeningPort }
+
+    public func waitUntilListeningPortReady(timeout: Duration = .seconds(2)) async -> UInt16? {
+        await transport.waitUntilListeningPortReady(timeout: timeout)
+    }
+
+    public func broadcastSyncChanged() async {
+        let event = LinkStreamEvent(
+            capability: "sync",
+            sessionID: identity.deviceID,
+            kind: "sync.changed",
+            payload: Data()
+        )
+        await broadcastEvent(event, requiredScope: .tabsOnly)
+    }
+
     public func register(_ capability: any LinkCapability) {
         capabilities.append(capability)
     }
 
-    public func startPairingCeremony(routes: [LinkRoute]) -> DeviceInvitePayload {
-        let ceremony = ActivePairingCeremony(identity: identity, routes: routes)
+    public func startPairingCeremony(routes: [LinkRoute], grantsPeerSync: Bool = false) -> DeviceInvitePayload {
+        let ceremony = ActivePairingCeremony(identity: identity, routes: routes, grantsPeerSync: grantsPeerSync)
         activePairing = ceremony
         activePairingID = UUID()
         return ceremony.invite
@@ -608,6 +672,7 @@ public actor DeviceLinkHostServer {
                 listenerTask != nil
             {
                 // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
+                let grantsSync = activePairing?.grantsPeerSync ?? false
                 activePairing = nil
                 activePairingID = nil
                 // Default pairing scope: iPhone gets Approve, Mac-to-Mac gets symmetric Tabs Only!
@@ -619,6 +684,7 @@ public actor DeviceLinkHostServer {
                     publicKeyFingerprint: peer.fingerprint,
                     publicKeyData: peer.publicKeyData,
                     grantedScope: defaultScope,
+                    syncGranted: grantsSync,
                     routes: []
                 )
                 await onPeerPaired(linked)

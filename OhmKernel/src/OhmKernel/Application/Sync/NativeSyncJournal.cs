@@ -196,19 +196,23 @@ public sealed class NativeSyncJournal {
 
     /// The journal after merging `incoming`, records in the journal's form:
     /// a record it lacks is taken, and one it holds resolves with the local
-    /// copy. A resolution that is neither side's waits to upload.
-    internal NativeSyncJournal Merge(JsonArray incoming) {
+    /// copy. A resolution that is neither side's waits to upload. When
+    /// `markPending` is true (peer-to-peer sync outside iCloud), records taken
+    /// or updated from the peer also wait to upload to iCloud if enabled.
+    internal NativeSyncJournal Merge(JsonArray incoming, bool markPending = false) {
         var draft = new Draft(this);
         foreach (var (name, remote) in draft.Arrive(incoming)) {
             if (!draft.Records.TryGetValue(name, out var local)) {
                 draft.Records[name] = remote;
+                if (markPending) draft.Pending.Add(name);
                 continue;
             }
             var resolved = NativeSyncEvaluator.Resolve(local, remote);
             draft.Records[name] = resolved;
             // An acknowledged local winner does not become pending merely
             // because a fetch races an older server version.
-            if (!NativeSyncEvaluator.Equivalent(resolved, local) && !NativeSyncEvaluator.Equivalent(resolved, remote)) draft.Pending.Add(name);
+            if (!NativeSyncEvaluator.Equivalent(resolved, local)
+                && (markPending || !NativeSyncEvaluator.Equivalent(resolved, remote))) draft.Pending.Add(name);
         }
         return draft.Finish();
     }
@@ -317,6 +321,17 @@ public sealed class NativeSyncJournal {
     /// The records that wait to upload, in the order of their names.
     internal IReadOnlyList<SyncRecordReference> PendingReferences() =>
         [.. pending.Order(StringComparer.Ordinal).Select(name => new SyncJournalRecord(records[name]).Reference)];
+
+    /// Every sendable record the journal holds, in the order of their names.
+    /// Records no client would read are left out.
+    internal IReadOnlyList<SyncRecord> AllSendableRecords() {
+        var result = new List<SyncRecord>(records.Count);
+        foreach (var name in records.Keys.Order(StringComparer.Ordinal)) {
+            var reference = new SyncJournalRecord(records[name]).Reference;
+            if (Uploading(reference) is { } record) result.Add(record);
+        }
+        return result;
+    }
 
     /// Whether the journal holds the record `reference` names.
     internal bool Holds(SyncRecordReference reference) => records.ContainsKey(reference.Kind.RecordName(reference.Id));

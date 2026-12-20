@@ -99,6 +99,7 @@ public enum DeviceReachability: String, Codable, Sendable, Hashable {
 
 public enum LinkRouteKind: String, Codable, Sendable, Hashable {
     case bonjourLAN
+    case tailscaleTCP
     case tailscaleHTTPS
     case directURL
     case cloudMailbox
@@ -130,9 +131,18 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public var publicKeyData: Data
     /// Host-local grant controlling what this peer may ask THIS device to do.
     public var grantedScope: DeviceLinkScope
+    /// Host-local per-device opt-in allowing browser-state peer sync (Spaces, folders, tabs, history).
+    public var syncGranted: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
+
+    private struct LenientRoute: Decodable {
+        let route: LinkRoute?
+        init(from decoder: Decoder) {
+            self.route = try? LinkRoute(from: decoder)
+        }
+    }
 
     public init(
         id: UUID = UUID(),
@@ -141,6 +151,7 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint: String,
         publicKeyData: Data = Data(),
         grantedScope: DeviceLinkScope,
+        syncGranted: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -151,9 +162,25 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.publicKeyFingerprint = publicKeyFingerprint
         self.publicKeyData = publicKeyData
         self.grantedScope = grantedScope
+        self.syncGranted = syncGranted
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(DeviceKind.self, forKey: .kind)
+        publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
+        publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
+        grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
+        syncGranted = try c.decodeIfPresent(Bool.self, forKey: .syncGranted) ?? false
+        let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
+        routes = rawRoutes.compactMap(\.route)
+        pairedAt = try c.decode(Date.self, forKey: .pairedAt)
+        lastSeenAt = try c.decode(Date.self, forKey: .lastSeenAt)
     }
 }
 

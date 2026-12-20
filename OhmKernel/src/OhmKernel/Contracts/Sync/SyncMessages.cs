@@ -22,6 +22,11 @@ public sealed record PendingUploadList(IReadOnlyList<SyncRecordReference> Record
 /// launch made, which never syncs, every record is gone.
 public sealed record UploadBatch(IReadOnlyList<SyncRecord> Records, IReadOnlyList<SyncRecordReference> Gone);
 
+/// Every sendable record currently held in the stored session's sync journal,
+/// in the order of their record names. None while the stored session is the
+/// disposable seed a first launch made, which never syncs.
+public sealed record SyncJournalSnapshotList(IReadOnlyList<SyncRecord> Records);
+
 #endregion
 
 #region Changes

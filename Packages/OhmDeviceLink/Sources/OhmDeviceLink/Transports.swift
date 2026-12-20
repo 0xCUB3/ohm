@@ -158,32 +158,85 @@ public actor NWConnectionPipe: LinkPipe {
     }
 }
 
-/// LAN / Bonjour transport supporting both on-demand dialing and opt-in Mac host listening.
+/// LAN / Bonjour and Tailscale TCP transport supporting both on-demand dialing and opt-in Mac host listening.
 public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable {
-    public let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
+    public static let defaultPort: UInt16 = 48_921
+
+    public let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN, .tailscaleTCP]
     private let queue = DispatchQueue(label: "app.ohm.devicelink.lan", qos: .userInitiated)
     private let lock = NSLock()
     private var activeListener: NWListener?
     private var activeBuffer: BoundedAcceptBuffer?
+    private var boundPort: UInt16?
+    private var portWaiters: [UUID: CheckedContinuation<UInt16?, Never>] = [:]
     private let localDeviceID: UUID
+    private let preferredPort: UInt16?
 
-    public init(localDeviceID: UUID) {
+    public init(localDeviceID: UUID, preferredPort: UInt16? = LANLinkTransport.defaultPort) {
         self.localDeviceID = localDeviceID
+        self.preferredPort = preferredPort
+    }
+
+    public var listeningPort: UInt16? {
+        lock.withLock {
+            if let boundPort, boundPort > 0 { return boundPort }
+            if let raw = activeListener?.port?.rawValue, raw > 0 { return raw }
+            return nil
+        }
+    }
+
+    public func waitUntilListeningPortReady(timeout: Duration = .seconds(2)) async -> UInt16? {
+        if let existing = listeningPort { return existing }
+        let hasActiveListener = lock.withLock { activeListener != nil }
+        guard hasActiveListener else { return nil }
+        let waiterID = UUID()
+        return await withTaskGroup(of: UInt16?.self) { group in
+            group.addTask {
+                await withTaskCancellationHandler {
+                    await withCheckedContinuation { cont in
+                        let immediate: UInt16? = self.lock.withLock {
+                            if let ready = self.boundPort, ready > 0 {
+                                return ready
+                            }
+                            if let raw = self.activeListener?.port?.rawValue, raw > 0 {
+                                return raw
+                            }
+                            guard self.activeListener != nil, !Task.isCancelled else { return 0 }
+                            self.portWaiters[waiterID] = cont
+                            return nil
+                        }
+                        if let immediate {
+                            cont.resume(returning: immediate == 0 ? nil : immediate)
+                        }
+                    }
+                } onCancel: {
+                    let removed = self.lock.withLock { self.portWaiters.removeValue(forKey: waiterID) }
+                    removed?.resume(returning: nil)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let result = await group.next() ?? nil
+            group.cancelAll()
+            return result ?? self.listeningPort
+        }
     }
 
     public func dial(_ route: LinkRoute) async throws -> any LinkPipe {
         let params = NWParameters.tcp
-        params.includePeerToPeer = true
+        params.includePeerToPeer = route.kind == .bonjourLAN
         let endpoint: NWEndpoint
-        if let serviceName = route.serviceName, !serviceName.isEmpty {
+        if route.kind == .bonjourLAN, let serviceName = route.serviceName, !serviceName.isEmpty {
             endpoint = .service(
                 name: serviceName, type: BonjourLinkDiscovery.serviceType, domain: "local.", interface: nil)
         } else {
-            let port = NWEndpoint.Port(integerLiteral: UInt16(clamping: route.port ?? 48_921))
+            let port = NWEndpoint.Port(integerLiteral: UInt16(clamping: route.port ?? Int(Self.defaultPort)))
             endpoint = .hostPort(host: NWEndpoint.Host(route.endpoint), port: port)
         }
         let conn = NWConnection(to: endpoint, using: params)
-        let pipe = NWConnectionPipe(connection: conn, routeKind: .bonjourLAN, queue: queue)
+        let pipe = NWConnectionPipe(connection: conn, routeKind: route.kind, queue: queue)
         do {
             try await pipe.waitUntilReady()
             return pipe
@@ -207,10 +260,38 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
                 Task { await buffer.finish(throwing: nil) }
             }
         }
+        startListener(
+            port: preferredPort,
+            allowEphemeralFallback: preferredPort != nil,
+            ownID: ownID,
+            serviceName: serviceName,
+            deviceKind: deviceKind,
+            fingerprintPrefix: fingerprintPrefix,
+            buffer: buffer,
+            pendingAccepts: pendingAccepts
+        )
+        return stream
+    }
+
+    private func startListener(
+        port: UInt16?,
+        allowEphemeralFallback: Bool,
+        ownID: String,
+        serviceName: String,
+        deviceKind: DeviceKind,
+        fingerprintPrefix: String,
+        buffer: BoundedAcceptBuffer,
+        pendingAccepts: PendingAcceptCounter
+    ) {
         do {
             let params = NWParameters.tcp
             params.includePeerToPeer = true
-            let listener = try NWListener(using: params)
+            let listener: NWListener
+            if let port, port > 0, let nwPort = NWEndpoint.Port(rawValue: port) {
+                listener = try NWListener(using: params, on: nwPort)
+            } else {
+                listener = try NWListener(using: params)
+            }
             var txt = NWTXTRecord()
             txt["id"] = ownID
             txt["kind"] = deviceKind.rawValue
@@ -232,26 +313,86 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
                     }
                 }
             }
-            listener.stateUpdateHandler = { state in
-                if case .failed(let err) = state {
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard let self, let listener else { return }
+                switch state {
+                case .ready:
+                    let actualPort = listener.port?.rawValue
+                    let waiters = self.lock.withLock { () -> [CheckedContinuation<UInt16?, Never>] in
+                        guard self.activeListener === listener, self.activeBuffer === buffer else { return [] }
+                        if let actualPort, actualPort > 0 {
+                            self.boundPort = actualPort
+                        }
+                        let pending = Array(self.portWaiters.values)
+                        self.portWaiters.removeAll()
+                        return pending
+                    }
+                    let resolved = (actualPort ?? 0) > 0 ? actualPort : nil
+                    for waiter in waiters {
+                        waiter.resume(returning: resolved)
+                    }
+                case .failed(let err):
+                    let isCurrent = self.lock.withLock {
+                        self.activeListener === listener && self.activeBuffer === buffer
+                    }
+                    guard isCurrent else { return }
+                    if allowEphemeralFallback {
+                        // Preferred port (e.g. 48921) is busy; fall back to an OS-assigned port.
+                        listener.cancel()
+                        self.startListener(
+                            port: nil,
+                            allowEphemeralFallback: false,
+                            ownID: ownID,
+                            serviceName: serviceName,
+                            deviceKind: deviceKind,
+                            fingerprintPrefix: fingerprintPrefix,
+                            buffer: buffer,
+                            pendingAccepts: pendingAccepts
+                        )
+                        return
+                    }
+                    self.resolvePortWaiters(with: nil)
                     Task { await buffer.finish(throwing: err) }
+                case .cancelled:
+                    let isCurrent = self.lock.withLock {
+                        self.activeListener === listener && self.activeBuffer === buffer
+                    }
+                    if isCurrent {
+                        self.resolvePortWaiters(with: nil)
+                    }
+                default:
+                    break
                 }
             }
             let previousBuffer = lock.withLock { () -> BoundedAcceptBuffer? in
                 activeListener?.cancel()
                 activeListener = listener
+                boundPort = nil
                 let prev = activeBuffer
                 activeBuffer = buffer
-                return prev
+                return prev === buffer ? nil : prev
             }
             if let previousBuffer {
                 Task { await previousBuffer.finish(throwing: nil) }
             }
             listener.start(queue: queue)
         } catch {
+            if allowEphemeralFallback {
+                startListener(
+                    port: nil,
+                    allowEphemeralFallback: false,
+                    ownID: ownID,
+                    serviceName: serviceName,
+                    deviceKind: deviceKind,
+                    fingerprintPrefix: fingerprintPrefix,
+                    buffer: buffer,
+                    pendingAccepts: pendingAccepts
+                )
+                return
+            }
+            resolvePortWaiters(with: nil)
             Task { await buffer.finish(throwing: error) }
         }
-        return stream
     }
 
     public func stopListening() async {
@@ -261,18 +402,37 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         }
     }
 
+    private func resolvePortWaiters(with port: UInt16?) {
+        let waiters = lock.withLock { () -> [CheckedContinuation<UInt16?, Never>] in
+            let pending = Array(portWaiters.values)
+            portWaiters.removeAll()
+            return pending
+        }
+        for waiter in waiters {
+            waiter.resume(returning: port)
+        }
+    }
+
     @discardableResult
     private func stopListeningSync(matching targetBuffer: BoundedAcceptBuffer?) -> BoundedAcceptBuffer? {
-        lock.withLock {
+        let (buffer, waiters) = lock.withLock {
+            () -> (BoundedAcceptBuffer?, [CheckedContinuation<UInt16?, Never>]) in
             if let targetBuffer, activeBuffer !== targetBuffer {
-                return nil
+                return (nil, [])
             }
             activeListener?.cancel()
             activeListener = nil
+            boundPort = nil
             let buffer = activeBuffer
             activeBuffer = nil
-            return buffer
+            let pending = Array(portWaiters.values)
+            portWaiters.removeAll()
+            return (buffer, pending)
         }
+        for waiter in waiters {
+            waiter.resume(returning: nil)
+        }
+        return buffer
     }
 }
 

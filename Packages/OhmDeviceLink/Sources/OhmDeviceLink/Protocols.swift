@@ -131,10 +131,17 @@ public protocol LinkTransport: Sendable {
 
 /// Optional server-side listener for Mac hosts that explicitly opt into `"Let my devices reach this Mac"`.
 public protocol LinkListenerTransport: LinkTransport {
+    var listeningPort: UInt16? { get }
+    func waitUntilListeningPortReady(timeout: Duration) async -> UInt16?
     func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
         any LinkPipe, Error
     >
     func stopListening() async
+}
+
+extension LinkListenerTransport {
+    public var listeningPort: UInt16? { nil }
+    public func waitUntilListeningPortReady(timeout: Duration) async -> UInt16? { listeningPort }
 }
 
 /// Request envelope dispatched across an authenticated `LinkSession`.

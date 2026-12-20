@@ -32,6 +32,8 @@ struct BrowserLinkedDevice: Identifiable, Hashable, Sendable {
     var isMac: Bool
     /// What it may ask this device to do.
     var access: BrowserDeviceLinkAccess
+    /// Whether this device is explicitly granted direct peer browser-state sync.
+    var syncGranted: Bool = false
     var pairedAt: Date
     var lastSeenAt: Date
     /// Whether the last call to it went through.
@@ -74,15 +76,18 @@ enum BrowserDeviceLinkLifecycle: Hashable, Sendable {
 @MainActor
 protocol BrowserDeviceLinkHosting: AnyObject {
     var isHosting: Bool { get }
-    /// Starts listening on the local network.
+    var listeningPort: UInt16? { get }
+    /// Starts listening on the local network and Tailscale interfaces.
     func start() async throws
     /// Stops listening and closes every device's link.
     func stop() async
     /// Starts a two-minute pairing ceremony and answers its invite.
-    func beginPairing() async -> BrowserDeviceInvite?
+    func beginPairing(grantsPeerSync: Bool) async -> BrowserDeviceInvite?
     func cancelPairing() async
     /// Ends device `id`'s link at once.
     func revoke(_ id: UUID) async
     /// Applies `access` to device `id`'s open link.
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async
+    /// Notifies connected sync peers that this host's browser state changed.
+    func broadcastSyncChanged() async
 }

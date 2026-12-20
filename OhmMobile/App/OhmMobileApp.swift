@@ -87,6 +87,9 @@ private final class BrowserMobileApplication {
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
                 core?.state.spaceID(forTab: tabID)
             }
+            if let core, let spaceAccess {
+                intelligence.deviceLink.attachPeerSync(core: core, spaceAccess: spaceAccess)
+            }
             return intelligence
         }
         self.ohm = ohm
@@ -105,8 +108,11 @@ private final class BrowserMobileApplication {
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
             : BrowserCloudSyncController(core: core)
-        core.syncJournalChangeHandler = { [weak cloudSync] in
+        core.syncJournalChangeHandler = { [weak cloudSync, weak ohm] in
             Task { await cloudSync?.localChangesDidStage() }
+            Task { @MainActor [weak ohm] in
+                ohm?.intelligence?.deviceLink.localChangesDidStage()
+            }
         }
         browser.attachSpaceAccess(spaceAccess)
         let permissionCenter = BrowserSitePermissionCenter(core: core)

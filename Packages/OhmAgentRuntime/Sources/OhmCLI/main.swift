@@ -41,7 +41,8 @@ struct OhmCLI {
             case "act": handleAct(rest, target: target)
             case "screenshot": handleScreenshot(rest, target: target)
             case "browse": handleBrowse(rest, target: target)
-            case "devices": handleDevices(rest)
+            case "devices": handleDevices(rest, target: target)
+            case "sync": handleSync(rest, target: target)
             case "service": handleService(rest)
             case "computer": handleComputer(rest, target: target)
             case "vault": handleVault(rest, target: target)
@@ -70,7 +71,8 @@ struct OhmCLI {
           ohm repl <js-code>
           ohm browse script [-e <code> | --file <path>] [--close]
           ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
-          ohm devices [list | pair | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
+          ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
+          ohm sync [status | host --on|--off | invite | pair <invite-url> [--no-enable] | allow <device> | deny <device> | enable | disable | now [<device>]] [--json]
           ohm service install [--binary <path>] | uninstall | status [--json]
           ohm skills install | list | show <name> | status [--json]
           ohm status [--json]
@@ -157,7 +159,8 @@ struct OhmCLI {
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
                 - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
                 - `ohm browse script -e 'await withTabs([a, b], p => p.title())'` runs JavaScript in the running Ohm app (or `--file`, or stdin). The result prints as one line of JSON; console output goes to stderr. `--close` closes every tab the script opens.
-                - `ohm devices` lists paired Macs and drives remote tabs or agent sessions via `ohmd` (`list`, `pair`, `tabs`, `open`, `send`, `steer`, `stop`).
+                - `ohm devices` lists paired Macs and drives remote tabs, pairing, or agent sessions via Ohm or `ohmd` (`list`, `host`, `pair`, `access`, `revoke`, `tabs`, `open`, `send`, `steer`, `stop`).
+                - `ohm sync` sets up and runs direct peer sync (Spaces, folders, tabs, archived tabs, history) over LAN and Tailscale with zero iCloud (`status`, `host --on|--off`, `invite`, `pair <invite-url>`, `enable`, `disable`, `now [<device>]`).
                 - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `tree`, `click`, `type`, `key`, `open`, `screenshot`.
                 - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
                 - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`). `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
@@ -415,7 +418,7 @@ struct OhmCLI {
         }
     }
 
-    private static func handleDevices(_ args: [String]) {
+    private static func handleDevices(_ args: [String], target: OhmLiveTarget) {
         let asJSON = args.contains("--json")
         let filtered = args.filter { $0 != "--json" }
         let action = filtered.first ?? "list"
@@ -450,27 +453,96 @@ struct OhmCLI {
         let service = OhmServiceManager()
         do {
             switch action {
-            case "pair":
-                let reply = try service.callControl(["action": "pair"])
+            case "host":
+                let enabled: Bool
+                if rest.contains("--on") {
+                    enabled = true
+                } else if rest.contains("--off") {
+                    enabled = false
+                } else {
+                    fail("Usage: ohm devices host --on | --off [--json]", code: 2)
+                }
+                let reply = try service.callAppControl(["action": "host", "enabled": enabled], nonce: target.nonce)
                 guard reply["ok"] as? Bool == true else {
-                    fail("ohm devices pair: \((reply["error"] as? String) ?? "failed")")
+                    fail("ohm devices host: \((reply["error"] as? String) ?? "failed")")
                 }
                 if asJSON {
                     print(OhmJSONPretty.string(reply))
                 } else {
-                    if let code = reply["code"] as? String { print("Pairing code: \(code)") }
-                    if let url = reply["url"] as? String, !url.isEmpty { print("Invite link:  \(url)") }
+                    let isOn = reply["isHosting"] as? Bool ?? enabled
+                    var summary = "Device Link hosting is \(isOn ? "on" : "off")."
+                    if isOn, let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
+                        let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
+                        summary += " Tailscale: \(ts)\(port)."
+                    }
+                    print(summary)
+                }
+            case "pair":
+                if let inviteURL = rest.first {
+                    let reply = try service.callAppControl(["action": "pair", "url": inviteURL], nonce: target.nonce)
+                    guard reply["ok"] as? Bool == true else {
+                        fail("ohm devices pair: \((reply["error"] as? String) ?? "failed")")
+                    }
+                    if asJSON {
+                        print(OhmJSONPretty.string(reply))
+                    } else if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
+                        let route = (device["activeRoute"] as? String).map { " via \($0)" } ?? ""
+                        print("Paired with \(name)\(route).")
+                    } else {
+                        print("Paired.")
+                    }
+                } else {
+                    let reply = try service.callAppOrDaemonControl(
+                        ["action": "pair", "autoHost": true], nonce: target.nonce)
+                    guard reply["ok"] as? Bool == true else {
+                        fail("ohm devices pair: \((reply["error"] as? String) ?? "failed")")
+                    }
+                    if asJSON {
+                        print(OhmJSONPretty.string(reply))
+                    } else {
+                        if let code = reply["code"] as? String { print("Pairing code: \(code)") }
+                        if let url = reply["url"] as? String, !url.isEmpty { print("Invite link:  \(url)") }
+                        if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
+                            let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
+                            print("Tailscale:    \(ts)\(port)")
+                        }
+                    }
+                }
+            case "access":
+                guard rest.count >= 2 else { fail("Usage: ohm devices access <device> tabs|ask [--json]", code: 2) }
+                let reply = try service.callAppControl(
+                    ["action": "access", "device": rest[0], "access": rest[1]], nonce: target.nonce)
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm devices access: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    print("Updated access for \(rest[0]) to \(rest[1]).")
+                }
+            case "revoke":
+                guard let device = rest.first else { fail("Usage: ohm devices revoke <device> [--json]", code: 2) }
+                let reply = try service.callAppControl(["action": "revoke", "device": device], nonce: target.nonce)
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm devices revoke: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    print("Revoked \(device).")
                 }
             case "tabs":
                 guard let device = rest.first else { fail("Usage: ohm devices tabs <device> [--json]", code: 2) }
-                let reply = try service.callControl(["action": "tabs", "device": device])
+                let reply = try service.callAppOrDaemonControl(
+                    ["action": "tabs", "device": device], nonce: target.nonce)
                 guard reply["ok"] as? Bool == true else {
                     fail("ohm devices tabs: \((reply["error"] as? String) ?? "failed")")
                 }
                 print(OhmJSONPretty.string(reply))
             case "open":
                 guard rest.count >= 2 else { fail("Usage: ohm devices open <device> <url>", code: 2) }
-                let reply = try service.callControl(["action": "open", "device": rest[0], "url": rest[1]])
+                let reply = try service.callAppOrDaemonControl(
+                    ["action": "open", "device": rest[0], "url": rest[1]], nonce: target.nonce)
                 guard reply["ok"] as? Bool == true else {
                     fail("ohm devices open: \((reply["error"] as? String) ?? "failed")")
                 }
@@ -532,11 +604,218 @@ struct OhmCLI {
                 print(OhmJSONPretty.string(reply))
             default:
                 fail(
-                    "Usage: ohm devices list | pair | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt> | stop <device> <session-id>",
+                    "Usage: ohm devices list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> | steer <device> <session-id> <prompt> | stop <device> <session-id>",
                     code: 2)
             }
         } catch {
             fail("ohm devices: \(error)")
+        }
+    }
+
+    private static func handleSync(_ args: [String], target: OhmLiveTarget) {
+        let syncUsage =
+            "Usage: ohm sync status | host --on|--off | invite | pair <invite-url> [--no-enable] | allow <device> | deny <device> | enable | disable | now [<device>] [--json]"
+        let asJSON = args.contains("--json")
+        let filtered = args.filter { $0 != "--json" }
+        let action = filtered.first ?? "status"
+        let rest = Array(filtered.dropFirst())
+        let service = OhmServiceManager()
+
+        do {
+            switch action {
+            case "status":
+                let reply = try service.callAppControl(["action": "status"], nonce: target.nonce)
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync status: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                    return
+                }
+                let host = (reply["host"] as? String) ?? "This Mac"
+                let hosting = (reply["isHosting"] as? Bool) == true ? "on" : "off"
+                let peerSync = (reply["peerSyncEnabled"] as? Bool) == true ? "on" : "off"
+                let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
+                print("Host:      \(host) (hosting: \(hosting), peer sync: \(peerSync))")
+                if let dns = reply["tailscaleDNS"] as? String {
+                    print("Tailscale: \(dns)\(port)")
+                } else if let ip = reply["tailscaleIPv4"] as? String {
+                    print("Tailscale: \(ip)\(port)")
+                } else {
+                    print("Tailscale: not detected")
+                }
+                let paired = (reply["paired"] as? [[String: Any]]) ?? []
+                if paired.isEmpty {
+                    print("Peers:     none")
+                } else {
+                    print("Peers:")
+                    for peer in paired {
+                        let name = (peer["name"] as? String) ?? "?"
+                        let id = (peer["id"] as? String) ?? ""
+                        let online = (peer["isReachable"] as? Bool) == true ? "online" : "offline"
+                        let syncFlag = (peer["syncGranted"] as? Bool) == true ? "sync=on" : "sync=off"
+                        let route = (peer["activeRoute"] as? String).map { " (\($0))" } ?? ""
+                        print("  - \(name)\t\(id)\t\(online)\t\(syncFlag)\(route)")
+                    }
+                }
+                if let last = reply["lastSync"] as? [String: Any],
+                    let peerName = last["peerName"] as? String
+                {
+                    let pulled = (last["pulled"] as? Int) ?? 0
+                    let pushed = (last["pushed"] as? Int) ?? 0
+                    let skipped = (last["skippedLocked"] as? Int) ?? 0
+                    print("Last sync: \(peerName) (pulled \(pulled), pushed \(pushed), skippedLocked \(skipped))")
+                }
+
+            case "host":
+                let enabled: Bool
+                if rest.contains("--on") {
+                    enabled = true
+                } else if rest.contains("--off") {
+                    enabled = false
+                } else {
+                    fail("Usage: ohm sync host --on | --off [--json]", code: 2)
+                }
+                let reply = try service.callAppControl(
+                    [
+                        "action": "host",
+                        "enabled": enabled,
+                        "peerSync": enabled,
+                    ],
+                    nonce: target.nonce
+                )
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync host: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    var msg = "Hosting and Direct Sync turned \(enabled ? "on" : "off")."
+                    if enabled, let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
+                        let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
+                        msg += " Tailscale: \(ts)\(port)."
+                    }
+                    print(msg)
+                }
+
+            case "invite":
+                let reply = try service.callAppControl(
+                    [
+                        "action": "pair",
+                        "autoHost": true,
+                        "enableSync": true,
+                    ],
+                    nonce: target.nonce
+                )
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync invite: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    if let code = reply["code"] as? String { print("Pairing code: \(code)") }
+                    if let url = reply["url"] as? String { print("Invite link:  \(url)") }
+                    if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
+                        let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
+                        print("Tailscale:    \(ts)\(port)")
+                    }
+                }
+
+            case "pair":
+                let enableSync = !rest.contains("--no-enable")
+                let positional = rest.filter { $0 != "--no-enable" }
+                guard let inviteURL = positional.first else {
+                    fail("Usage: ohm sync pair <invite-url> [--no-enable] [--json]", code: 2)
+                }
+                let reply = try service.callAppControl(
+                    [
+                        "action": "pair",
+                        "url": inviteURL,
+                        "enableSync": enableSync,
+                    ],
+                    nonce: target.nonce,
+                    timeoutSeconds: 60
+                )
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync pair: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else if let device = reply["device"] as? [String: Any], let name = device["name"] as? String {
+                    let route = (device["activeRoute"] as? String).map { " via \($0)" } ?? ""
+                    let syncNote = enableSync ? " (Direct Sync enabled)" : ""
+                    print("Paired with \(name)\(route)\(syncNote).")
+                } else {
+                    print("Paired.")
+                }
+
+            case "allow", "deny":
+                guard let device = rest.first else {
+                    fail("Usage: ohm sync \(action) <device> [--json]", code: 2)
+                }
+                let enabled = action == "allow"
+                let reply = try service.callAppControl(
+                    ["action": "sync-grant", "device": device, "enabled": enabled],
+                    nonce: target.nonce
+                )
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync \(action): \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    print("Direct Sync \(enabled ? "allowed" : "denied") for \(device).")
+                }
+
+            case "enable", "disable":
+                let enabled = action == "enable"
+                let reply = try service.callAppControl(
+                    ["action": "sync-enable", "enabled": enabled],
+                    nonce: target.nonce
+                )
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync \(action): \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else {
+                    print("Direct Sync \(enabled ? "enabled" : "disabled").")
+                }
+
+            case "now":
+                var payload: [String: Any] = ["action": "sync-now"]
+                if let device = rest.first {
+                    payload["device"] = device
+                }
+                let reply = try service.callAppControl(payload, nonce: target.nonce, timeoutSeconds: 90)
+                guard reply["ok"] as? Bool == true else {
+                    fail("ohm sync now: \((reply["error"] as? String) ?? "failed")")
+                }
+                if asJSON {
+                    print(OhmJSONPretty.string(reply))
+                } else if reply["busy"] as? Bool == true {
+                    print("Sync already in progress; queued another pass.")
+                } else {
+                    let summaries = (reply["summaries"] as? [[String: Any]]) ?? []
+                    if summaries.isEmpty {
+                        print("No sync-approved Macs to sync.")
+                    } else {
+                        for s in summaries {
+                            let name = (s["peerName"] as? String) ?? "?"
+                            let route = (s["routeKind"] as? String).map { " via \($0)" } ?? ""
+                            let pulled = (s["pulled"] as? Int) ?? 0
+                            let pushed = (s["pushed"] as? Int) ?? 0
+                            let skipped = (s["skippedLocked"] as? Int) ?? 0
+                            print("\(name)\(route): pulled \(pulled), pushed \(pushed), skippedProtected \(skipped)")
+                        }
+                    }
+                }
+
+            default:
+                fail(syncUsage, code: 2)
+            }
+        } catch {
+            fail("ohm sync: \(error)")
         }
     }
 

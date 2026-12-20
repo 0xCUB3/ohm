@@ -538,8 +538,8 @@ public enum OhmCLIVaultCommand: Equatable, Sendable {
 public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
-        "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "service",
-        "computer", "vault",
+        "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
+        "service", "computer", "vault",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",

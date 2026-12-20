@@ -8754,6 +8754,10 @@ struct MergeCloudSnapshot: Intent, CloudSyncIntent, Equatable, Sendable {
     let records: [SyncRecord]
 }
 
+struct MergePeerSyncRecords: Intent, CloudSyncIntent, Equatable, Sendable {
+    let records: [SyncRecord]
+}
+
 struct MergeSyncRecords: Intent, CloudSyncIntent, Equatable, Sendable {
     let records: [SyncRecord]
 }
@@ -13731,6 +13735,15 @@ struct SyncJournalChanged: CoreChange, Equatable, Sendable {
     let workspaceID: UUID
     let pendingRecords: Int
     let records: Int
+}
+
+struct SyncJournalSnapshot: Query, Equatable, Sendable {
+    typealias Answer = SyncJournalSnapshotList
+
+}
+
+struct SyncJournalSnapshotList: Equatable, Sendable {
+    let records: [SyncRecord]
 }
 
 struct SyncRecord: Equatable, Sendable, Identifiable {
