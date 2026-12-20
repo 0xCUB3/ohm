@@ -699,7 +699,7 @@ public actor VaultAuditLog {
     public init(fileURL: URL? = nil, maxEntries: Int = 500) {
         self.fileURL = fileURL
         self.maxEntries = max(1, maxEntries)
-        if let fileURL, let data = try? Data(contentsOf: fileURL),
+        if let fileURL, let data = Self.readRegularFile(at: fileURL),
             let text = String(data: data, encoding: .utf8)
         {
             let lines = text.split(separator: "\n")
@@ -712,6 +712,35 @@ public actor VaultAuditLog {
             self.diskEntryCount = lines.count
             self.diskByteCount = data.count
         }
+    }
+
+    private static func readRegularFile(at url: URL) -> Data? {
+        #if canImport(Darwin)
+            let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else { return nil }
+            defer { _ = Darwin.close(fd) }
+            var st = stat()
+            guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+            let cap = maxFileBytes * 2
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            while data.count < cap {
+                let toRead = min(buffer.count, cap - data.count)
+                let n = Darwin.read(fd, &buffer, toRead)
+                if n > 0 {
+                    data.append(contentsOf: buffer[0..<n])
+                } else if n == 0 {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    return nil
+                }
+            }
+            return data
+        #else
+            return try? Data(contentsOf: url)
+        #endif
     }
 
     public func record(_ entry: VaultAuditEntry) {

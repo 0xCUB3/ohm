@@ -392,6 +392,7 @@ struct OhmAskTrust: Hashable, Sendable {
         sourceOrigin: String? = nil
     ) -> OhmAskTrustDecision {
         guard let taint else { return .ask }
+        let siteHost = URL(string: action.origin)?.host ?? action.origin
         return
             switch ActionBlastRadiusGate.evaluate(action: action, taint: taint, sourceOrigin: sourceOrigin ?? "")
             .disposition
@@ -399,17 +400,8 @@ struct OhmAskTrust: Hashable, Sendable {
         case .blockTainted: .block
         case .requireExplicitApproval: .ask
         case .allowSilently, .stageForDryRunCommit:
-            (dial == .handsFree || trusts(action.origin)) ? .allow : .ask
+            (dial == .handsFree || trusts(siteHost)) ? .allow : .ask
         }
-    }
-
-    /// Whether `action` may run without asking.
-    func allows(
-        _ action: ProposedBrowserAction,
-        taint: ScopeTaintGate? = nil,
-        sourceOrigin: String? = nil
-    ) -> Bool {
-        decision(for: action, taint: taint, sourceOrigin: sourceOrigin) == .allow
     }
 
     /// Whether `host`, or a site it belongs to, is trusted.

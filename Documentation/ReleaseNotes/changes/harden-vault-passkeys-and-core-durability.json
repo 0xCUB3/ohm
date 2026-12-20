@@ -3,13 +3,13 @@
     {
       "id": "harden-vault-matching-passkey-verification-and-cxf",
       "category": "fixed",
-      "message": "Ohm Vault now enforces exact-site matching across multi-label suffixes and localhost ports, requires real user verification for passkey requests, scopes Vault policies strictly per Space without legacy global fallback, preserves TOTP-only codes and login policy overrides across Space succession, matches secondary login origins accurately, blocks tainted agent actions outright, stores passkey keys as device-only, cleans Vault audit logs, and reliably imports TOTP-only and case-sensitive accounts from Apple Passwords.",
+      "message": "Ohm Vault now enforces exact-site matching across multi-label suffixes and localhost ports, requires real user verification for passkey requests, isolates Vault policies per Space, preserves TOTP-only codes and login policies when deleting a Space, matches secondary login origins accurately, blocks tainted cross-site agent actions, stores passkey keys as device-only, cleans and bounds Vault audit logs, and reliably imports TOTP-only and case-sensitive accounts from Apple Passwords.",
       "platforms": ["mac", "ios"]
     },
     {
       "id": "persist-space-deletion-cleanup-and-shutdown-errors",
       "category": "fixed",
-      "message": "Deleting a Space now commits its removal and cleared site and device preferences atomically before returning, and final session save errors during shutdown are reported before the core handle tears down."
+      "message": "Deleting a Space now saves its removal and cleared site and device preferences together before returning, and final session save errors during shutdown are reported cleanly."
     }
   ]
 }

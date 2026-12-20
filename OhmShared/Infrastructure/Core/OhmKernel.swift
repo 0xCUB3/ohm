@@ -640,6 +640,7 @@ private final class CoreWakeRelay: Sendable {
     private let stateLock = NSLock()
     nonisolated(unsafe) private var destroyHandle: UInt64 = 0
     nonisolated(unsafe) private var storageFailureHandler: ((StorageFailure) -> Void)?
+    nonisolated(unsafe) private var pendingTeardownFailures: [StorageFailure] = []
 
     func setStorageFailureHandler(_ handler: ((StorageFailure) -> Void)?) {
         stateLock.withLock {
@@ -655,9 +656,26 @@ private final class CoreWakeRelay: Sendable {
     }
 
     func finishDestroy() {
-        stateLock.withLock {
+        let (handler, failures) = stateLock.withLock { () -> (((StorageFailure) -> Void)?, [StorageFailure]) in
+            let currentHandler = storageFailureHandler
+            let collected = pendingTeardownFailures
             destroyHandle = 0
             storageFailureHandler = nil
+            pendingTeardownFailures = []
+            return (currentHandler, collected)
+        }
+        guard let handler, !failures.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                for failure in failures { handler(failure) }
+            }
+        } else {
+            nonisolated(unsafe) let callback = handler
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    for failure in failures { callback(failure) }
+                }
+            }
         }
     }
 
@@ -691,19 +709,8 @@ private final class CoreWakeRelay: Sendable {
         let changes = OhmKernel.decodeChanges(from: &reader, "final teardown")
         let failures = changes.compactMap(\.storageFailed?.reason)
         guard !failures.isEmpty else { return }
-        let handler = stateLock.withLock { storageFailureHandler }
-        guard let handler else { return }
-        if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                for failure in failures { handler(failure) }
-            }
-        } else {
-            nonisolated(unsafe) let callback = handler
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    for failure in failures { callback(failure) }
-                }
-            }
+        stateLock.withLock {
+            pendingTeardownFailures.append(contentsOf: failures)
         }
     }
 }

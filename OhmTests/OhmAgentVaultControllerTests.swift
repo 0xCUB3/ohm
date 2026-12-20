@@ -1414,10 +1414,14 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         // Missing taint fails closed to `.ask`.
         XCTAssertEqual(trust.decision(for: readAction, taint: nil, sourceOrigin: "https://bank.example"), .ask)
 
-        // Untainted read is allowed under hands-free / trusted site.
+        // Untainted read is allowed under hands-free / trusted site (including canonical URL origin).
         var cleanTaint = ScopeTaintGate()
         cleanTaint.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
         XCTAssertEqual(trust.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
+        var askTrusted = OhmAskTrust(dial: .ask, trustedSites: [])
+        askTrusted.trust("bank.example")
+        XCTAssertEqual(
+            askTrusted.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
 
         // Tainted credentialed irreversible write MUST return `.block`, never `.ask` or `.allow`.
         var tainted = ScopeTaintGate()

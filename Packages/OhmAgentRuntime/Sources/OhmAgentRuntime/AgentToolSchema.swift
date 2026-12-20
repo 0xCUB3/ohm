@@ -2228,6 +2228,24 @@ public actor AgentToolDispatcher {
             mutates
             && (Self.isSubmitSendOrDelete(action: action, ref: ref, targetName: targetName, text: text)
                 || matchedRef?.isSubmitLike == true)
+        let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
+        if mutates {
+            var effectiveTaint = scopeTaintGate
+            if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
+                effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
+            }
+            let rawSourceOrigin = effectiveTaint.readCredentialed ? lastCredentialedOrigin : lastReadOrigin
+            let proposed = ProposedBrowserAction(
+                kind: isIrreversible ? .submit : .fill,
+                origin: targetOrigin ?? "unknown-target",
+                targetSummary: action
+            )
+            if ActionBlastRadiusGate.evaluate(
+                action: proposed, taint: effectiveTaint, sourceOrigin: rawSourceOrigin ?? "unknown-source"
+            ).disposition.isBlocked {
+                throw AgentDispatchError.outOfScopeEgressBlocked(origin: targetOrigin ?? domain)
+            }
+        }
         let allowPurchaseBypass =
             context.trustDialMode == .handsFree && context.allowUnattendedPurchases && !context.isPrivateSpace
         if (isIrreversible && !allowPurchaseBypass) || (isReversibleSubmit && context.trustDialMode != .handsFree) {
@@ -2238,7 +2256,7 @@ public actor AgentToolDispatcher {
                         action: action, targetName: matchedRef?.name, domain: domain, isIrreversible: isIrreversible),
                     reversibility: isIrreversible ? .irreversible : .siteCanUndo,
                     tabID: tabID, ref: ref,
-                    targetOrigin: Self.strictCanonicalOrigin(forURLString: tabURL)),
+                    targetOrigin: targetOrigin),
                 tabID: tabID, ref: ref, context: context)
         }
         let result = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)

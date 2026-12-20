@@ -60,15 +60,18 @@ public static unsafe partial class Exports {
     [UnmanagedCallersOnly(EntryPoint = "ohm_app_destroy", CallConvs = [typeof(CallConvCdecl)])]
     public static int AppDestroy(ulong app) {
         try {
-            if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
             if (!DestroyingApps.TryAdd(app, 0)) return CoreStatus.InvalidHandle;
             try {
-                ForgetEngines(app);
-                ForgetLoginWindows(app);
-                ohm.Dispose();
+                if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
+                try {
+                    ForgetEngines(app);
+                    ForgetLoginWindows(app);
+                    ohm.Dispose();
+                } finally {
+                    ohm.SetWake(null);
+                    Apps.TryRemove(app, out _);
+                }
             } finally {
-                ohm.SetWake(null);
-                Apps.TryRemove(app, out _);
                 DestroyingApps.TryRemove(app, out _);
             }
             return CoreStatus.Ok;
