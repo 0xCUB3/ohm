@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OSLog
 import Observation
 import OhmCore
 import Synchronization
@@ -277,6 +278,7 @@ public final class ProviderAuthController {
 
     // MARK: - Static Variables
 
+    nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "ProviderAuth")
     nonisolated public static let credentialsDidChangeNotification = Notification.Name(
         "OhmAgentRuntime.ProviderCredentialsDidChange"
     )
@@ -582,7 +584,16 @@ public final class ProviderAuthController {
                 inputPrompt: "Paste code from Antigravity page", successStatus: "Signed in with Google.",
                 providerID: request.providerID, generation: generation,
                 extractURL: { Self.extractGoogleAuthURL(from: $0) },
-                onSuccess: { AntigravityProfileSupport.clearSignedOutMarker(profileDir: profileDir) },
+                onSuccess: {
+                    do {
+                        try AntigravityProfileSupport.clearSignedOutMarkerOrThrow(profileDir: profileDir)
+                    } catch {
+                        Self.logger.error(
+                            "Failed to clear Antigravity signed-out marker for \(request.providerID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                        )
+                        throw error
+                    }
+                },
                 onComplete: onComplete
             )
         }
@@ -616,7 +627,7 @@ public final class ProviderAuthController {
         label: String, linkName: String, inputPrompt: String, successStatus: String,
         providerID: String, generation: UInt64,
         extractURL: @escaping @Sendable (String) -> URL?,
-        onSuccess: (@Sendable () -> Void)?,
+        onSuccess: (@Sendable () throws -> Void)?,
         onComplete: @escaping @MainActor () async -> Void
     ) {
         let box = processBox
@@ -658,8 +669,12 @@ public final class ProviderAuthController {
                 guard self.flowGeneration == generation else { return }
                 self.processBox.detachAndTerminateAsync(ifGeneration: generation)
                 if exitStatus == 0 {
-                    onSuccess?()
-                    self.succeed(successStatus, providerID: providerID, onComplete: onComplete)
+                    do {
+                        try onSuccess?()
+                        self.succeed(successStatus, providerID: providerID, onComplete: onComplete)
+                    } catch {
+                        self.fail("Signed in, but could not update \(label) sign-in state. Try again.")
+                    }
                 } else {
                     self.fail("\(linkName) sign-in did not complete. Try again.")
                 }
@@ -975,10 +990,17 @@ public final class ProviderAuthController {
         case .antigravity:
             // Only remove Ohm's profile token and record `.signed-out` so existing `settings.json`
             // (including GCP project/location) is preserved and terminal `agy` stays signed in.
-            AntigravityProfileSupport.markSignedOut(
-                profileDir: AntigravityProfileSupport.profileDirectory(for: providerID)
-            )
-            return nil
+            do {
+                try AntigravityProfileSupport.markSignedOutOrThrow(
+                    profileDir: AntigravityProfileSupport.profileDirectory(for: providerID)
+                )
+                return nil
+            } catch {
+                Self.logger.error(
+                    "Failed to sign out of Antigravity profile \(providerID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                )
+                return "Could not sign out of Antigravity."
+            }
         case .codex, .claude:
             let isCodex = ProviderKind(rawValue: baseKindID) == .codex
             let name = isCodex ? "Codex" : "Claude"

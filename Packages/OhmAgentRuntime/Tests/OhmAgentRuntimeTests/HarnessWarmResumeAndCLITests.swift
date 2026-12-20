@@ -456,6 +456,83 @@ struct ACPAuthAndEnvironmentTests {
         #expect(base.runtimeFingerprint(credentialEpoch: 0) != rotated.runtimeFingerprint(credentialEpoch: 0))
     }
 
+    @Test("Malformed providers.json fails closed during mutations and leaves file untouched")
+    func malformedConfigFailsClosedOnMutation() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-corrupt-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storageURL = root.appendingPathComponent("providers.json")
+        let corruptPayload = "{not valid json"
+        try Data(corruptPayload.utf8).write(to: storageURL)
+
+        let service = LocalProviderSettingsService(
+            storageURL: storageURL,
+            secretStore: InMemoryProviderSecretStore(),
+            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
+        )
+
+        #expect(throws: (any Error).self) {
+            try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
+        }
+        #expect(service.lastPersistenceError != nil)
+        #expect(try String(contentsOf: storageURL, encoding: .utf8) == corruptPayload)
+    }
+
+    @Test("Failed providers.json write preserves existing secret on remove/reset and rolls back updates")
+    func failedConfigWritePreservesAndRollsBackSecrets() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "ohm-write-fail-secret-\(UUID().uuidString)", isDirectory: true)
+        let dir = root.appendingPathComponent("config", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let storageURL = dir.appendingPathComponent("providers.json")
+        let agyBase = root.appendingPathComponent("agy-profiles", isDirectory: true)
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let secretStore = InMemoryProviderSecretStore()
+        let service = LocalProviderSettingsService(
+            storageURL: storageURL,
+            antigravityBaseDirectory: agyBase,
+            userHomeDirectory: fakeHome,
+            secretStore: secretStore,
+            scanOverride: { _, _ in HarnessDiscoveryReport(loginShell: "/bin/zsh", discoveryPATH: [], harnesses: []) }
+        )
+
+        let originalKey = "sk-keep-on-failed-write"
+        _ = try service.applyOrThrow(
+            RemoteProviderSettingsPatch(
+                providerID: "antigravity",
+                authMethod: "gemini-api-key",
+                apiKey: originalKey
+            )
+        )
+        #expect(secretStore.read(for: "antigravity") == originalKey)
+
+        // Make config directory read-only so atomic write to providers.json fails while .providers.lock exists.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+
+        #expect(throws: (any Error).self) {
+            try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", resetProvider: true))
+        }
+        #expect(secretStore.read(for: "antigravity") == originalKey)
+
+        #expect(throws: (any Error).self) {
+            try service.applyOrThrow(RemoteProviderSettingsPatch(providerID: "antigravity", removeProvider: true))
+        }
+        #expect(secretStore.read(for: "antigravity") == originalKey)
+
+        #expect(throws: (any Error).self) {
+            try service.applyOrThrow(
+                RemoteProviderSettingsPatch(providerID: "antigravity", apiKey: "sk-should-roll-back"))
+        }
+        #expect(secretStore.read(for: "antigravity") == originalKey)
+    }
+
     @Test("Antigravity probeAuth is read-only and respects global token and signed-out marker")
     func antigravityProbeAuthReadOnly() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -475,6 +552,11 @@ struct ACPAuthAndEnvironmentTests {
         AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
         let afterSignOut = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
         #expect(afterSignOut.status == .unauthenticated)
+
+        // Signed-out marker stays authoritative even if a stale profile token file exists.
+        try Data("stale-token".utf8).write(to: AntigravityProfileSupport.tokenFileURL(for: profileDir))
+        let withStaleToken = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
+        #expect(withStaleToken.status == .unauthenticated)
     }
 
     @Test("Claude and Codex honor config directory overrides in extraEnvironment")
