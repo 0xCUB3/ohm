@@ -2644,6 +2644,8 @@ public enum ProbeScript {
               // In-content chrome: heading/paragraph self-links (¶ §), copy/edit buttons, and footnote markers.
               const NOISE = 'button, sup.reference, a.headerlink, a.pilcrow, a.anchor, .doc-anchor';
               const PHRASING = /^(A|ABBR|B|BR|CITE|CODE|DATA|DFN|EM|FONT|I|IMG|KBD|MARK|Q|S|SAMP|SMALL|SPAN|STRONG|SUB|SUP|SVG|TIME|U|VAR|WBR)$/;
+              // XML/XHTML documents preserve lowercase tagName; localName normalized to uppercase works for both HTML and XML.
+              const tagOf = (el) => (el.localName || el.tagName || '').toUpperCase();
             __OHM_VISIBILITY_HELPER__
               const isVisible = (el) => Boolean(el) && !el.closest(SKIP_CONTAINER) && isRenderedVisible(el);
               const containsSensitiveInput = (el) => Boolean(
@@ -2671,7 +2673,7 @@ public enum ProbeScript {
               };
               const meaningfulMediaLabel = (el) => {
                 if (!el || el.nodeType !== 1) return '';
-                const tag = el.tagName.toLowerCase();
+                const tag = tagOf(el).toLowerCase();
                 if (tag !== 'img' && tag !== 'svg') return '';
                 const role = (el.getAttribute('role') || '').trim().toLowerCase();
                 if (role === 'presentation' || role === 'none') return '';
@@ -2692,9 +2694,9 @@ public enum ProbeScript {
               };
               const handledMedia = new WeakSet();
               // Bare-text divs (arXiv dateline, comment bodies) are units too, except inside table rows, which read per cell.
-              const isTextDiv = (el) => el.tagName === 'DIV' && !el.closest('tr') && (
+              const isTextDiv = (el) => tagOf(el) === 'DIV' && !el.closest('tr') && (
                 Array.from(el.childNodes).some(n => n.nodeType === 3 && /\S/.test(n.data)) ||
-                (/\S/.test(el.textContent) && Array.from(el.children).every(c => PHRASING.test(c.tagName)))
+                (Array.from(el.children).every(c => PHRASING.test(tagOf(c))) && /\S/.test(el.textContent))
               );
               const isUnit = (el) => el.matches(UNIT) || isTextDiv(el);
               // An <aside> inside the main content is a fact sidebar (npm's Version/License/Weekly Downloads) or a
@@ -2702,7 +2704,7 @@ public enum ProbeScript {
               let mainRoot = null;
               const asideVerdicts = new Map();
               const isContentAside = (el) => {
-                if (el.tagName !== 'ASIDE' || !mainRoot?.contains(el)) return false;
+                if (tagOf(el) !== 'ASIDE' || !mainRoot?.contains(el)) return false;
                 if (!asideVerdicts.has(el)) {
                   const len = clean(el.innerText).length;
                   const linkLen = Array.from(el.querySelectorAll('a')).reduce((n, a) => n + clean(a.innerText).length, 0);
@@ -2732,7 +2734,7 @@ public enum ProbeScript {
                 let out = '';
                 const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: (n) => {
                   if (n.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
-                  const tag = n.tagName;
+                  const tag = tagOf(n);
                   if (n.matches(NOISE) || n.matches(SKIP_CONTAINER) || isUnit(n)) return NodeFilter.FILTER_REJECT;
                   const st = styleOf(n, window);
                   if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
@@ -2763,11 +2765,11 @@ public enum ProbeScript {
                 let out = '';
                 const walk = (node) => {
                   for (const n of node.childNodes) {
-                    if (n.nodeType === 3 && !/^(TABLE|THEAD|TBODY|TFOOT|TR)$/.test(node.tagName)) out += n.data;
+                    if (n.nodeType === 3 && !/^(TABLE|THEAD|TBODY|TFOOT|TR)$/.test(tagOf(node))) out += n.data;
                     if (n.nodeType !== 1 || n.matches(GUTTER)) continue;
                     const display = styleOf(n, window).display;
                     if (display === 'none') continue;
-                    if (n.tagName === 'BR') out += '\n';
+                    if (tagOf(n) === 'BR') out += '\n';
                     walk(n);
                     if (/^(block|flex|list-item|table-row)$/.test(display) && !out.endsWith('\n')) out += '\n';
                   }
@@ -2778,10 +2780,11 @@ public enum ProbeScript {
 
               // Fast-path for XML sitemaps, RSS/Atom feeds, JSON, and plain-text documents where document.body may be absent or XSLT-wrapped.
               const docType = String(document.contentType || '').toLowerCase();
-              if (docType.includes('xml') || docType.includes('json') || docType.includes('text/plain') || !document.body) {
+              const isNonXhtmlXml = docType.includes('xml') && document.documentElement?.namespaceURI !== 'http://www.w3.org/1999/xhtml';
+              if (isNonXhtmlXml || docType.includes('json') || docType.includes('text/plain') || !document.body) {
                 const rootEl = document.documentElement;
                 const rawLinks = [];
-                if (rootEl && docType.includes('xml')) {
+                if (rootEl && isNonXhtmlXml) {
                   const locs = Array.from(rootEl.getElementsByTagName('loc')).slice(0, MAX_LINKS);
                   for (const loc of locs) {
                     const u = clean(loc.textContent);
@@ -2809,11 +2812,16 @@ public enum ProbeScript {
                 for (let r = el.getRootNode(); r.host || (r !== document && r.defaultView?.frameElement); r = el.getRootNode()) el = r.host || r.defaultView.frameElement;
                 return el;
               };
-              const frameBody = (el) => { try { return el.tagName === 'IFRAME' && isVisible(el) && el.contentDocument?.body; } catch (_) { return null; } };
-              const elementsIn = (root) => Array.from(root.querySelectorAll('*')).flatMap(el => {
-                const inner = el.shadowRoot || frameBody(el);
-                return inner ? [el, ...elementsIn(inner)] : [el];
-              });
+              const frameBody = (el) => { try { return tagOf(el) === 'IFRAME' && isVisible(el) && el.contentDocument?.body; } catch (_) { return null; } };
+              function* elementsIn(root) {
+                const doc = root.ownerDocument || document;
+                const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+                for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+                  yield el;
+                  const inner = el.shadowRoot || frameBody(el);
+                  if (inner) yield* elementsIn(inner);
+                }
+              }
               const fromStart = (el) => !start || el === start || Boolean(start.compareDocumentPosition(hostOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING);
 
               const blocks = [];
@@ -2837,7 +2845,7 @@ public enum ProbeScript {
                 if (!root) return;
                 for (const el of elementsIn(root)) {
                   if (totalChars >= MAX_CHARS || blocks.length >= 300) break;
-                  const tag = el.tagName.toLowerCase();
+                  const tag = tagOf(el).toLowerCase();
                   if (tag === 'img' || tag === 'svg') {
                     if (handledMedia.has(el)) continue;
                     if (!fromStart(el) || (skipBoilerplate && (inChrome(el) || inChrome(hostOf(el))))) continue;
@@ -2913,7 +2921,8 @@ public enum ProbeScript {
                   if (!isVisible(a)) continue;
                   if ((mainRoot && inChrome(a)) || !fromStart(a)) continue;
                   const rawHref = (a.getAttribute('href') || '').trim();
-                  if (!rawHref || rawHref.startsWith('#cite_') || rawHref.startsWith('#') || rawHref.startsWith('javascript:') || rawHref.startsWith('data:')) continue;
+                  if (!rawHref || rawHref.startsWith('#cite_') || rawHref.startsWith('#')) continue;
+                  if (/^(javascript|data):$/i.test(a.protocol) || /^(javascript|data):/i.test(rawHref)) continue;
                   const href = a.href || rawHref;
                   const text = clean(a.innerText || a.textContent);
                   if (!text || text.length < 2 || seenURLs.has(href)) continue;

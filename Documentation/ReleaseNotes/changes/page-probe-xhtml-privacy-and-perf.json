@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "page-probe-xhtml-privacy-and-perf",
+      "category": "fixed",
+      "message": "Extract readable content cleanly on XHTML pages and speed up reading deeply nested pages.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
