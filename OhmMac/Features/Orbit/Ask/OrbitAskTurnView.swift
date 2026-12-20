@@ -570,8 +570,10 @@ struct OrbitAskMemoryFootnote: View {
 
                                     if turn.remoteMessageID == nil, let spaceID = turn.spaceID {
                                         Button("Forget") {
-                                            notePendingForget = (receipt, spaceID)
                                             isPresented = false
+                                            Task { @MainActor in
+                                                notePendingForget = (receipt, spaceID)
+                                            }
                                         }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 11, weight: .medium))

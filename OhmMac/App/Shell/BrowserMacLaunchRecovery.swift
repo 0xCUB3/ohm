@@ -36,6 +36,9 @@ final class BrowserMacLaunchRecovery {
     // MARK: - Variables
 
     private let window: NSWindow
+    /// Quits on Command-Q even while the engine's own views would take the
+    /// key equivalent first.
+    private var keyMonitor: Any?
 
     // MARK: - Initializers
 
@@ -62,6 +65,12 @@ final class BrowserMacLaunchRecovery {
         item.submenu = applicationMenu
         menu.addItem(item)
         NSApp.mainMenu = menu
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard BrowserShortcut(event: event) == BrowserShortcut(key: .character("q"), modifiers: .command)
+            else { return event }
+            NSApp.terminate(nil)
+            return nil
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -72,6 +81,8 @@ final class BrowserMacLaunchRecovery {
     /// The launch succeeded: recovery goes, and the shell's menus replace its
     /// own.
     func close() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
         window.close()
     }
 }

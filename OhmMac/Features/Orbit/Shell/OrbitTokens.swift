@@ -270,9 +270,29 @@ extension View {
         shouldHandle: @escaping @MainActor () -> Bool = { true },
         perform: @escaping @MainActor () -> Void
     ) -> some View {
+        orbitKeyMonitor(
+            isActive: isActive,
+            keyCode: 53,
+            modifiers: [],
+            shouldHandle: shouldHandle,
+            perform: perform
+        )
+    }
+
+    /// Window-scoped key monitor that ignores IME composition, sheets, modals,
+    /// non-key windows, and unrelated modifier combinations.
+    func orbitKeyMonitor(
+        isActive: Bool,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        shouldHandle: @escaping @MainActor () -> Bool = { true },
+        perform: @escaping @MainActor () -> Void
+    ) -> some View {
         background {
-            OrbitEscapeMonitorRepresentable(
+            OrbitKeyMonitorRepresentable(
                 isActive: isActive,
+                keyCode: keyCode,
+                modifiers: modifiers,
                 shouldHandle: shouldHandle,
                 perform: perform
             )
@@ -286,14 +306,16 @@ extension View {
     func orbitHairlineRim(cornerRadius: CGFloat) -> some View {
         overlay {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }
     }
 }
 
-private struct OrbitEscapeMonitorRepresentable: NSViewRepresentable {
+private struct OrbitKeyMonitorRepresentable: NSViewRepresentable {
     let isActive: Bool
+    let keyCode: UInt16
+    let modifiers: NSEvent.ModifierFlags
     let shouldHandle: @MainActor () -> Bool
     let perform: @MainActor () -> Void
 
@@ -313,6 +335,8 @@ private struct OrbitEscapeMonitorRepresentable: NSViewRepresentable {
 
     private func update(_ view: MonitorView) {
         view.isActive = isActive
+        view.keyCode = keyCode
+        view.modifiers = modifiers
         view.shouldHandle = shouldHandle
         view.perform = perform
         view.syncMonitor()
@@ -321,6 +345,8 @@ private struct OrbitEscapeMonitorRepresentable: NSViewRepresentable {
     @MainActor
     final class MonitorView: NSView {
         var isActive = false
+        var keyCode: UInt16 = 53
+        var modifiers: NSEvent.ModifierFlags = []
         var shouldHandle: () -> Bool = { true }
         var perform: () -> Void = {}
         private var monitor: Any?
@@ -344,14 +370,16 @@ private struct OrbitEscapeMonitorRepresentable: NSViewRepresentable {
             }
             guard monitor == nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-                guard let self,
-                    event.keyCode == 53,
-                    event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                        .subtracting([.capsLock, .numericPad, .function]).isEmpty
-                else { return event }
+                let eventKeyCode = event.keyCode
+                let eventModifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                    .subtracting([.capsLock, .numericPad, .function])
                 let windowNumber = event.windowNumber
                 let handled = MainActor.assumeIsolated {
-                    self.handleEscape(windowNumber: windowNumber)
+                    guard let self,
+                        eventKeyCode == self.keyCode,
+                        eventModifiers == self.modifiers
+                    else { return false }
+                    return self.handleKey(windowNumber: windowNumber)
                 }
                 return handled ? nil : event
             }
@@ -364,7 +392,7 @@ private struct OrbitEscapeMonitorRepresentable: NSViewRepresentable {
             }
         }
 
-        private func handleEscape(windowNumber: Int) -> Bool {
+        private func handleKey(windowNumber: Int) -> Bool {
             guard isActive,
                 let win = window,
                 win.windowNumber == windowNumber,

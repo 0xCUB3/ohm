@@ -337,7 +337,6 @@ private struct OrbitFavoritesMenuButton: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
         .fixedSize()
         .accessibilityLabel("Favorites")
         .help("Favorites")

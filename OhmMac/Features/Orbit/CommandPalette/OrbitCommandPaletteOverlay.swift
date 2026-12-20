@@ -144,13 +144,7 @@ struct OrbitCommandPaletteOverlay: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .onExitCommand { controller.dismiss() }
-                    .orbitEscapeMonitor(
-                        isActive: controller.isPresented,
-                        shouldHandle: {
-                            guard let window = NSApp.keyWindow else { return true }
-                            return (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true
-                        }
-                    ) {
+                    .orbitEscapeMonitor(isActive: controller.isPresented) {
                         controller.dismiss()
                     }
                 }
@@ -481,7 +475,7 @@ struct OrbitCommandPaletteOverlay: View {
             hostDeviceID: host,
             select: destination == .fullTab
         )
-        controller.dismiss()
+        controller.dismiss(restoreFocus: destination == .background)
         switch destination {
         case .fullTab:
             onOpenInTab(thread.id)
@@ -495,18 +489,18 @@ struct OrbitCommandPaletteOverlay: View {
     private func executeSearchItem(_ item: OrbitPaletteItem, openInNewTab: Bool) {
         switch item.action {
         case .command(let run):
-            controller.dismiss()
+            controller.dismiss(restoreFocus: false)
             run()
         case .navigation(let action):
             if action.execute(in: model, openInNewTab: openInNewTab) {
-                controller.dismiss()
+                controller.dismiss(restoreFocus: false)
             }
         }
     }
 
     private func navigateDirect(_ input: String, openInNewTab: Bool) {
         if OrbitPaletteNavigationAction.openAddress(input).execute(in: model, openInNewTab: openInNewTab) {
-            controller.dismiss()
+            controller.dismiss(restoreFocus: false)
         }
     }
 

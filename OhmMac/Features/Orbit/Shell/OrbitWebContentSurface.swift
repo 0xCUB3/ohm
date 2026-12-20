@@ -17,6 +17,8 @@ import UniformTypeIdentifiers
 struct OrbitWebContentSurface: View {
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
+    var peekExpandRequest: Int = 0
+    var isOverlayActive: Bool = false
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
@@ -105,6 +107,7 @@ struct OrbitWebContentSurface: View {
             if let peekRequest = activePeekRequest {
                 OrbitPeekOverlayView(
                     request: peekRequest,
+                    expandRequest: peekExpandRequest,
                     model: model,
                     coordinator: transientBrowsing
                 )
@@ -166,7 +169,11 @@ struct OrbitWebContentSurface: View {
     @ViewBuilder
     private var mainContent: some View {
         if let space = activeSpace, isSpaceLocked {
-            OrbitLockedSpaceCard(space: space, spaceAccess: model.spaceAccess) {
+            OrbitLockedSpaceCard(
+                space: space,
+                spaceAccess: model.spaceAccess,
+                allowsDefaultAction: !isOverlayActive && activePeekRequest == nil
+            ) {
                 model.synchronizeAfterLockChange()
             }
             .orbitWebCardStyle(colorScheme: colorScheme)
@@ -224,7 +231,10 @@ struct OrbitWebContentSurface: View {
                 ForEach(0..<max(0, count - 1), id: \.self) { dividerIndex in
                     let xOffset = leadingOffset(forDivider: dividerIndex, widths: widths, gap: gap)
                     OrbitSplitDividerHandle(
+                        index: dividerIndex,
+                        count: count,
                         fraction: fractions[dividerIndex],
+                        adjacentFraction: fractions[dividerIndex + 1],
                         onDragChanged: { deltaX in
                             updateSplitDrag(
                                 dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth, count: count)
@@ -1050,6 +1060,7 @@ private struct OrbitFloatingFindPill: View {
 
 private struct OrbitPeekOverlayView: View {
     let request: BrowserPeekRequest
+    let expandRequest: Int
     let model: BrowserRootModel
     let coordinator: BrowserTransientBrowsingCoordinator
 
@@ -1059,10 +1070,12 @@ private struct OrbitPeekOverlayView: View {
 
     init(
         request: BrowserPeekRequest,
+        expandRequest: Int,
         model: BrowserRootModel,
         coordinator: BrowserTransientBrowsingCoordinator
     ) {
         self.request = request
+        self.expandRequest = expandRequest
         self.model = model
         self.coordinator = coordinator
         _peekModel = State(
@@ -1147,14 +1160,8 @@ private struct OrbitPeekOverlayView: View {
             dismissPeek()
             return .handled
         }
-        .onKeyPress(.return, phases: .down) { press in
-            guard press.modifiers.intersection([.command, .option, .control, .shift]) == .command,
-                !(NSApp.keyWindow?.firstResponder is NSTextView)
-            else {
-                return .ignored
-            }
+        .onChange(of: expandRequest) { _, _ in
             expandToTab()
-            return .handled
         }
         .task(id: request.id) {
             _ = peekModel.preparePage(isActive: scenePhase == .active)
@@ -1192,7 +1199,10 @@ private struct OrbitPeekOverlayView: View {
 // MARK: - Split Divider Drag Handle
 
 private struct OrbitSplitDividerHandle: View {
+    let index: Int
+    let count: Int
     let fraction: CGFloat
+    let adjacentFraction: CGFloat
     let onDragChanged: (CGFloat) -> Void
     let onDragEnded: () -> Void
     let onAdjustFraction: (CGFloat) -> Void
@@ -1235,8 +1245,12 @@ private struct OrbitSplitDividerHandle: View {
                 }
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Resize Split Panes")
-        .accessibilityValue("\(Int((fraction * 100).rounded()))%")
+        .accessibilityLabel(count > 2 ? "Resize Split Divider \(index + 1)" : "Resize Split Panes")
+        .accessibilityValue(
+            count > 2
+                ? "\(Int((fraction * 100).rounded()))% and \(Int((adjacentFraction * 100).rounded()))%"
+                : "\(Int((fraction * 100).rounded()))%"
+        )
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment:
@@ -1279,7 +1293,6 @@ private struct OrbitPageFailureView: View {
                 page.performReload(.standard)
             }
             .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 7))
-            .keyboardShortcut(.defaultAction)
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
             .padding(.horizontal, 14)
@@ -1297,6 +1310,7 @@ private struct OrbitPageFailureView: View {
 private struct OrbitLockedSpaceCard: View {
     let space: SpaceModel
     let spaceAccess: BrowserSpaceAccessController
+    var allowsDefaultAction: Bool = true
     let onUnlocked: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1322,7 +1336,7 @@ private struct OrbitLockedSpaceCard: View {
                 }
             }
             .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 7))
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(allowsDefaultAction ? .defaultAction : nil)
             .font(.system(size: 12.5, weight: .medium))
             .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
             .padding(.horizontal, 14)

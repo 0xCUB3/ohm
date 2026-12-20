@@ -66,7 +66,7 @@ struct OrbitAskTabView: View {
     /// Optional independent thread binding (used by the Companion Ask Drawer so it never collides
     /// with the full Ask tab's `ask.selectedThreadID`).
     var boundThreadID: Binding<UUID?>? = nil
-    var isDrawerPresented: Bool = false
+    var isDrawerPresented: Bool = true
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
     var onDockToSidebar: ((UUID) -> Void)? = nil
@@ -143,6 +143,7 @@ private struct OrbitAskTabContent: View {
     @State private var isNearBottom = true
     @State private var hasUnseenUpdates = false
     @State private var scrollToBottomRequest = 0
+    @State private var threadPendingDeletion: BrowserAskThread?
 
     private var isDrawer: Bool { onCloseDrawer != nil }
     private var activeThreadID: UUID? {
@@ -221,7 +222,8 @@ private struct OrbitAskTabContent: View {
                                         range: Self.threadSidebarWidthRange,
                                         defaultWidth: Self.defaultThreadSidebarWidth,
                                         invertDelta: false,
-                                        liveWidth: $liveThreadSidebarWidth
+                                        liveWidth: $liveThreadSidebarWidth,
+                                        accessibilityLabelText: "Resize Thread Sidebar"
                                     )
                                 }
                                 .zIndex(1)
@@ -325,6 +327,7 @@ private struct OrbitAskTabContent: View {
             }
         }
         .onChange(of: isDrawerPresented, initial: true) { _, presented in
+            if !presented { showsSourcePicker = false }
             guard isDrawer else { return }
             if presented {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -333,6 +336,25 @@ private struct OrbitAskTabContent: View {
             } else {
                 isComposerFocused = false
             }
+        }
+        .confirmationDialog(
+            "Delete Thread?",
+            isPresented: Binding(
+                get: { threadPendingDeletion != nil },
+                set: { if !$0 { threadPendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: threadPendingDeletion
+        ) { thread in
+            Button("Delete", role: .destructive) {
+                ask.deleteThread(thread.id)
+                threadPendingDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {
+                threadPendingDeletion = nil
+            }
+        } message: { thread in
+            Text("“\(thread.title)” will be permanently deleted.")
         }
     }
 
@@ -391,7 +413,10 @@ private struct OrbitAskTabContent: View {
                                     Button {
                                         OrbitAskComposerView.chooseWorkspaceFolder(
                                             currentPath: thread.workspacePath,
+                                            originThreadID: thread.id,
+                                            originHostDeviceID: thread.hostDeviceID,
                                             ask: ask,
+                                            currentThreadID: { activeThreadID },
                                             ensureThread: ensureActiveThread
                                         )
                                     } label: {
@@ -591,7 +616,7 @@ private struct OrbitAskTabContent: View {
                         Label(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin")
                     }
                     Button(role: .destructive) {
-                        ask.deleteThread(thread.id)
+                        threadPendingDeletion = thread
                     } label: {
                         Label("Delete Thread", systemImage: "trash")
                     }

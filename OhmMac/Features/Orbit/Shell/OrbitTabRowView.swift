@@ -89,21 +89,18 @@ final class OrbitTabDragTracker {
 @MainActor
 final class OrbitFaviconCache {
     static let shared = OrbitFaviconCache()
-    private let cache = NSCache<NSString, NSImage>()
+    private let cache = NSCache<NSData, NSImage>()
 
     private init() {
         cache.countLimit = 256
     }
 
     func image(for icon: FaviconAssets.Image) -> NSImage? {
-        image(for: icon.data, key: NSString(string: "\(icon.identity.hashValue):\(icon.data.count)"))
+        image(for: icon.data)
     }
 
     func image(for data: Data) -> NSImage? {
-        image(for: data, key: NSString(string: "data:\(data.hashValue):\(data.count)"))
-    }
-
-    private func image(for data: Data, key: NSString) -> NSImage? {
+        let key = data as NSData
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -601,19 +598,18 @@ private struct OrbitSplitMemberCell: View {
 // MARK: - Title Fade Mask
 
 extension View {
-    @ViewBuilder
     fileprivate func orbitTrailingTitleFade(active: Bool, fadeWidth: CGFloat, clearWidth: CGFloat) -> some View {
-        if active {
-            mask {
+        mask {
+            if active {
                 HStack(spacing: 0) {
                     Color.black
                     LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(width: fadeWidth)
                     Color.clear.frame(width: clearWidth)
                 }
+            } else {
+                Color.black
             }
-        } else {
-            self
         }
     }
 }

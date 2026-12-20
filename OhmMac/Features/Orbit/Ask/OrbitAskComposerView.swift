@@ -318,7 +318,10 @@ struct OrbitAskComposerView: View {
 
     static func chooseWorkspaceFolder(
         currentPath: String?,
+        originThreadID: UUID?,
+        originHostDeviceID: UUID?,
         ask: AskSessionStore,
+        currentThreadID: @escaping () -> UUID?,
         ensureThread: @escaping () -> BrowserAskThread
     ) {
         let panel = NSOpenPanel()
@@ -329,14 +332,32 @@ struct OrbitAskComposerView: View {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         if let currentPath { panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true) }
+        let isOriginCurrent: @MainActor () -> Bool = {
+            if let originThreadID {
+                guard currentThreadID() == originThreadID,
+                    let liveThread = ask.thread(originThreadID)
+                else { return false }
+                return liveThread.hostDeviceID == originHostDeviceID
+            }
+            return originHostDeviceID == nil && currentThreadID() == nil
+        }
         let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
             let selectedPath = url.path
             Task {
+                guard await MainActor.run(body: isOriginCurrent) else { return }
                 let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath)
                 await MainActor.run {
-                    guard let approved else { return }
-                    ask.setWorkspace(approved, for: ensureThread().id)
+                    guard let approved, isOriginCurrent() else { return }
+                    let targetID: UUID
+                    if let originThreadID {
+                        targetID = originThreadID
+                    } else {
+                        let created = ensureThread()
+                        guard created.hostDeviceID == nil else { return }
+                        targetID = created.id
+                    }
+                    ask.setWorkspace(approved, for: targetID)
                 }
             }
         }
@@ -389,7 +410,13 @@ struct OrbitAskComposerView: View {
                     Button(action: chooseAttachments) { Label("Attach Files…", systemImage: "paperclip") }
                     Button {
                         Self.chooseWorkspaceFolder(
-                            currentPath: thread?.workspacePath, ask: ask, ensureThread: ensureActiveThread)
+                            currentPath: thread?.workspacePath,
+                            originThreadID: thread?.id,
+                            originHostDeviceID: thread?.hostDeviceID,
+                            ask: ask,
+                            currentThreadID: currentThreadID,
+                            ensureThread: ensureActiveThread
+                        )
                     } label: {
                         Label(
                             thread?.workspaceName == nil ? "Bind Workspace Folder…" : "Change Workspace Folder…",
@@ -701,13 +728,16 @@ struct OrbitAskComposerView: View {
         .frame(maxWidth: readingWidth)
     }
 
-    private func attach(_ urls: [URL]) {
-        let known = Set(attachments.map(\.path))
+    private func attach(_ urls: [URL], to threadID: UUID?) {
+        let current = ask.attachments(for: threadID)
+        let known = Set(current.map(\.path))
         let added = urls.filter { !known.contains($0.path) }.map { BrowserAskAttachment(fileURL: $0) }
-        ask.setAttachments(attachments + added, for: thread?.id)
+        ask.setAttachments(current + added, for: threadID)
     }
 
     private func chooseAttachments() {
+        let originThreadID = thread?.id
+        let originHostDeviceID = thread?.hostDeviceID
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -715,7 +745,19 @@ struct OrbitAskComposerView: View {
         panel.prompt = String(localized: "Attach")
         let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK else { return }
-            attach(panel.urls)
+            let urls = panel.urls
+            Task { @MainActor in
+                if let originThreadID {
+                    guard currentThreadID() == originThreadID,
+                        let liveThread = ask.thread(originThreadID),
+                        liveThread.hostDeviceID == originHostDeviceID
+                    else { return }
+                    attach(urls, to: originThreadID)
+                } else {
+                    guard originHostDeviceID == nil, currentThreadID() == nil else { return }
+                    attach(urls, to: nil)
+                }
+            }
         }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handleResponse)
@@ -746,7 +788,7 @@ struct OrbitAskComposerView: View {
                         guard liveID == originThreadID, liveThread?.hostDeviceID == originHostDeviceID,
                             liveThread?.turns.last?.id == originLastTurnID
                         else { return }
-                        attach([url])
+                        attach([url], to: originThreadID)
                     }
                 }
             } else if provider.canLoadObject(ofClass: NSImage.self) {
@@ -770,7 +812,7 @@ struct OrbitAskComposerView: View {
                         guard liveID == originThreadID, liveThread?.hostDeviceID == originHostDeviceID,
                             liveThread?.turns.last?.id == originLastTurnID
                         else { return }
-                        attach([file])
+                        attach([file], to: originThreadID)
                     }
                 }
             }
@@ -785,7 +827,7 @@ struct OrbitAskComposerView: View {
         if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
             as? [URL], !files.isEmpty
         {
-            attach(files)
+            attach(files, to: thread?.id)
         } else if board.string(forType: .string) == nil,
             let image = board.data(forType: .png)
                 ?? board.data(forType: .tiff).flatMap({
@@ -793,7 +835,7 @@ struct OrbitAskComposerView: View {
                 }),
             let file = Self.writeTempAttachmentPNG(image, named: "Pasted Image.png")
         {
-            attach([file])
+            attach([file], to: thread?.id)
         } else {
             NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
         }
@@ -1082,8 +1124,9 @@ struct OrbitAskComposerView: View {
                 .padding(.vertical, 3)
                 .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
             .menuIndicator(.hidden)
+            .buttonStyle(.plain)
             .help("Change model")
             .accessibilityLabel("Model: \(label)")
 

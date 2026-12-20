@@ -15,7 +15,7 @@
     {
       "id": "orbit-mac-accessibility-and-reduce-motion",
       "category": "improved",
-      "message": "Added VoiceOver labels and keyboard resize actions for sidebar and split dividers, and respected Reduce Motion across Orbit shell transitions.",
+      "message": "Added VoiceOver labels and resize actions for sidebar and split dividers, and respected Reduce Motion across Orbit shell transitions.",
       "platforms": ["mac"]
     }
   ]

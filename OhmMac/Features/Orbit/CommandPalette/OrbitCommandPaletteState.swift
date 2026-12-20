@@ -38,7 +38,8 @@ final class OrbitCommandPaletteController {
     ) {
         if !isPresented {
             previousWindow = NSApp.keyWindow
-            previousResponder = previousWindow?.firstResponder
+            let responder = previousWindow?.firstResponder
+            previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
         }
         let requested = explicitMode ?? defaultMode
         mode = (requested == .ask && !canUseAsk) ? .search : requested
@@ -73,7 +74,7 @@ final class OrbitCommandPaletteController {
         return true
     }
 
-    func dismiss() {
+    func dismiss(restoreFocus: Bool = true) {
         let window = previousWindow
         let responder = previousResponder
         let field = paletteTextField
@@ -81,7 +82,13 @@ final class OrbitCommandPaletteController {
         previousResponder = nil
         isPresented = false
 
-        guard let window, window === NSApp.keyWindow, let responder else { return }
+        guard restoreFocus,
+            let window,
+            window.isKeyWindow,
+            window.attachedSheet == nil,
+            NSApp.modalWindow == nil,
+            let responder
+        else { return }
         let responderInWindow = (responder === window) || ((responder as? NSView)?.window === window)
         guard responderInWindow else { return }
         let current = window.firstResponder

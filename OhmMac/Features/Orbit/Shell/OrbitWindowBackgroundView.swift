@@ -176,6 +176,7 @@ struct OrbitSidebarResizeHandle: View {
     var invertDelta: Bool = false
     /// Optional transient binding receiving live drag widths before `onEnded` commits `width`.
     var liveWidth: Binding<Double?>? = nil
+    var accessibilityLabelText: String = "Resize Sidebar"
 
     @State private var dragStartWidth: Double?
     @State private var dragLiveWidth: Double?
@@ -221,8 +222,10 @@ struct OrbitSidebarResizeHandle: View {
                 width = defaultWidth
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Resize Sidebar")
-            .accessibilityValue("\(Int((dragLiveWidth ?? width).rounded())) points")
+            .accessibilityLabel(accessibilityLabelText)
+            .accessibilityValue(
+                "\(Int(min(range.upperBound, max(range.lowerBound, dragLiveWidth ?? width)).rounded())) points"
+            )
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment:

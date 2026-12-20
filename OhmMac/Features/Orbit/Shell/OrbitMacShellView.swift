@@ -51,6 +51,7 @@ struct OrbitMacShellView: View {
     @State private var paletteController = OrbitCommandPaletteController()
     @State private var selectionDot = OrbitSelectionDotController()
     @State private var agentBeads = OrbitAgentBeadsController()
+    @State private var peekExpandRequest = 0
     @State private var isFullScreen = false
     /// Calm reading layout: chrome and bezel hidden, the active web card centered.
     @State private var isReaderFocusMode = false
@@ -207,6 +208,16 @@ struct OrbitMacShellView: View {
         return .topbar
     }
 
+    private var hasPresentedEdgePeekPopover: Bool {
+        guard agentBeads.activeHost == .edgePeekSidebar, !model.isShowingAskSurface else { return false }
+        if agentBeads.isCardPresented { return true }
+        guard let urgentID = agentBeads.urgentApprovalThreadID,
+            activeDrawerThreadID != urgentID
+        else { return false }
+        return agentBeads.statusThreads(in: ohm?.intelligence?.ask, currentSpaceID: model.browser.shownSpace?.id)
+            .contains { $0.id == urgentID && $0.pendingApproval != nil }
+    }
+
     private var allowsEdgePeek: Bool {
         !showsSidebar && !isReaderFocusMode && !paletteController.isPresented
     }
@@ -215,7 +226,7 @@ struct OrbitMacShellView: View {
         reduceMotion ? nil : .easeOut(duration: 0.15)
     }
 
-    var body: some View {
+    private var shellWithCoreModifiers: some View {
         shellWithDrawerModifiers
             // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
             .onChange(of: model.chrome.commandPaletteMode) { _, mode in
@@ -286,6 +297,10 @@ struct OrbitMacShellView: View {
             .onChange(of: transientBrowsing.peekRequests, initial: true) {
                 model.pages.retainPeekPages(for: transientBrowsing.peekRequests)
             }
+    }
+
+    var body: some View {
+        shellWithCoreModifiers
             .onChange(of: allowsEdgePeek) { _, allowed in
                 if !allowed {
                     resetEdgePeekState()
@@ -310,23 +325,55 @@ struct OrbitMacShellView: View {
                     scheduleEdgePeekDismiss()
                 }
             }
+            .onChange(of: agentBeads.urgentApprovalThreadID) { _, urgentID in
+                if urgentID == nil && isEdgePeekVisible && !isEdgeTriggerHovered && !isEdgePeekHovered {
+                    scheduleEdgePeekDismiss()
+                }
+            }
             .orbitEscapeMonitor(
                 isActive: activePeekRequest != nil,
                 shouldHandle: canDismissActivePeek,
                 perform: dismissActivePeek
             )
+            .orbitKeyMonitor(
+                isActive: activePeekRequest != nil,
+                keyCode: 36,
+                modifiers: .command,
+                shouldHandle: canExpandActivePeek,
+                perform: expandActivePeek
+            )
             .onDisappear {
                 resetEdgePeekState()
+                agentBeads.onSelectThread = nil
+                agentBeads.onOpenInSplit = nil
+                agentBeads.onOpenInTab = nil
             }
     }
 
     private func canDismissActivePeek() -> Bool {
-        !paletteController.isPresented && !selectionDot.isExpanded
+        !paletteController.isPresented
+            && !selectionDot.isExpanded
+            && model.pages.commandPage?.isFindPresented != true
+            && model.pages.activePage?.isFindPresented != true
     }
 
     private func dismissActivePeek() {
         guard let request = activePeekRequest else { return }
+        if let peekPage = model.pages.peekPage {
+            model.pages.returnFocus(fromPeek: peekPage)
+        }
         _ = transientBrowsing.dismissPeek(request)
+    }
+
+    private func canExpandActivePeek() -> Bool {
+        !paletteController.isPresented
+            && !selectionDot.isExpanded
+            && !(NSApp.keyWindow?.firstResponder is NSTextView)
+    }
+
+    private func expandActivePeek() {
+        guard activePeekRequest != nil else { return }
+        peekExpandRequest &+= 1
     }
 
     private var shellWithDrawerModifiers: some View {
@@ -625,6 +672,9 @@ struct OrbitMacShellView: View {
                 OrbitWebContentSurface(
                     model: model,
                     transientBrowsing: transientBrowsing,
+                    peekExpandRequest: peekExpandRequest,
+                    isOverlayActive: paletteController.isPresented || selectionDot.isExpanded
+                        || activePeekRequest != nil,
                     onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },
                     onOpenSettings: { destination in openSettingsDestination(destination) },
                     onDockAskToSidebar: eligibleDockWebTab != nil
@@ -653,7 +703,7 @@ struct OrbitMacShellView: View {
                     boundThreadID: $drawerSelectedThreadID,
                     isPresented: isAskDrawerVisible,
                     isPalettePresented: paletteController.isPresented,
-                    isSelectionDotExpanded: selectionDot.isExpanded || activePeekRequest != nil,
+                    isEscapeClaimed: selectionDot.isExpanded || activePeekRequest != nil,
                     onOpenSettings: { destination in openSettingsDestination(destination) },
                     onExpandToFullTab: { promoteDrawerToFullTab() },
                     onCloseDrawer: { closeAskDrawer() }
@@ -665,7 +715,8 @@ struct OrbitMacShellView: View {
                             range: Self.askDrawerWidthRange,
                             defaultWidth: Double(OrbitTokens.askDrawerWidth),
                             invertDelta: true,
-                            liveWidth: $liveAskDrawerWidth
+                            liveWidth: $liveAskDrawerWidth,
+                            accessibilityLabelText: "Resize Ask Drawer"
                         )
                     }
                 }
@@ -790,8 +841,7 @@ struct OrbitMacShellView: View {
                 !isEdgeTriggerHovered,
                 !isEdgePeekHovered,
                 !OrbitTabDragTracker.shared.isDragging,
-                !agentBeads.isCardPresented,
-                agentBeads.urgentApprovalThreadID == nil
+                !hasPresentedEdgePeekPopover
             else { return }
             withAnimation(edgePeekAnimation) {
                 isEdgePeekVisible = false
@@ -1162,7 +1212,7 @@ private struct OrbitAskDrawerCard: View {
     @Binding var boundThreadID: UUID?
     let isPresented: Bool
     let isPalettePresented: Bool
-    let isSelectionDotExpanded: Bool
+    let isEscapeClaimed: Bool
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     let onExpandToFullTab: () -> Void
     let onCloseDrawer: () -> Void
@@ -1190,7 +1240,7 @@ private struct OrbitAskDrawerCard: View {
         .orbitEscapeMonitor(
             isActive: isPresented,
             shouldHandle: {
-                guard !isPalettePresented, !isSelectionDotExpanded,
+                guard !isPalettePresented, !isEscapeClaimed,
                     let anchor = drawerAnchor.view,
                     let win = anchor.window,
                     let responderView = win.firstResponder as? NSView

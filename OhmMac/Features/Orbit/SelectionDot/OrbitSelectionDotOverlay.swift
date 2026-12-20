@@ -31,8 +31,12 @@ final class OrbitSelectionDotController {
     private weak var askStore: AskSessionStore?
     @ObservationIgnored private weak var previousResponder: NSResponder?
     @ObservationIgnored private weak var previousWindow: NSWindow?
-    @ObservationIgnored weak var cardAnchorView: NSView?
+    @ObservationIgnored private weak var cardTextField: NSTextField?
     private var unavailable = false
+
+    func setCardTextField(_ field: NSTextField?) {
+        cardTextField = field
+    }
     var turn: BrowserAskTurn? { activeThreadID.flatMap { askStore?.thread($0)?.turns.last } }
     var isStreaming: Bool { turn?.state.isRunning == true }
     var answer: String {
@@ -54,7 +58,8 @@ final class OrbitSelectionDotController {
         guard anchor != nil else { return }
         if !isExpanded, let win = NSApp.keyWindow {
             previousWindow = win
-            previousResponder = win.firstResponder
+            let responder = win.firstResponder
+            previousResponder = (responder as? NSTextView)?.delegate as? NSControl ?? responder
         }
         isExpanded = true
         draft = ""
@@ -99,7 +104,7 @@ final class OrbitSelectionDotController {
         anchor = nil
         previousResponder = nil
         previousWindow = nil
-        cardAnchorView = nil
+        cardTextField = nil
         return id
     }
 
@@ -112,24 +117,25 @@ final class OrbitSelectionDotController {
     }
 
     private func restorePreviousResponder() {
-        defer {
-            previousResponder = nil
-            previousWindow = nil
-            cardAnchorView = nil
-        }
-        guard let prev = previousResponder, let win = previousWindow, prev !== win else { return }
+        let prev = previousResponder
+        let win = previousWindow
+        let field = cardTextField
+        previousResponder = nil
+        previousWindow = nil
+        cardTextField = nil
+
+        guard let prev, let win, prev !== win,
+            win.isKeyWindow,
+            win.attachedSheet == nil,
+            NSApp.modalWindow == nil
+        else { return }
         if let prevView = prev as? NSView, prevView.window !== win { return }
         let current = win.firstResponder
-        let shouldRestore: Bool
-        if current == nil || current === win {
-            shouldRestore = true
-        } else if let anchor = cardAnchorView, anchor.window === win, let currentView = current as? NSView {
-            shouldRestore = anchor.convert(anchor.bounds, to: nil)
-                .intersects(currentView.convert(currentView.bounds, to: nil))
-        } else {
-            shouldRestore = false
-        }
-        guard shouldRestore else { return }
+        let focusIsInCardOrNil =
+            current == nil
+            || current === win
+            || (field != nil && (current === field || current === field?.currentEditor()))
+        guard focusIsInCardOrNil else { return }
         win.makeFirstResponder(prev)
     }
 }
@@ -365,6 +371,9 @@ struct OrbitSelectionDotOverlay: View {
                     onEscape: {
                         stagedSources = []
                         controller.dismiss()
+                    },
+                    onFieldChange: { field in
+                        controller.setCardTextField(field)
                     }
                 )
                 .frame(height: 20)
@@ -403,13 +412,6 @@ struct OrbitSelectionDotOverlay: View {
             in: RoundedRectangle(cornerRadius: OrbitTokens.peekCornerRadius, style: .continuous)
         )
         .orbitHairlineRim(cornerRadius: OrbitTokens.peekCornerRadius)
-        .background {
-            OrbitSelectionCardAnchor { view in
-                controller.cardAnchorView = view
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
         .orbitElevatedShadow(colorScheme: colorScheme, prominence: .popover)
         .frame(height: max(1, size.height - 32), alignment: below ? .top : .bottom)
         .offset(
@@ -585,24 +587,5 @@ struct OrbitSelectionDotMonitor: NSViewRepresentable {
             for m in monitors { NSEvent.removeMonitor(m) }
             monitors.removeAll()
         }
-    }
-}
-
-private struct OrbitSelectionCardAnchor: NSViewRepresentable {
-    let onAttach: @MainActor (NSView) -> Void
-
-    func makeNSView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        onAttach(view)
-        return view
-    }
-
-    func updateNSView(_ nsView: AnchorView, context: Context) {
-        onAttach(nsView)
-    }
-
-    @MainActor
-    final class AnchorView: NSView {
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
