@@ -89,6 +89,7 @@ struct OrbitAskComposerView: View {
     let isFullTab: Bool
     var isVisible: Bool = true
     let readingWidth: CGFloat
+    var dropdownMaxHeight: CGFloat = 280
     let focusRequest: Int
     @Binding var isComposerFocused: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
@@ -108,7 +109,6 @@ struct OrbitAskComposerView: View {
     @State private var hybridModeOverride: Bool?
 
     private static let hybridDropdownRowHeight: CGFloat = 31
-    private static let hybridDropdownMaxHeight: CGFloat = 280
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: thread?.id) }
     private var draftText: String { ask.draft(for: thread?.id) }
@@ -823,8 +823,8 @@ struct OrbitAskComposerView: View {
     ) -> some View {
         let rowHeight = Self.hybridDropdownRowHeight
         let rawHeight = CGFloat(rows.count) * rowHeight + CGFloat(max(0, rows.count - 1)) * 2 + 12
-        let clampedHeight = min(rawHeight, Self.hybridDropdownMaxHeight)
-        let needsScroll = rawHeight > Self.hybridDropdownMaxHeight
+        let clampedHeight = min(rawHeight, dropdownMaxHeight)
+        let needsScroll = rawHeight > dropdownMaxHeight
 
         return ScrollViewReader { scrollProxy in
             ScrollView(.vertical, showsIndicators: needsScroll) {

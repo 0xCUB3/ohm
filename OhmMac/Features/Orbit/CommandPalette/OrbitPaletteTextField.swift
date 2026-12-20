@@ -31,9 +31,13 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         field.maximumNumberOfLines = 1
         field.cell?.wraps = false
         field.cell?.isScrollable = true
-        field.delegate = context.coordinator
+        let coordinator = context.coordinator
+        field.delegate = coordinator
+        field.onDidFocus = { [weak coordinator] in
+            coordinator?.handleFocusGained()
+        }
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        context.coordinator.field = field
+        coordinator.field = field
         onFieldChange?(field)
         return field
     }
@@ -84,7 +88,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
     static func dismantleNSView(_ field: FocusablePaletteTextField, coordinator: Coordinator) {
         coordinator.stopMonitor()
-        coordinator.parent.onModifiersChange?([])
+        field.onDidFocus = nil
         coordinator.parent.onFieldChange?(nil)
         if field.delegate === coordinator { field.delegate = nil }
     }
@@ -97,6 +101,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
     @MainActor
     final class FocusablePaletteTextField: NSTextField {
+        var onDidFocus: (() -> Void)?
         private var pendingFocus = false
         private var pendingSelectAll = false
 
@@ -104,6 +109,14 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             pendingFocus = true
             pendingSelectAll = selectAll
             applyFocusIfInWindow()
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            let became = super.becomeFirstResponder()
+            if became {
+                onDidFocus?()
+            }
+            return became
         }
 
         override func viewDidMoveToWindow() {
@@ -148,10 +161,26 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         var lastFocusRevision: Int = -1
         var isApplyingProgrammatic = false
         private var keyMonitor: Any?
+        private var resignKeyObserver: NSObjectProtocol?
+        private weak var observedWindow: NSWindow?
         private var lastReportedModifiers: NSEvent.ModifierFlags = []
 
         init(parent: OrbitPaletteTextField) {
             self.parent = parent
+        }
+
+        func handleFocusGained() {
+            configureEditor()
+            startMonitor()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.keyMonitor != nil,
+                    let field = self.field,
+                    let window = field.window,
+                    window.isKeyWindow,
+                    window.firstResponder === field.currentEditor()
+                else { return }
+                self.reportModifiers(NSEvent.modifierFlags)
+            }
         }
 
         func applyProgrammatic(
@@ -168,12 +197,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         }
 
         func controlTextDidBeginEditing(_ notification: Notification) {
-            if let editor = field?.currentEditor() as? NSTextView {
-                editor.isAutomaticQuoteSubstitutionEnabled = false
-                editor.isAutomaticDashSubstitutionEnabled = false
-                editor.isAutomaticTextCompletionEnabled = false
-                editor.isAutomaticSpellingCorrectionEnabled = false
-            }
+            configureEditor()
             reportModifiers(NSEvent.modifierFlags)
             startMonitor()
         }
@@ -249,6 +273,19 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                 NSEvent.removeMonitor(keyMonitor)
             }
             keyMonitor = nil
+            if let resignKeyObserver {
+                NotificationCenter.default.removeObserver(resignKeyObserver)
+            }
+            resignKeyObserver = nil
+            observedWindow = nil
+        }
+
+        private func configureEditor() {
+            guard let editor = field?.currentEditor() as? NSTextView else { return }
+            editor.isAutomaticQuoteSubstitutionEnabled = false
+            editor.isAutomaticDashSubstitutionEnabled = false
+            editor.isAutomaticTextCompletionEnabled = false
+            editor.isAutomaticSpellingCorrectionEnabled = false
         }
 
         private func hasHighlightedInlineSuffix(in textView: NSTextView) -> Bool {
@@ -277,40 +314,65 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         }
 
         private func startMonitor() {
-            guard keyMonitor == nil else { return }
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-                let window = event.window
-                let eventType = event.type
-                let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-                let keyCode = event.keyCode
-                let consumed = MainActor.assumeIsolated { () -> Bool in
-                    guard let self, let field = self.field, let editor = field.currentEditor(),
-                        window === field.window, window?.firstResponder === editor
-                    else { return false }
+            if keyMonitor == nil {
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) {
+                    [weak self] event in
+                    let window = event.window
+                    let eventType = event.type
+                    let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                    let keyCode = event.keyCode
+                    let consumed = MainActor.assumeIsolated { () -> Bool in
+                        guard let self, let field = self.field, let editor = field.currentEditor(),
+                            window === field.window, window?.firstResponder === editor
+                        else { return false }
 
-                    if eventType == .flagsChanged {
-                        self.reportModifiers(mods)
+                        if eventType == .flagsChanged {
+                            self.reportModifiers(mods)
+                            return false
+                        }
+
+                        if Self.returnKeyCodes.contains(keyCode),
+                            !mods.intersection([.command, .shift, .option]).isEmpty,
+                            (editor as? NSTextInputClient)?.hasMarkedText() != true
+                        {
+                            self.syncLiveText()
+                            self.parent.onReturn(mods)
+                            return true
+                        }
+
                         return false
                     }
-
-                    if Self.returnKeyCodes.contains(keyCode),
-                        !mods.intersection([.command, .shift, .option]).isEmpty,
-                        (editor as? NSTextInputClient)?.hasMarkedText() != true
-                    {
-                        self.syncLiveText()
-                        self.parent.onReturn(mods)
-                        return true
-                    }
-
-                    return false
+                    return consumed ? nil : event
                 }
-                return consumed ? nil : event
+            }
+
+            let currentWindow = field?.window
+            if observedWindow !== currentWindow {
+                if let resignKeyObserver {
+                    NotificationCenter.default.removeObserver(resignKeyObserver)
+                    self.resignKeyObserver = nil
+                }
+                observedWindow = currentWindow
+                if let currentWindow {
+                    resignKeyObserver = NotificationCenter.default.addObserver(
+                        forName: NSWindow.didResignKeyNotification,
+                        object: currentWindow,
+                        queue: .main
+                    ) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.reportModifiers([])
+                        }
+                    }
+                }
             }
         }
 
         isolated deinit {
             if let keyMonitor {
                 NSEvent.removeMonitor(keyMonitor)
+            }
+            if let resignKeyObserver {
+                NotificationCenter.default.removeObserver(resignKeyObserver)
             }
         }
     }

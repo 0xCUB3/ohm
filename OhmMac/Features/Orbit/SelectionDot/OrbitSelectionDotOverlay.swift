@@ -707,9 +707,12 @@ private struct OrbitSelectionDotDismissMonitor: NSViewRepresentable {
             if monitor != nil && tracksClicks == isExpanded { return }
             stop()
             tracksClicks = isExpanded
-            let mask: NSEvent.EventTypeMask = isExpanded ? [.scrollWheel, .leftMouseDown] : [.scrollWheel]
+            let mask: NSEvent.EventTypeMask = isExpanded ? [.leftMouseDown] : [.scrollWheel]
             monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
                 let type = event.type
+                if type == .scrollWheel {
+                    guard event.momentumPhase.isEmpty else { return event }
+                }
                 let windowNumber = event.windowNumber
                 let location = event.locationInWindow
                 let scrolled =
@@ -733,13 +736,17 @@ private struct OrbitSelectionDotDismissMonitor: NSViewRepresentable {
             guard let win = window, win.windowNumber == windowNumber,
                 win.attachedSheet == nil, NSApp.modalWindow == nil
             else { return }
-            if isExpanded {
-                guard let card = cardAnchor?.view, card.window === win, !card.bounds.isEmpty else { return }
-                if card.convert(card.bounds, to: nil).contains(location) { return }
+            let wasExpanded = isExpanded
+            if wasExpanded {
+                guard type == .leftMouseDown,
+                    let card = cardAnchor?.view, card.window === win, !card.bounds.isEmpty,
+                    !card.convert(card.bounds, to: nil).contains(location)
+                else { return }
+            } else {
+                guard type == .scrollWheel, scrolled else { return }
             }
-            guard (type == .scrollWheel && scrolled) || (type == .leftMouseDown && isExpanded) else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.monitor != nil else { return }
+                guard let self, self.monitor != nil, self.isExpanded == wasExpanded else { return }
                 self.onDismiss()
             }
         }

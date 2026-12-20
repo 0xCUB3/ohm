@@ -279,6 +279,7 @@ private struct OrbitAskTabContent: View {
                     }
                     if isCenteredEmpty {
                         let emptyTopInset = max(64, min(220, (proxy.size.height - OrbitTokens.topbarHeight) * 0.28))
+                        let availableDropdownHeight = min(280, max(120, proxy.size.height - emptyTopInset - 150))
                         VStack(spacing: 14) {
                             if let contextLabel = thread?.workspaceName {
                                 Label(contextLabel, systemImage: "folder")
@@ -289,7 +290,7 @@ private struct OrbitAskTabContent: View {
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
                             }
-                            composerBar
+                            composerBar(dropdownMaxHeight: availableDropdownHeight)
                                 .frame(width: width)
                                 .zIndex(10)
                             if !favoriteTabs.isEmpty, let model {
@@ -316,7 +317,7 @@ private struct OrbitAskTabContent: View {
                             .padding(.horizontal, OrbitTokens.inset)
                             .frame(width: width)
                         }
-                        composerBar.frame(width: width)
+                        composerBar().frame(width: width)
                     }
                 }
                 .frame(width: mainWidth, height: proxy.size.height)
@@ -418,7 +419,7 @@ private struct OrbitAskTabContent: View {
         focusRequest &+= 1
     }
 
-    private var composerBar: some View {
+    private func composerBar(dropdownMaxHeight: CGFloat = 280) -> some View {
         OrbitAskComposerView(
             ask: ask,
             model: model,
@@ -428,6 +429,7 @@ private struct OrbitAskTabContent: View {
             isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented,
             readingWidth: isDrawer ? .infinity : Self.readingWidth,
+            dropdownMaxHeight: dropdownMaxHeight,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
             onOpenSettings: onOpenSettings,

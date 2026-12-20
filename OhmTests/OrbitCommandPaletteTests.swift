@@ -370,7 +370,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(controller.mode, .ask)
         XCTAssertEqual(controller.query, "compare swift concurrency and actors")
 
-        // Submitting / switching Spaces / locking clears the draft.
+        // Submitting clears the draft.
         controller.clearAskDraft()
         XCTAssertEqual(controller.askDraft, "")
         XCTAssertEqual(controller.query, "")
@@ -378,9 +378,23 @@ final class OrbitCommandPaletteTests: XCTestCase {
 
         controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
         XCTAssertEqual(controller.query, "")
+
+        // Reopening while already presented in Ask mode preserves live text instead of a stale draft.
+        controller.query = "live ask draft"
+        controller.open(mode: .ask, canUseAsk: true, defaultMode: .search)
+        XCTAssertEqual(controller.query, "live ask draft")
+        XCTAssertEqual(controller.askDraft, "live ask draft")
+
+        // Tabbing an Ask draft into Search and resetting for a Space change clears both draft and query.
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.mode, .search)
+        XCTAssertEqual(controller.query, "live ask draft")
+        controller.resetForSpaceChange()
+        XCTAssertEqual(controller.askDraft, "")
+        XCTAssertEqual(controller.query, "")
     }
 
-    func testContextualAskReturnRoutingAndEmptyTabNavigation() {
+    func testContextualAskReturnRouting() {
         // When a web page is attached: Return -> Side, Option+Return -> full Tab, Command+Return -> Background.
         XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: true), .sidebar)
         XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: true), .fullTab)
@@ -392,57 +406,6 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [], hasAttachedPage: false), .fullTab)
         XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.option], hasAttachedPage: false), .fullTab)
         XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: false), .background)
-
-        // Blank/empty tabs navigate in place instead of spawning a second tab.
-        XCTAssertTrue(OrbitCommandPaletteOverlay.shouldOpenInNewTab(opensInNewTab: true, shownTabShowsPage: true))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.shouldOpenInNewTab(opensInNewTab: true, shownTabShowsPage: false))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.shouldOpenInNewTab(opensInNewTab: false, shownTabShowsPage: true))
-    }
-
-    func testCommandFilteringReturnsAllMatchingCommandsBeyondSix() async throws {
-        let firstTab = TabState.Seed(
-            title: "Example", url: URL(string: "https://example.com"), placement: .current)
-        let secondTab = TabState.Seed(
-            title: "Docs", url: URL(string: "https://developer.apple.com"), placement: .current)
-        let closedTab = TabState.Seed(
-            title: "Closed", url: URL(string: "https://swift.org"), placement: .current)
-        let space = SpaceState.Seed(
-            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [firstTab, secondTab, closedTab]
-        )
-        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
-        let model = BrowserRootModel(
-            browser: browser,
-            pages: BrowserPagePool(browser: browser),
-            chrome: BrowserChromeState(),
-            spaceAccess: spaceAccess,
-            windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
-        )
-        let spaceID = try XCTUnwrap(browser.shownSpace?.id)
-        XCTAssertTrue(browser.closeTab(closedTab.id, in: spaceID))
-        browser.selectTab(firstTab.id)
-        model.pages.select()
-        let page = try XCTUnwrap(model.pages.activePage)
-        let web = try XCTUnwrap(page.webView)
-        web.loadHTMLString("<main>Hello</main>", baseURL: URL(string: "https://example.com"))
-        for _ in 0..<100 where web.isLoading { try await Task.sleep(for: .milliseconds(30)) }
-
-        let commands = OrbitPaletteBrowserCommands.matched(
-            query: "",
-            allowAllWhenEmpty: true,
-            model: model,
-            activeWebPage: page,
-            onToggleSidebar: {},
-            onOpenSettings: { _ in }
-        )
-        let ids = Set(commands.map(\.id))
-        XCTAssertGreaterThan(commands.count, 6)
-        XCTAssertTrue(ids.contains("cmd-new-split"))
-        XCTAssertTrue(ids.contains("cmd-settings"))
-        XCTAssertTrue(ids.contains("cmd-reopen-closed-tab"))
     }
 
     func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() {

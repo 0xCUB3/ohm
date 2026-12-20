@@ -307,10 +307,8 @@ struct OrbitMacShellView: View {
                     quickSwitcher.cancel()
                     selectionDot.hideDotIfCollapsed()
                     agentBeads.isCardPresented = false
-                } else {
-                    if model.chrome.isCommandPalettePresented {
-                        model.chrome.dismissCommandPalette()
-                    }
+                } else if model.chrome.isCommandPalettePresented {
+                    model.chrome.dismissCommandPalette()
                 }
             }
             .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
@@ -570,7 +568,7 @@ struct OrbitMacShellView: View {
                 controller: paletteController,
                 onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
                 onOpenInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
-                onRunInBackground: { _ in
+                onRunInBackground: {
                     model.chrome.showNotice(
                         BrowserNotice(
                             message: String(localized: "Running in background"),
@@ -1211,7 +1209,6 @@ struct OrbitMacShellView: View {
             anchorWindow === window,
             view.window === window
         else { return false }
-        if view.isDescendant(of: anchor) { return true }
         return anchor.convert(anchor.bounds, to: nil)
             .intersects(view.convert(view.bounds, to: nil))
     }

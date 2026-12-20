@@ -3,18 +3,12 @@ import SwiftUI
 
 /// Destination when dispatching a prompt from Command Bar `Ask` mode.
 enum OrbitAskDispatchDestination: Equatable, Sendable {
-    /// Default `Return`: opens the full-screen Ask Tab.
+    /// Default `Return` with no web page attached (or `Option+Return` when attached): opens the full-screen Ask Tab.
     case fullTab
-    /// `Option+Return`: opens side-by-side in Ask Side.
+    /// Default `Return` when a web page is attached: opens side-by-side in Ask Side.
     case sidebar
     /// `Cmd+Return`: launches in the background into the `Working` shelf.
     case background
-
-    static func resolve(modifiers: NSEvent.ModifierFlags) -> OrbitAskDispatchDestination {
-        if modifiers.contains(.command) { return .background }
-        if modifiers.contains(.option) { return .sidebar }
-        return .fullTab
-    }
 
     /// Contextual Command Bar resolution: when a web page is attached, plain `Return` keeps
     /// the page in view by opening Ask Side and `Option+Return` opens a full Tab. When no web
@@ -43,7 +37,7 @@ struct OrbitCommandPaletteOverlay: View {
     let controller: OrbitCommandPaletteController
     let onOpenInTab: (UUID) -> Void
     let onOpenInDrawer: (UUID) -> Void
-    var onRunInBackground: ((UUID) -> Void)? = nil
+    var onRunInBackground: (() -> Void)? = nil
     let onToggleSidebar: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
 
@@ -93,7 +87,7 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var hasAttachedWebPage: Bool {
-        guard canUseAsk, !model.isShowingAskSurface,
+        guard canUseAsk, controller.attachesActivePage, !model.isShowingAskSurface,
             model.browser.shownTab?.surface.showsPage == true
         else { return false }
         return currentPageContext != nil
@@ -104,21 +98,15 @@ struct OrbitCommandPaletteOverlay: View {
         if heldModifiers.contains(.command) {
             return String(localized: "⌘↵ Background")
         }
-        if heldModifiers.contains(.option) {
+        if heldModifiers.contains(.option), hasAttachedWebPage {
             return String(localized: "⌥↵ Tab")
         }
         return nil
     }
 
     private var shouldOpenSearchInNewTab: Bool {
-        Self.shouldOpenInNewTab(
-            opensInNewTab: controller.opensInNewTab,
-            shownTabShowsPage: model.browser.shownTab?.surface.showsPage == true
-        )
-    }
-
-    static func shouldOpenInNewTab(opensInNewTab: Bool, shownTabShowsPage: Bool) -> Bool {
-        opensInNewTab && shownTabShowsPage
+        guard controller.opensInNewTab, let shownTab = model.browser.shownTab else { return false }
+        return shownTab.surface != .startPage
     }
 
     private var hasOnlineLinkedMac: Bool {
@@ -163,7 +151,7 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private var showsAskAccessoryBar: Bool {
-        activeMode == .ask && (currentPageContext != nil || hasOnlineLinkedMac || activeAskDestinationHint != nil)
+        activeMode == .ask && (currentPageContext != nil || hasOnlineLinkedMac)
     }
 
     // MARK: - Body
@@ -173,12 +161,13 @@ struct OrbitCommandPaletteOverlay: View {
             if controller.isPresented && !model.selectedSpaceIsLocked {
                 GeometryReader { proxy in
                     let items = visibleItems
+                    let maxListHeight = min(Self.maxListHeight, max(140, proxy.size.height - 160))
                     let rawListHeight =
                         CGFloat(items.count) * Self.rowHeight + CGFloat(max(0, items.count - 1)) * 2 + 12
                     let bodyHeight: CGFloat = {
                         if showsAskAccessoryBar { return Self.footerHeight }
                         guard !items.isEmpty else { return 0 }
-                        return min(rawListHeight, Self.maxListHeight)
+                        return min(rawListHeight, maxListHeight)
                     }()
                     let totalHeight = Self.inputHeight + (bodyHeight > 0 ? 0.5 + bodyHeight : 0)
                     let baseTopInset = max(60, proxy.size.height * 0.24)
@@ -191,7 +180,7 @@ struct OrbitCommandPaletteOverlay: View {
                             .onTapGesture { controller.dismiss() }
                             .accessibilityHidden(true)
 
-                        paletteCard(items: items)
+                        paletteCard(items: items, maxListHeight: maxListHeight)
                             .padding(.top, topInset)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -204,8 +193,6 @@ struct OrbitCommandPaletteOverlay: View {
                         ? .opacity
                         : .orbitFluidPop(
                             anchor: .center,
-                            appearScale: CGFloat(DesignMotion.entranceScale),
-                            dismissScale: CGFloat(DesignMotion.entranceScale),
                             appearBlur: 3,
                             dismissBlur: 3
                         )
@@ -257,12 +244,8 @@ struct OrbitCommandPaletteOverlay: View {
             value: controller.isPresented
         )
         .onChange(of: model.browser.shownSpace?.id) { _, _ in
-            controller.clearAskDraft()
+            resetForSpaceTransition()
             if controller.isPresented {
-                lastObservedQuery = controller.query
-                selectedIndex = 0
-                hoveredIndex = nil
-                allowsInlineCompletion = false
                 scheduleSearchRefresh(for: controller.query)
             }
         }
@@ -272,27 +255,36 @@ struct OrbitCommandPaletteOverlay: View {
             }
         }
         .onChange(of: model.lockedSpaceIDs) { _, lockedIDs in
+            if let spaceID = model.browser.shownSpace?.id, lockedIDs.contains(spaceID) {
+                clearAndDismissForLock()
+                return
+            }
+            if model.browser.shownSpace == nil {
+                clearAndDismissForLock()
+                return
+            }
             searchEngine.clear()
             selectedIndex = 0
             hoveredIndex = nil
             allowsInlineCompletion = false
-            if let spaceID = model.browser.shownSpace?.id, lockedIDs.contains(spaceID) {
-                clearAndDismissForLock()
-            } else if controller.isPresented {
+            if controller.isPresented {
                 scheduleSearchRefresh(for: controller.query)
             }
         }
     }
 
-    private func clearAndDismissForLock() {
+    private func resetForSpaceTransition() {
         searchEngine.clear()
         selectedIndex = 0
         hoveredIndex = nil
         allowsInlineCompletion = false
         heldModifiers = []
         lastObservedQuery = ""
-        controller.query = ""
-        controller.clearAskDraft()
+        controller.resetForSpaceChange()
+    }
+
+    private func clearAndDismissForLock() {
+        resetForSpaceTransition()
         if controller.isPresented {
             controller.dismiss(restoreFocus: false)
         }
@@ -300,7 +292,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     // MARK: - Card Surface
 
-    private func paletteCard(items: [OrbitPaletteItem]) -> some View {
+    private func paletteCard(items: [OrbitPaletteItem], maxListHeight: CGFloat) -> some View {
         let showsBottom = showsAskAccessoryBar || !items.isEmpty
 
         return VStack(spacing: 0) {
@@ -315,7 +307,7 @@ struct OrbitCommandPaletteOverlay: View {
             if showsAskAccessoryBar {
                 askAccessoryBar
             } else if !items.isEmpty {
-                suggestionsList(items: items)
+                suggestionsList(items: items, maxListHeight: maxListHeight)
             }
         }
         .frame(width: Self.cardWidth)
@@ -416,9 +408,9 @@ struct OrbitCommandPaletteOverlay: View {
     // MARK: - Search Results & Footers
 
     @ViewBuilder
-    private func suggestionsList(items: [OrbitPaletteItem]) -> some View {
+    private func suggestionsList(items: [OrbitPaletteItem], maxListHeight: CGFloat) -> some View {
         let rawHeight = CGFloat(items.count) * Self.rowHeight + CGFloat(max(0, items.count - 1)) * 2 + 12
-        let needsScroll = rawHeight > Self.maxListHeight
+        let needsScroll = rawHeight > maxListHeight
         let clampedIndex = min(max(0, selectedIndex), max(0, items.count - 1))
         let selectedID = items.indices.contains(clampedIndex) ? items[clampedIndex].id : nil
 
@@ -446,7 +438,7 @@ struct OrbitCommandPaletteOverlay: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 6)
             }
-            .frame(height: min(rawHeight, Self.maxListHeight))
+            .frame(height: min(rawHeight, maxListHeight))
             .onChange(of: selectedID) { _, id in
                 guard needsScroll, let id else { return }
                 scrollProxy.scrollTo(id)
@@ -575,7 +567,7 @@ struct OrbitCommandPaletteOverlay: View {
         case .sidebar:
             onOpenInDrawer(thread.id)
         case .background:
-            onRunInBackground?(thread.id)
+            onRunInBackground?()
         }
     }
 

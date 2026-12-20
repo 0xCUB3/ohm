@@ -45,7 +45,7 @@ final class OrbitCommandPaletteController {
         }
         let requested = explicitMode ?? defaultMode
         let resolvedMode: OrbitCommandBarMode = (requested == .ask && !canUseAsk) ? .search : requested
-        if isPresented && mode == .ask && resolvedMode == .search {
+        if isPresented && mode == .ask {
             askDraft = query
         }
         mode = resolvedMode
@@ -62,12 +62,20 @@ final class OrbitCommandPaletteController {
         focusRevision &+= 1
     }
 
-    /// Clears the preserved Ask draft (called on submit, Space change, or lock).
+    /// Clears the preserved Ask draft (called on submit).
     func clearAskDraft() {
         askDraft = ""
         if mode == .ask {
             query = ""
         }
+    }
+
+    /// Clears both the preserved Ask draft and any live query (including text tabbed from Ask
+    /// into Search) when the active Space changes or locks so drafts cannot leak across Spaces.
+    func resetForSpaceChange() {
+        askDraft = ""
+        query = ""
+        selectAllOnFocus = false
     }
 
     /// Switches explicitly between `.search` and `.ask` without mutating the user's typed query.
