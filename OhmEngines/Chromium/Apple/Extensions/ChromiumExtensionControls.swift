@@ -51,17 +51,17 @@ struct BrowserPinnedExtensionStrip: View {
                         : nil,
                     spaceID: space.id
                 )
-                .padding(.top, BrowserSidebarMetrics.topSectionGap)
+                .padding(.top, 8)
                 // Pinned tabs below hold the same gap above themselves. A
                 // Sub-Space shows the ones its group shares, not its own.
                 .padding(
                     .bottom,
-                    space.pinSource.sidebar.section(.pinned).isEmpty ? BrowserSidebarMetrics.topSectionGap : 0
+                    space.pinSource.sidebar.section(.pinned).isEmpty ? 8 : 0
                 )
                 .transition(.opacity)
             }
         }
-        .animation(reduceMotion ? nil : SpacePagerSettlement.standardAnimation, value: actions.map(\.id))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: actions.map(\.id))
         .task(id: PreparationKey(space: space.id, profile: space.profileID)) {
             store.prepare(space.identity)
         }

@@ -4,6 +4,37 @@ import SwiftUI
 
 // MARK: - Types
 
+/// Ordered list of eligible extension popups for keyboard cycling: pinned
+/// actions first, then remaining page actions, closing after the last one.
+struct BrowserExtensionPopupCycle: Equatable, Sendable {
+    enum Step: Equatable, Sendable {
+        case open(String)
+        case close
+    }
+
+    private let order: [String]
+
+    var isEmpty: Bool { order.isEmpty }
+
+    init(pinned: [String], others: [String]) {
+        var seen = Set<String>()
+        var ids: [String] = []
+        for id in pinned + others where seen.insert(id).inserted {
+            ids.append(id)
+        }
+        order = ids
+    }
+
+    func step(showing current: String?) -> Step? {
+        guard !order.isEmpty else { return nil }
+        guard let current, let index = order.firstIndex(of: current) else {
+            return .open(order[0])
+        }
+        let next = index + 1
+        return next < order.count ? .open(order[next]) : .close
+    }
+}
+
 /// How many times one Space's extensions changed, observed apart from every
 /// other Space's so a badge change redraws only that Space's rows.
 @Observable @MainActor

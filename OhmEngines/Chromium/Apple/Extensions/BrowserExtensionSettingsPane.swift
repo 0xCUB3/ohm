@@ -12,23 +12,31 @@ struct BrowserExtensionSettingsPane: View {
     }
 
     var body: some View {
-        BrowserSettingsPane(.extensions) {
+        Form {
             if fixedSpaceID == nil {
-                Section {
-                    OhmSpaceMenuPicker(
-                        "Space", selection: $selectedSpaceID,
-                        spaces: OhmSpaceIdentity.list(browser.spaceModels))
-                }
+                OrbitSettingsSpacePickerSection(spaces: browser.spaceModels, selection: $selectedSpaceID)
             }
             if let space, !spaceAccess.isLocked(space) {
                 BrowserExtensionsView(space: space, store: store).id(space.profileID)
             } else if let space {
-                BrowserSettingsPrivateSpaceAccessSection(
-                    space: space, accessController: spaceAccess,
-                    detail: "Unlock this Space to see its extensions.")
+                Section("Locked Space") {
+                    Text("Unlock this Space to see its extensions.")
+                        .foregroundStyle(.secondary)
+                    Button("Unlock \(space.name)") {
+                        Task { await spaceAccess.unlock(space) }
+                    }
+                    .disabled(spaceAccess.isAuthenticating(space))
+                }
             }
-            BrowserSpaceGroupSharingNote(browser: browser, spaceID: space?.id)
+            if let space, store.sharesProfile(space) {
+                Section {
+                    Text("Extensions are shared with every Space in this group.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
+        .formStyle(.grouped)
         .onAppear { if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID } }
         .onChange(of: browser.spaceModels.map(\.id)) {
             if !browser.spaceModels.contains(where: { $0.id == selectedSpaceID }) {
@@ -43,7 +51,6 @@ struct BrowserExtensionsView: View {
     let store: ChromiumExtensionStore
     @State private var pendingRemoval: ChromiumExtensionStore.Installed?
     @State private var pendingCopy: ChromiumExtensionStore.Installed?
-    @Environment(\.browserSettingsUsesLiveSidebar) private var usesLiveSidebar
     private var extensions: [ChromiumExtensionStore.Installed] {
         (store.installed(in: space) ?? []).sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
@@ -51,7 +58,7 @@ struct BrowserExtensionsView: View {
     }
     var body: some View {
         Group {
-            if !usesLiveSidebar { installedExtensions }
+            installedExtensions
             Section("Add extensions") {
                 HStack(spacing: 12) {
                     Button("Open Chrome Web Store") { run(.store) }
@@ -62,7 +69,6 @@ struct BrowserExtensionsView: View {
                     Button("Shortcuts…") { run(.shortcuts) }
                 }
             }
-            if usesLiveSidebar { installedExtensions }
         }
         .task(id: space.profileID) { store.load(space) }
         .confirmationDialog(
@@ -118,10 +124,10 @@ struct BrowserExtensionRow: View {
     let copy: () -> Void
     var body: some View {
         DisclosureGroup {
-            VStack(alignment: .leading, spacing: OhmSpacing.medium) {
+            VStack(alignment: .leading, spacing: 10) {
                 if item.webStore { Button("Install a copy in other spaces", action: copy) }
                 if !item.permissions.isEmpty {
-                    VStack(alignment: .leading, spacing: OhmSpacing.small) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("Permissions and Website Access").font(.headline)
                         ForEach(item.permissions, id: \.self) {
                             Text($0).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -136,13 +142,13 @@ struct BrowserExtensionRow: View {
                     Button("Remove Extension", systemImage: "trash", role: .destructive, action: remove)
                 }
             }
-            .padding(.top, OhmSpacing.medium)
+            .padding(.top, 10)
             .padding(.leading, BrowserExtensionsMetrics.expandedContentIndent)
         } label: {
-            HStack(alignment: .center, spacing: OhmSpacing.medium) {
+            HStack(alignment: .center, spacing: 10) {
                 BrowserExtensionIconView(image: item.icon)
-                VStack(alignment: .leading, spacing: OhmSpacing.extraSmall) {
-                    HStack(spacing: OhmSpacing.small) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
                         Text(item.name).font(.body.weight(.medium))
                         Text(item.version).font(.caption).foregroundStyle(.tertiary)
                     }
@@ -156,7 +162,7 @@ struct BrowserExtensionRow: View {
                     .labelsHidden().accessibilityLabel("\(item.name) Enabled")
                     .disabled(!item.changeable)
             }
-        }.padding(.vertical, OhmSpacing.extraSmall)
+        }.padding(.vertical, 4)
     }
 }
 
@@ -172,7 +178,7 @@ struct BrowserExtensionCopySheet: View {
     /// to already has.
     private var loading: Bool { !store.destinationsListed(for: item.id, from: space) }
     var body: some View {
-        VStack(alignment: .leading, spacing: OhmSpacing.large) {
+        VStack(alignment: .leading, spacing: 16) {
             Text("Install a Copy in Other Spaces").font(.title2.bold())
             Text(item.name).font(.headline)
             Text(
@@ -197,7 +203,7 @@ struct BrowserExtensionCopySheet: View {
                 .disabled(loading || selectedSpaces.intersection(Set(destinations.map(\.id))).isEmpty)
             }
         }
-        .padding(OhmSpacing.extraLarge)
+        .padding(20)
         .frame(idealWidth: 480)
         .task {
             for target in store.spaces { store.load(target) }

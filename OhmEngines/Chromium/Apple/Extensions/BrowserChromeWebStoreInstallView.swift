@@ -8,17 +8,17 @@ struct BrowserChromeWebStoreInstallView: View {
     @State private var isSelectingSpaces = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: OhmSpacing.large) {
+        VStack(alignment: .leading, spacing: 16) {
             if isSelectingSpaces {
                 BrowserExtensionInstallSpacesPage(
                     primarySpaceName: model.space.name,
                     spaces: model.destinations, selection: $model.selectedSpaces,
                     goBack: { isSelectingSpaces = false })
             } else {
-                HStack(alignment: .center, spacing: OhmSpacing.medium) {
+                HStack(alignment: .center, spacing: 10) {
                     BrowserExtensionIconView(
                         image: model.questionIcon, size: BrowserExtensionsMetrics.installReviewIconSize)
-                    VStack(alignment: .leading, spacing: OhmSpacing.extraSmall) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(model.completed ? "Extension Installed" : model.questionName ?? "Install Extension")
                             .font(.title3.weight(.semibold))
                         if model.question != nil {
@@ -26,13 +26,13 @@ struct BrowserChromeWebStoreInstallView: View {
                                 .font(.caption).foregroundStyle(.green)
                         }
                     }
-                    Spacer(minLength: OhmSpacing.medium)
+                    Spacer(minLength: 10)
                 }
                 if model.preparing {
                     if let downloaded = model.downloaded, downloaded < 1 {
                         ProgressView("Downloading extension…", value: downloaded).foregroundStyle(.secondary)
                     } else {
-                        HStack(spacing: OhmSpacing.medium) {
+                        HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text("Preparing extension…").foregroundStyle(.secondary)
                         }
@@ -47,7 +47,7 @@ struct BrowserChromeWebStoreInstallView: View {
                         Text("Installed in \(model.installedCount - 1) additional Spaces.").font(.callout)
                     }
                 } else if let question = model.question {
-                    VStack(alignment: .leading, spacing: OhmSpacing.medium) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if !question.summary.isEmpty {
                             Text(question.summary).font(.callout).foregroundStyle(.secondary).fixedSize(
                                 horizontal: false, vertical: true)
@@ -58,7 +58,7 @@ struct BrowserChromeWebStoreInstallView: View {
                             .font(.caption).foregroundStyle(.secondary)
                         DisclosureGroup(isExpanded: $isAccessExpanded) {
                             ScrollView {
-                                VStack(alignment: .leading, spacing: OhmSpacing.medium) {
+                                VStack(alignment: .leading, spacing: 10) {
                                     BrowserExtensionInstallAccessGroup(
                                         title: "Permissions and Website Access",
                                         values: question.permissions,
@@ -70,7 +70,7 @@ struct BrowserChromeWebStoreInstallView: View {
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }
                             .frame(maxHeight: BrowserExtensionInstallMetrics.accessReviewMaximumHeight)
-                            .padding(.top, OhmSpacing.small)
+                            .padding(.top, 6)
                         } label: {
                             Label("Review Access and Compatibility", systemImage: "hand.raised.fill")
                                 .font(.callout.weight(.semibold))
@@ -114,7 +114,7 @@ struct BrowserChromeWebStoreInstallView: View {
                 }
             }
         }
-        .padding(OhmSpacing.extraLarge)
+        .padding(20)
         .frame(width: BrowserExtensionInstallMetrics.width)
         .interactiveDismissDisabled(model.installing)
         .onChange(of: model.closesReview) { _, closes in if closes { model.dismiss() } }

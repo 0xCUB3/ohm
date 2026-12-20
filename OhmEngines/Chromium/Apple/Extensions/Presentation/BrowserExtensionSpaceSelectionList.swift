@@ -9,7 +9,7 @@ struct BrowserExtensionSpaceSelectionList: View {
     private var allSelected: Bool { !spaces.isEmpty && selectedCount == spaces.count }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: OhmSpacing.small) {
+        VStack(alignment: .leading, spacing: 6) {
             if spaces.isEmpty {
                 Text(
                     "No other Spaces are available. Unlock a Space to include it; Spaces that already have this extension are excluded."
@@ -44,10 +44,21 @@ struct BrowserExtensionSpaceSelectionList: View {
                                     }
                                 )
                             ) {
-                                BrowserSpaceIdentityLabel(space: space, iconSize: 24)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack(spacing: 8) {
+                                    Image(
+                                        systemName: space.symbol.isEmpty
+                                            ? "circle.grid.2x2" : space.symbol
+                                    )
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 24, height: 24)
+                                    .accessibilityHidden(true)
+                                    Text(verbatim: space.name)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .padding(.vertical, OhmSpacing.medium)
+                            .padding(.vertical, 8)
                             if space.id != spaces.last?.id { Divider() }
                         }
                     }

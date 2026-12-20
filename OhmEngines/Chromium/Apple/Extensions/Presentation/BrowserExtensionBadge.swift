@@ -7,16 +7,16 @@ struct BrowserExtensionBadge: View {
 
     var body: some View {
         Text(text)
-            .font(OhmTypography.badge)
+            .font(.system(size: 9, weight: .semibold).monospacedDigit())
             .lineLimit(1)
-            .browserReadableForeground(over: OhmColor.danger)
+            .foregroundStyle(.white)
             .padding(.horizontal, BrowserExtensionsMetrics.badgeHorizontalPadding)
             .frame(
                 minWidth: BrowserExtensionsMetrics.badgeMinimumSize,
                 minHeight: BrowserExtensionsMetrics.badgeMinimumSize
             )
             .fixedSize()
-            .background(OhmColor.danger, in: .capsule)
+            .background(Color(nsColor: .systemRed), in: .capsule)
             .offset(x: BrowserExtensionsMetrics.badgeOffset, y: -BrowserExtensionsMetrics.badgeOffset)
     }
 }

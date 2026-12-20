@@ -18,7 +18,9 @@ struct BrowserPinnedExtensionOverflowButton: View {
     /// Shows an action's menu, as its button in the toolbar does.
     var presentMenu: (BrowserExtensionActionPresentation, BrowserExtensionPopupAnchor?) -> Void = { _, _ in }
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isPresented = false
+    @State private var isHovering = false
     @State private var popupAnchor: BrowserExtensionPopupAnchor?
 
     var body: some View {
@@ -26,14 +28,22 @@ struct BrowserPinnedExtensionOverflowButton: View {
             isPresented.toggle()
         } label: {
             Image(systemName: "chevron.forward.2")
+                .frame(width: 24, height: 24)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(isHovering ? 0.08 : 0))
+                }
+                .contentShape(.rect)
         }
         .labelStyle(.iconOnly)
-        .buttonStyle(OhmChromeButtonStyle(controlSize: nil))
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
         .background { BrowserExtensionPopupAnchorReader(popupAnchor: $popupAnchor) }
         .accessibilityLabel("More Pinned Extensions")
         .help("More Pinned Extensions")
-        .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) {
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             overflowContent
+                .orbitPopoverSurface(colorScheme: colorScheme)
         }
     }
 
@@ -54,7 +64,7 @@ struct BrowserPinnedExtensionOverflowButton: View {
                 button.view
             }
         }
-        .padding(OhmSpacing.small)
+        .padding(6)
     }
 
     // MARK: - Actions - Extensions
