@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "apple-reader-mode-print-and-back",
+      "category": "fixed",
+      "message": "Print the full article in Reader Mode and restore the Reader toggle cleanly after navigating back.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}
