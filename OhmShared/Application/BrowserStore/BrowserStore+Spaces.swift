@@ -91,25 +91,6 @@ extension BrowserStore {
             ImportSpaces(workspaceID: family.workspaceID, windowID: windowID, spaces: spaces.map(\.seed)), from: self)
     }
 
-    /// Imports the review setup holds for this workspace, as the person chose.
-    /// Throws the rule that refused it.
-    func importReviewedSpaces() throws(Rejection) {
-        try family.commit(ImportReviewedSpaces(workspaceID: family.workspaceID, windowID: windowID), from: self)
-    }
-
-    /// The session importing the review setup holds would leave this
-    /// workspace with. Throws the rule that would refuse it.
-    func reviewedImportPreview() throws(Rejection) -> BrowserSessionPreview {
-        try importPreview(ImportReviewedSpaces(workspaceID: family.workspaceID, windowID: windowID))
-    }
-
-    /// The session `intent` would leave this workspace with, wearing the
-    /// images each tab would wear. Nothing changes. Throws the rule that
-    /// would refuse the import.
-    func importPreview(_ intent: some ImportWorkspace) throws(Rejection) -> BrowserSessionPreview {
-        BrowserSessionPreview(importing: try core.query(ImportPreview(import: intent)), images: core.state.favicons)
-    }
-
     func updateSpaceIdentity(
         _ spaceID: UUID,
         name: String,
@@ -120,17 +101,6 @@ extension BrowserStore {
             SetSpaceIdentity(
                 workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID, name: name,
                 symbol: symbol, accent: accent))
-    }
-
-    /// The core applies its branding rules to the look before it keeps it.
-    func updateSpaceBranding(
-        _ branding: SpaceBranding,
-        in spaceID: UUID
-    ) {
-        sendSpaceSettings(
-            SetSpaceBranding(
-                workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID,
-                branding: branding))
     }
 
     func setDefaultSpace(_ spaceID: UUID) {

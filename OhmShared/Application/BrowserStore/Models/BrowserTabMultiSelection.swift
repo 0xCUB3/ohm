@@ -22,12 +22,6 @@ final class BrowserTabMultiSelection {
     }
     @ObservationIgnored private var revisionStorage = 0
 
-    /// The selected items. Reading them observes every change of the selection;
-    /// a row reads `contains(_:)` instead.
-    var selectedItems: Set<BrowserSelectionItemID> {
-        _ = revision
-        return members.members
-    }
     private(set) var anchorItem: BrowserSelectionItemID? {
         get { observed(\.anchorItemStorage, as: \.anchorItem) }
         set { publish(newValue, into: \.anchorItemStorage, as: \.anchorItem) }
@@ -150,18 +144,6 @@ final class BrowserTabMultiSelection {
         rangeBase = nil
         isEngaged = false
         ownsKeyboardFocus = false
-    }
-
-    /// Lets go of the pins the core left behind, and shakes them.
-    func releasePinnedTabs(_ ids: [UUID], keeping remaining: [UUID]) {
-        let pins = Set(ids)
-        interactionRevision &+= 1
-        rejectedPinnedIDs = pins
-        pinnedRejectionGeneration &+= 1
-        select(members.members.subtracting(pins.map(BrowserSelectionItemID.tab)))
-        rangeBase = nil
-        if let anchorID, pins.contains(anchorID) { anchorItem = remaining.first.map(BrowserSelectionItemID.tab) }
-        if let focusedID, pins.contains(focusedID) { focusedItem = remaining.first.map(BrowserSelectionItemID.tab) }
     }
 
     func click(_ id: UUID, units: [[BrowserSelectionItemID]], command: Bool = false, shift: Bool = false) {

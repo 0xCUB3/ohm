@@ -88,7 +88,6 @@ final class BrowserStore {
     var selectedSpaceID: UUID { windowModel?.shownSpaceID ?? lastWindow.shownSpace }
 
     var isPrivateBrowsing: Bool { workspaceKind.isPrivate }
-    var isTemporaryWorkspace: Bool { temporarySourceAssignment != nil }
     var temporarySourceAssignment: BrowserSpaceRuntimeAssignment? { family.temporarySourceAssignment }
 
     // MARK: - Initializers
@@ -246,10 +245,6 @@ final class BrowserStore {
         // drops it.
         if item.spaceID != space { tabMultiSelection.clear() }
         return true
-    }
-
-    func clearPresentedTabSelection(in spaceID: UUID) {
-        sendWindowIntent(ShowTab(windowID: windowID, spaceID: spaceID, tabID: nil))
     }
 
     /// Shows a tab in this window and records when it was last used, which

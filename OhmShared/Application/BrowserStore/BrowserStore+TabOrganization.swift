@@ -372,61 +372,6 @@ extension BrowserStore {
             from: self)
     }
 
-    @discardableResult
-    func setSplitGroupTitle(
-        _ title: String?,
-        groupID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil else { return false }
-        return family.send(
-            NameSplit(
-                workspaceID: family.workspaceID, spaceID: assignment.spaceID, groupID: groupID,
-                name: title),
-            from: self)
-    }
-
-    @discardableResult
-    func setSplitGroupEmojiIcon(
-        _ emoji: String?,
-        groupID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil else { return false }
-        return family.send(
-            SetSplitIcon(workspaceID: family.workspaceID, spaceID: assignment.spaceID, groupID: groupID, emoji: emoji),
-            from: self)
-    }
-
-    @discardableResult
-    func setSplitGroupTint(
-        _ tint: BrandColor?,
-        groupID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil else { return false }
-        return family.send(
-            TintSplit(
-                workspaceID: family.workspaceID, spaceID: assignment.spaceID, groupID: groupID,
-                tint: tint),
-            from: self)
-    }
-
-    /// Collapses or expands a split's tabs under its header.
-    @discardableResult
-    func setSplitGroupCollapsed(
-        _ isCollapsed: Bool,
-        groupID: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil else { return false }
-        return family.send(
-            CollapseSplit(
-                workspaceID: family.workspaceID, spaceID: assignment.spaceID, groupID: groupID,
-                isCollapsed: isCollapsed),
-            from: self)
-    }
-
     /// Whether the core would join `tabID` to the split of `targetTabID`: no
     /// Start Page on either side, not already one group, and room for another
     /// card. Asked without committing, so menus reflect the core's own rule.
@@ -443,14 +388,6 @@ extension BrowserStore {
     /// tab's own sidebar list that is in no split, when the core would join it.
     var nextSplitJoinCandidate: UUID? {
         (try? core.query(SplitJoinCandidate(windowID: windowID)))?.tabID
-    }
-
-    /// The tabs a swipe reaches back and on from the tab this window shows, as
-    /// the core answers it: card by card through a split, then the nearest card
-    /// of the next stop of its sidebar, and nothing past either end, so a swipe
-    /// never leaves the Space.
-    var swipeNeighbors: SwipeNeighborTabs {
-        (try? core.query(SwipeNeighbors(windowID: windowID))) ?? SwipeNeighborTabs(previousTabID: nil, nextTabID: nil)
     }
 
     /// Whether the tab-list menu's "Split with Current Tab" would do anything:

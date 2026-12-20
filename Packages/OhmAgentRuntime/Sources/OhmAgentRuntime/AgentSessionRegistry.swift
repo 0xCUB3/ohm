@@ -291,21 +291,6 @@ public actor AgentSessionRegistry {
         return record
     }
 
-    public func consumeSteering(id: UUID) throws -> [String] {
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
-        }
-        let items = record.steeringInstructions
-        if !items.isEmpty {
-            record.steeringInstructions.removeAll()
-            record.updatedAt = Date()
-            records[id] = record
-            try persistIfAllowed()
-        }
-        return items
-    }
-
     @discardableResult
     public func queue(id: UUID, prompt: String) throws -> AgentSessionRecord {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -321,21 +306,6 @@ public actor AgentSessionRegistry {
         records[id] = record
         try persistIfAllowed()
         return record
-    }
-
-    public func dequeueNextPrompt(id: UUID) throws -> String? {
-        loadIfNeeded()
-        guard var record = records[id] else {
-            throw AgentSessionRegistryError.sessionNotFound(id)
-        }
-        guard !record.queuedPrompts.isEmpty else {
-            return nil
-        }
-        let next = record.queuedPrompts.removeFirst()
-        record.updatedAt = Date()
-        records[id] = record
-        try persistIfAllowed()
-        return next
     }
 
     @discardableResult

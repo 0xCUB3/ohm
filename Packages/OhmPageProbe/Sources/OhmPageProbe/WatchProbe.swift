@@ -794,13 +794,6 @@ public final class WatchProbe: Sendable {
         return String(describing: current)
     }
 
-    public func extractHTMLValue(from html: String, pattern: String, valueKind: WatchValueKind) -> String? {
-        if let matched = extractHTMLMatch(from: html, pattern: pattern) {
-            return matched
-        }
-        return valueKind == .exists ? "false" : nil
-    }
-
     private func extractHTMLMatch(from html: String, pattern: String) -> String? {
         // 1. Simple `#id` selector
         if pattern.hasPrefix("#") {
@@ -831,15 +824,6 @@ public final class WatchProbe: Sendable {
             }
         }
         return nil
-    }
-
-    public static func extractNumber(from text: String) -> Double? {
-        guard let numStr = extractNumberString(from: text),
-            let val = Double(numStr)
-        else {
-            return nil
-        }
-        return val
     }
 
     public static func extractNumberString(from text: String) -> String? {

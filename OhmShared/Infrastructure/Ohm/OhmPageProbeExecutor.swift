@@ -75,15 +75,6 @@ struct OhmPageProbeExecutor {
         ProbeScript.decodeChallenge(from: try await run(ProbeScript.challengeDetectionScript))
     }
 
-    func webMCPTools() async throws -> [WebMCPToolDescriptor] {
-        ProbeScript.decodeWebMCPTools(from: try await run(ProbeScript.webMCPListScript))
-    }
-
-    func callWebMCPTool(name: String, argumentsJSON: String) async throws -> WebMCPCallResult {
-        ProbeScript.decodeWebMCPCallResult(
-            from: try await run(ProbeScript.webMCPCallScript(name: name, argumentsJSON: argumentsJSON)))
-    }
-
     /// Runs `expression` and answers its value as text.
     func evaluate(_ expression: String) async throws -> String {
         let value = try await run(expression)

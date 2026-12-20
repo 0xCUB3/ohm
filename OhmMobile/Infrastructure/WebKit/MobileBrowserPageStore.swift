@@ -162,11 +162,6 @@ final class MobileBrowserPageStore:
     // MARK: - Actions - Selection and presentation
 
     var activeURL: URL? { activePage?.live.displayURL }
-    var preferredContentModeActionTitle: LocalizedStringResource {
-        activePage?.isRequestingDesktopSite == true
-            ? "Request Mobile Website"
-            : "Request Desktop Website"
-    }
     var residentPageCount: Int { host.runtimes.count }
 
     /// Which tab of the workspace belongs to which Space and profile, which
@@ -317,27 +312,6 @@ final class MobileBrowserPageStore:
     /// bar's swipe to slide in, or nil when it keeps none. Never builds one:
     /// touching the bar does not load a tab.
     ///
-    /// On a phone only the shown tab's page is ever on screen, so the swipe's
-    /// is the one host it gets while the swipe moves.
-    func swipePreviewPage(for tabID: UUID) -> MobileBrowserPage? {
-        _ = residencyRevision
-        guard let space = browser.shownSpace else { return nil }
-        return host.page(
-            matching: BrowserTabRuntimeAssignment(tabID: tabID, spaceID: space.id, profileID: space.profileID))
-    }
-
-    /// The page a tab of another Space keeps in memory, for the page area to
-    /// slide in beside the shown Space's as the Space pager moves, or nil when
-    /// it keeps none. Never builds one: moving the pager does not load a tab.
-    /// Nil too for a page the window presents, as a pinned tab a group shares
-    /// is, which already has its host there.
-    func spacePreviewPage(for tabID: UUID, in space: SpaceModel) -> MobileBrowserPage? {
-        _ = residencyRevision
-        guard !presentedTabIDs.contains(tabID) else { return nil }
-        return host.page(
-            matching: BrowserTabRuntimeAssignment(tabID: tabID, spaceID: space.id, profileID: space.profileID))
-    }
-
     /// Removes every rendered page from presentation without evicting their
     /// isolated WebKit runtimes. Selecting that tab again can reuse the resident
     /// page, but no previous Space can remain visible underneath the tab viewer

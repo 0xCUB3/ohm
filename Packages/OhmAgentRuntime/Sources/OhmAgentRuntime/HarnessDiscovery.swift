@@ -327,15 +327,6 @@ public enum AntigravityProfileSupport {
         }
     }
 
-    public static func clearSignedOutMarker(profileDir: URL) {
-        do {
-            try clearSignedOutMarkerOrThrow(profileDir: profileDir)
-        } catch {
-            logger.error(
-                "Failed to clear Antigravity signed-out marker: \(error.localizedDescription, privacy: .public)")
-        }
-    }
-
     public static func clearSignedOutMarkerOrThrow(profileDir: URL) throws {
         try profileLock.withLock {
             try withFileLock(

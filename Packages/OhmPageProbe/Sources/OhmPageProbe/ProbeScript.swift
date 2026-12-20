@@ -1390,110 +1390,6 @@ public enum ProbeScript {
             """
     }
 
-    /// Isolated-world script for a coordinate (viewport CSS point) click.
-    /// Descends same-origin iframes and open shadow roots, then activates the hit element.
-    public static func coordinateClickScript(x: Double, y: Double) -> String {
-        """
-        (() => {
-          const X = \(x), Y = \(y);
-          const hitAt = (startDoc, startX, startY) => {
-            let doc = startDoc;
-            let px = startX, py = startY;
-            let el = null;
-            for (let depth = 0; depth < 8; depth++) {
-              el = doc.elementFromPoint(px, py);
-              while (el && el.shadowRoot) {
-                const deeper = el.shadowRoot.elementFromPoint(px, py);
-                if (!deeper || deeper === el) break;
-                el = deeper;
-              }
-              if (!el) return null;
-              if (el.tagName && el.tagName.toLowerCase() === 'iframe') {
-                let childDoc = null;
-                try {
-                  childDoc = el.contentDocument;
-                  if (childDoc) void childDoc.documentElement;
-                } catch (_) {
-                  childDoc = null;
-                }
-                if (childDoc && doc.defaultView) {
-                  const ir = el.getBoundingClientRect();
-                  const st = doc.defaultView.getComputedStyle(el);
-                  px -= ir.left + (parseFloat(st.borderLeftWidth) || 0) + (parseFloat(st.paddingLeft) || 0);
-                  py -= ir.top + (parseFloat(st.borderTopWidth) || 0) + (parseFloat(st.paddingTop) || 0);
-                  doc = childDoc;
-                  continue;
-                }
-              }
-              break;
-            }
-            return el;
-          };
-
-          const el = hitAt(document, X, Y);
-          if (!el) return { succeeded: false, error: 'no element at point' };
-
-          const box = el.getBoundingClientRect();
-          const rect = { x: box.left, y: box.top, width: box.width, height: box.height };
-          const tag = (el.tagName || '').toLowerCase();
-          try {
-            if (typeof el.focus === 'function' && document.activeElement !== el) el.focus();
-          } catch (_) {}
-          try {
-            el.click();
-          } catch (_) {
-            return { succeeded: false, error: 'click() failed', rect: rect };
-          }
-          return { succeeded: true, rect: rect, navigatedURL: document.URL || null };
-        })()
-        """
-    }
-
-    /// Isolated-world script for a slider/puzzle drag between two viewport CSS points.
-    /// Synthesizes a stepped pointer/mouse sequence on the element under the start point.
-    public static func coordinateDragScript(
-        fromX: Double,
-        fromY: Double,
-        toX: Double,
-        toY: Double,
-        steps: Int = 20
-    ) -> String {
-        let count = max(2, min(steps, 60))
-        return """
-            (() => {
-              const X0 = \(fromX), Y0 = \(fromY), X1 = \(toX), Y1 = \(toY), STEPS = \(count);
-              const el = document.elementFromPoint(X0, Y0);
-              if (!el) return { succeeded: false, error: 'no element at drag start' };
-              const box = el.getBoundingClientRect();
-              const point = (x, y) => ({
-                identifier: 1, bubbles: true, cancelable: true,
-                clientX: x, clientY: y, pageX: x, pageY: y,
-                screenX: x, screenY: y, offsetX: x, offsetY: y
-              });
-              const send = (type, x, y, mousedown) => {
-                const init = Object.assign(point(x, y), { buttons: mousedown ? 1 : 0 });
-                try {
-                  el.dispatchEvent(new PointerEvent(type, Object.assign({ pointerId: 1, isPrimary: true, pointerType: 'mouse' }, init)));
-                } catch (_) {}
-                if (type.indexOf('pointer') === 0 && mousedown !== undefined) {
-                  try { el.dispatchEvent(new MouseEvent(type.replace('pointer', 'mouse'), init)); } catch (_) {}
-                }
-              };
-              try {
-                if (typeof el.focus === 'function' && document.activeElement !== el) el.focus();
-              } catch (_) {}
-              send('pointerdown', X0, Y0, 1);
-              for (let i = 1; i <= STEPS; i++) {
-                const t = i / STEPS;
-                send('pointermove', X0 + (X1 - X0) * t, Y0 + (Y1 - Y0) * t, 1);
-              }
-              send('pointerup', X1, Y1, 0);
-              const rect = { x: box.left, y: box.top, width: box.width, height: box.height };
-              return { succeeded: true, rect: rect, navigatedURL: document.URL || null };
-            })()
-            """
-    }
-
     /// Read-only detection script for interstitial bot challenges. Returns the first matched
     /// `{ kind, ref, rect }` or `null`; never mutates the page, so it is safe on any document.
     public static let challengeDetectionScript: String = """
@@ -2674,27 +2570,6 @@ public enum ProbeScript {
             diff: diff,
             refs: refs,
             truncated: truncated
-        )
-    }
-
-    public static func decodeElementPick(from raw: Any?) -> ElementPickResult? {
-        guard let dict = raw as? [String: Any],
-            let ref = decodeRef(dict["ref"]),
-            let cssSelector = dict["cssSelector"] as? String
-        else {
-            return nil
-        }
-        let styles = dict["computedStyles"] as? [String: String] ?? [:]
-        let textPreview = dict["textPreview"] as? String ?? ""
-        let frameworkHint = dict["frameworkHint"] as? String
-        let isSensitive = dict["isSensitive"] as? Bool ?? ref.isSensitive
-        return ElementPickResult(
-            ref: ref,
-            computedStyles: styles,
-            cssSelector: cssSelector,
-            textPreview: textPreview,
-            frameworkHint: frameworkHint,
-            isSensitive: isSensitive
         )
     }
 

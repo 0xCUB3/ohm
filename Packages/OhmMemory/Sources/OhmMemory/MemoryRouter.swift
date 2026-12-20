@@ -17,8 +17,6 @@ public actor MemoryRouter {
     /// The vault root with a trailing slash, so a candidate's stamp path is one concatenation, not a URL round trip.
     private let rootPrefix: String
     private let nowProvider: @Sendable () -> Date
-    private var pendingHits: [String: Int] = [:]
-    private var countedTurns: Set<UUID> = []
     private var maintenance: Task<Void, Never>?
 
     public init(vault: MemoryVault, nowProvider: @escaping @Sendable () -> Date = { Date() }) {
@@ -86,7 +84,6 @@ public actor MemoryRouter {
                 ))
         }
         if !stale.isEmpty { scheduleReconcile(stale, context: context) }
-        recordHits(receipts, turnID: context.turnID)
 
         let elapsed = (ContinuousClock.now - started).milliseconds
         guard !receipts.isEmpty else {
@@ -100,23 +97,13 @@ public actor MemoryRouter {
         )
     }
 
-    // MARK: - Hits and maintenance
+    // MARK: - Maintenance
 
-    /// Writes coalesced hit counts into the delivered notes' `hit_count`. Call during idle.
-    public func flushHitCounts(context: MemoryAccessContext) async throws {
-        let hits = pendingHits
-        pendingHits = [:]
-        countedTurns = []
-        try await vault.checkpointHitCounts(hits, context: context)
-    }
-
-    /// Cancels background maintenance, drops caches and unflushed hit counts, releases compiled regular expressions,
+    /// Cancels background maintenance, drops caches, releases compiled regular expressions,
     /// and finalizes statements and closes SQLite. Nothing reopens until the next authorized query.
     public func relieveMemoryPressure() async {
         maintenance?.cancel()
         maintenance = nil
-        pendingHits = [:]
-        countedTurns = []
         await vault.relieveMemoryPressure()
         await vault.searchIndex?.close()
         MemoryRiskScanner.releaseCompiledPatterns()
@@ -133,14 +120,6 @@ public actor MemoryRouter {
             guard !Task.isCancelled else { return }
             _ = try? await vault.reconcile(relativePaths: paths, context: context)
         }
-    }
-
-    /// Counts each delivered block once per turn, so compacted or resumed turns don't inflate ranking.
-    private func recordHits(_ receipts: [MemoryDeliveryReceipt], turnID: UUID?) {
-        guard let turnID, !receipts.isEmpty else { return }
-        if countedTurns.count >= 256 { countedTurns.removeAll() }
-        guard countedTurns.insert(turnID).inserted else { return }
-        for receipt in receipts { pendingHits[receipt.blockID, default: 0] += 1 }
     }
 
     // MARK: - Ranking

@@ -3,18 +3,6 @@ import Foundation
 // MARK: - History and Cleanup
 
 extension BrowserStore {
-    /// Keeps a Quick Window's page, `pageID`, in the archive of the Space it
-    /// lived in, at the address and title the core holds for it, and answers
-    /// whether the core kept it. The page may already be gone, as one memory
-    /// pressure took back is; the core keeps what it showed last.
-    @discardableResult
-    func archiveTransientPage(_ pageID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
-        let archive = ArchiveTransientPage(workspaceID: family.workspaceID, pageID: pageID, spaceID: assignment.spaceID)
-        // The core archives a page once, and never one kept as a tab.
-        guard spaceModel(matching: assignment) != nil, family.canSend(archive, from: self) else { return false }
-        return family.perform(archive, from: self) != nil
-    }
-
     func clearHistory() {
         guard shownSpace != nil else { return }
         clearHistory(in: selectedSpaceID)
@@ -34,12 +22,6 @@ extension BrowserStore {
     ) -> Bool {
         guard spaceModel(matching: assignment) != nil else { return false }
         return sendRecords(ClearHistory(workspaceID: family.workspaceID, spaceID: assignment.spaceID, range: .allTime))
-    }
-
-    /// Removes `address` from a Space's history, every visit to it.
-    @discardableResult
-    func removeHistoryAddress(_ address: String, in spaceID: UUID) -> Bool {
-        sendRecords(RemoveHistoryAddress(workspaceID: family.workspaceID, spaceID: spaceID, address: address))
     }
 
     /// Applies every Space's tab, stored-record and download retention
@@ -75,11 +57,6 @@ extension BrowserStore {
             }
             sweepExpiredBrowsingData()
         }
-    }
-
-    func cleanupCurrentTabs(in spaceID: UUID) {
-        guard spaceModel(spaceID) != nil else { return }
-        sendRecords(CleanUpCurrentTabs(workspaceID: family.workspaceID, spaceID: spaceID))
     }
 
     func restoreArchivedTab(_ id: UUID) {

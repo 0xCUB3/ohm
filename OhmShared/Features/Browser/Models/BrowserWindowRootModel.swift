@@ -65,15 +65,6 @@ extension BrowserWindowRootModel {
     var lockedSpaceIDs: Set<UUID> {
         Set(browser.spaceModels.filter(spaceAccess.isLocked).map(\.id))
     }
-
-    var selectedTabAssignment: BrowserTabRuntimeAssignment? {
-        browser.shownTabAssignment
-    }
-
-    func isPaletteSourceAvailable(_ source: BrowserTabRuntimeAssignment) -> Bool {
-        guard let space = browser.spaceModel(source.spaceID), !spaceAccess.isLocked(space) else { return false }
-        return space.shownTab(source.tabID) != nil
-    }
 }
 
 // MARK: - Actions - Sidebar Width
@@ -81,13 +72,6 @@ extension BrowserWindowRootModel {
 extension BrowserWindowRootModel {
     var sidebarWidth: CGFloat {
         sidebarWidthTransaction.width
-    }
-
-    var sidebarWidthBinding: Binding<CGFloat> {
-        Binding(
-            get: { self.sidebarWidthTransaction.width },
-            set: { self.sidebarWidthTransaction.resize(to: $0) }
-        )
     }
 
     func restoreSidebarWidth(_ width: CGFloat) {
@@ -106,13 +90,6 @@ extension BrowserWindowRootModel {
     /// publishes them, so SwiftUI observes what changes when membership does.
     var presentedSplitMembers: [TabStateModel] {
         browser.shownCards
-    }
-
-    var splitWidthTransactionBinding: Binding<BrowserSplitWidthTransaction> {
-        Binding(
-            get: { self.splitWidthTransaction },
-            set: { self.splitWidthTransaction = $0 }
-        )
     }
 
     func commitSplitColumnFractions(_ resize: BrowserSplitWidthTransaction.Resize) {

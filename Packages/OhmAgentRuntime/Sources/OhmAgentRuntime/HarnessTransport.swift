@@ -29,24 +29,12 @@ public enum SubprocessLifecycle {
         trackedPIDs.withLock { _ = $0.remove(pid) }
     }
 
-    static func isTrackedPID(_ pid: pid_t) -> Bool {
-        trackedPIDs.withLock { $0.contains(pid) }
-    }
-
-    static func hasExited(_ pid: pid_t) -> Bool {
-        reapedPIDs.withLock { $0.contains(pid) }
-    }
-
     public static func trackSocketDirectory(_ url: URL) {
         trackedSocketDirs.withLock { _ = $0.insert(url.standardizedFileURL) }
     }
 
     public static func untrackSocketDirectory(_ url: URL) {
         trackedSocketDirs.withLock { _ = $0.remove(url.standardizedFileURL) }
-    }
-
-    static var trackedSocketDirectoryCount: Int {
-        trackedSocketDirs.withLock { $0.count }
     }
 
     /// Synchronously terminates every tracked subprocess group and removes tracked ephemeral socket
@@ -591,10 +579,6 @@ final class ActivityClock: Sendable {
 
     func touch() {
         state.withLock { $0.lastActivity = Date() }
-    }
-
-    func elapsedSinceLastActivity() -> TimeInterval {
-        state.withLock { Date().timeIntervalSince($0.lastActivity) }
     }
 
     /// Suspends watchdog timeout firing while awaiting an external decision (for example, user approval),

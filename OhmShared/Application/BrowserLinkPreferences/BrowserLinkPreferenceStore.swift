@@ -9,10 +9,6 @@ import Foundation
 /// changes as intents. Each window keeps one over its core.
 @MainActor
 final class BrowserLinkPreferenceStore {
-    // MARK: - Static Variables
-
-    private static let log = DiagnosticLog.links
-
     // MARK: - Variables
 
     private let core: OhmKernel
@@ -52,53 +48,5 @@ final class BrowserLinkPreferenceStore {
     /// use, which keeps nothing.
     convenience init() {
         self.init(core: OhmKernel())
-    }
-
-    // MARK: - Actions - Changes
-
-    func setBehavior(_ behavior: LinkBehavior, isOn: Bool) {
-        send(SetLinkBehavior(behavior: behavior, isOn: isOn))
-    }
-
-    /// Where a link from another app opens when no route takes it; `spaceID`
-    /// names the Space a destination that asks for one opens, and nil keeps
-    /// the one chosen before.
-    func chooseExternalDestination(_ destination: ExternalLinkDestination, spaceID: UUID? = nil) {
-        send(ChooseExternalLinkDestination(destination: destination, spaceID: spaceID))
-    }
-
-    func choosePeekModifier(_ modifier: LinkPeekModifier) {
-        send(ChoosePeekModifier(modifier: modifier))
-    }
-
-    func chooseArchivePolicy(_ policy: QuickWindowArchivePolicy) {
-        send(ChooseQuickWindowArchivePolicy(policy: policy))
-    }
-
-    func addRoute(destinationSpaceID: UUID) {
-        send(AddLinkRoute(routeID: UUID(), destinationSpaceID: destinationSpaceID))
-    }
-
-    func updateRoute(_ id: UUID, field: BrowserLinkRouteFieldUpdate) {
-        send(field.edit(of: id))
-    }
-
-    func removeRoute(_ id: UUID) {
-        send(RemoveLinkRoute(routeID: id))
-    }
-
-    func moveRoute(_ id: UUID, by offset: Int) {
-        send(MoveLinkRoute(routeID: id, offset: offset))
-    }
-
-    /// Sends an edit; one the core refuses leaves the preferences as they were.
-    private func send(_ intent: some LinkIntent) {
-        do {
-            try core.send(intent)
-        } catch {
-            Self.log.error(
-                "The core refused \(String(describing: type(of: intent))): \(DiagnosticLog.describe(error))"
-            )
-        }
     }
 }

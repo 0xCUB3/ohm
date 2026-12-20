@@ -33,38 +33,6 @@ extension BrowserStore {
             reselection: .copies)
     }
 
-    /// Combines the selected tabs in the split of `target`, or of the first
-    /// selected tab, from member `index` on.
-    func splitting(_ request: BrowserCapturedSelection, joining target: UUID? = nil, at index: Int? = nil)
-        -> BrowserTabBatch
-    {
-        BrowserTabBatch(
-            SplitTabs(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: request.spaceID,
-                selection: request.selection,
-                targetTabID: target, index: index),
-            reselection: .items)
-    }
-
-    /// Dissolves the splits the selected tabs belong to.
-    func separatingSplits(_ request: BrowserCapturedSelection) -> BrowserTabBatch {
-        BrowserTabBatch(
-            SeparateSplits(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: request.spaceID,
-                selection: request.selection),
-            reselection: .items)
-    }
-
-    /// Keeps the selected tabs' pages loaded, or lets them unload.
-    func keepingLoaded(_ request: BrowserCapturedSelection, _ keeps: Bool) -> BrowserTabBatch {
-        BrowserTabBatch(
-            KeepTabsLoaded(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: request.spaceID,
-                selection: request.selection,
-                keeps: keeps),
-            reselection: .items)
-    }
-
     /// Moves the selected tabs to another Space, which the core has the
     /// window follow them to when the person's link preferences say so.
     func moving(_ request: BrowserCapturedSelection, to destination: BrowserSpaceRuntimeAssignment) -> BrowserTabBatch {
@@ -74,21 +42,6 @@ extension BrowserStore {
                 selection: request.selection,
                 destinationSpaceID: destination.spaceID),
             reselection: .cleared, destination: destination)
-    }
-
-    /// Files the selection into `folder` or at the top level of `placement`'s
-    /// section, before the tab `before` or the folder `beforeFolder`.
-    func filing(
-        _ request: BrowserCapturedSelection, _ placement: TabPlacement, folder: UUID? = nil, before: UUID? = nil,
-        beforeFolder: UUID? = nil
-    ) -> BrowserTabBatch {
-        BrowserTabBatch(
-            FileTabs(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: request.spaceID,
-                selection: request.selection,
-                placement: placement, folderID: folder, beforeTabID: before,
-                beforeFolderID: beforeFolder, leavesSplits: false),
-            reselection: .items)
     }
 
     /// Files the selection into a new folder at the top level of `placement`'s

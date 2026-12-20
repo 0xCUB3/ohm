@@ -53,15 +53,6 @@ public enum MCPJSONRPCFraming {
         }
     }
 
-    public static func extractNextFrame(from buffer: inout Data) -> Frame? {
-        do {
-            return try extractNextFrameChecked(from: &buffer)
-        } catch {
-            buffer.removeAll(keepingCapacity: false)
-            return nil
-        }
-    }
-
     public static func extractNextFrameChecked(from buffer: inout Data) throws -> Frame? {
         while true {
             while let first = buffer.first,

@@ -40,10 +40,6 @@ final class BrowserCloudSyncController {
 
     var lastAttemptAt: Date? { status.lastAttemptAt }
     var lastSuccessAt: Date? { status.lastSuccessAt }
-    var lastFetchedRecordCount: Int { status.lastFetchedRecords }
-    var lastUploadedRecordCount: Int { status.lastUploadedRecords }
-    var observedCloudRecordCount: Int? { status.observedCloudRecords }
-    var skippedRecordCount: Int { status.skippedRecords }
     var requiresAppUpdate: Bool { status.requiresAppUpdate }
     var cloudDataWasRemoved: Bool { status.cloudDataRemoved }
     var conflict: BrowserCloudSyncConflictSummary? { status.conflict.map(BrowserCloudSyncConflictSummary.init) }
@@ -57,38 +53,10 @@ final class BrowserCloudSyncController {
         return problem.message.map { String(localized: $0) } ?? localErrorDescription
     }
 
-    /// How many records the stored session's journal holds, as the core last
-    /// published it.
-    var localRecordCount: Int { core.state.syncJournal?.records ?? 0 }
-
-    /// How many of them wait to upload, as the core last published it.
-    var pendingUploadCount: Int { core.state.syncJournal?.pendingRecords ?? 0 }
-
     /// Why this device's changes cannot reach sync: the core could not stage
     /// the latest edits, or could not save them.
     var localErrorDescription: String? {
         core.state.syncStagingFailure.map { String(localized: $0.title) } ?? core.state.storageFailureDescription
-    }
-
-    var diagnosticsReport: String {
-        BrowserCloudSyncDiagnostics(
-            containerIdentifier: containerIdentifier,
-            isEnabled: isEnabled,
-            accountState: accountState,
-            phase: phase,
-            localRecordCount: localRecordCount,
-            pendingUploadCount: pendingUploadCount,
-            observedCloudRecordCount: observedCloudRecordCount,
-            lastAttemptAt: lastAttemptAt,
-            lastSuccessAt: lastSuccessAt,
-            lastFetchedRecordCount: lastFetchedRecordCount,
-            lastUploadedRecordCount: lastUploadedRecordCount,
-            hasError: errorDescription != nil || localErrorDescription != nil,
-            requiresReconciliation: conflict != nil,
-            skippedRecordCount: skippedRecordCount,
-            requiresAppUpdate: requiresAppUpdate,
-            cloudDataWasRemoved: cloudDataWasRemoved
-        ).report
     }
 
     @ObservationIgnored private let core: OhmKernel
