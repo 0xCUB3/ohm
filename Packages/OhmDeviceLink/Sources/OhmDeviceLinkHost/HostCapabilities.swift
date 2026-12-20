@@ -7,7 +7,7 @@ import Synchronization
 // MARK: - Mac-Only Modular Host Capabilities (Never Linked by iOS!)
 
 /// Tabs & Handoff capability backed by host-supplied callbacks.
-/// The host callback returns only shareable non-private tabs and routes incoming tabs outside Private Spaces.
+/// The host callback returns only shareable non-private tabs and rejects incoming tabs while a Private or locked Space is shown.
 public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
     public let id = "tabs"
     private let fetchShareableTabs: @Sendable () async -> [ShareableTab]
