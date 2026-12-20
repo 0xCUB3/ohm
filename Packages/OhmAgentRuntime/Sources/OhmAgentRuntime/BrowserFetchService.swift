@@ -1,5 +1,6 @@
 import Foundation
 import OhmPageProbe
+import Synchronization
 
 #if canImport(Compression)
     import Compression
@@ -51,6 +52,42 @@ public enum BrowserFetchService {
         public let text: String
         public let fontSize: Double
         public let kinds: [Kind]
+    }
+
+    /// Per-request redirect delegate that validates every redirect hop with DNS resolution before URLSession follows it.
+    private final class FetchRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        // MARK: - Variables
+
+        let initialURL: URL
+        private let blocked = Mutex(false)
+
+        var wasBlocked: Bool {
+            blocked.withLock { $0 }
+        }
+
+        // MARK: - Initializers
+
+        init(initialURL: URL) {
+            self.initialURL = initialURL
+        }
+
+        // MARK: - Actions
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            guard WatchProbe.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url) else {
+                blocked.withLock { $0 = true }
+                completionHandler(nil)
+                task.cancel()
+                return
+            }
+            completionHandler(request)
+        }
     }
 
     /// One ephemeral session for every fetch, so batches reuse its warm keep-alive and HTTP/2 connections.
@@ -196,8 +233,7 @@ public enum BrowserFetchService {
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Invalid http/https URL")
         }
-        let isLocal = AgentToolDispatcher.isLocalDevelopmentURL(url)
-        if !isLocal && !WatchProbe.isTargetURLAllowed(initialURL: url, candidateURL: url) {
+        if !WatchProbe.isResolvedTargetAllowed(initialURL: url, candidateURL: url) {
             return FetchedPage(
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Blocked private or disallowed host")
@@ -207,12 +243,18 @@ public enum BrowserFetchService {
         req.httpMethod = "GET"
         req.timeoutInterval = 12
 
+        let redirectGuard = FetchRedirectGuard(initialURL: url)
         do {
-            let (data, response) = try await sharedSession.data(for: req)
+            let (data, response) = try await sharedSession.data(for: req, delegate: redirectGuard)
+            if redirectGuard.wasBlocked {
+                return FetchedPage(
+                    url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
+                    truncated: false, error: "Blocked redirect to disallowed host")
+            }
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 200
             let finalURL = http?.url ?? url
-            if !isLocal && !WatchProbe.isTargetURLAllowed(initialURL: url, candidateURL: finalURL) {
+            if !WatchProbe.isResolvedTargetAllowed(initialURL: url, candidateURL: finalURL) {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
                     text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
@@ -294,6 +336,11 @@ public enum BrowserFetchService {
                 links: links, truncated: trunc, error: nil
             )
         } catch {
+            if redirectGuard.wasBlocked {
+                return FetchedPage(
+                    url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
+                    truncated: false, error: "Blocked redirect to disallowed host")
+            }
             return FetchedPage(
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "",
                 text: "", links: [], truncated: false,

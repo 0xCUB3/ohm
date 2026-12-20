@@ -77,6 +77,58 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(auth.callCount, 0)
     }
 
+    func testHandleWebAuthnMessageBlocksSubframe() async throws {
+        let spaceID = UUID()
+        let store = InMemoryVaultPasskeyStore()
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(
+            isolated: true,
+            passkeyStore: store,
+            deviceAuthenticator: auth
+        )
+        controller.spaceLockChecker = { _ in false }
+
+        let privateKey = P256.Signing.PrivateKey()
+        let record = VaultPasskeyRecord(
+            metadata: VaultPasskeyMetadata(
+                spaceID: spaceID,
+                credentialID: Data([5, 6, 7, 8]),
+                rpId: "github.com",
+                userHandle: Data("alice".utf8),
+                userName: "alice",
+                userDisplayName: "Alice",
+                signCount: 3,
+                agentPolicy: .always
+            ),
+            privateKeyData: privateKey.derRepresentation
+        )
+        await store.savePasskey(record, in: spaceID)
+
+        let res = await controller.handleWebAuthnMessage(
+            [
+                "kind": "get",
+                "rpId": "github.com",
+                "challenge": VaultBase64URL.encode(Data("subframe-challenge".utf8)),
+            ],
+            tabID: UUID(),
+            tabOrigin: "https://github.com",
+            spaceID: spaceID,
+            isPrivate: false,
+            isLocked: false,
+            isMainFrame: false
+        )
+        XCTAssertEqual(res["fallback"] as? Bool, true)
+        XCTAssertEqual(auth.callCount, 0)
+
+        let after = await store.passkeyRecord(id: record.metadata.id, in: spaceID)
+        XCTAssertEqual(after?.metadata.signCount, 3)
+
+        let entries = await controller.auditLog.recent()
+        XCTAssertEqual(entries.last?.action, .signPasskey)
+        XCTAssertEqual(entries.last?.outcome, .denied)
+        XCTAssertEqual(entries.last?.detail, "Subframe WebAuthn blocked")
+    }
+
     func testArmedPreAuthorizedPasskeyPromptsOnceAndIncrementsSignCountOnce() async throws {
         let spaceID = UUID()
         let tabID = UUID()

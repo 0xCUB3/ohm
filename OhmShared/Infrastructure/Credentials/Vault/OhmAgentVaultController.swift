@@ -150,6 +150,10 @@ final class OhmAgentVaultController {
         return active.map(\.value)
     }
 
+    func hasTrackedSecrets(forTab tabID: UUID) -> Bool {
+        !recentSecrets(forTab: tabID).isEmpty
+    }
+
     func clearTrackedSecrets(forTab tabID: UUID? = nil) {
         if let tabID {
             recentSecretsByTab[tabID] = nil
@@ -315,8 +319,26 @@ final class OhmAgentVaultController {
         tabOrigin: String?,
         spaceID: UUID,
         isPrivate: Bool,
-        isLocked: Bool
+        isLocked: Bool,
+        isMainFrame: Bool = true
     ) async -> [String: Any] {
+        if !isMainFrame {
+            let dict = body as? [String: Any]
+            let rpId = (dict?["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            await auditLog.record(
+                VaultAuditEntry(
+                    spaceID: spaceID,
+                    origin: tabOrigin ?? "",
+                    rpId: rpId?.isEmpty == false ? rpId : nil,
+                    actor: "webauthn-bridge",
+                    action: .signPasskey,
+                    outcome: .denied,
+                    detail: "Subframe WebAuthn blocked"
+                )
+            )
+            return ["fallback": true]
+        }
+
         let effectiveLocked = isLocked || (spaceLockChecker?(spaceID) ?? false)
         guard let dict = body as? [String: Any],
             let kind = dict["kind"] as? String,
@@ -355,6 +377,20 @@ final class OhmAgentVaultController {
             // Only intercept when Ohm Vault actually holds a matching passkey; otherwise fall back to Apple Passkeys.
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId.lowercased(), in: spaceID)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
+            if isPrivate || (spaceLockChecker?(spaceID) ?? false) {
+                await auditLog.record(
+                    VaultAuditEntry(
+                        spaceID: spaceID,
+                        origin: verifiedOrigin,
+                        rpId: rpId,
+                        actor: "webauthn-bridge",
+                        action: .signPasskey,
+                        outcome: .denied,
+                        detail: isPrivate ? "Private Space blocked" : "Locked Space blocked"
+                    )
+                )
+                return ["fallback": true]
+            }
             let overrides = policyOverridesSnapshot(for: candidates.map(\.id))
             let context = VirtualAuthenticatorContext(
                 spaceID: spaceID,
@@ -365,7 +401,10 @@ final class OhmAgentVaultController {
                 actor: "webauthn-bridge",
                 isDeviceUnlocked: { Self.isSessionUnlocked() },
                 requestConfirmation: { [weak self] requestedRPID, userName in
-                    await self?.confirmPasskeyRequest(rpId: requestedRPID, userName: userName) ?? false
+                    guard let self else { return false }
+                    let approved = await self.confirmPasskeyRequest(rpId: requestedRPID, userName: userName)
+                    guard approved else { return false }
+                    return await MainActor.run { !(self.spaceLockChecker?(spaceID) ?? false) }
                 }
             )
             do {

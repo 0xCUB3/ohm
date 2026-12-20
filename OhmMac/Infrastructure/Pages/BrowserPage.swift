@@ -267,6 +267,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
     @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    @ObservationIgnored private var isWebAuthnRequestInFlight = false
     var credentialState: BrowserCredentialPageState<BrowserCredentialSession.FillTarget> {
         credentialSession.state
     }
@@ -466,10 +467,19 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                         channelNonce: webAuthnRelayNonce
                     ),
                     handlerName: "ohmWebAuthn",
-                    mainFrameOnly: false
+                    mainFrameOnly: true
                 )
             ) { [weak self] message in
-                self?.receiveWebAuthnMessage(message.body)
+                let senderOrigin = Self.webAuthnOrigin(
+                    securityProtocol: message.frame.securityProtocol,
+                    host: message.frame.host,
+                    port: message.frame.port
+                )
+                self?.receiveWebAuthnMessage(
+                    message.body,
+                    isMainFrame: message.frame.isMainFrame,
+                    senderOrigin: senderOrigin
+                )
             }
         }
         if let scripting = pageEngine.contentScripting {
@@ -886,41 +896,77 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return false
     }
 
+    /// Canonical `scheme://host[:port]` origin from a frame's security origin, or nil if opaque/empty.
+    static func webAuthnOrigin(securityProtocol: String, host: String, port: Int) -> String? {
+        let scheme = securityProtocol.lowercased()
+        let normalizedHost = host.lowercased()
+        guard !scheme.isEmpty, scheme != "null", !normalizedHost.isEmpty else { return nil }
+        let renderedHost =
+            normalizedHost.contains(":") && !normalizedHost.hasPrefix("[") ? "[\(normalizedHost)]" : normalizedHost
+        if port != 0, !(scheme == "https" && port == 443), !(scheme == "http" && port == 80) {
+            return "\(scheme)://\(renderedHost):\(port)"
+        }
+        return "\(scheme)://\(renderedHost)"
+    }
+
     /// Routes an in-page WebAuthn (`navigator.credentials.get` / `.create`) request to Ohm Vault's
     /// local P-256 virtual passkey authenticator, resolving back into the page or falling back to
     /// macOS `ASAuthorization` (Apple Passkeys).
-    func receiveWebAuthnMessage(_ body: Any) {
+    func receiveWebAuthnMessage(_ body: Any, isMainFrame: Bool, senderOrigin: String?) {
         guard let dict = body as? [String: Any], let requestID = dict["requestId"] as? String else { return }
-        let verifiedOrigin = (pageEngine.currentURL ?? live.documentURL)?.absoluteString
+        guard isMainFrame,
+            let senderOrigin,
+            !senderOrigin.isEmpty,
+            senderOrigin != "null",
+            !isWebAuthnRequestInFlight,
+            let documentOrigin = ProbeScript.originString(for: live.documentURL),
+            documentOrigin == senderOrigin
+        else {
+            Task { @MainActor [weak self] in
+                await self?.sendWebAuthnFallback(requestID: requestID)
+            }
+            return
+        }
+        isWebAuthnRequestInFlight = true
         let currentSpaceID = spaceID
         let currentPageID = corePage.id
         let privateBrowsing = isPrivateBrowsing
         let spaceLocked = isSpaceLockedForVault
         Task { @MainActor [weak self] in
+            defer { self?.isWebAuthnRequestInFlight = false }
             guard let self else { return }
             let response: [String: Any]
             if let vault = OhmAgentVaultController.active, !privateBrowsing {
                 response = await vault.handleWebAuthnMessage(
                     body,
                     tabID: currentPageID,
-                    tabOrigin: verifiedOrigin,
+                    tabOrigin: senderOrigin,
                     spaceID: currentSpaceID,
                     isPrivate: privateBrowsing,
-                    isLocked: spaceLocked
+                    isLocked: spaceLocked,
+                    isMainFrame: isMainFrame
                 )
             } else {
                 response = ["fallback": true]
             }
-            guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
-                let payloadJSON = String(data: payloadData, encoding: .utf8),
-                let idData = try? JSONSerialization.data(withJSONObject: [requestID]),
-                let idArray = String(data: idData, encoding: .utf8),
-                idArray.count >= 2
-            else { return }
-            let idLiteral = String(idArray.dropFirst().dropLast())
-            let js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
-            _ = await self.enginePage.evaluate(js, in: .page, timeout: .seconds(5))
+            await self.sendWebAuthnResponse(response, requestID: requestID)
         }
+    }
+
+    private func sendWebAuthnFallback(requestID: String) async {
+        await sendWebAuthnResponse(["fallback": true], requestID: requestID)
+    }
+
+    private func sendWebAuthnResponse(_ response: [String: Any], requestID: String) async {
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
+            let payloadJSON = String(data: payloadData, encoding: .utf8),
+            let idData = try? JSONSerialization.data(withJSONObject: [requestID]),
+            let idArray = String(data: idData, encoding: .utf8),
+            idArray.count >= 2
+        else { return }
+        let idLiteral = String(idArray.dropFirst().dropLast())
+        let js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
+        _ = await enginePage.evaluate(js, in: .page, timeout: .seconds(5))
     }
 
     /// Fills go back through the channel the credential bridge came in on.

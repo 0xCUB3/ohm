@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "harden-webauthn-main-frame-origin",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Restricted Ohm Vault passkey prompts to the active top-level page origin and limited them to one request at a time."
+    },
+    {
+      "id": "harden-vault-fill-and-blind-eval",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Verified page origin and Space lock state right before Vault autofill and blocked custom agent script evaluation on tabs with Vault-filled credentials."
+    },
+    {
+      "id": "harden-agent-fetch-ssrf-and-redaction",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Hardened agent web fetching against numeric IP, DNS, and redirect bypasses and redacted secrets from browser console, network, and page-action error outputs."
+    }
+  ]
+}

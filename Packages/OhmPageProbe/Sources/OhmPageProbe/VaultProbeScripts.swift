@@ -24,12 +24,28 @@ extension ProbeScript {
                     '[data-ohm-vault-filled]',
                     '[data-ohm-sensitive]'
                   ].join(', ');
+                  const singleChars = [];
+                  const flushSingleChars = () => {
+                    if (singleChars.length >= 3) secrets.add(singleChars.join(''));
+                    singleChars.length = 0;
+                  };
                   for (const el of root.querySelectorAll(selector)) {
-                    const raw = typeof el.value === 'string' ? el.value : '';
-                    if (raw.length >= 3) secrets.add(raw);
+                    const val = typeof el.value === 'string' ? el.value : '';
+                    if (val.length >= 3) {
+                      flushSingleChars();
+                      secrets.add(val);
+                    } else if (val.length === 1 && el.hasAttribute('data-ohm-vault-filled')) {
+                      singleChars.push(val);
+                    } else {
+                      flushSingleChars();
+                    }
                   }
+                  flushSingleChars();
                   for (const node of root.querySelectorAll('*')) {
                     if (node.shadowRoot) walk(node.shadowRoot);
+                    try {
+                      if (node.tagName === 'IFRAME' && node.contentDocument) walk(node.contentDocument);
+                    } catch (_) {}
                   }
                 };
                 walk(document);
@@ -51,6 +67,31 @@ extension ProbeScript {
               const scrubValue = (val, secrets) => {
                 if (typeof val === 'string') return scrubText(val, secrets);
                 if (Array.isArray(val)) return val.map((item) => scrubValue(item, secrets));
+                if (val instanceof Map) {
+                  return Array.from(val.entries()).map(([k, v]) => [scrubValue(k, secrets), scrubValue(v, secrets)]);
+                }
+                if (val instanceof Set) {
+                  return Array.from(val.values()).map((v) => scrubValue(v, secrets));
+                }
+                if (ArrayBuffer.isView(val)) {
+                  let text = '';
+                  if (val instanceof Uint16Array || val instanceof Int16Array || val instanceof Uint32Array) {
+                    text = Array.from(val).map((c) => String.fromCharCode(c)).join('');
+                  } else {
+                    const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+                    try {
+                      text = new TextDecoder().decode(bytes);
+                    } catch (_) {
+                      text = Array.from(bytes).map((b) => String.fromCharCode(b)).join('');
+                    }
+                  }
+                  const scrubbedText = scrubText(text, secrets);
+                  if (scrubbedText !== text) return scrubbedText;
+                  const items = val instanceof DataView
+                    ? new Uint8Array(val.buffer, val.byteOffset, val.byteLength)
+                    : val;
+                  return scrubText(Array.from(items).join(','), secrets);
+                }
                 if (val && typeof val === 'object') {
                   const out = {};
                   for (const [k, v] of Object.entries(val)) out[k] = scrubValue(v, secrets);
@@ -85,11 +126,20 @@ extension ProbeScript {
     /// Injects `username` and/or `password` natively into the page's login form, stamping filled
     /// password fields with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`, and returns
     /// ONLY `{ ok, filled: [...] }` with zero secret values.
-    public static func vaultFillLoginScript(username: String?, password: String?) -> String {
+    public static func vaultFillLoginScript(
+        username: String?,
+        password: String?,
+        expectedOrigin: String? = nil
+    ) -> String {
         let userLiteral = encodeJSONLiteral(username)
         let passLiteral = encodeJSONLiteral(password)
+        let originLiteral = encodeJSONLiteral(expectedOrigin)
         return """
             (() => {
+              const EXPECTED_ORIGIN = \(originLiteral);
+              if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
+                return { ok: false, filled: [], error: 'origin_mismatch' };
+              }
               const USERNAME = \(userLiteral);
               const PASSWORD = \(passLiteral);
               const isVisible = (el) => {
@@ -159,10 +209,15 @@ extension ProbeScript {
     /// Injects a TOTP `code` natively into a single OTP input or split single-digit OTP boxes,
     /// marking every filled field with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`,
     /// and returns ONLY `{ ok, filled: ["totp"] }` without echoing the code.
-    public static func vaultFillTOTPScript(code: String) -> String {
+    public static func vaultFillTOTPScript(code: String, expectedOrigin: String? = nil) -> String {
         let codeLiteral = encodeJSONLiteral(code)
+        let originLiteral = encodeJSONLiteral(expectedOrigin)
         return """
             (() => {
+              const EXPECTED_ORIGIN = \(originLiteral);
+              if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
+                return { ok: false, filled: [], error: 'origin_mismatch' };
+              }
               const CODE = \(codeLiteral);
               if (!CODE) return { ok: false, filled: [] };
               const isVisible = (el) => {

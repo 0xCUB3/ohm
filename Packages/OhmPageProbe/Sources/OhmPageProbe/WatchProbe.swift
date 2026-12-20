@@ -45,13 +45,15 @@ public struct WatchObservation: Sendable, Equatable, Codable {
         switch kind {
         case .number:
             guard let numStr = WatchProbe.extractNumberString(from: trimmed),
-                  let num = Double(numStr) else { return nil }
+                let num = Double(numStr)
+            else { return nil }
             guard num.isFinite else {
                 return WatchObservation(kind: .text, rawValue: trimmed, normalized: numStr, numericValue: nil)
             }
             if num.truncatingRemainder(dividingBy: 1) == 0 {
                 if let intVal = Int64(exactly: num) {
-                    return WatchObservation(kind: .number, rawValue: trimmed, normalized: String(intVal), numericValue: num)
+                    return WatchObservation(
+                        kind: .number, rawValue: trimmed, normalized: String(intVal), numericValue: num)
                 }
                 let decimalString = Decimal(string: numStr)?.description ?? numStr
                 return WatchObservation(kind: .text, rawValue: trimmed, normalized: decimalString, numericValue: num)
@@ -60,8 +62,10 @@ public struct WatchObservation: Sendable, Equatable, Codable {
                 let decimalString = Decimal(string: numStr)?.description ?? numStr
                 return WatchObservation(kind: .text, rawValue: trimmed, normalized: decimalString, numericValue: num)
             }
-            let formatted = String(format: "%.4f", num).replacingOccurrences(of: #"0+$"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
+            let formatted = String(format: "%.4f", num).replacingOccurrences(
+                of: #"0+$"#, with: "", options: .regularExpression
+            )
+            .replacingOccurrences(of: #"\.$"#, with: "", options: .regularExpression)
             return WatchObservation(kind: .number, rawValue: trimmed, normalized: formatted, numericValue: num)
         case .enum:
             guard !trimmed.isEmpty else { return nil }
@@ -121,7 +125,8 @@ public enum WatchThreshold: Sendable, Equatable, Codable {
             guard let value = observation.numericValue else { return false }
             return value >= limit
         case .equals(let expected):
-            return observation.normalized.caseInsensitiveCompare(expected.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+            return observation.normalized.caseInsensitiveCompare(
+                expected.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
         case .contains(let needle):
             return observation.normalized.localizedCaseInsensitiveContains(needle)
         case .exists(let expected):
@@ -235,7 +240,8 @@ public struct WatchProbeState: Sendable, Equatable, Codable {
     }
 
     /// Applies 2-probe change debounce so single-probe glitches never trigger false alerts.
-    public mutating func applyObservation(_ current: WatchObservation, threshold: WatchThreshold? = nil) -> WatchOutcome {
+    public mutating func applyObservation(_ current: WatchObservation, threshold: WatchThreshold? = nil) -> WatchOutcome
+    {
         guard let currentBaseline = baseline else {
             baseline = current
             pendingChange = nil
@@ -294,7 +300,7 @@ public final class WatchProbe: Sendable {
     public static let maxResponseBodyBytes = 2 * 1024 * 1024
 
     public static func defaultHTTPFetcher(url: URL) async throws -> WatchHTTPResponse {
-        guard isTargetURLAllowed(initialURL: url, candidateURL: url) else {
+        guard isResolvedTargetAllowed(initialURL: url, candidateURL: url) else {
             throw URLError(.unsupportedURL)
         }
         var request = URLRequest(url: url)
@@ -323,16 +329,18 @@ public final class WatchProbe: Sendable {
 
     public static func isTargetURLAllowed(initialURL: URL, candidateURL: URL?) -> Bool {
         guard let candidateURL,
-              let scheme = candidateURL.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let rawHost = candidateURL.host,
-              let normalizedHost = normalizeHostForScope(rawHost) else {
+            let scheme = candidateURL.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let rawHost = candidateURL.host,
+            let normalizedHost = normalizeHostForScope(rawHost)
+        else {
             return false
         }
         guard let initScheme = initialURL.scheme?.lowercased(),
-              initScheme == "http" || initScheme == "https",
-              let initRawHost = initialURL.host,
-              let initHost = normalizeHostForScope(initRawHost) else {
+            initScheme == "http" || initScheme == "https",
+            let initRawHost = initialURL.host,
+            let initHost = normalizeHostForScope(initRawHost)
+        else {
             return false
         }
 
@@ -351,21 +359,81 @@ public final class WatchProbe: Sendable {
         return true
     }
 
+    public static func isResolvedTargetAllowed(initialURL: URL, candidateURL: URL?) -> Bool {
+        guard isTargetURLAllowed(initialURL: initialURL, candidateURL: candidateURL),
+            let candidateURL,
+            let candidateRawHost = candidateURL.host,
+            let candidateHost = normalizeHostForScope(candidateRawHost),
+            let initRawHost = initialURL.host,
+            let initHost = normalizeHostForScope(initRawHost)
+        else {
+            return false
+        }
+
+        let initIsLoopback = isLoopbackHost(initHost)
+        if !parseIPv4Candidates(candidateHost).isEmpty || parseIPv6(candidateHost) != nil {
+            return true
+        }
+        if initIsLoopback
+            && (candidateHost == "localhost" || candidateHost.hasSuffix(".localhost")
+                || candidateHost == "localhost.localdomain")
+        {
+            return true
+        }
+
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+
+        var resultList: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(candidateHost, nil, &hints, &resultList) == 0,
+            let first = resultList
+        else {
+            return false
+        }
+        defer { freeaddrinfo(first) }
+
+        var resolvedCount = 0
+        var current: UnsafeMutablePointer<addrinfo>? = first
+        while let info = current {
+            if info.pointee.ai_family == AF_INET, let addrPtr = info.pointee.ai_addr {
+                let sin = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let ip = UInt32(bigEndian: sin.sin_addr.s_addr)
+                resolvedCount += 1
+                let isLoopback = isLoopbackIPv4(ip)
+                let isPrivate = isLinkLocalOrPrivateIPv4(ip)
+                if initIsLoopback {
+                    if isPrivate && !isLoopback { return false }
+                } else if isLoopback || isPrivate {
+                    return false
+                }
+            } else if info.pointee.ai_family == AF_INET6, let addrPtr = info.pointee.ai_addr {
+                var sin6 = addrPtr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                let bytes = withUnsafeBytes(of: &sin6.sin6_addr) { Array($0) }
+                resolvedCount += 1
+                let isLoopback = isLoopbackIPv6(bytes)
+                let isPrivate = isLinkLocalOrPrivateIPv6(bytes)
+                if initIsLoopback {
+                    if isPrivate && !isLoopback { return false }
+                } else if isLoopback || isPrivate {
+                    return false
+                }
+            }
+            current = info.pointee.ai_next
+        }
+        return resolvedCount > 0
+    }
+
     public static func isLoopbackHost(_ rawHost: String) -> Bool {
         guard let host = normalizeHostForScope(rawHost) else { return false }
         if host == "localhost" || host.hasSuffix(".localhost") || host == "localhost.localdomain" {
             return true
         }
-        if let ipv4 = parseIPv4(host) {
-            return (ipv4 & 0xFF00_0000) == 0x7F00_0000 || (ipv4 & 0xFF00_0000) == 0x0000_0000
+        if parseIPv4Candidates(host).contains(where: isLoopbackIPv4) {
+            return true
         }
         if let bytes = parseIPv6(host) {
-            let isLoopbackV6 = bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1
-            let isUnspecifiedV6 = bytes.allSatisfy({ $0 == 0 })
-            if isLoopbackV6 || isUnspecifiedV6 { return true }
-            if let mappedV4 = ipv4FromMappedIPv6(bytes) {
-                return (mappedV4 & 0xFF00_0000) == 0x7F00_0000 || (mappedV4 & 0xFF00_0000) == 0x0000_0000
-            }
+            return isLoopbackIPv6(bytes)
         }
         return false
     }
@@ -375,16 +443,11 @@ public final class WatchProbe: Sendable {
         if host.hasSuffix(".local") {
             return true
         }
-        if let ipv4 = parseIPv4(host) {
-            return isLinkLocalOrPrivateIPv4(ipv4)
+        if parseIPv4Candidates(host).contains(where: isLinkLocalOrPrivateIPv4) {
+            return true
         }
         if let bytes = parseIPv6(host) {
-            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
-            let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
-            if isLinkLocal || isUniqueLocal { return true }
-            if let mappedV4 = ipv4FromMappedIPv6(bytes) {
-                return isLinkLocalOrPrivateIPv4(mappedV4)
-            }
+            return isLinkLocalOrPrivateIPv6(bytes)
         }
         return false
     }
@@ -403,10 +466,25 @@ public final class WatchProbe: Sendable {
         return h.isEmpty ? nil : h
     }
 
-    private static func parseIPv4(_ host: String) -> UInt32? {
+    private static func parseIPv4Candidates(_ host: String) -> [UInt32] {
+        var results: [UInt32] = []
         var addr = in_addr()
-        guard inet_pton(AF_INET, host, &addr) == 1 else { return nil }
-        return UInt32(bigEndian: addr.s_addr)
+        if !host.isEmpty,
+            host.utf8.allSatisfy({ b in
+                (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66) || b == 0x58
+                    || b == 0x78 || b == 0x2E
+            }),
+            inet_aton(host, &addr) == 1
+        {
+            results.append(UInt32(bigEndian: addr.s_addr))
+        }
+        if inet_pton(AF_INET, host, &addr) == 1 {
+            let pton = UInt32(bigEndian: addr.s_addr)
+            if !results.contains(pton) {
+                results.append(pton)
+            }
+        }
+        return results
     }
 
     private static func parseIPv6(_ host: String) -> [UInt8]? {
@@ -417,26 +495,77 @@ public final class WatchProbe: Sendable {
 
     private static func ipv4FromMappedIPv6(_ bytes: [UInt8]) -> UInt32? {
         guard bytes.count == 16,
-              bytes[0..<10].allSatisfy({ $0 == 0 }),
-              bytes[10] == 0xFF,
-              bytes[11] == 0xFF else {
+            bytes[0..<10].allSatisfy({ $0 == 0 }),
+            bytes[10] == 0xFF,
+            bytes[11] == 0xFF
+        else {
             return nil
         }
-        return (UInt32(bytes[12]) << 24) |
-            (UInt32(bytes[13]) << 16) |
-            (UInt32(bytes[14]) << 8) |
-            UInt32(bytes[15])
+        return (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
+    }
+
+    private static func ipv4FromNAT64IPv6(_ bytes: [UInt8]) -> UInt32? {
+        guard bytes.count == 16,
+            bytes[0] == 0x00, bytes[1] == 0x64, bytes[2] == 0xFF, bytes[3] == 0x9B,
+            bytes[4..<12].allSatisfy({ $0 == 0 })
+        else {
+            return nil
+        }
+        return (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16) | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
+    }
+
+    private static func isLoopbackIPv4(_ ip: UInt32) -> Bool {
+        (ip & 0xFF00_0000) == 0x7F00_0000 || (ip & 0xFF00_0000) == 0x0000_0000
+    }
+
+    private static func isLoopbackIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return false }
+        let isLoopbackV6 = bytes[0..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1
+        let isUnspecifiedV6 = bytes.allSatisfy({ $0 == 0 })
+        if isLoopbackV6 || isUnspecifiedV6 { return true }
+        if let mappedV4 = ipv4FromMappedIPv6(bytes) {
+            return isLoopbackIPv4(mappedV4)
+        }
+        if let nat64V4 = ipv4FromNAT64IPv6(bytes) {
+            return isLoopbackIPv4(nat64V4)
+        }
+        return false
+    }
+
+    private static func isLinkLocalOrPrivateIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return true }
+        let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+        let isUniqueLocal = (bytes[0] & 0xFE) == 0xFC
+        let isMulticast = bytes[0] == 0xFF
+        if isLinkLocal || isUniqueLocal || isMulticast { return true }
+        if let mappedV4 = ipv4FromMappedIPv6(bytes) {
+            return isLinkLocalOrPrivateIPv4(mappedV4)
+        }
+        if let nat64V4 = ipv4FromNAT64IPv6(bytes) {
+            return isLinkLocalOrPrivateIPv4(nat64V4)
+        }
+        return false
     }
 
     private static func isLinkLocalOrPrivateIPv4(_ ip: UInt32) -> Bool {
-        // 169.254.0.0/16 (link-local)
-        if (ip & 0xFFFF_0000) == 0xA9FE_0000 { return true }
+        // 0.0.0.0/8 ("this" network)
+        if (ip & 0xFF00_0000) == 0x0000_0000 { return true }
         // 10.0.0.0/8
         if (ip & 0xFF00_0000) == 0x0A00_0000 { return true }
+        // 100.64.0.0/10 (CGNAT)
+        if (ip & 0xFFC0_0000) == 0x6440_0000 { return true }
+        // 169.254.0.0/16 (link-local)
+        if (ip & 0xFFFF_0000) == 0xA9FE_0000 { return true }
         // 172.16.0.0/12
         if (ip & 0xFFF0_0000) == 0xAC10_0000 { return true }
+        // 192.0.0.0/24 (IETF protocol assignments)
+        if (ip & 0xFFFF_FF00) == 0xC000_0000 { return true }
         // 192.168.0.0/16
         if (ip & 0xFFFF_0000) == 0xC0A8_0000 { return true }
+        // 198.18.0.0/15 (benchmarking)
+        if (ip & 0xFFFE_0000) == 0xC612_0000 { return true }
+        // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved)
+        if (ip & 0xE000_0000) == 0xE000_0000 { return true }
         return false
     }
 
@@ -560,9 +689,10 @@ public final class WatchProbe: Sendable {
         let finalPath = final.path.lowercased()
         let finalHost = (final.host ?? "").lowercased()
         let authTokens = ["/login", "/signin", "/sign-in", "/auth", "/sso", "/oauth"]
-        let finalLooksLikeLogin = authTokens.contains { token in
-            finalPath == token || finalPath.hasPrefix(token + "/") || finalPath.hasSuffix(token)
-        } || finalHost.hasPrefix("login.") || finalHost.hasPrefix("accounts.")
+        let finalLooksLikeLogin =
+            authTokens.contains { token in
+                finalPath == token || finalPath.hasPrefix(token + "/") || finalPath.hasSuffix(token)
+            } || finalHost.hasPrefix("login.") || finalHost.hasPrefix("accounts.")
         let requestedWasLogin = authTokens.contains { token in
             reqPath == token || reqPath.hasPrefix(token + "/") || reqPath.hasSuffix(token)
         }
@@ -576,7 +706,8 @@ public final class WatchProbe: Sendable {
 
     public func looksLikeLoginHTML(_ html: String) -> Bool {
         if containsPasswordForm(html) { return true }
-        let promptPattern = #"(?i)(?:sign\s*in|log\s*in)\s+to\s+(?:continue|your\s+account)|enter\s+your\s+password|authentication\s+required"#
+        let promptPattern =
+            #"(?i)(?:sign\s*in|log\s*in)\s+to\s+(?:continue|your\s+account)|enter\s+your\s+password|authentication\s+required"#
         return html.range(of: promptPattern, options: .regularExpression) != nil
     }
 
@@ -631,8 +762,10 @@ public final class WatchProbe: Sendable {
             return nil
         }
         // 3. Regex with optional capture group 1 (falls back to group 0)
-        if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-           let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)) {
+        if let regex = try? NSRegularExpression(
+            pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+            let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html))
+        {
             let groupIndex = match.numberOfRanges > 1 ? 1 : 0
             if let range = Range(match.range(at: groupIndex), in: html) {
                 return stripHTMLTags(String(html[range]))
@@ -643,7 +776,8 @@ public final class WatchProbe: Sendable {
 
     public static func extractNumber(from text: String) -> Double? {
         guard let numStr = extractNumberString(from: text),
-              let val = Double(numStr) else {
+            let val = Double(numStr)
+        else {
             return nil
         }
         return val
@@ -658,10 +792,13 @@ public final class WatchProbe: Sendable {
     }
 
     private func firstCapture(in text: String, pattern: String, group: Int) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              group < match.numberOfRanges,
-              let range = Range(match.range(at: group), in: text) else {
+        guard
+            let regex = try? NSRegularExpression(
+                pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+            let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+            group < match.numberOfRanges,
+            let range = Range(match.range(at: group), in: text)
+        else {
             return nil
         }
         return String(text[range])
@@ -677,7 +814,8 @@ public final class WatchProbe: Sendable {
     private func classifyNetworkError(_ error: Error) -> WatchOutcome {
         if let urlError = error as? URLError {
             switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .timedOut:
+            case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
+                .dnsLookupFailed, .timedOut:
                 return .offline(reason: urlError.localizedDescription)
             default:
                 return .broken(reason: urlError.localizedDescription)
@@ -730,7 +868,7 @@ private final class WatchHTTPDelegate: NSObject, URLSessionDataDelegate, @unchec
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard WatchProbe.isTargetURLAllowed(initialURL: initialURL, candidateURL: request.url) else {
+        guard WatchProbe.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url) else {
             state.withLock { $0.overrideError = URLError(.noPermissionsToReadFile) }
             completionHandler(nil)
             task.cancel()
@@ -774,7 +912,8 @@ private final class WatchHTTPDelegate: NSObject, URLSessionDataDelegate, @unchec
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (continuation, outcome) = state.withLock { s -> (CheckedContinuation<WatchHTTPResponse, Error>?, Result<WatchHTTPResponse, Error>) in
+        let (continuation, outcome) = state.withLock {
+            s -> (CheckedContinuation<WatchHTTPResponse, Error>?, Result<WatchHTTPResponse, Error>) in
             let cont = s.continuation
             s.continuation = nil
             let result: Result<WatchHTTPResponse, Error>
@@ -783,11 +922,12 @@ private final class WatchHTTPDelegate: NSObject, URLSessionDataDelegate, @unchec
             } else if let error {
                 result = .failure(error)
             } else if let http = s.response {
-                result = .success(WatchHTTPResponse(
-                    statusCode: http.statusCode,
-                    finalURL: http.url ?? initialURL,
-                    body: s.data
-                ))
+                result = .success(
+                    WatchHTTPResponse(
+                        statusCode: http.statusCode,
+                        finalURL: http.url ?? initialURL,
+                        body: s.data
+                    ))
             } else {
                 result = .failure(URLError(.badServerResponse))
             }
