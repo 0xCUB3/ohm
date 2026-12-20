@@ -7,7 +7,27 @@ import WebKit
 final class OrbitAskVisualDocument: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     // MARK: - Static Variables
 
-    private static let heightMessageHandlerName = "ohmVisualHeight"
+    static let heightMessageHandlerName = "ohmVisualHeight"
+
+    private static let heightReporterSource = """
+        (function() {
+          function report() {
+            var root = document.getElementById('ohm-root');
+            if (!root) return;
+            var h = Math.ceil(root.getBoundingClientRect().height);
+            if (h > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ohmVisualHeight) {
+              window.webkit.messageHandlers.ohmVisualHeight.postMessage(h);
+            }
+          }
+          window.addEventListener('load', report);
+          var root = document.getElementById('ohm-root');
+          if (root && typeof ResizeObserver !== 'undefined') {
+            new ResizeObserver(report).observe(root);
+          }
+          report();
+          setTimeout(report, 60);
+        })();
+        """
 
     // MARK: - Variables
 
@@ -25,7 +45,19 @@ final class OrbitAskVisualDocument: NSObject, WKNavigationDelegate, WKScriptMess
     func makeWebView(html: String) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(self, name: Self.heightMessageHandlerName)
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let heightReporter = WKUserScript(
+            source: Self.heightReporterSource,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true,
+            in: .defaultClient
+        )
+        config.userContentController.addUserScript(heightReporter)
+        config.userContentController.add(
+            self,
+            contentWorld: .defaultClient,
+            name: Self.heightMessageHandlerName
+        )
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         loadIfNeeded(html, in: webView)
@@ -39,7 +71,10 @@ final class OrbitAskVisualDocument: NSObject, WKNavigationDelegate, WKScriptMess
     }
 
     static func dismantle(_ webView: WKWebView) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: heightMessageHandlerName)
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: heightMessageHandlerName,
+            contentWorld: .defaultClient
+        )
         webView.navigationDelegate = nil
     }
 
