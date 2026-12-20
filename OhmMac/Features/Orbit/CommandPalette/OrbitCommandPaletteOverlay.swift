@@ -42,6 +42,8 @@ struct OrbitCommandPaletteOverlay: View {
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.browserMacWindows) private var windows
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -691,6 +693,8 @@ struct OrbitCommandPaletteOverlay: View {
             allowAllWhenEmpty: allowAllWhenEmpty,
             model: model,
             activeWebPage: activeWebPage,
+            windows: windows,
+            layoutDirection: layoutDirection,
             onToggleSidebar: onToggleSidebar,
             onOpenSettings: onOpenSettings
         )

@@ -16,7 +16,13 @@
       "id": "mac-orbit-native-space-picker",
       "category": "improved",
       "platforms": ["mac"],
-      "message": "Use a native menu for the macOS Space picker and remove the split-pane hover overlay."
+      "message": "Use a native menu for the macOS Space picker."
+    },
+    {
+      "id": "mac-remove-split-hover-pill",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Remove the floating split-pane hover overlay so site controls stay unobstructed."
     },
     {
       "id": "mac-reader-focus-hover-exit",

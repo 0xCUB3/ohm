@@ -41,18 +41,17 @@ struct OrbitSpacePickerView: View {
             Group {
                 Picker("Spaces", selection: selectionBinding) {
                     ForEach(spaces) { space in
-                        Label {
-                            if model.spaceAccess.isLocked(space) {
-                                Text(verbatim: space.settings.name)
-                                    + Text(verbatim: " ")
-                                    + Text(Image(systemName: "lock.fill"))
-                            } else {
-                                Text(verbatim: space.settings.name)
-                            }
-                        } icon: {
-                            Image(systemName: space.settings.symbol.isEmpty ? "circle.grid.2x2" : space.settings.symbol)
-                        }
-                        .tag(space.id)
+                        let isLocked = model.spaceAccess.isLocked(space)
+                        let title =
+                            isLocked
+                            ? "\(space.settings.name) (\(String(localized: "Locked")))"
+                            : space.settings.name
+                        let symbol =
+                            isLocked
+                            ? "lock.fill"
+                            : (space.settings.symbol.isEmpty ? "circle.grid.2x2" : space.settings.symbol)
+                        Label(title, systemImage: symbol)
+                            .tag(space.id)
                     }
                 }
                 .pickerStyle(.inline)
@@ -64,7 +63,7 @@ struct OrbitSpacePickerView: View {
                     do {
                         try model.browser.addSpace()
                     } catch {
-                        BrowserNoticeCenter.shared.post(.failure(error.localizedDescription))
+                        model.chrome.showNotice(.failure(error.localizedDescription))
                     }
                 } label: {
                     Label("New Space…", systemImage: "plus")

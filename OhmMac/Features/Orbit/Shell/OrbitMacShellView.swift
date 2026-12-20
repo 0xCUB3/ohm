@@ -430,12 +430,14 @@ struct OrbitMacShellView: View {
             || isReaderFocusMode
     }
 
-    /// Single ordered Escape stack:
-    /// palette -> selection dot -> find -> peek -> edge peek -> Ask drawer -> reader focus.
+    /// Single ordered Escape stack when no text view owns focus:
+    /// palette -> selection dot -> peek -> edge peek -> Ask drawer -> reader focus -> find.
     private func canHandleOrderedEscape() -> Bool {
+        if NSApp.keyWindow?.firstResponder is NSTextView {
+            return false
+        }
         if paletteController.isPresented
             || selectionDot.isExpanded
-            || activeFindPage != nil
             || activePeekRequest != nil
             || (allowsEdgePeek && isEdgePeekVisible)
         {
@@ -444,7 +446,7 @@ struct OrbitMacShellView: View {
         if canDismissAskDrawerOnEscape() {
             return true
         }
-        return isReaderFocusMode
+        return isReaderFocusMode || activeFindPage != nil
     }
 
     private func handleOrderedEscape() {
@@ -452,8 +454,6 @@ struct OrbitMacShellView: View {
             paletteController.dismiss()
         } else if selectionDot.isExpanded {
             selectionDot.dismiss()
-        } else if let findPage = activeFindPage {
-            findPage.dismissFind()
         } else if activePeekRequest != nil {
             dismissActivePeek()
         } else if allowsEdgePeek && isEdgePeekVisible {
@@ -462,6 +462,8 @@ struct OrbitMacShellView: View {
             closeAskDrawer()
         } else if isReaderFocusMode {
             setReaderFocusMode(false)
+        } else if let findPage = activeFindPage {
+            findPage.dismissFind()
         }
     }
 
@@ -761,6 +763,7 @@ struct OrbitMacShellView: View {
                 transientBrowsing: transientBrowsing,
                 isOverlayActive: paletteController.isPresented || selectionDot.isExpanded
                     || activePeekRequest != nil,
+                isCommandPalettePresented: paletteController.isPresented,
                 selectionDot: selectionDot,
                 onOpenAskInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
                 onOpenCommandPalette: { openCommandPalette(mode: nil, opensInNewTab: true) },

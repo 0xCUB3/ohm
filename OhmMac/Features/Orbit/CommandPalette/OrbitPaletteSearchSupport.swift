@@ -406,6 +406,8 @@ struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
     let onSelect: (OrbitOmniboxRow) -> Void
     @ViewBuilder let askIcon: () -> AskIcon
 
+    @State private var lastHoverPoint: CGPoint?
+
     // MARK: - Body
 
     @ViewBuilder
@@ -426,10 +428,16 @@ struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
                             cornerRadius: cornerRadius,
                             showsReturnGlyph: showsReturnGlyph,
                             onSelect: { onSelect(row) },
-                            onHover: { hovering in
-                                if hovering {
-                                    selectedID = row.id
+                            onHoverLocation: { point in
+                                guard let lastHoverPoint else {
+                                    self.lastHoverPoint = point
+                                    return
                                 }
+                                guard hypot(point.x - lastHoverPoint.x, point.y - lastHoverPoint.y) > 1.5 else {
+                                    return
+                                }
+                                self.lastHoverPoint = point
+                                selectedID = row.id
                             },
                             askIcon: askIcon
                         )
@@ -440,6 +448,7 @@ struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
                 .padding(.vertical, OrbitOmniboxRow.verticalPadding / 2)
             }
             .frame(height: min(rawHeight, maxHeight))
+            .coordinateSpace(name: "orbit-omnibox-list")
             .onChange(of: activeID) { _, id in
                 guard needsScroll, let id else { return }
                 scrollProxy.scrollTo(id)
@@ -464,7 +473,7 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
     let cornerRadius: CGFloat
     let showsReturnGlyph: Bool
     let onSelect: () -> Void
-    let onHover: (Bool) -> Void
+    let onHoverLocation: (CGPoint) -> Void
     @ViewBuilder let askIcon: () -> AskIcon
 
     // MARK: - Body
@@ -527,7 +536,11 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover(perform: onHover)
+        .onContinuousHover(coordinateSpace: .named("orbit-omnibox-list")) { phase in
+            if case .active(let location) = phase {
+                onHoverLocation(location)
+            }
+        }
     }
 }
 

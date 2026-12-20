@@ -19,6 +19,12 @@ struct OrbitPaletteBrowserCommand: Identifiable {
 /// Single source of truth for `>` browser commands across Command Bar surfaces,
 /// derived directly from `BrowserMacCommand.all` plus palette-only actions.
 enum OrbitPaletteBrowserCommands {
+    // MARK: - Static Variables
+
+    private static let windowCommandKinds: Set<ShortcutCommand.Kinds> = [
+        .newWindow, .newBlankWindow, .newPrivateWindow, .newQuickWindow, .openPageInPrivateWindow,
+    ]
+
     // MARK: - Actions - Matching
 
     @MainActor
@@ -27,12 +33,16 @@ enum OrbitPaletteBrowserCommands {
         allowAllWhenEmpty: Bool,
         model: BrowserRootModel,
         activeWebPage: BrowserPage?,
+        windows: BrowserMacWindows? = nil,
+        layoutDirection: LayoutDirection = .leftToRight,
         onToggleSidebar: (() -> Void)? = nil,
         onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     ) -> [OrbitPaletteBrowserCommand] {
         let commands = allCommands(
             model: model,
             activeWebPage: activeWebPage,
+            windows: windows,
+            layoutDirection: layoutDirection,
             onToggleSidebar: onToggleSidebar,
             onOpenSettings: onOpenSettings
         )
@@ -61,13 +71,15 @@ enum OrbitPaletteBrowserCommands {
     private static func allCommands(
         model: BrowserRootModel,
         activeWebPage: BrowserPage?,
+        windows: BrowserMacWindows?,
+        layoutDirection: LayoutDirection,
         onToggleSidebar: (() -> Void)?,
         onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     ) -> [OrbitPaletteBrowserCommand] {
         var list: [OrbitPaletteBrowserCommand] = []
         var seenIDs = Set<String>()
         var seenTitles = Set<String>()
-        let actions = model.commandActions(windows: nil, layoutDirection: .leftToRight)
+        let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
 
         func appendUnique(_ command: OrbitPaletteBrowserCommand) {
             let normalizedTitle = command.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -79,8 +91,8 @@ enum OrbitPaletteBrowserCommands {
 
         // Derive available menu commands directly from the shared Mac command registry.
         for command in ShortcutCommand.all {
-            guard command.selects == nil,
-                command.kind != .toggleCommandBar,
+            guard command.offersInPalette,
+                windows != nil || !windowCommandKinds.contains(command.kind),
                 let macCommand = BrowserMacCommand.of(command),
                 command.isOffered(in: model.browser.core.state),
                 actions.canPerform(command)
@@ -94,9 +106,7 @@ enum OrbitPaletteBrowserCommands {
             if let searchTerms = command.searchTerms {
                 keywords.append(String(localized: searchTerms).lowercased())
             }
-            if command.kind == .toggleReaderFocus {
-                keywords.append("reader focus reading")
-            } else if command.kind == .toggleSidebar {
+            if command.kind == .toggleSidebar {
                 keywords.append("topbar layout sidebar")
             } else if command.kind == .copyPageLink {
                 keywords.append("clean link copy url super copy")
@@ -114,9 +124,10 @@ enum OrbitPaletteBrowserCommands {
                     isOn: macCommand.isOn(actions) == true,
                     action: {
                         if command.kind == .toggleSidebar, let onToggleSidebar {
+                            actions.chrome.dismissCommandPalette()
                             onToggleSidebar()
                         } else {
-                            actions.perform(command)
+                            _ = actions.performFromPalette(command)
                         }
                     }
                 )
@@ -198,7 +209,7 @@ enum OrbitPaletteBrowserCommands {
             appendUnique(
                 OrbitPaletteBrowserCommand(
                     id: "cmd-switch-space-\(spaceID.uuidString)",
-                    title: "Switch to \(name)",
+                    title: String(localized: "Switch to \(name)"),
                     symbol: "square.stack",
                     keywords: ["space", "switch space", name.lowercased()],
                     action: { actions.selectSpace(spaceID) }

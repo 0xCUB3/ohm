@@ -154,6 +154,7 @@ struct OrbitPeekOverlayView: View {
     let request: BrowserPeekRequest
     let model: BrowserRootModel
     let coordinator: BrowserTransientBrowsingCoordinator
+    var allowsExpandShortcut: Bool = true
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
@@ -162,11 +163,13 @@ struct OrbitPeekOverlayView: View {
     init(
         request: BrowserPeekRequest,
         model: BrowserRootModel,
-        coordinator: BrowserTransientBrowsingCoordinator
+        coordinator: BrowserTransientBrowsingCoordinator,
+        allowsExpandShortcut: Bool = true
     ) {
         self.request = request
         self.model = model
         self.coordinator = coordinator
+        self.allowsExpandShortcut = allowsExpandShortcut
         _peekModel = State(
             initialValue: BrowserPeekModel(
                 request: request,
@@ -234,7 +237,6 @@ struct OrbitPeekOverlayView: View {
                             accessibilityLabel: "Expand to Tab",
                             action: expandToTab
                         )
-                        .keyboardShortcut(.return, modifiers: .command)
                         OrbitCircularGlassButton(
                             systemImage: "rectangle.split.2x1",
                             accessibilityLabel: "Open in Split",
@@ -246,6 +248,20 @@ struct OrbitPeekOverlayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .orbitKeyMonitor(
+            isActive: allowsExpandShortcut,
+            keyCode: 36,
+            modifiers: [.command],
+            shouldHandle: { !(NSApp.keyWindow?.firstResponder is NSTextView) },
+            perform: expandToTab
+        )
+        .orbitKeyMonitor(
+            isActive: allowsExpandShortcut,
+            keyCode: 76,
+            modifiers: [.command],
+            shouldHandle: { !(NSApp.keyWindow?.firstResponder is NSTextView) },
+            perform: expandToTab
+        )
         .task(id: request.id) {
             _ = peekModel.preparePage(isActive: scenePhase == .active)
         }
