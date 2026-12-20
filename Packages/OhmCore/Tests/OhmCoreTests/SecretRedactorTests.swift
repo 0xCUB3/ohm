@@ -123,4 +123,25 @@ struct SecretRedactorTests {
         #expect(try decoder.decode([Turn].self, from: redacted) == expected)
         #expect(SecretRedactor.redactStrings(inJSON: Data("not json".utf8)) == nil)
     }
+
+    @Test("Form-encoded and query-encoded known secrets are redacted")
+    func formEncodedKnownSecretsAreRedacted() {
+        let secret = "p@ss&word+1=2 with space?"
+        let strictEncoded = "p%40ss%26word%2B1%3D2%20with%20space%3F"
+        let formEncoded = "p%40ss%26word%2B1%3D2+with+space%3F"
+        let leaked = "body=pw=\(strictEncoded)&alt=\(formEncoded)&raw=\(secret)"
+        let scrubbed = SecretRedactor.redact(leaked, knownSecrets: [secret])
+        #expect(!scrubbed.contains("p%40ss"))
+        #expect(!scrubbed.contains("%26word"))
+        #expect(!scrubbed.contains(secret))
+        #expect(scrubbed == "body=pw=[REDACTED]&alt=[REDACTED]&raw=[REDACTED]")
+
+        let rfcSecret = "a/b!c(d)*e,f$g[h]&i+j k"
+        let rfcUpper = "a%2Fb%21c%28d%29%2Ae%2Cf%24g%5Bh%5D%26i%2Bj%20k"
+        let rfcLower = "a%2fb%21c%28d%29%2ae%2cf%24g%5bh%5d%26i%2bj%20k"
+        let formLower = "a%2fb%21c%28d%29%2ae%2cf%24g%5bh%5d%26i%2bj+k"
+        let mixed = "u=\(rfcUpper)&l=\(rfcLower)&f=\(formLower)"
+        let rfcScrubbed = SecretRedactor.redact(mixed, knownSecrets: [rfcSecret])
+        #expect(rfcScrubbed == "u=[REDACTED]&l=[REDACTED]&f=[REDACTED]")
+    }
 }

@@ -74,7 +74,9 @@ final class OhmKernel {
     /// memory.
     let storageDirectory: URL?
     /// Called for each save the core started itself and could not finish.
-    @ObservationIgnored var storageFailureHandler: ((StorageFailure) -> Void)?
+    @ObservationIgnored var storageFailureHandler: ((StorageFailure) -> Void)? {
+        didSet { wake.setStorageFailureHandler(storageFailureHandler) }
+    }
     /// Called each time the core staged the session's edits in its sync
     /// journal, so the cloud transport can schedule an upload.
     @ObservationIgnored var syncJournalChangeHandler: (() -> Void)?
@@ -195,9 +197,12 @@ final class OhmKernel {
     }
 
     deinit {
-        // No wake may reach the relay once the core is gone.
-        ohm_app_set_wake(handle, nil, nil)
+        // Drain pending changes before destroying, then keep the wake callback
+        // live through `ohm_app_destroy` so any final `StorageFailed` emitted
+        // during teardown is drained and delivered before the handle is gone.
+        wake.beginDestroy(handle: handle)
         ohm_app_destroy(handle)
+        wake.finishDestroy()
     }
 
     // MARK: - Actions - Intents
@@ -556,7 +561,9 @@ final class OhmKernel {
         guard status == OHM_OK else { Self.buildBug(status, "end the main queue's turn") }
     }
 
-    nonisolated private static func decodeChanges(from reader: inout WireReader, _ source: @autoclosure () -> String)
+    nonisolated fileprivate static func decodeChanges(
+        from reader: inout WireReader, _ source: @autoclosure () -> String
+    )
         -> [Change]
     {
         do {
@@ -630,15 +637,77 @@ final class OhmKernel {
 private final class CoreWakeRelay: Sendable {
     nonisolated(unsafe) weak var core: OhmKernel?
     private let isScheduled = Atomic<Bool>(false)
+    private let stateLock = NSLock()
+    nonisolated(unsafe) private var destroyHandle: UInt64 = 0
+    nonisolated(unsafe) private var storageFailureHandler: ((StorageFailure) -> Void)?
+    nonisolated(unsafe) private var pendingTeardownFailures: [StorageFailure] = []
+
+    func setStorageFailureHandler(_ handler: ((StorageFailure) -> Void)?) {
+        stateLock.withLock {
+            storageFailureHandler = handler
+        }
+    }
+
+    func beginDestroy(handle: UInt64) {
+        stateLock.withLock {
+            destroyHandle = handle
+        }
+        drainFinalChanges(handle: handle)
+    }
+
+    func finishDestroy() {
+        let (handler, failures) = stateLock.withLock { () -> (((StorageFailure) -> Void)?, [StorageFailure]) in
+            let currentHandler = storageFailureHandler
+            let collected = pendingTeardownFailures
+            destroyHandle = 0
+            storageFailureHandler = nil
+            pendingTeardownFailures = []
+            return (currentHandler, collected)
+        }
+        guard let handler, !failures.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                for failure in failures { handler(failure) }
+            }
+        } else {
+            nonisolated(unsafe) let callback = handler
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    for failure in failures { callback(failure) }
+                }
+            }
+        }
+    }
 
     func schedule() {
+        let teardownHandle = stateLock.withLock { destroyHandle }
+        if teardownHandle != 0 {
+            drainFinalChanges(handle: teardownHandle)
+            return
+        }
         guard !isScheduled.exchange(true, ordering: .acquiringAndReleasing) else { return }
         DispatchQueue.main.async { [self] in
             isScheduled.store(false, ordering: .releasing)
+            // Once teardown starts, only the synchronous teardown path owns final drains.
+            guard stateLock.withLock({ destroyHandle == 0 }) else { return }
             MainActor.assumeIsolated {
                 core?.drain()
                 core?.endTurn()
             }
+        }
+    }
+
+    private func drainFinalChanges(handle: UInt64) {
+        var buffer = ohm_buffer_t()
+        let status = ohm_app_drain(handle, &buffer)
+        defer { ohm_buffer_free(&buffer) }
+        guard status == OHM_OK else { return }
+        var reader = WireReader(buffer.bytes.map { Array(UnsafeBufferPointer(start: $0, count: buffer.length)) } ?? [])
+        let changes = OhmKernel.decodeChanges(from: &reader, "final teardown")
+        let failures = changes.compactMap(\.storageFailed?.reason)
+        guard !failures.isEmpty else { return }
+        stateLock.withLock {
+            pendingTeardownFailures.append(contentsOf: failures)
         }
     }
 }

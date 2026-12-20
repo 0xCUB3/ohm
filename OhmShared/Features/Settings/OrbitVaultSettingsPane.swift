@@ -204,9 +204,9 @@ struct OrbitVaultSettingsPane: View {
                         Picker(
                             "Agent Policy",
                             selection: Binding<VaultAgentPolicy?>(
-                                get: { vault.credentialPolicyOverride(for: item.id) },
+                                get: { vault.credentialPolicyOverride(for: item.id, in: space.id) },
                                 set: { newPolicy in
-                                    vault.setCredentialPolicy(newPolicy, for: item.id)
+                                    vault.setCredentialPolicy(newPolicy, for: item.id, in: space.id)
                                     Task { await reload() }
                                 }
                             )

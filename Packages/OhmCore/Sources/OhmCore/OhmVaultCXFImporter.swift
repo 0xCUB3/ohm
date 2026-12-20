@@ -277,12 +277,18 @@ public enum OhmVaultCXFImporter {
                     }
 
                     var matchedAny = false
+                    var skippedSomethingInItem = false
 
                     for passkey in itemPasskeys {
                         guard !passkey.credentialID.isEmpty,
                             !passkey.relyingPartyIdentifier.isEmpty,
-                            !passkey.key.isEmpty
-                        else { continue }
+                            !passkey.key.isEmpty,
+                            (try? OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: passkey.key)) != nil
+                        else {
+                            skipped += 1
+                            skippedSomethingInItem = true
+                            continue
+                        }
                         var hasHMAC = false
                         var hasLargeBlob = false
                         if #available(macOS 26.4, iOS 26.4, *) {
@@ -349,7 +355,7 @@ public enum OhmVaultCXFImporter {
                         matchedAny = true
                     }
 
-                    if !matchedAny {
+                    if !matchedAny && !skippedSomethingInItem {
                         skipped += 1
                     }
                 }
@@ -382,7 +388,7 @@ public enum OhmVaultCXFImporter {
         existingLogins: [CXFExistingLoginRecord],
         existingPasskeys: [CXFExistingPasskeyKey]
     ) -> CXFImportPlan {
-        // Index existing logins by normalized (origin, lowercased username).
+        // Index existing logins by normalized (origin, case-sensitive username).
         var existingByKey: [String: CXFExistingLoginRecord] = [:]
         for record in existingLogins {
             let key = dedupeKey(origin: record.origin, username: record.username)
@@ -391,7 +397,7 @@ public enum OhmVaultCXFImporter {
             }
         }
 
-        var seenIncomingLoginKeys: Set<String> = []
+        var seenIncomingLoginIndices: [String: Int] = [:]
         var loginPlans: [CXFLoginImportPlanItem] = []
         var newLogins = 0
         var updatedLogins = 0
@@ -412,10 +418,38 @@ public enum OhmVaultCXFImporter {
                     loginPlans.append(.duplicate(existingID: existing.id, incoming: login))
                     duplicateLogins += 1
                 }
-            } else if seenIncomingLoginKeys.insert(key).inserted {
+            } else if seenIncomingLoginIndices[key] == nil {
+                seenIncomingLoginIndices[key] = loginPlans.count
                 loginPlans.append(.create(login))
                 newLogins += 1
                 if login.totp != nil { totpCount += 1 }
+            } else if let existingIndex = seenIncomingLoginIndices[key],
+                case .create(let first) = loginPlans[existingIndex],
+                (first.totp == nil && login.totp != nil)
+                    || ((first.password?.isEmpty ?? true) && !(login.password?.isEmpty ?? true))
+            {
+                let mergedLastModified: Date?
+                switch (first.lastModifiedAt, login.lastModifiedAt) {
+                case (let a?, let b?): mergedLastModified = max(a, b)
+                case (let a?, nil): mergedLastModified = a
+                case (nil, let b?): mergedLastModified = b
+                case (nil, nil): mergedLastModified = nil
+                }
+                let merged = CXFImportedLogin(
+                    itemID: first.itemID,
+                    title: first.title.isEmpty ? login.title : first.title,
+                    origin: first.origin,
+                    additionalOrigins: Array(Set(first.additionalOrigins + login.additionalOrigins)).sorted(),
+                    username: first.username,
+                    password: (first.password?.isEmpty ?? true) ? login.password : first.password,
+                    totp: first.totp ?? login.totp,
+                    notes: first.notes ?? login.notes,
+                    createdAt: first.createdAt ?? login.createdAt,
+                    lastModifiedAt: mergedLastModified
+                )
+                if first.totp == nil, merged.totp != nil { totpCount += 1 }
+                loginPlans[existingIndex] = .create(merged)
+                duplicateLogins += 1
             } else {
                 duplicateLogins += 1
             }
@@ -425,8 +459,13 @@ public enum OhmVaultCXFImporter {
         var passkeyPlans: [CXFPasskeyImportPlanItem] = []
         var newPasskeys = 0
         var duplicatePasskeys = 0
+        var skippedItems = batch.skippedItemCount
 
         for passkey in batch.passkeys {
+            guard (try? OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: passkey.privateKeyData)) != nil else {
+                skippedItems += 1
+                continue
+            }
             let key = CXFExistingPasskeyKey(rpId: passkey.rpId, credentialID: passkey.credentialID)
             if knownPasskeys.insert(key).inserted {
                 passkeyPlans.append(.create(passkey))
@@ -445,7 +484,7 @@ public enum OhmVaultCXFImporter {
             totpCount: totpCount,
             newPasskeys: newPasskeys,
             duplicatePasskeys: duplicatePasskeys,
-            skippedItems: batch.skippedItemCount
+            skippedItems: skippedItems
         )
 
         return CXFImportPlan(summary: summary, logins: loginPlans, passkeys: passkeyPlans)
@@ -482,6 +521,6 @@ public enum OhmVaultCXFImporter {
                 }
                 return "\(scheme)://\(host)"
             } ?? origin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "\(normalizedOrigin)|\(username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        return "\(normalizedOrigin)|\(username.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 }

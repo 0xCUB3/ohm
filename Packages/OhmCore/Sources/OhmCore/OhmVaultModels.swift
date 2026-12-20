@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 // MARK: - Types
@@ -470,10 +471,11 @@ public enum VaultOriginMatcher {
         let normalizedTabHost = PublicSuffix.normalizedHost(tabHost)
         let normalizedCredHost = PublicSuffix.normalizedHost(credHost)
 
-        // Loopback origins require exact host + scheme match.
+        // Loopback origins require exact host, scheme, and effective port match.
         if isLoopbackHost(normalizedTabHost) || isLoopbackHost(normalizedCredHost) {
             guard normalizedTabHost == normalizedCredHost,
-                tabURL.scheme?.lowercased() == credURL.scheme?.lowercased()
+                tabURL.scheme?.lowercased() == credURL.scheme?.lowercased(),
+                effectivePort(for: tabURL) == effectivePort(for: credURL)
             else {
                 throw OhmVaultError.originMismatch(tabOrigin: tabURLString, expectedOrigin: credURLString)
             }
@@ -495,6 +497,32 @@ public enum VaultOriginMatcher {
     /// Non-throwing boolean wrapper for listing/filtering credentials matching an origin.
     public static func originsMatch(_ a: String, _ b: String) -> Bool {
         (try? validateOriginMatch(tabOrigin: a, credentialOrigin: b)) != nil
+    }
+
+    /// Strict exact-origin match (scheme + host + effective port) for automated agent fills.
+    /// Rejects insecure origins and never permits cross-subdomain or sibling-domain matching.
+    public static func matchesForAgentFill(credentialURL: URL, pageURL: URL) -> Bool {
+        guard isSecureOrigin(pageURL), isSecureOrigin(credentialURL),
+            let pageScheme = pageURL.scheme?.lowercased(),
+            let credScheme = credentialURL.scheme?.lowercased(),
+            let pageHost = pageURL.host,
+            let credHost = credentialURL.host
+        else {
+            return false
+        }
+        return pageScheme == credScheme
+            && PublicSuffix.normalizedHost(pageHost) == PublicSuffix.normalizedHost(credHost)
+            && effectivePort(for: pageURL) == effectivePort(for: credentialURL)
+    }
+
+    /// Returns the explicit port on `url`, or the default port for `http` (80) / `https` (443).
+    public static func effectivePort(for url: URL) -> Int? {
+        if let port = url.port { return port }
+        switch url.scheme?.lowercased() {
+        case "https": return 443
+        case "http": return 80
+        default: return nil
+        }
     }
 
     /// Strict WebAuthn Level 2 `rpId` check: `rpId` must equal the tab's host OR be a registrable domain suffix
@@ -586,6 +614,12 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
     public let outcome: Outcome
     public let detail: String?
 
+    public static let maxDetailCharacters = 512
+
+    private enum CodingKeys: String, CodingKey {
+        case id, timestamp, spaceID, origin, rpId, credentialID, actor, action, outcome, detail
+    }
+
     public init(
         id: UUID = UUID(),
         timestamp: Date = Date(),
@@ -601,35 +635,112 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
         self.id = id
         self.timestamp = timestamp
         self.spaceID = spaceID
-        self.origin = SecretRedactor.redact(origin)
+        self.origin = SecretRedactor.redact(Self.sanitizeOrigin(origin))
         self.rpId = rpId.map { SecretRedactor.redact($0) }
         self.credentialID = credentialID
         self.actor = SecretRedactor.redact(actor)
         self.action = action
         self.outcome = outcome
-        self.detail = detail.map { SecretRedactor.redact($0) }
+        self.detail = detail.map { Self.cappedDetail(SecretRedactor.redact($0)) }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.timestamp = try container.decode(Date.self, forKey: .timestamp)
+        self.spaceID = try container.decodeIfPresent(UUID.self, forKey: .spaceID)
+        let rawOrigin = try container.decode(String.self, forKey: .origin)
+        self.origin = SecretRedactor.redact(Self.sanitizeOrigin(rawOrigin))
+        self.rpId = try container.decodeIfPresent(String.self, forKey: .rpId).map { SecretRedactor.redact($0) }
+        self.credentialID = try container.decodeIfPresent(UUID.self, forKey: .credentialID)
+        self.actor = SecretRedactor.redact(try container.decode(String.self, forKey: .actor))
+        self.action = try container.decode(Action.self, forKey: .action)
+        self.outcome = try container.decode(Outcome.self, forKey: .outcome)
+        self.detail = try container.decodeIfPresent(String.self, forKey: .detail).map {
+            Self.cappedDetail(SecretRedactor.redact($0))
+        }
+    }
+
+    private static func cappedDetail(_ value: String) -> String {
+        guard value.count > maxDetailCharacters else { return value }
+        return String(value.prefix(maxDetailCharacters))
+    }
+
+    /// Strips query strings, fragments, and embedded userinfo from URL-like audit origins.
+    public static func sanitizeOrigin(_ raw: String) -> String {
+        if var components = URLComponents(string: raw),
+            let scheme = components.scheme, !scheme.isEmpty,
+            let host = components.host, !host.isEmpty
+        {
+            components.query = nil
+            components.fragment = nil
+            components.user = nil
+            components.password = nil
+            if let sanitized = components.string {
+                return sanitized
+            }
+        }
+        let cutoff = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? raw.endIndex
+        return String(raw[..<cutoff])
     }
 }
 
 /// Append-only local audit log for every agentic vault access (zero secret values).
 public actor VaultAuditLog {
+    private static let maxFileBytes = 512 * 1024
+    private static let compactionSlackEntries = 50
+
     private let fileURL: URL?
     private let maxEntries: Int
     private var entries: [VaultAuditEntry] = []
+    private var diskEntryCount: Int = 0
+    private var diskByteCount: Int = 0
 
     public init(fileURL: URL? = nil, maxEntries: Int = 500) {
         self.fileURL = fileURL
-        self.maxEntries = maxEntries
-        if let fileURL, let data = try? Data(contentsOf: fileURL),
+        self.maxEntries = max(1, maxEntries)
+        if let fileURL, let data = Self.readRegularFile(at: fileURL),
             let text = String(data: data, encoding: .utf8)
         {
+            let lines = text.split(separator: "\n")
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            let loaded = text.split(separator: "\n").compactMap { line -> VaultAuditEntry? in
+            let loaded = lines.compactMap { line -> VaultAuditEntry? in
                 try? decoder.decode(VaultAuditEntry.self, from: Data(line.utf8))
             }
-            self.entries = Array(loaded.suffix(maxEntries))
+            self.entries = Array(loaded.suffix(self.maxEntries))
+            self.diskEntryCount = lines.count
+            self.diskByteCount = data.count
         }
+    }
+
+    private static func readRegularFile(at url: URL) -> Data? {
+        #if canImport(Darwin)
+            let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else { return nil }
+            defer { _ = Darwin.close(fd) }
+            var st = stat()
+            guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+            let cap = maxFileBytes * 2
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 16_384)
+            while data.count < cap {
+                let toRead = min(buffer.count, cap - data.count)
+                let n = Darwin.read(fd, &buffer, toRead)
+                if n > 0 {
+                    data.append(contentsOf: buffer[0..<n])
+                } else if n == 0 {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    return nil
+                }
+            }
+            return data
+        #else
+            return try? Data(contentsOf: url)
+        #endif
     }
 
     public func record(_ entry: VaultAuditEntry) {
@@ -646,22 +757,119 @@ public actor VaultAuditLog {
 
     private func persist(_ entry: VaultAuditEntry) {
         guard let fileURL else { return }
+        let encoder = Self.makeEncoder()
+        guard let line = Self.encodeLine(entry, encoder: encoder) else { return }
+        let dir = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        if diskEntryCount >= maxEntries + Self.compactionSlackEntries
+            || diskByteCount + line.count > Self.maxFileBytes
+        {
+            compact(to: fileURL, encoder: encoder)
+            return
+        }
+
+        guard line.count <= Self.maxFileBytes else { return }
+        if Self.appendLine(line, to: fileURL) {
+            diskEntryCount += 1
+            diskByteCount += line.count
+        }
+    }
+
+    private func compact(to fileURL: URL, encoder: JSONEncoder) {
+        let keepCount = max(1, maxEntries / 2)
+        var encodedLines = entries.suffix(keepCount).compactMap { Self.encodeLine($0, encoder: encoder) }
+        var totalBytes = encodedLines.reduce(0) { $0 + $1.count }
+        while !encodedLines.isEmpty && totalBytes > Self.maxFileBytes {
+            totalBytes -= encodedLines.removeFirst().count
+        }
+        var payload = Data()
+        payload.reserveCapacity(totalBytes)
+        for line in encodedLines {
+            payload.append(line)
+        }
+
+        let dir = fileURL.deletingLastPathComponent()
+        let tempURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = Darwin.open(tempURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return }
+        var didRename = false
+        defer {
+            if !didRename {
+                _ = Darwin.unlink(tempURL.path)
+            }
+        }
+        var closed = false
+        defer {
+            if !closed {
+                _ = Darwin.close(fd)
+            }
+        }
+        guard Darwin.fchmod(fd, 0o600) == 0,
+            Self.writeAll(fd: fd, data: payload),
+            Darwin.fsync(fd) == 0
+        else {
+            return
+        }
+        closed = true
+        guard Darwin.close(fd) == 0 else { return }
+        guard Darwin.rename(tempURL.path, fileURL.path) == 0 else { return }
+        didRename = true
+        diskEntryCount = encodedLines.count
+        diskByteCount = totalBytes
+    }
+
+    private static func appendLine(_ line: Data, to fileURL: URL) -> Bool {
+        let fd = Darwin.open(fileURL.path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return false }
+        var closed = false
+        defer {
+            if !closed {
+                _ = Darwin.close(fd)
+            }
+        }
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        guard Darwin.fchmod(fd, 0o600) == 0,
+            writeAll(fd: fd, data: line)
+        else {
+            return false
+        }
+        closed = true
+        return Darwin.close(fd) == 0
+    }
+
+    private static func writeAll(fd: Int32, data: Data) -> Bool {
+        data.withUnsafeBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else { return true }
+            var written = 0
+            while written < rawBuffer.count {
+                let count = Darwin.write(fd, baseAddress.advanced(by: written), rawBuffer.count - written)
+                if count < 0 {
+                    if errno == EINTR { continue }
+                    return false
+                }
+                if count == 0 {
+                    return false
+                }
+                written += count
+            }
+            return true
+        }
+    }
+
+    private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .sortedKeys
-        guard var line = try? encoder.encode(entry) else { return }
+        return encoder
+    }
+
+    private static func encodeLine(_ entry: VaultAuditEntry, encoder: JSONEncoder) -> Data? {
+        guard var line = try? encoder.encode(entry) else { return nil }
         line.append(0x0A)
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: fileURL.path) {
-            if let handle = try? FileHandle(forWritingTo: fileURL) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: line)
-            }
-        } else {
-            try? line.write(to: fileURL, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        }
+        return line
     }
 }

@@ -364,6 +364,27 @@ internal sealed partial class Device {
         while (saved.Count > MaximumSavedWindows) saved.Remove(saved.Values.MinBy(record => record.Used)!.Id);
     }
 
+    /// Everything the device store would hold once deleting `spaceId` commits,
+    /// without mutating this device's in-memory state. Used to persist session
+    /// removal and device cleanup in one atomic storage transaction.
+    internal DeviceRecords RecordsAfterDeletingSpace(Guid spaceId, SpaceDeletionState? deletion) {
+        lock (gate) {
+            var records = Records();
+            var permissions = new SitePermissionLedger();
+            permissions.Restore(records.SitePermissions);
+            if (deletion?.SuccessorId is { } successor) permissions.HandingOver(spaceId, successor);
+            permissions.ResetSpace([spaceId]);
+            var erasing = deletion?.Erasing.ToHashSet();
+            return records with {
+                SitePermissions = [.. permissions.PersistentRecords],
+                Links = records.Links.Forgetting(spaceId),
+                Agents = records.Agents.Forgetting(spaceId),
+                Downloads = [.. records.Downloads.Where(download => download.SpaceId != spaceId)],
+                SiteZoom = erasing is null ? records.SiteZoom : [.. records.SiteZoom.Where(choice => !erasing.Contains(choice.ProfileId))]
+            };
+        }
+    }
+
     /// Everything the device store keeps, as it stands. The caller holds the device lock.
     internal DeviceRecords Records() => new([.. saved.Values.OrderBy(record => record.Used)], [.. reopening],
         [.. keptPermissions.PersistentRecords], [.. keptEngines.Choices], shortcuts, links, keptSetupDraft, setupCompleted,

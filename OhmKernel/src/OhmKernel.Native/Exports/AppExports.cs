@@ -18,6 +18,7 @@ public static unsafe partial class Exports {
     #region Variables
 
     private static readonly ConcurrentDictionary<ulong, OhmApp> Apps = new();
+    private static readonly ConcurrentDictionary<ulong, byte> DestroyingApps = new();
     /// Answers the queries that read no state, which need no app.
     private static readonly StandaloneAnswers Standalone = new();
 
@@ -52,15 +53,27 @@ public static unsafe partial class Exports {
             return CoreStatus.Ok;
         });
 
-    /// Saves what the app's session file still owes and closes it. Clear the
-    /// wake callback first.
+    /// Saves what the app's session file still owes and closes it. Keeps the
+    /// handle registered while `Dispose` runs so a final wake (such as
+    /// `StorageFailed` announced while flushing storage) can still drain before
+    /// the wake callback is cleared and the handle is removed.
     [UnmanagedCallersOnly(EntryPoint = "ohm_app_destroy", CallConvs = [typeof(CallConvCdecl)])]
     public static int AppDestroy(ulong app) {
         try {
-            if (!Apps.TryRemove(app, out var ohm)) return CoreStatus.InvalidHandle;
-            ForgetEngines(app);
-            ForgetLoginWindows(app);
-            ohm.Dispose();
+            if (!DestroyingApps.TryAdd(app, 0)) return CoreStatus.InvalidHandle;
+            try {
+                if (!Apps.TryGetValue(app, out var ohm)) return CoreStatus.InvalidHandle;
+                try {
+                    ForgetEngines(app);
+                    ForgetLoginWindows(app);
+                    ohm.Dispose();
+                } finally {
+                    ohm.SetWake(null);
+                    Apps.TryRemove(app, out _);
+                }
+            } finally {
+                DestroyingApps.TryRemove(app, out _);
+            }
             return CoreStatus.Ok;
         } catch { return CoreStatus.InternalError; }
     }

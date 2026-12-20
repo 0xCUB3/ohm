@@ -35,17 +35,17 @@ internal sealed partial class Device {
 
     /// Forgets a deleted Space in the link preferences: its routes, its
     /// choice as the external-link Space and the sites that remembered it.
-    public void ForgetLinks(Guid spaceId, ChangeFeed changes) {
+    public void ForgetLinks(Guid spaceId, ChangeFeed changes, bool enqueue = true) {
         ArgumentNullException.ThrowIfNull(changes);
-        lock (gate) Revise(links.Forgetting(spaceId), changes);
+        lock (gate) Revise(links.Forgetting(spaceId), changes, enqueue);
     }
 
     /// Keeps `revised` and publishes it when it differs from the preferences
     /// the device holds. The caller holds the device lock.
-    private void Revise(LinkPreferences revised, ChangeFeed changes) {
+    private void Revise(LinkPreferences revised, ChangeFeed changes, bool enqueue = true) {
         if (revised.Equals(links)) return;
         links = revised;
-        storage?.EnqueueDevice(Records());
+        if (enqueue) storage?.EnqueueDevice(Records());
         changes.Publish(new LinkPreferencesChanged(links));
     }
 

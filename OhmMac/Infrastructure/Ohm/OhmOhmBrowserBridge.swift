@@ -3,6 +3,7 @@ import OhmAgentRuntime
 import OhmCore
 import OhmMemory
 import OhmPageProbe
+import Synchronization
 
 /// Ohm's browser tools over Ohm: Ask's agents see and drive the tabs of
 /// the person's own Spaces through it, the same on WebKit and Chromium,
@@ -214,7 +215,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await application.vault.auditLog.record(
             VaultAuditEntry(
                 spaceID: space.id,
-                origin: origin ?? "*",
+                origin: Self.sanitizedAuditOrigin(origin),
                 actor: agentClient ?? agentName,
                 action: .list,
                 outcome: .allowed,
@@ -222,6 +223,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             )
         )
         return items
+    }
+
+    private static func sanitizedAuditOrigin(_ raw: String?) -> String {
+        guard let raw else { return "*" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "*" }
+        if let url = VaultOriginMatcher.canonicalOrigin(from: trimmed) {
+            if let origin = ProbeScript.originString(for: url), origin != "null" {
+                return origin
+            }
+            if let host = url.host, !host.isEmpty {
+                return host.lowercased()
+            }
+        }
+        return "*"
     }
 
     private func committedVaultTarget(tabID: UUID) throws -> (SpaceModel, BrowserPage, URL, String) {
@@ -328,17 +344,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
         let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
-        let tabURL = committedURL.absoluteString
         guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
             throw OhmVaultError.credentialNotFound(credentialID)
         }
-        let matchingOrigins = credential.descriptor.origins.map(\.description)
-        let originMatched = matchingOrigins.contains { VaultOriginMatcher.originsMatch(tabURL, $0) }
+        let originMatched = credential.descriptor.origins.contains { origin in
+            guard let credURL = URL(string: origin.description) else { return false }
+            return VaultOriginMatcher.matchesForAgentFill(credentialURL: credURL, pageURL: committedURL)
+        }
         guard originMatched else {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
                     spaceID: space.id,
-                    origin: tabURL,
+                    origin: expectedOrigin,
                     credentialID: credentialID,
                     actor: agentClient ?? agentName,
                     action: .fillPassword,
@@ -347,7 +364,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 )
             )
             throw OhmVaultError.originMismatch(
-                tabOrigin: tabURL,
+                tabOrigin: expectedOrigin,
                 expectedOrigin: credential.descriptor.origin.description
             )
         }
@@ -355,7 +372,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             tabID: tabID,
             page: page,
             spaceID: space.id,
-            origin: tabURL,
+            origin: expectedOrigin,
             credentialID: credentialID,
             action: .fillPassword
         )
@@ -363,7 +380,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await application.vault.enforceAgentPolicy(
             credentialID: credentialID,
             in: space.id,
-            origin: tabURL,
+            origin: expectedOrigin,
             actionDescription: String(
                 localized: "Allow \(agentName) to sign in to \(credential.descriptor.origin.description)"),
             actor: agentClient ?? agentName,
@@ -390,7 +407,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
                     spaceID: space.id,
-                    origin: tabURL,
+                    origin: expectedOrigin,
                     credentialID: credentialID,
                     actor: agentClient ?? agentName,
                     action: .fillPassword,
@@ -402,10 +419,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
         }
         if raw?["error"] as? String == "origin_mismatch" {
+            let observedOrigin = ProbeScript.originString(for: page.live.documentURL) ?? ""
             await application.vault.auditLog.record(
                 VaultAuditEntry(
                     spaceID: space.id,
-                    origin: tabURL,
+                    origin: observedOrigin,
                     credentialID: credentialID,
                     actor: agentClient ?? agentName,
                     action: .fillPassword,
@@ -413,7 +431,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     detail: "Origin mismatch"
                 )
             )
-            throw OhmVaultError.originMismatch(tabOrigin: tabURL, expectedOrigin: expectedOrigin)
+            throw OhmVaultError.originMismatch(tabOrigin: observedOrigin, expectedOrigin: expectedOrigin)
         }
         let ok = (raw?["ok"] as? Bool) ?? false
         let filled = (raw?["filled"] as? [String]) ?? []
@@ -421,7 +439,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await application.vault.auditLog.record(
             VaultAuditEntry(
                 spaceID: space.id,
-                origin: tabURL,
+                origin: expectedOrigin,
                 credentialID: credentialID,
                 actor: agentClient ?? agentName,
                 action: .fillPassword,
@@ -438,18 +456,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
         let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
-        let tabURL = committedURL.absoluteString
         guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
             throw OhmVaultError.credentialNotFound(credentialID)
         }
-        let originMatched = credential.descriptor.origins.map(\.description).contains {
-            VaultOriginMatcher.originsMatch(tabURL, $0)
+        let originMatched = credential.descriptor.origins.contains { origin in
+            guard let credURL = URL(string: origin.description) else { return false }
+            return VaultOriginMatcher.matchesForAgentFill(credentialURL: credURL, pageURL: committedURL)
         }
         guard originMatched else {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
                     spaceID: space.id,
-                    origin: tabURL,
+                    origin: expectedOrigin,
                     credentialID: credentialID,
                     actor: agentClient ?? agentName,
                     action: .fillTOTP,
@@ -458,7 +476,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 )
             )
             throw OhmVaultError.originMismatch(
-                tabOrigin: tabURL,
+                tabOrigin: expectedOrigin,
                 expectedOrigin: credential.descriptor.origin.description
             )
         }
@@ -472,7 +490,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             tabID: tabID,
             page: page,
             spaceID: space.id,
-            origin: tabURL,
+            origin: expectedOrigin,
             credentialID: credentialID,
             action: .fillTOTP
         )
@@ -480,7 +498,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await application.vault.enforceAgentPolicy(
             credentialID: credentialID,
             in: space.id,
-            origin: tabURL,
+            origin: expectedOrigin,
             actionDescription: String(
                 localized:
                     "Allow \(agentName) to fill a verification code on \(credential.descriptor.origin.description)"),
@@ -506,7 +524,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
                     spaceID: space.id,
-                    origin: tabURL,
+                    origin: expectedOrigin,
                     credentialID: credentialID,
                     actor: agentClient ?? agentName,
                     action: .fillTOTP,
@@ -518,10 +536,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
         }
         if raw?["error"] as? String == "origin_mismatch" {
+            let observedOrigin = ProbeScript.originString(for: page.live.documentURL) ?? ""
             await application.vault.auditLog.record(
                 VaultAuditEntry(
                     spaceID: space.id,
-                    origin: tabURL,
+                    origin: observedOrigin,
                     credentialID: credentialID,
                     actor: agentClient ?? agentName,
                     action: .fillTOTP,
@@ -529,7 +548,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     detail: "Origin mismatch"
                 )
             )
-            throw OhmVaultError.originMismatch(tabOrigin: tabURL, expectedOrigin: expectedOrigin)
+            throw OhmVaultError.originMismatch(tabOrigin: observedOrigin, expectedOrigin: expectedOrigin)
         }
         let ok = (raw?["ok"] as? Bool) ?? false
         let filled = (raw?["filled"] as? [String]) ?? []
@@ -537,7 +556,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await application.vault.auditLog.record(
             VaultAuditEntry(
                 spaceID: space.id,
-                origin: tabURL,
+                origin: expectedOrigin,
                 credentialID: credentialID,
                 actor: agentClient ?? agentName,
                 action: .fillTOTP,
@@ -553,14 +572,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
-        let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
-        let tabURL = committedURL.absoluteString
+        let (space, page, _, expectedOrigin) = try committedVaultTarget(tabID: tabID)
         guard let record = try await application.vault.passkeyStore.passkeyRecord(id: credentialID, in: space.id) else {
             throw OhmVaultError.credentialNotFound(credentialID)
         }
-        try VaultOriginMatcher.validateRPID(record.metadata.rpId, forTabOrigin: tabURL)
+        try VaultOriginMatcher.validateRPID(record.metadata.rpId, forTabOrigin: expectedOrigin)
 
-        let policyOverride = application.vault.credentialPolicyOverride(for: credentialID)
+        final class VerificationFlag: Sendable {
+            private let verified = Atomic<Bool>(false)
+            func markVerified() { verified.store(true, ordering: .releasing) }
+            var isVerified: Bool { verified.load(ordering: .acquiring) }
+        }
+        let policyOverride = application.vault.credentialPolicyOverride(for: credentialID, in: space.id)
+        let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
             spaceID: space.id,
             isPrivateSpace: false,
@@ -568,13 +592,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             spaceDefaultPolicy: application.vault.spaceDefaultPolicy(for: space.id),
             policyOverride: { $0 == credentialID ? policyOverride : nil },
             actor: agentClient ?? agentName,
+            isAgentInitiated: true,
             isDeviceUnlocked: { OhmAgentVaultController.isSessionUnlocked() },
             requestConfirmation: { [agentName] rpId, userName in
-                await MainActor.run {
-                    _ = agentName
-                }
                 let reason = String(localized: "Allow \(agentName) to sign in to \(rpId) as \(userName) with passkey")
-                return await Self.authenticateDeviceOwner(reason: reason)
+                let approved = await Self.authenticateDeviceOwner(reason: reason)
+                if approved {
+                    didVerifyUser.markVerified()
+                }
+                return approved
             }
         )
 
@@ -583,7 +609,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // consumes this short-lived pre-authorization and signs the real challenge once.
         let authorized = try await application.vault.authenticator.authorizePasskey(
             rpId: record.metadata.rpId,
-            tabOrigin: tabURL,
+            tabOrigin: expectedOrigin,
             recordID: credentialID,
             context: context
         )
@@ -604,12 +630,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             credentialID: credentialID,
             action: .signPasskey
         )
-        application.vault.armPasskeyAssertion(
-            tabID: page.corePage.id,
-            credentialID: credentialID,
-            rpId: authorized.rpId,
-            preAuthorized: true
-        )
+        guard
+            application.vault.armPasskeyAssertion(
+                tabID: page.corePage.id,
+                credentialID: credentialID,
+                rpId: authorized.rpId,
+                origin: expectedOrigin,
+                preAuthorized: true,
+                preAuthorizedUserVerified: didVerifyUser.isVerified
+            )
+        else {
+            throw OhmVaultError.insecureOrigin(expectedOrigin)
+        }
 
         return VaultPasskeyResult(
             ok: true,
