@@ -133,6 +133,10 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         rejectStaleGeneration = enabled
     }
 
+    func setSnapshot(_ snapshot: AgentSnapshotResult) {
+        snapshotResult = snapshot
+    }
+
     func advanceSnapshotGeneration() {
         let next = snapshotResult.generation + 1
         snapshotResult = AgentSnapshotResult(
@@ -550,5 +554,134 @@ struct AgentToolSchemaHardeningTests {
         #expect(gensAfterFresh == [1, 2])
         let actionsAfterFresh = await bridge.recordedActions
         #expect(actionsAfterFresh.count == 1)
+    }
+
+    @Test("Older snapshot completing late does not downgrade cached generation or refs")
+    func olderSnapshotDoesNotDowngradeGeneration() async throws {
+        let bridge = HardeningTestBridge(url: "https://app.example/compose")
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let context = AgentPolicyContext(trustDialMode: .handsFree)
+        let tabID = bridge.tabID
+
+        let refV3 = PageRef(
+            raw: "g3-f0-e4",
+            generation: 3,
+            frameID: 0,
+            elementIndex: 4,
+            role: "button",
+            name: "Next",
+            tag: "button",
+            rect: CGRect(x: 10, y: 10, width: 80, height: 32),
+            fingerprint: "button|Next",
+            origin: "https://app.example",
+            isSensitive: false,
+            isEditable: false,
+            isSubmitLike: false
+        )
+        let refV2 = PageRef(
+            raw: "g2-f0-e4",
+            generation: 2,
+            frameID: 0,
+            elementIndex: 4,
+            role: "button",
+            name: "Stale Next",
+            tag: "button",
+            rect: CGRect(x: 10, y: 10, width: 80, height: 32),
+            fingerprint: "button|Stale Next",
+            origin: "https://app.example",
+            isSensitive: false,
+            isEditable: false,
+            isSubmitLike: false
+        )
+
+        let snapV3 = AgentSnapshotResult(
+            tree: "[e4] button \"Next\"", diff: "", generation: 3,
+            url: "https://app.example/compose", title: "Compose", refsCount: 1, refs: [refV3])
+        let snapV2 = AgentSnapshotResult(
+            tree: "[e4] button \"Stale Next\"", diff: "", generation: 2,
+            url: "https://app.example/compose", title: "Compose", refsCount: 1, refs: [refV2])
+
+        await dispatcher.recordPrewarmedSnapshot(snapV3, tabID: tabID, context: context)
+        await dispatcher.recordPrewarmedSnapshot(snapV2, tabID: tabID, context: context)
+
+        let result = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#),
+            context: context
+        )
+        #expect(!result.isError)
+        #expect(await bridge.recordedExpectedGenerations == [3])
+        #expect(await bridge.recordedActions.map(\.ref) == ["g3-f0-e4"])
+    }
+
+    @Test("browser_act binds canonical frame-qualified raw ref for approval and dispatch without bare collision")
+    func actBindsCanonicalFrameQualifiedRef() async throws {
+        let bridge = HardeningTestBridge(url: "https://app.example/frame")
+        let mainRef = PageRef(
+            raw: "g2-f0-e1",
+            generation: 2,
+            frameID: 0,
+            elementIndex: 1,
+            role: "button",
+            name: "Next",
+            tag: "button",
+            rect: CGRect(x: 10, y: 10, width: 80, height: 32),
+            fingerprint: "button|Next",
+            origin: "https://app.example",
+            isSensitive: false,
+            isEditable: false,
+            isSubmitLike: false
+        )
+        let iframeRef = PageRef(
+            raw: "g2-f2-e1",
+            generation: 2,
+            frameID: 2,
+            elementIndex: 1,
+            role: "button",
+            name: "Send",
+            tag: "button",
+            rect: CGRect(x: 20, y: 60, width: 80, height: 32),
+            fingerprint: "button|Send",
+            origin: "https://app.example",
+            isSensitive: false,
+            isEditable: false,
+            isSubmitLike: true
+        )
+        await bridge.setSnapshot(
+            AgentSnapshotResult(
+                tree: "[f2e1] button \"Send\"\n[e1] button \"Next\"",
+                diff: "", generation: 2, url: "https://app.example/frame", title: "Frame",
+                refsCount: 2, refs: [iframeRef, mainRef])
+        )
+
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let context = AgentPolicyContext(
+            trustDialMode: .ask,
+            approvalHandler: { request in
+                await bridge.recordApproval(request)
+                return true
+            }
+        )
+
+        _ = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"), context: context)
+
+        // Bare "e1" must resolve to the main frame ref even though the iframe ref appeared first.
+        let mainResult = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e1","action":"click"}"#),
+            context: context
+        )
+        #expect(!mainResult.isError)
+        #expect(await bridge.seenApprovalRequests.isEmpty)
+        #expect(await bridge.recordedActions.map(\.ref) == ["g2-f0-e1"])
+
+        // Frame-qualified "f2e1" must bind canonical raw ref "g2-f2-e1" in both approval and bridge.act.
+        let frameResult = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"f2e1","action":"click"}"#),
+            context: context
+        )
+        #expect(!frameResult.isError)
+        let approvals = await bridge.seenApprovalRequests
+        #expect(approvals.count == 1)
+        #expect(approvals[0].ref == "g2-f2-e1")
+        #expect(await bridge.recordedActions.map(\.ref) == ["g2-f0-e1", "g2-f2-e1"])
     }
 }

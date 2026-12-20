@@ -27,7 +27,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let fetchTimeout: Duration = .seconds(90)
     private static let loadTimeout: Duration = .seconds(8)
     private static let inputTimeout: Duration = .seconds(10)
-    private static let maxStoredGenerationsPerTab = 8
     private static let untrustedNote =
         "The page's engine took the input as script events, which some pages ignore. If nothing changed, try another way."
 
@@ -42,9 +41,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// tells it from Ohm's other ones.
     private let agentName: String
     private let agentClient: String?
-    /// The refs and outline of each tab's latest snapshot, plus bounded per-generation ref maps.
+    /// The refs, generation, and outline of each tab's latest snapshot.
     private var refs: [UUID: [PageRef]] = [:]
-    private var refsByGeneration: [UUID: [Int: [PageRef]]] = [:]
     private var latestGenerationByTab: [UUID: Int] = [:]
     private var trees: [UUID: String] = [:]
     private var generation = 0
@@ -1069,18 +1067,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let snapshot = try await probe(page).snapshot(
             generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
             rootRef: rootRef, previousTree: trees[tabID])
-        var history = refsByGeneration[tabID] ?? [:]
-        history[snapshot.generation] = snapshot.refs
-        if history.count > Self.maxStoredGenerationsPerTab {
-            for oldest in history.keys.sorted().prefix(history.count - Self.maxStoredGenerationsPerTab) {
-                history.removeValue(forKey: oldest)
-            }
-        }
-        refsByGeneration[tabID] = history
         if let current = latestGenerationByTab[tabID], snapshot.generation < current {
             return AgentSnapshotResult(snapshot: snapshot)
         }
-        refs[tabID] = snapshot.refs
+        if rootRef != nil, latestGenerationByTab[tabID] == snapshot.generation, let known = refs[tabID] {
+            let scoped = Set(snapshot.refs.map(\.raw))
+            refs[tabID] = known.filter { !scoped.contains($0.raw) } + snapshot.refs
+        } else {
+            refs[tabID] = snapshot.refs
+        }
         latestGenerationByTab[tabID] = snapshot.generation
         trees[tabID] = snapshot.tree
         return AgentSnapshotResult(snapshot: snapshot)
@@ -1110,23 +1105,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
     ) async throws -> AgentActResult {
         let page = try page(tabID)
-        let resolvedRefs: [PageRef]?
-        if let expectedGeneration {
-            let currentGeneration = latestGenerationByTab[tabID]
-            guard currentGeneration == expectedGeneration else {
-                let currentText = currentGeneration.map(String.init) ?? "none"
-                throw BrowserBridgeError.scriptError(
-                    "Snapshot reference \(ref) is stale (expected generation \(expectedGeneration), current is \(currentText)). Take a fresh snapshot."
-                )
+        try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
+        let currentRefs = refs[tabID]
+        let known =
+            currentRefs?.first { $0.raw == ref }
+            ?? currentRefs?.first {
+                ($0.frameID == 0 && "e\($0.elementIndex)" == ref)
+                    || ($0.frameID > 0 && "f\($0.frameID)e\($0.elementIndex)" == ref)
             }
-            resolvedRefs = refsByGeneration[tabID]?[expectedGeneration]
-        } else {
-            resolvedRefs = latestGenerationByTab[tabID].flatMap { refsByGeneration[tabID]?[$0] } ?? refs[tabID]
-        }
-        let known = resolvedRefs?.first {
-            $0.raw == ref || "e\($0.elementIndex)" == ref
-                || ($0.frameID > 0 && "f\($0.frameID)e\($0.elementIndex)" == ref)
-        }
         if let expectedGeneration, known == nil {
             throw BrowserBridgeError.scriptError(
                 "Snapshot reference \(ref) was not found in generation \(expectedGeneration). Take a fresh snapshot."
@@ -1143,6 +1129,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         {
             (result, trusted) = native
         } else {
+            try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
             result = try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin)
         }
         if result.navigatedURL != nil { forget(tabID) }
@@ -1531,12 +1518,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             // contentEditable rich-text editors (ProseMirror, Quill, Slate, Docs) and embedded iframes.
             guard focused == "contenteditable" || focused == "iframe" else { return nil }
         }
-        if let expectedGeneration, latestGenerationByTab[tabID] != expectedGeneration {
-            let currentText = latestGenerationByTab[tabID].map(String.init) ?? "none"
-            throw BrowserBridgeError.scriptError(
-                "Snapshot reference \(ref) is stale (expected generation \(expectedGeneration), current is \(currentText)). Take a fresh snapshot."
-            )
-        }
+        try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let point = PagePoint(x: rect.midX, y: rect.midY)
         if case .click = kind { page.pointAgent(at: point, presses: true) }
         if case .hover = kind { page.pointAgent(at: point, presses: false) }
@@ -1745,9 +1727,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
+    private func ensureSnapshotGeneration(_ expectedGeneration: Int?, for tabID: UUID, ref: String) throws {
+        guard let expectedGeneration else { return }
+        let currentGeneration = latestGenerationByTab[tabID]
+        guard currentGeneration == expectedGeneration else {
+            let currentText = currentGeneration.map(String.init) ?? "none"
+            throw BrowserBridgeError.scriptError(
+                "Snapshot reference \(ref) is stale (expected generation \(expectedGeneration), current is \(currentText)). Take a fresh snapshot."
+            )
+        }
+    }
+
     private func forget(_ tabID: UUID) {
         refs[tabID] = nil
-        refsByGeneration[tabID] = nil
         latestGenerationByTab[tabID] = nil
         trees[tabID] = nil
     }

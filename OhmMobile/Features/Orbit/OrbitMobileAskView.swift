@@ -35,12 +35,15 @@ struct OrbitMobileAskView: View {
         Group {
             if let intelligence = ohm?.intelligence {
                 let state = resolvedSpaceState
+                let lockedIDs = lockedSpaceIDs
                 OrbitMobileAskContent(
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
                     showsHeader: showsHeader,
                     space: state.space,
                     isPrivateBrowsing: state.isPrivate,
+                    lockedSpaceIDs: lockedIDs,
+                    spaceIDForTab: spaceIDForTab,
                     pageContext: state.isPrivate ? nil : pageContext,
                     bottomOverlayInset: bottomOverlayInset,
                     onOpenDevicesSettings: onOpenDevicesSettings
@@ -98,6 +101,31 @@ struct OrbitMobileAskView: View {
         }
         return (candidate, false)
     }
+
+    private var lockedSpaceIDs: Set<UUID> {
+        guard let core else { return [] }
+        var locked = Set<UUID>()
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where space.settings.requiresAuthentication {
+                let unlocked =
+                    core.state.spaceAccess.first(where: { $0.key.spaceID == space.id })?.value.isUnlocked == true
+                if !unlocked {
+                    locked.insert(space.id)
+                }
+            }
+        }
+        return locked
+    }
+
+    private func spaceIDForTab(_ tabID: UUID) -> UUID? {
+        guard let core else { return nil }
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
+        }
+        return nil
+    }
 }
 
 private struct OrbitMobileAskContent: View {
@@ -117,9 +145,16 @@ private struct OrbitMobileAskContent: View {
     let showsHeader: Bool
     let space: SpaceModel?
     let isPrivateBrowsing: Bool
+    let lockedSpaceIDs: Set<UUID>
+    let spaceIDForTab: (UUID) -> UUID?
     let pageContext: BrowserAskPageContext?
     let bottomOverlayInset: CGFloat
     let onOpenDevicesSettings: (() -> Void)?
+
+    private var isSpaceLocked: (UUID) -> Bool {
+        let locked = lockedSpaceIDs
+        return { locked.contains($0) }
+    }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -182,8 +217,10 @@ private struct OrbitMobileAskContent: View {
     }
 
     private var activeThread: BrowserAskThread? {
-        if let selected = ask.selectedThread { return selected }
-        return ask.threads.first
+        if let selected = ask.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
+            return selected
+        }
+        return ask.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab).first
     }
 
     private var defaultMacID: UUID? {
@@ -251,7 +288,11 @@ private struct OrbitMobileAskContent: View {
         HStack(spacing: 8) {
             Menu {
                 let layout = AskSidebarRowLayoutStore.shared.layout
-                let buckets = ask.triageBuckets(workingShelfEnabled: layout.workingShelfEnabled)
+                let buckets = ask.triageBuckets(
+                    workingShelfEnabled: layout.workingShelfEnabled,
+                    isSpaceLocked: isSpaceLocked,
+                    spaceIDForTab: spaceIDForTab
+                )
 
                 if !buckets.pinned.isEmpty {
                     Section("Pinned") {
@@ -365,7 +406,7 @@ private struct OrbitMobileAskContent: View {
 
     private func threadMenuButton(_ thread: BrowserAskThread) -> some View {
         Button {
-            ask.selectThread(thread.id)
+            ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
         } label: {
             let badge =
                 thread.pendingApproval != nil
@@ -729,9 +770,10 @@ private struct OrbitMobileAskContent: View {
         guard !isPrivateBrowsing else { return }
         let mac = defaultMacID
         let thread =
-            ask.threads.first { $0.turns.isEmpty && $0.hostDeviceID == mac }
+            ask.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+            .first { $0.turns.isEmpty && $0.hostDeviceID == mac }
             ?? ask.startThread(on: mac)
-        ask.selectedThreadID = thread.id
+        ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
     }
 
     private func retryActiveHost() {
@@ -748,7 +790,7 @@ private struct OrbitMobileAskContent: View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isActiveHostOffline else { return }
         let thread = activeThread ?? ask.startThread(on: defaultMacID)
-        ask.selectedThreadID = thread.id
+        ask.selectThread(thread.id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
         ask.send(trimmed, in: thread.id, page: attachesPage ? pageContext : nil)
         ask.setDraft("", for: thread.id)
         scrollToBottomRequest += 1

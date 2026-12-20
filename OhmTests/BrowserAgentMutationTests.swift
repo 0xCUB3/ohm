@@ -92,4 +92,28 @@ final class BrowserAgentMutationTests: XCTestCase {
         await fixture.assertRefused("delete_history", arguments)
         XCTAssertTrue(fixture.space.history.entries.contains { $0.url == url.absoluteString })
     }
+
+    /// A link that disconnects before session creation never spawns a session
+    /// begin task or registers an orphaned core session.
+    func testDisconnectBeforeSessionCreationDoesNotRegisterOrphanedSession() async throws {
+        let fixture = try BrowserAgentFixture()
+        var descriptors: [Int32] = [0, 0]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
+            throw POSIXError(.EIO)
+        }
+        Darwin.close(descriptors[1])
+        let peer = BrowserAgentPeer(helperProcessID: getpid(), agent: nil)
+        let disconnectedLink = BrowserMacAgents.Link(
+            connection: BrowserAgentConnection(descriptor: descriptors[0], peer: peer))
+        disconnectedLink.isAttached = true
+        disconnectedLink.isDisconnected = true
+
+        let sessionsBefore = fixture.core.state.agentSessions.map(\.sessionID)
+        fixture.agents.call(1, name: "list_spaces", arguments: .object([:]), from: disconnectedLink)
+        await Task.yield()
+
+        XCTAssertNil(disconnectedLink.beginning)
+        XCTAssertNil(disconnectedLink.sessionID)
+        XCTAssertEqual(fixture.core.state.agentSessions.map(\.sessionID), sessionsBefore)
+    }
 }

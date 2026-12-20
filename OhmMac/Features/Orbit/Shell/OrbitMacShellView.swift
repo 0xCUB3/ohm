@@ -301,6 +301,7 @@ struct OrbitMacShellView: View {
             }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, lockedIDs in
                 agentBeads.lockedSpaceIDs = lockedIDs
+                agentBeads.spaceIDForTab = spaceIDForTab
                 if let activeSpaceID = model.browser.shownSpace?.id, lockedIDs.contains(activeSpaceID) {
                     quickSwitcher.cancel()
                     model.chrome.dismissCommandPalette()
@@ -310,7 +311,11 @@ struct OrbitMacShellView: View {
                 }
                 if let drawerID = drawerSelectedThreadID,
                     let ask = ohm?.intelligence?.ask,
-                    ask.visibleThread(id: drawerID, isSpaceLocked: { lockedIDs.contains($0) }) == nil
+                    ask.visibleThread(
+                        id: drawerID,
+                        isSpaceLocked: { lockedIDs.contains($0) },
+                        spaceIDForTab: spaceIDForTab
+                    ) == nil
                 {
                     drawerSelectedThreadID = nil
                     if showsAskDrawer { closeAskDrawer(settles: false) }
@@ -1010,6 +1015,15 @@ struct OrbitMacShellView: View {
         )
     }
 
+    private func spaceIDForTab(_ tabID: UUID) -> UUID? {
+        for workspace in model.browser.core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
+        }
+        return nil
+    }
+
     private func toggleAskDrawer() {
         guard canShowAskDrawer else { return }
         if isAskDrawerVisible {
@@ -1022,10 +1036,13 @@ struct OrbitMacShellView: View {
             // or open a clean draft (`nil`) without inserting a phantom "New Thread" into the sidebar.
             if let tabID = model.browser.shownTab?.id {
                 if let remembered = lastDrawerThreadByTabID[tabID],
-                    ask?.visibleThread(id: remembered, isSpaceLocked: isSpaceLocked) != nil
+                    ask?.visibleThread(
+                        id: remembered, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
+                    ) != nil
                 {
                     drawerSelectedThreadID = remembered
-                } else if let bound = ask?.thread(boundToTab: tabID, isSpaceLocked: isSpaceLocked),
+                } else if let bound = ask?.thread(
+                    boundToTab: tabID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab),
                     !bound.turns.isEmpty
                 {
                     drawerSelectedThreadID = bound.id
@@ -1046,7 +1063,9 @@ struct OrbitMacShellView: View {
     private func openUnifiedNewTab() {
         guard !model.selectedSpaceIsLocked else { return }
         if !model.browser.isPrivateBrowsing, ohm != nil {
-            ohm?.activate().ask.selectThread(nil)
+            let lockedIDs = model.lockedSpaceIDs
+            ohm?.activate().ask.selectThread(
+                nil, isSpaceLocked: { lockedIDs.contains($0) }, spaceIDForTab: spaceIDForTab)
             model.openNewTab()
         } else {
             openCommandPalette(mode: .search, opensInNewTab: true)
@@ -1058,10 +1077,13 @@ struct OrbitMacShellView: View {
         let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
         guard !model.browser.isPrivateBrowsing,
             !model.selectedSpaceIsLocked,
-            ohm?.intelligence?.ask.visibleThread(id: threadID, isSpaceLocked: isSpaceLocked) != nil
+            ohm?.intelligence?.ask.visibleThread(
+                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
+            ) != nil
         else { return }
         if model.isShowingAskSurface {
-            ohm?.activate().ask.selectThread(threadID, isSpaceLocked: isSpaceLocked)
+            ohm?.activate().ask.selectThread(
+                threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
             agentBeads.closeCard()
             agentBeads.dismissUrgentPopover()
             return
@@ -1077,7 +1099,9 @@ struct OrbitMacShellView: View {
         let lockedIDs = model.lockedSpaceIDs
         let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
         guard canShowAskDrawer,
-            ohm?.intelligence?.ask.visibleThread(id: threadID, isSpaceLocked: isSpaceLocked) != nil
+            ohm?.intelligence?.ask.visibleThread(
+                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
+            ) != nil
         else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
         _ = ohm?.activate()
@@ -1129,10 +1153,15 @@ struct OrbitMacShellView: View {
     private func openAskInTab(threadID: UUID) {
         let lockedIDs = model.lockedSpaceIDs
         let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
-        guard ohm?.intelligence?.ask.visibleThread(id: threadID, isSpaceLocked: isSpaceLocked) != nil else { return }
+        guard
+            ohm?.intelligence?.ask.visibleThread(
+                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
+            ) != nil
+        else { return }
         if showsAskDrawer { closeAskDrawer(settles: false) }
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
-        ohm?.activate().ask.selectThread(threadID, isSpaceLocked: isSpaceLocked)
+        ohm?.activate().ask.selectThread(
+            threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
         if !model.isShowingAskSurface {
             if let existing = model.browser.shownSpace?.tabs.models.first(where: {
                 $0.isStartPage || $0.nativeView == .ask

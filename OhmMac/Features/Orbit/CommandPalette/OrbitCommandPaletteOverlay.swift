@@ -208,12 +208,13 @@ struct OrbitCommandPaletteOverlay: View {
             }
         }
         .onChange(of: model.lockedSpaceIDs) { _, lockedIDs in
+            searchEngine.clear()
+            selectedIndex = 0
+            hoveredIndex = nil
+            allowsInlineCompletion = false
             if let spaceID = model.browser.shownSpace?.id, lockedIDs.contains(spaceID) {
                 clearAndDismissForLock()
             } else if controller.isPresented {
-                selectedIndex = 0
-                hoveredIndex = nil
-                allowsInlineCompletion = false
                 scheduleSearchRefresh(for: controller.query)
             }
         }
@@ -509,17 +510,59 @@ struct OrbitCommandPaletteOverlay: View {
         )
     }
 
-    private func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
+    static func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem, in model: BrowserRootModel) -> Bool {
         guard let space = model.browser.shownSpace, !model.spaceAccess.isLocked(space) else { return false }
+        let spaces = model.browser.spaceModels
+        let lockedSpaces = spaces.filter(model.spaceAccess.isLocked)
+        let unlockedSpaces = spaces.filter { !model.spaceAccess.isLocked($0) }
+        let lockedIDs = Set(lockedSpaces.map(\.id))
+
         switch item.action {
         case .switchToTab(let tabID):
-            return !model.browser.spaceModels.contains { candidate in
-                model.spaceAccess.isLocked(candidate)
-                    && (candidate.tabs.models.contains { $0.id == tabID } || candidate.folders.model(tabID) != nil)
+            return !lockedSpaces.contains { candidate in
+                candidate.tabs.model(tabID) != nil || candidate.folders.model(tabID) != nil
             }
-        case .copyText, .switchToSpace, .commitDirect, .commitPick, .openAddress:
+        case .switchToSpace(let targetSpaceID, let commit):
+            return !lockedIDs.contains(targetSpaceID) && !lockedIDs.contains(commit.origin.spaceID)
+        case .commitDirect(let commit), .commitPick(let commit, _):
+            guard !lockedIDs.contains(commit.origin.spaceID) else { return false }
+            switch commit.target {
+            case .paletteArchiveTarget(let archiveTarget):
+                return !lockedSpaces.contains { candidate in
+                    candidate.archive.entries.contains { $0.tab.id == archiveTarget.tabID }
+                }
+            case .paletteTabTarget(let tabTarget):
+                return !lockedSpaces.contains { candidate in
+                    candidate.tabs.model(tabTarget.tabID) != nil || candidate.folders.model(tabTarget.tabID) != nil
+                }
+            case .paletteSpaceTarget(let spaceTarget):
+                return !lockedIDs.contains(spaceTarget.spaceID)
+            case .paletteAddressTarget(let addressTarget):
+                guard item.kind == .history else { return true }
+                return isHistoryURLAllowed(
+                    addressTarget.address, lockedSpaces: lockedSpaces, unlockedSpaces: unlockedSpaces)
+            }
+        case .openAddress(let address):
+            guard item.kind == .history else { return true }
+            return isHistoryURLAllowed(address, lockedSpaces: lockedSpaces, unlockedSpaces: unlockedSpaces)
+        case .copyText:
             return true
         }
+    }
+
+    private static func isHistoryURLAllowed(
+        _ url: String,
+        lockedSpaces: [SpaceModel],
+        unlockedSpaces: [SpaceModel]
+    ) -> Bool {
+        if unlockedSpaces.contains(where: { $0.history.entries.contains { $0.url == url } }) {
+            return true
+        }
+        return !lockedSpaces.contains(where: { $0.history.entries.contains { $0.url == url } })
+    }
+
+    private func isNavigationItemAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
+        Self.isNavigationItemAllowed(item, in: model)
     }
 
     private func buildSearchItems() -> [OrbitPaletteItem] {

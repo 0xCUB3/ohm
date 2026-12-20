@@ -7,15 +7,38 @@ struct OrbitMobileAgentBeadsPill: View {
     var isBlocked: Bool = false
     let onOpenAsk: () -> Void
 
+    @Environment(OhmKernel.self) private var core: OhmKernel?
     @Environment(\.colorScheme) private var colorScheme
     @State private var isSheetPresented = false
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
 
+    private var lockedSpaceIDs: Set<UUID> {
+        guard let core else { return [] }
+        var locked = Set<UUID>()
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where OrbitMobileTokens.isSpaceLocked(space, in: core) {
+                locked.insert(space.id)
+            }
+        }
+        return locked
+    }
+
+    private func spaceIDForTab(_ tabID: UUID) -> UUID? {
+        guard let core else { return nil }
+        for workspace in core.state.workspaces.values {
+            for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                return space.id
+            }
+        }
+        return nil
+    }
+
     private var liveThreads: [BrowserAskThread] {
         guard !isBlocked, let ask else { return [] }
-        return ask.threads
-            .filter { !$0.isArchived && ($0.pendingApproval != nil || $0.isRunning) }
+        let locked = lockedSpaceIDs
+        return ask.visibleThreads(isSpaceLocked: { locked.contains($0) }, spaceIDForTab: spaceIDForTab)
+            .filter { $0.pendingApproval != nil || $0.isRunning }
             .sorted { lhs, rhs in
                 let lp = lhs.pendingApproval != nil ? 1 : 0
                 let rp = rhs.pendingApproval != nil ? 1 : 0
@@ -69,7 +92,12 @@ struct OrbitMobileAgentBeadsPill: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Button {
                                         guard !isBlocked else { return }
-                                        ask?.selectThread(thread.id)
+                                        let locked = lockedSpaceIDs
+                                        ask?.selectThread(
+                                            thread.id,
+                                            isSpaceLocked: { locked.contains($0) },
+                                            spaceIDForTab: spaceIDForTab
+                                        )
                                         isSheetPresented = false
                                         onOpenAsk()
                                     } label: {

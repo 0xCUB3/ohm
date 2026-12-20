@@ -141,6 +141,17 @@ final class OhmMacExternalAgentHost {
                 }
             }
             let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: folder.appending(path: "mcp.key"))
+            guard mkdir(artifacts.path, 0o700) == 0 else {
+                let err = errno
+                throw OhmUnixMCPError.directoryPermissionFailed(artifacts.path + " (\(String(cString: strerror(err))))")
+            }
+            var dirStat = stat()
+            guard lstat(artifacts.path, &dirStat) == 0, (dirStat.st_mode & S_IFMT) == S_IFDIR,
+                dirStat.st_uid == geteuid()
+            else {
+                throw OhmUnixMCPError.directoryPermissionFailed(artifacts.path)
+            }
+            ownedArtifacts = (url: artifacts, dev: dirStat.st_dev, ino: dirStat.st_ino)
             let server = OhmUnixMCPServer(
                 socketURL: socket, sessionNonce: key,
                 dispatcherFactory: { [weak self] identity in
@@ -152,21 +163,17 @@ final class OhmMacExternalAgentHost {
                 policyContextProvider: { [weak self] in
                     await self?.policy() ?? AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
                 })
-            try await server.start()
+            do {
+                try await server.start()
+            } catch {
+                removeOwnedArtifacts()
+                throw error
+            }
             var sockStat = stat()
             if lstat(socket.path, &sockStat) == 0 && (sockStat.st_mode & S_IFMT) == S_IFSOCK {
                 startedSocket = (path: socket.path, dev: sockStat.st_dev, ino: sockStat.st_ino)
             }
-            guard mkdir(artifacts.path, 0o700) == 0 else {
-                let err = errno
-                await server.stop()
-                unlinkStartedSocket()
-                throw OhmUnixMCPError.directoryPermissionFailed(artifacts.path + " (\(String(cString: strerror(err))))")
-            }
-            var dirStat = stat()
-            if lstat(artifacts.path, &dirStat) == 0 && (dirStat.st_mode & S_IFMT) == S_IFDIR {
-                ownedArtifacts = (url: artifacts, dev: dirStat.st_dev, ino: dirStat.st_ino)
-            }
+            sweepStaleArtifacts(in: folder, keeping: artifacts.lastPathComponent)
             self.server = server
             application.ohm.commandLineFailure = nil
         } catch {
@@ -210,6 +217,21 @@ final class OhmMacExternalAgentHost {
             try? FileManager.default.removeItem(at: owned.url)
         }
         ownedArtifacts = nil
+    }
+
+    private func sweepStaleArtifacts(in folder: URL, keeping currentName: String) {
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+        let uid = geteuid()
+        for name in names where name != currentName && (name == "artifacts" || name.hasPrefix("artifacts-")) {
+            let entryURL = folder.appending(path: name, directoryHint: .isDirectory)
+            var entryStat = stat()
+            guard lstat(entryURL.path, &entryStat) == 0,
+                (entryStat.st_mode & S_IFMT) == S_IFDIR,
+                entryStat.st_uid == uid
+            else { continue }
+            try? fm.removeItem(at: entryURL)
+        }
     }
 
     // MARK: - Actions - Clients

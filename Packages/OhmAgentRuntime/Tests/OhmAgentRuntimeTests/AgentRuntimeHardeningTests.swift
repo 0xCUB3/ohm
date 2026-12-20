@@ -756,4 +756,47 @@ struct AgentRuntimeHardeningTests {
         await owner.stop()
         #expect(lstat(socketURL.path, &sockStat) != 0)
     }
+
+    @Test("OhmUnixMCPServer fails closed when bound socket identity is missing or replaced")
+    func mcpServerUnlinkFailsClosedOnMissingOrReplacedIdentity() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-sock-id-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #expect(chmod(dir.path, 0o700) == 0)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let socketURL = dir.appendingPathComponent("mcp.sock")
+        let owner = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher())
+        try await owner.start()
+
+        // Missing identity must refuse to unlink an existing socket.
+        #expect(!OhmUnixMCPServer.unlinkIfMatching(path: socketURL.path, identity: nil))
+        var sockStat = stat()
+        #expect(lstat(socketURL.path, &sockStat) == 0)
+        let originalIdentity = (dev: sockStat.st_dev, ino: sockStat.st_ino)
+
+        // Replacing the socket at the same path changes the inode; owner.stop() must leave the replacement intact.
+        unlink(socketURL.path)
+        let replacement = OhmUnixMCPServer(socketURL: socketURL, dispatcher: AgentToolDispatcher())
+        try await replacement.start()
+
+        #expect(!OhmUnixMCPServer.unlinkIfMatching(path: socketURL.path, identity: originalIdentity))
+        await owner.stop()
+
+        var replacementStat = stat()
+        #expect(lstat(socketURL.path, &replacementStat) == 0)
+        #expect((replacementStat.st_mode & S_IFMT) == S_IFSOCK)
+        #expect(replacementStat.st_ino != originalIdentity.ino)
+        #expect(await replacement.isListening)
+
+        // Regular files must never be unlinked even if a matching identity were passed.
+        let fileURL = dir.appendingPathComponent("plain.txt")
+        try Data("keep".utf8).write(to: fileURL)
+        var fileStat = stat()
+        #expect(lstat(fileURL.path, &fileStat) == 0)
+        #expect(!OhmUnixMCPServer.unlinkIfMatching(path: fileURL.path, identity: (fileStat.st_dev, fileStat.st_ino)))
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+
+        await replacement.stop()
+        #expect(lstat(socketURL.path, &replacementStat) != 0)
+    }
 }

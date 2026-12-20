@@ -46,7 +46,6 @@ final class BrowserDesktopWebView: WKWebView {
         getter: "WKPageRubberBandsAtLeft", setter: "WKPageSetRubberBandsAtLeft")
     private static let rightRubberBandEdge = rubberBandEdge(
         getter: "WKPageRubberBandsAtRight", setter: "WKPageSetRubberBandsAtRight")
-    private static let copyLinkMenuItemIdentifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierCopyLink")
     private static let utf16PlainTextPasteboardType = NSPasteboard.PasteboardType("public.utf16-external-plain-text")
     private static let webURLsWithTitlesPasteboardType = NSPasteboard.PasteboardType("WebURLsWithTitlesPboardType")
     private static let webKitCustomPasteboardDataType = NSPasteboard.PasteboardType(
@@ -56,6 +55,20 @@ final class BrowserDesktopWebView: WKWebView {
     private static let secondaryLinkPasteboardTypes: Set<NSPasteboard.PasteboardType> = [
         webKitCustomPasteboardDataType, webArchivePasteboardType, legacyWebArchivePasteboardType,
     ]
+    private static let filePromisePasteboardTypes: Set<NSPasteboard.PasteboardType> = [
+        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-content-type"),
+        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url"),
+        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-suggested-file-name"),
+        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-name"),
+        NSPasteboard.PasteboardType("NSFilesPromisePboardType"),
+        NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData"),
+    ]
+    private static let htmlHrefAttributeRegex = try! NSRegularExpression(
+        pattern: #"(?i)(\bhref\s*=\s*)(["'])([^"']*)\2"#
+    )
+    private static let htmlTextNodeRegex = try! NSRegularExpression(
+        pattern: #"(?<=>)(\s*)([^<]*?)(\s*)(?=<)"#
+    )
     private static let externalDragLifetime: TimeInterval = 2.0
 
     // MARK: - Variables
@@ -120,7 +133,7 @@ final class BrowserDesktopWebView: WKWebView {
         }
         let result = sanitizeDraggingItems(items, fallbackLink: pending, core: core)
         let session = super.beginDraggingSession(with: result.items, event: event, source: source)
-        if result.hasOpaqueItem || pending != nil {
+        if !result.hasFilePromise && (result.hasOpaqueItem || pending != nil) {
             sanitizeDraggingPasteboard(session.draggingPasteboard, fallbackLink: pending, core: core)
         }
         return session
@@ -269,6 +282,12 @@ final class BrowserDesktopWebView: WKWebView {
             } ?? menuHost.pageOnlyContextMenuActions(),
             host: menuHost, view: self
         ).insert(into: menu, leading: newTab)
+        Self.configureCopyLinkItem(
+            in: menu,
+            linkURL: context?.linkURL,
+            target: self,
+            action: #selector(copyLink(_:))
+        )
         guard let context else { return }
         if context.isEditable, let paste = menu.webKitPasteItem {
             let item = NSMenuItem(
@@ -286,11 +305,25 @@ final class BrowserDesktopWebView: WKWebView {
             item.action = #selector(downloadImage(_:))
             item.representedObject = imageDownloadURL
         }
-        if let linkURL = context.linkURL,
-            let item = menu.items.first(where: { $0.identifier == Self.copyLinkMenuItemIdentifier })
-        {
-            item.target = self
-            item.action = #selector(copyLink(_:))
+    }
+
+    /// Rebinds WebKit's native Copy Link item to Ohm's Super Copy action when a
+    /// validated link capture exists, or removes it (fail closed) otherwise.
+    static func configureCopyLinkItem(
+        in menu: NSMenu,
+        linkURL: URL?,
+        target: AnyObject,
+        action: Selector
+    ) {
+        guard let linkURL else {
+            for item in menu.items.reversed() where item.identifier == .copyLink {
+                menu.removeItem(at: menu.index(of: item))
+            }
+            return
+        }
+        for item in menu.items where item.identifier == .copyLink {
+            item.target = target
+            item.action = action
             item.representedObject = linkURL
         }
     }
@@ -331,14 +364,23 @@ final class BrowserDesktopWebView: WKWebView {
 
     private func sanitizeDraggingItems(
         _ items: [NSDraggingItem], fallbackLink: (url: URL, label: String?)?, core: OhmKernel
-    ) -> (items: [NSDraggingItem], hasOpaqueItem: Bool) {
+    ) -> (items: [NSDraggingItem], hasOpaqueItem: Bool, hasFilePromise: Bool) {
         var sanitized: [NSDraggingItem] = []
         sanitized.reserveCapacity(items.count)
         var hasOpaqueItem = false
+        var hasFilePromise = false
 
         for draggingItem in items {
-            if let pasteboardItem = draggingItem.item as? NSPasteboardItem {
-                if let replacement = sanitizedPasteboardItem(pasteboardItem, fallbackLink: fallbackLink, core: core) {
+            if draggingItem.item is NSFilePromiseProvider {
+                hasFilePromise = true
+                sanitized.append(draggingItem)
+            } else if let pasteboardItem = draggingItem.item as? NSPasteboardItem {
+                if Self.hasFilePromiseType(pasteboardItem) {
+                    hasFilePromise = true
+                    sanitized.append(draggingItem)
+                } else if let replacement = sanitizedPasteboardItem(
+                    pasteboardItem, fallbackLink: fallbackLink, core: core)
+                {
                     if let replacement {
                         let updated = NSDraggingItem(pasteboardWriter: replacement)
                         updated.draggingFrame = draggingItem.draggingFrame
@@ -379,13 +421,18 @@ final class BrowserDesktopWebView: WKWebView {
                 sanitized.append(draggingItem)
             }
         }
-        return (sanitized, hasOpaqueItem)
+        return (sanitized, hasOpaqueItem, hasFilePromise)
     }
 
     private func sanitizeDraggingPasteboard(
         _ pasteboard: NSPasteboard, fallbackLink: (url: URL, label: String?)?, core: OhmKernel
     ) {
         guard let existingItems = pasteboard.pasteboardItems, !existingItems.isEmpty else { return }
+        // Never clear a pasteboard carrying file promises (e.g. image drags to Finder),
+        // because clearing drops the underlying NSFilePromiseProvider delegate.
+        if existingItems.contains(where: Self.hasFilePromiseType) {
+            return
+        }
         var changed = false
         var replacements: [NSPasteboardItem] = []
         replacements.reserveCapacity(existingItems.count)
@@ -405,6 +452,10 @@ final class BrowserDesktopWebView: WKWebView {
         if !replacements.isEmpty {
             pasteboard.writeObjects(replacements)
         }
+    }
+
+    private static func hasFilePromiseType(_ item: NSPasteboardItem) -> Bool {
+        item.types.contains { filePromisePasteboardTypes.contains($0) }
     }
 
     /// Returns `.none` when no sanitization is needed, `.some(nil)` when the item must be dropped
@@ -519,17 +570,10 @@ final class BrowserDesktopWebView: WKWebView {
                 continue
             }
             if type == .html, let rawHTML = item.string(forType: type) {
-                if droppedRawURLs.contains(where: {
-                    rawHTML.contains($0) || rawHTML.contains(Self.htmlEscaped($0))
-                }) {
+                if Self.htmlContainsExactURL(rawHTML, urls: droppedRawURLs) {
                     continue
                 }
-                var updatedHTML = rawHTML
-                for (raw, cleaned) in urlReplacements {
-                    updatedHTML = updatedHTML.replacingOccurrences(of: raw, with: cleaned)
-                    updatedHTML = updatedHTML.replacingOccurrences(
-                        of: Self.htmlEscaped(raw), with: Self.htmlEscaped(cleaned))
-                }
+                let updatedHTML = Self.rewriteHTML(rawHTML, replacements: urlReplacements)
                 copy.setString(updatedHTML, forType: type)
                 continue
             }
@@ -561,6 +605,79 @@ final class BrowserDesktopWebView: WKWebView {
 
     private static func htmlEscaped(_ value: String) -> String {
         value.replacingOccurrences(of: "&", with: "&amp;")
+    }
+
+    /// Replaces exact URL matches inside HTML `href` attribute values and exact
+    /// element text nodes without modifying longer URLs that share the same prefix.
+    static func rewriteHTML(_ html: String, replacements: [String: String]) -> String {
+        guard !replacements.isEmpty else { return html }
+        var lookup: [String: String] = [:]
+        for (raw, cleaned) in replacements {
+            lookup[raw] = cleaned
+            lookup[htmlEscaped(raw)] = htmlEscaped(cleaned)
+        }
+        let withAttributes = replaceRegexMatches(
+            in: html,
+            regex: htmlHrefAttributeRegex
+        ) { nsHTML, match in
+            let valueRange = match.range(at: 3)
+            let value = nsHTML.substring(with: valueRange)
+            guard let replacement = lookup[value] else { return nil }
+            let prefix = nsHTML.substring(with: match.range(at: 1))
+            let quote = nsHTML.substring(with: match.range(at: 2))
+            return prefix + quote + replacement + quote
+        }
+        return replaceRegexMatches(
+            in: withAttributes,
+            regex: htmlTextNodeRegex
+        ) { nsHTML, match in
+            let value = nsHTML.substring(with: match.range(at: 2))
+            guard let replacement = lookup[value] else { return nil }
+            let leading = nsHTML.substring(with: match.range(at: 1))
+            let trailing = nsHTML.substring(with: match.range(at: 3))
+            return leading + replacement + trailing
+        }
+    }
+
+    /// Returns whether `html` contains any URL in `urls` as an exact `href`
+    /// attribute value or exact element text node.
+    static func htmlContainsExactURL(_ html: String, urls: Set<String>) -> Bool {
+        guard !urls.isEmpty else { return false }
+        var targets = Set<String>()
+        for url in urls {
+            targets.insert(url)
+            targets.insert(htmlEscaped(url))
+        }
+        let nsHTML = html as NSString
+        let fullRange = NSRange(location: 0, length: nsHTML.length)
+        for match in htmlHrefAttributeRegex.matches(in: html, range: fullRange) {
+            if targets.contains(nsHTML.substring(with: match.range(at: 3))) {
+                return true
+            }
+        }
+        for match in htmlTextNodeRegex.matches(in: html, range: fullRange) {
+            if targets.contains(nsHTML.substring(with: match.range(at: 2))) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func replaceRegexMatches(
+        in string: String,
+        regex: NSRegularExpression,
+        transform: (NSString, NSTextCheckingResult) -> String?
+    ) -> String {
+        let nsString = string as NSString
+        let matches = regex.matches(in: string, range: NSRange(location: 0, length: nsString.length))
+        guard !matches.isEmpty else { return string }
+        let mutable = NSMutableString(string: string)
+        for match in matches.reversed() {
+            if let replacement = transform(nsString, match) {
+                mutable.replaceCharacters(in: match.range, with: replacement)
+            }
+        }
+        return mutable as String
     }
 }
 

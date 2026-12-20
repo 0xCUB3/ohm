@@ -361,7 +361,7 @@ struct ScopedReadAndApprovalWordTests {
         #expect(await bridge.base.recordedActions.isEmpty)
 
         _ = try await repl.evaluate("await page.locator('e1').click()", context: handsFree)
-        #expect(await bridge.base.recordedActions.map(\.ref) == ["e1"])
+        #expect(await bridge.base.recordedActions.map(\.ref) == ["g1-f0-e1"])
     }
 
     @Test("Checkout approval keywords match at word boundaries, not inside other words")

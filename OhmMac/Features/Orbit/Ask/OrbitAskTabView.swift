@@ -153,15 +153,35 @@ private struct OrbitAskTabContent: View {
         let locked = lockedSpaceIDs
         return { locked.contains($0) }
     }
+    private var spaceIDForTab: (UUID) -> UUID? {
+        guard let browser = model?.browser else { return { _ in nil } }
+        return { tabID in
+            for workspace in browser.core.state.workspaces.values {
+                for space in workspace.spaces.models where space.tabs.model(tabID) != nil {
+                    return space.id
+                }
+            }
+            return nil
+        }
+    }
     private var activeThreadID: UUID? {
-        let candidate = boundThreadID?.wrappedValue ?? ask.selectedThreadID
+        let candidate: UUID? =
+            if let boundThreadID {
+                boundThreadID.wrappedValue
+            } else {
+                ask.selectedThreadID
+            }
         guard let candidate else { return nil }
-        return ask.visibleThread(id: candidate, isSpaceLocked: isSpaceLocked)?.id
+        return ask.visibleThread(id: candidate, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)?.id
     }
     private var visibleThreadID: UUID? { (!isDrawer || isDrawerPresented) ? activeThreadID : nil }
     private var thread: BrowserAskThread? {
-        if let id = activeThreadID { return ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked) }
-        return boundThreadID == nil ? ask.visibleSelectedThread(isSpaceLocked: isSpaceLocked) : nil
+        if let id = activeThreadID {
+            return ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+        }
+        return boundThreadID == nil
+            ? ask.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+            : nil
     }
     private var host: BrowserAskHost? { ask.host(of: thread) }
     private var hasOnlineLinkedMac: Bool { ask.hosts.contains { !$0.isLocal && $0.isReachable } }
@@ -214,7 +234,8 @@ private struct OrbitAskTabContent: View {
                             selectThread(created.id)
                             isComposerFocused = true
                         },
-                        isSpaceLocked: isSpaceLocked
+                        isSpaceLocked: isSpaceLocked,
+                        spaceIDForTab: spaceIDForTab
                     )
                     .frame(width: effectiveThreadSidebarWidth)
                     .frame(maxHeight: .infinity)
@@ -311,19 +332,20 @@ private struct OrbitAskTabContent: View {
         }
         .onChange(of: lockedSpaceIDs) { _, locked in
             let lockedCheck: (UUID) -> Bool = { locked.contains($0) }
+            let tabSpaceLookup = spaceIDForTab
             if let boundID = boundThreadID?.wrappedValue,
-                ask.visibleThread(id: boundID, isSpaceLocked: lockedCheck) == nil
+                ask.visibleThread(id: boundID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
             {
                 boundThreadID?.wrappedValue = nil
             }
             if let settledID = recentlySettledID,
-                ask.visibleThread(id: settledID, isSpaceLocked: lockedCheck) == nil
+                ask.visibleThread(id: settledID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
             {
                 undoClearTask?.cancel()
                 recentlySettledID = nil
             }
             if let pending = threadPendingDeletion,
-                !ask.isThreadVisible(pending, isSpaceLocked: lockedCheck)
+                !ask.isThreadVisible(pending, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
             {
                 threadPendingDeletion = nil
             }
@@ -375,7 +397,7 @@ private struct OrbitAskTabContent: View {
             presenting: threadPendingDeletion
         ) { thread in
             Button("Delete", role: .destructive) {
-                if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked) {
+                if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
                     ask.deleteThread(thread.id)
                 }
                 threadPendingDeletion = nil
@@ -584,7 +606,8 @@ private struct OrbitAskTabContent: View {
 
                 let buckets = ask.triageBuckets(
                     workingShelfEnabled: AskSidebarRowLayoutStore.shared.layout.workingShelfEnabled,
-                    isSpaceLocked: isSpaceLocked
+                    isSpaceLocked: isSpaceLocked,
+                    spaceIDForTab: spaceIDForTab
                 )
                 let activeList = buckets.pinned + buckets.active
                 if !activeList.isEmpty {
@@ -673,26 +696,29 @@ private struct OrbitAskTabContent: View {
     }
 
     private func selectThread(_ id: UUID?) {
+        let lockedCheck = isSpaceLocked
+        let tabSpaceLookup = spaceIDForTab
         guard let id else {
             if let boundThreadID {
                 boundThreadID.wrappedValue = nil
             } else {
-                ask.selectThread(nil)
+                ask.selectThread(nil, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
             }
             return
         }
-        let lockedCheck = isSpaceLocked
-        guard ask.visibleThread(id: id, isSpaceLocked: lockedCheck) != nil else { return }
+        guard ask.visibleThread(id: id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) != nil else {
+            return
+        }
         if let boundThreadID {
             boundThreadID.wrappedValue = id
             ask.markRead(id)
         } else {
-            ask.selectThread(id, isSpaceLocked: lockedCheck)
+            ask.selectThread(id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
         }
     }
 
     private func toggleSettle(_ thread: BrowserAskThread) {
-        guard ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked) else { return }
+        guard ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) else { return }
         if thread.isSettled {
             ask.unsettleThread(thread.id)
         } else {
@@ -701,13 +727,16 @@ private struct OrbitAskTabContent: View {
     }
 
     private func settleWithUndo(_ id: UUID) {
-        guard ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked) != nil else { return }
+        guard ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) != nil else {
+            return
+        }
         let wasSelected = activeThreadID == id
         guard ask.settleThread(id) else { return }
         if wasSelected {
             let buckets = ask.triageBuckets(
                 workingShelfEnabled: AskSidebarRowLayoutStore.shared.layout.workingShelfEnabled,
-                isSpaceLocked: isSpaceLocked
+                isSpaceLocked: isSpaceLocked,
+                spaceIDForTab: spaceIDForTab
             )
             selectThread(buckets.pinned.first?.id ?? buckets.active.first?.id ?? buckets.working.first?.id)
         }
@@ -723,7 +752,7 @@ private struct OrbitAskTabContent: View {
 
     private func undoSettle() {
         guard let id = recentlySettledID,
-            ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked) != nil
+            ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) != nil
         else { return }
         undoClearTask?.cancel()
         ask.unsettleThread(id)

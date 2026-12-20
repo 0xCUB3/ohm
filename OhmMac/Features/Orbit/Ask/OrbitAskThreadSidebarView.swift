@@ -12,7 +12,8 @@ struct OrbitAskThreadSidebar: View {
     let onSettle: (UUID) -> Void
     let onUndoSettle: () -> Void
     let onNewThread: (_ hostDeviceID: UUID?, _ workspacePath: String?) -> Void
-    var isSpaceLocked: (UUID) -> Bool = { _ in false }
+    let isSpaceLocked: (UUID) -> Bool
+    var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -34,7 +35,8 @@ struct OrbitAskThreadSidebar: View {
         ask.triageBuckets(
             workingShelfEnabled: layout.workingShelfEnabled,
             query: searchText,
-            isSpaceLocked: isSpaceLocked
+            isSpaceLocked: isSpaceLocked,
+            spaceIDForTab: spaceIDForTab
         )
     }
     private var showsWorkingShelf: Bool { layout.workingShelfEnabled && !buckets.working.isEmpty }
@@ -84,7 +86,7 @@ struct OrbitAskThreadSidebar: View {
             presenting: threadPendingDeletion
         ) { thread in
             Button("Delete", role: .destructive) {
-                if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked) {
+                if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
                     ask.deleteThread(thread.id)
                 }
                 threadPendingDeletion = nil
@@ -329,7 +331,7 @@ struct OrbitAskThreadSidebar: View {
                         }
                     }
                     .onSubmit {
-                        if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked) {
+                        if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
                             ask.renameThread(item.id, to: renameDraft)
                         }
                         renamingThreadID = nil
@@ -340,7 +342,7 @@ struct OrbitAskThreadSidebar: View {
                         renamingFieldFocused = false
                     }
                 Button("Save") {
-                    if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked) {
+                    if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
                         ask.renameThread(item.id, to: renameDraft)
                     }
                     renamingThreadID = nil

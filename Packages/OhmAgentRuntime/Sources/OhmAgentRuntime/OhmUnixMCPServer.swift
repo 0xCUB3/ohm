@@ -374,10 +374,11 @@ public actor OhmUnixMCPServer {
             guard existingSockStat.st_uid == geteuid() else {
                 throw OhmUnixMCPError.bindFailed(EPERM)
             }
+            let staleIdentity = (dev: existingSockStat.st_dev, ino: existingSockStat.st_ino)
             if Self.isListeningSocket(at: pathBytes) {
                 throw OhmUnixMCPError.bindFailed(EADDRINUSE)
             }
-            unlink(socketURL.path)
+            _ = Self.unlinkIfMatching(path: socketURL.path, identity: staleIdentity)
         }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -451,16 +452,24 @@ public actor OhmUnixMCPServer {
     }
 
     private func unlinkBoundSocket() {
-        guard let boundPath = boundSocketPath else { return }
-        var sockStat = stat()
-        if lstat(boundPath, &sockStat) == 0,
-            (sockStat.st_mode & S_IFMT) == S_IFSOCK,
-            boundSocketIdentity.map({ sockStat.st_dev == $0.dev && sockStat.st_ino == $0.ino }) ?? true
-        {
-            unlink(boundPath)
+        defer {
+            boundSocketPath = nil
+            boundSocketIdentity = nil
         }
-        boundSocketPath = nil
-        boundSocketIdentity = nil
+        guard let boundPath = boundSocketPath else { return }
+        _ = Self.unlinkIfMatching(path: boundPath, identity: boundSocketIdentity)
+    }
+
+    static func unlinkIfMatching(path: String, identity: (dev: dev_t, ino: ino_t)?) -> Bool {
+        guard let identity else { return false }
+        var sockStat = stat()
+        guard lstat(path, &sockStat) == 0,
+            (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+            sockStat.st_uid == geteuid(),
+            sockStat.st_dev == identity.dev,
+            sockStat.st_ino == identity.ino
+        else { return false }
+        return unlink(path) == 0
     }
 
     private static func isListeningSocket(at pathBytes: [CChar]) -> Bool {

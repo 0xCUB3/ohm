@@ -31,13 +31,19 @@ final class OrbitAgentBeadsController {
     @ObservationIgnored var onOpenInTab: ((UUID) -> Void)?
     var lastAutoPoppedApprovalID: UUID?
     var lockedSpaceIDs: Set<UUID> = []
+    @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
 
     func statusThreads(
         in ask: AskSessionStore?,
         currentSpaceID: UUID? = nil
     ) -> [BrowserAskThread] {
         let locked = lockedSpaceIDs
-        return ask?.shellStatusThreads(in: currentSpaceID, isSpaceLocked: { locked.contains($0) }) ?? []
+        let tabLookup = spaceIDForTab ?? { _ in nil }
+        return ask?.shellStatusThreads(
+            in: currentSpaceID,
+            isSpaceLocked: { locked.contains($0) },
+            spaceIDForTab: tabLookup
+        ) ?? []
     }
 
     func handlePillTap(threads: [BrowserAskThread]) {
