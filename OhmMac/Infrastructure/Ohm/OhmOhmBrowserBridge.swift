@@ -1030,7 +1030,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard thread.turns.allSatisfy({ $0.spaceID == spaceID || (bound && $0.spaceID == nil) }) else {
             return false
         }
-        return thread.referencedSpaceIDs(spaceIDForTab: self.spaceID(forTabID:)) == [spaceID]
+        let ownership = thread.spaceOwnership(spaceIDForTab: self.spaceID(forTabID:))
+        guard !ownership.hasUnresolvedReference else { return false }
+        return ownership.spaceIDs == [spaceID]
     }
 
     private static func summary(of thread: BrowserAskThread, current: UUID?) -> AgentThreadSummary {

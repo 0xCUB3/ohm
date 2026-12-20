@@ -14,7 +14,7 @@ extension BrowserRootModel {
             url.user == nil, url.password == nil, ["http", "https"].contains(url.scheme?.lowercased())
         else { return nil }
         let title = page.live.title.isEmpty ? url.host() ?? url.absoluteString : String(page.live.title.prefix(160))
-        return .init(id: id, address: url.absoluteString, title: title)
+        return .init(id: id, address: url.absoluteString, title: title, spaceID: page.spaceID)
     }
 
     /// Only resident pages in this window's unlocked Space, never a fallback tab.
@@ -54,7 +54,7 @@ extension BrowserAskPageContext {
     @MainActor
     init?(page: BrowserPage?) {
         guard let page, let link = page.linkToCopy, link.url != nil else { return nil }
-        self.init(link: link, title: page.live.title)
+        self.init(link: link, title: page.live.title, tabID: page.navigationContext?.tabID, spaceID: page.spaceID)
     }
 }
 

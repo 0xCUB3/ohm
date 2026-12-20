@@ -981,6 +981,49 @@ final class BrowserAskArchiveTests: XCTestCase {
             OhmMacDeviceLinkHost.isShareableThread(
                 globalThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
 
+        let closedTabID = UUID()
+        let persistedClosedLockedAttachmentThread = BrowserAskThread(
+            id: UUID(), title: "Closed Locked Attachment With Persisted Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Closed Vault", tabID: closedTabID, spaceID: fixture.lockedSpaceID))
+            ],
+            spaceID: fixture.openSpaceID)
+        let persistedClosedLockedSourceThread = BrowserAskThread(
+            id: UUID(), title: "Closed Locked Source With Persisted Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Sources",
+                        sources: [
+                            .init(
+                                id: closedTabID, address: "https://vault.example", title: "Closed Vault",
+                                spaceID: fixture.lockedSpaceID)
+                        ]))
+            ],
+            spaceID: fixture.openSpaceID)
+        let unresolvedClosedAttachmentThread = BrowserAskThread(
+            id: UUID(), title: "Closed Legacy Attachment Without Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Read", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(link: nil, title: "Legacy", tabID: closedTabID))
+            ],
+            spaceID: fixture.openSpaceID)
+        let unresolvedClosedSourceThread = BrowserAskThread(
+            id: UUID(), title: "Closed Legacy Source Without Space",
+            turns: [
+                BrowserAskTurn(
+                    id: UUID(), prompt: "Compare", reply: "Done", state: .done,
+                    attachedPage: BrowserAskPageContext(
+                        link: nil, title: "Sources",
+                        sources: [.init(id: closedTabID, address: "https://legacy.example", title: "Legacy")]))
+            ],
+            spaceID: fixture.openSpaceID)
+
         for excluded in [
             remoteThread,
             lockedSpaceThread,
@@ -993,12 +1036,25 @@ final class BrowserAskArchiveTests: XCTestCase {
             privateAttachedThread,
             lockedSourceThread,
             privateSourceThread,
+            persistedClosedLockedAttachmentThread,
+            persistedClosedLockedSourceThread,
+            unresolvedClosedAttachmentThread,
+            unresolvedClosedSourceThread,
         ] {
             XCTAssertFalse(
                 OhmMacDeviceLinkHost.isShareableThread(
                     excluded, in: fixture.core, spaceAccess: fixture.spaceAccess),
                 "Expected \(excluded.title) to be excluded from Device Link sharing")
         }
+
+        XCTAssertTrue(
+            persistedClosedLockedAttachmentThread.referencedSpaceIDs().contains(fixture.lockedSpaceID))
+        XCTAssertTrue(
+            persistedClosedLockedSourceThread.referencedSpaceIDs().contains(fixture.lockedSpaceID))
+        XCTAssertTrue(
+            unresolvedClosedAttachmentThread.spaceOwnership().hasUnresolvedReference)
+        XCTAssertTrue(
+            unresolvedClosedSourceThread.spaceOwnership().hasUnresolvedReference)
 
         let lockedSpace = try XCTUnwrap(fixture.browser.spaceModel(fixture.lockedSpaceID))
         let unlocked = await fixture.spaceAccess.unlock(lockedSpace)

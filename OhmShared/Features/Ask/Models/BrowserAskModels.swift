@@ -629,30 +629,56 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         !isArchived && lifecycleState.surfacesInShellStatus
     }
 
-    /// Every Space referenced by this thread: its owning Space, each turn's
-    /// Space, and any bound or attached tab resolved through `spaceIDForTab`.
-    func referencedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID> {
+    /// Every Space referenced by this thread and whether any bound/attached
+    /// tab or source lacks a persisted `spaceID` and could not be resolved
+    /// through `spaceIDForTab` (for example after that tab was closed).
+    func spaceOwnership(
+        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+    ) -> (spaceIDs: Set<UUID>, hasUnresolvedReference: Bool) {
         var ids = Set<UUID>()
+        var hasUnresolvedReference = false
         if let spaceID { ids.insert(spaceID) }
-        if let boundTabID, let boundSpaceID = spaceIDForTab(boundTabID) {
-            ids.insert(boundSpaceID)
+        if let boundTabID {
+            if let boundSpaceID = spaceIDForTab(boundTabID) {
+                ids.insert(boundSpaceID)
+            } else if spaceID == nil {
+                hasUnresolvedReference = true
+            }
         }
         for turn in turns {
             if let turnSpaceID = turn.spaceID { ids.insert(turnSpaceID) }
             if let page = turn.attachedPage {
-                if let pageTabID = page.tabID, let pageSpaceID = spaceIDForTab(pageTabID) {
+                if let pageSpaceID = page.spaceID {
                     ids.insert(pageSpaceID)
+                }
+                if let pageTabID = page.tabID {
+                    if let resolvedSpaceID = spaceIDForTab(pageTabID) {
+                        ids.insert(resolvedSpaceID)
+                    } else if page.spaceID == nil {
+                        hasUnresolvedReference = true
+                    }
                 }
                 if let sources = page.sources {
                     for source in sources {
-                        if let sourceSpaceID = spaceIDForTab(source.id) {
+                        if let sourceSpaceID = source.spaceID {
                             ids.insert(sourceSpaceID)
+                        }
+                        if let resolvedSpaceID = spaceIDForTab(source.id) {
+                            ids.insert(resolvedSpaceID)
+                        } else if source.spaceID == nil {
+                            hasUnresolvedReference = true
                         }
                     }
                 }
             }
         }
-        return ids
+        return (ids, hasUnresolvedReference)
+    }
+
+    /// Every Space referenced by this thread: its owning Space, each turn's
+    /// Space, and any bound or attached tab resolved through `spaceIDForTab`.
+    func referencedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID> {
+        spaceOwnership(spaceIDForTab: spaceIDForTab).spaceIDs
     }
 
     /// Compact relative timestamp matching the sidebar cadence ("now", "2m", "3h", "4d").
@@ -778,20 +804,32 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         let address: String
         let title: String
         var excerpt = ""
+        let spaceID: UUID?
+
+        init(id: UUID, address: String, title: String, excerpt: String = "", spaceID: UUID? = nil) {
+            self.id = id
+            self.address = address
+            self.title = title
+            self.excerpt = excerpt
+            self.spaceID = spaceID
+        }
     }
 
     let address: String?
     let title: String
     let selection: String?
     let tabID: UUID?
+    let spaceID: UUID?
     var sources: [Source]?
     var displayTitle: String { title.isEmpty ? address ?? "" : title }
 
     init(
-        selection: String? = nil, link: BrowserCopiedLink?, title: String, tabID: UUID? = nil, sources: [Source]? = nil
+        selection: String? = nil, link: BrowserCopiedLink?, title: String, tabID: UUID? = nil, spaceID: UUID? = nil,
+        sources: [Source]? = nil
     ) {
         self.selection = selection
         self.tabID = tabID
+        self.spaceID = spaceID
         self.sources = sources
         address = link?.url?.absoluteString
         self.title = title

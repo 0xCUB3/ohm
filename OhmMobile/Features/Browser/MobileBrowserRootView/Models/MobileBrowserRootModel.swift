@@ -245,7 +245,8 @@ extension MobileBrowserRootModel {
     /// Super Copy hands out, and the title.
     var askPageContext: BrowserAskPageContext? {
         guard !browser.isPrivateBrowsing, let page = selectedPage, let link = page.linkToCopy else { return nil }
-        return BrowserAskPageContext(link: link, title: page.live.title)
+        return BrowserAskPageContext(
+            link: link, title: page.live.title, tabID: browser.shownTab?.id, spaceID: browser.shownSpace?.id)
     }
 
     @discardableResult

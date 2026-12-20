@@ -241,9 +241,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     else {
                         return nil
                     }
-                    return OhmCore.ShareableTab(
+                    return OhmCore.ShareableTab.validated(
                         id: tab.id, spaceName: space.settings.name, title: tab.displayTitle,
-                        urlString: copiedURL.absoluteString,
+                        urlString: copiedURL.absoluteString, isPrivateSpace: false,
                         isActive: tab.id == shown, lastActiveAt: tab.lastActivatedAt)
                 }
             }
@@ -303,8 +303,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
     ) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        return thread.referencedSpaceIDs { spaceID(forTabID: $0, in: core) }
-            .allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
+        let ownership = thread.spaceOwnership { spaceID(forTabID: $0, in: core) }
+        guard !ownership.hasUnresolvedReference else { return false }
+        return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
     }
 
     private func isShareableSpace(_ spaceID: UUID) -> Bool {
