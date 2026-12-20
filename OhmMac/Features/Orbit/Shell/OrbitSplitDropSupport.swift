@@ -2,7 +2,36 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Split Drop Zone Preview, Edge Strips & Delegate
+// MARK: - Split Drop Layout, Preview, Edge Strips & Delegate
+
+enum OrbitSplitDropLayout {
+    // MARK: - Static Variables
+
+    static let minimumEdgeThreshold: CGFloat = 56
+    static let maximumEdgeThreshold: CGFloat = 120
+    static let edgeThresholdRatio: CGFloat = 0.14
+    static let minimumPreviewWidth: CGFloat = 140
+
+    // MARK: - Actions
+
+    static func edgeThreshold(forSurfaceWidth surfaceWidth: CGFloat) -> CGFloat {
+        guard surfaceWidth > 0 else { return minimumEdgeThreshold }
+        return min(maximumEdgeThreshold, max(minimumEdgeThreshold, surfaceWidth * edgeThresholdRatio))
+    }
+
+    static func edge(forX x: CGFloat, surfaceWidth: CGFloat) -> HorizontalEdge? {
+        guard surfaceWidth > 0 else { return nil }
+        let threshold = edgeThreshold(forSurfaceWidth: surfaceWidth)
+        if x <= threshold { return .leading }
+        if x >= surfaceWidth - threshold { return .trailing }
+        return nil
+    }
+
+    static func previewPaneWidth(surfaceWidth: CGFloat, currentPaneCount: Int) -> CGFloat {
+        let nextPaneCount = max(2, currentPaneCount + 1)
+        return max(minimumPreviewWidth, surfaceWidth / CGFloat(nextPaneCount))
+    }
+}
 
 struct OrbitSplitDropTargetContext: Equatable {
     let spaceID: UUID
@@ -14,53 +43,64 @@ struct OrbitSplitDropTargetContext: Equatable {
 
 struct OrbitSplitDropPreviewOverlay: View {
     let edge: HorizontalEdge
+    var currentPaneCount: Int = 1
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-        HStack(spacing: 0) {
-            if edge == .trailing { Spacer(minLength: 0) }
-
-            ZStack {
-                shape
-                    .fill(Color.accentColor.opacity(0.14))
-                    .orbitGlassSurface(in: shape)
-                shape
-                    .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.5)
-                VStack(spacing: 6) {
-                    Image(systemName: "rectangle.split.2x1")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-                    Text("Open in Split")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
-                }
-            }
-            .frame(width: 148)
-            .frame(maxHeight: .infinity)
-            .padding(8)
-            .transition(
-                reduceMotion
-                    ? .opacity
-                    : .orbitFluidPop(
-                        anchor: edge == .leading ? .leading : .trailing,
-                        appearScale: CGFloat(DesignMotion.entranceScale),
-                        dismissScale: CGFloat(DesignMotion.entranceScale),
-                        appearBlur: 3,
-                        dismissBlur: 4
-                    )
+        GeometryReader { proxy in
+            let previewWidth = min(
+                proxy.size.width,
+                OrbitSplitDropLayout.previewPaneWidth(
+                    surfaceWidth: proxy.size.width,
+                    currentPaneCount: currentPaneCount
+                )
             )
+            HStack(spacing: 0) {
+                if edge == .trailing { Spacer(minLength: 0) }
 
-            if edge == .leading { Spacer(minLength: 0) }
+                ZStack {
+                    shape
+                        .fill(Color.accentColor.opacity(0.14))
+                        .orbitGlassSurface(in: shape)
+                    shape
+                        .strokeBorder(Color.accentColor.opacity(0.42), lineWidth: 1.5)
+                    VStack(spacing: 6) {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                        Text("Open in Split")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(OrbitTokens.primaryInk(for: colorScheme))
+                    }
+                }
+                .padding(8)
+                .frame(width: previewWidth)
+                .frame(maxHeight: .infinity)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .orbitFluidPop(
+                            anchor: edge == .leading ? .leading : .trailing,
+                            appearScale: CGFloat(DesignMotion.entranceScale),
+                            dismissScale: CGFloat(DesignMotion.entranceScale),
+                            appearBlur: 3,
+                            dismissBlur: 4
+                        )
+                )
+
+                if edge == .leading { Spacer(minLength: 0) }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-/// Thin AppKit `NSView` edge drop strips (`48 pt` leading/trailing) registered for
-/// `BrowserTabDragItem`'s JSON `UTType`. Returns `nil` from `hitTest` whenever no tab
+/// Thin AppKit `NSView` edge drop strips using `OrbitSplitDropLayout.edgeThreshold(forSurfaceWidth:)`
+/// registered for `BrowserTabDragItem`'s JSON `UTType`. Returns `nil` from `hitTest` whenever no tab
 /// drag is active so normal clicks, hovers, and scrolls pass straight to `WKWebView`/Chromium.
 struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
     let isEnabled: Bool
@@ -104,8 +144,6 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
 
     @MainActor
     final class EdgeDropHostView: NSView {
-        private static let stripWidth: CGFloat = 48
-
         var isEnabled = false
         var captureContext: (() -> OrbitSplitDropTargetContext?)?
         var canJoin: ((BrowserTabDragItem) -> Bool)?
@@ -114,6 +152,7 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
 
         private var capturedItem: BrowserTabDragItem?
         private var capturedContext: OrbitSplitDropTargetContext?
+        private var lastHoveredEdge: HorizontalEdge?
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
@@ -126,9 +165,7 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
         private func edge(forWindowPoint point: NSPoint) -> HorizontalEdge? {
             let local = convert(point, from: nil)
             guard bounds.contains(local) else { return nil }
-            if local.x <= Self.stripWidth { return .leading }
-            if local.x >= bounds.width - Self.stripWidth { return .trailing }
-            return nil
+            return OrbitSplitDropLayout.edge(forX: local.x, surfaceWidth: bounds.width)
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -139,11 +176,10 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
             }
             guard canJoin?(activeItem) == true else { return nil }
             let local = convert(point, from: superview)
-            guard bounds.contains(local) else { return nil }
-            if local.x <= Self.stripWidth || local.x >= bounds.width - Self.stripWidth {
-                return self
-            }
-            return nil
+            guard bounds.contains(local),
+                OrbitSplitDropLayout.edge(forX: local.x, surfaceWidth: bounds.width) != nil
+            else { return nil }
+            return self
         }
 
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -168,7 +204,10 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
                 capturedItem = item
                 capturedContext = captureContext?()
             }
-            onHoverEdgeChanged?(targetEdge, capturedContext)
+            if lastHoveredEdge != targetEdge {
+                lastHoveredEdge = targetEdge
+                onHoverEdgeChanged?(targetEdge, capturedContext)
+            }
             return .move
         }
 
@@ -201,9 +240,13 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
         }
 
         private func resetHover() {
+            let hadState = capturedItem != nil || capturedContext != nil || lastHoveredEdge != nil
             capturedItem = nil
             capturedContext = nil
-            onHoverEdgeChanged?(nil, nil)
+            lastHoveredEdge = nil
+            if hadState {
+                onHoverEdgeChanged?(nil, nil)
+            }
         }
     }
 }
@@ -218,11 +261,8 @@ struct OrbitSplitDropDelegate: DropDelegate {
     let onDropTab: @MainActor (BrowserTabDragItem, OrbitSplitDropTargetContext?, HorizontalEdge) -> Void
 
     private func edge(for location: CGPoint) -> HorizontalEdge? {
-        guard isEnabled, surfaceWidth > 0 else { return nil }
-        let threshold = min(180, max(96, surfaceWidth * 0.24))
-        if location.x <= threshold { return .leading }
-        if location.x >= surfaceWidth - threshold { return .trailing }
-        return nil
+        guard isEnabled else { return nil }
+        return OrbitSplitDropLayout.edge(forX: location.x, surfaceWidth: surfaceWidth)
     }
 
     @MainActor

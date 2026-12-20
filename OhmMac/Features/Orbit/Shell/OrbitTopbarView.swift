@@ -204,6 +204,14 @@ struct OrbitTopbarView: View {
                                     )
                                 }
                             }
+                            OrbitTabTrailingDropZone(
+                                axis: .horizontal,
+                                placement: .current,
+                                folderID: nil,
+                                space: space,
+                                model: model,
+                                length: 24
+                            )
                         }
                         .padding(.horizontal, 2)
                     }

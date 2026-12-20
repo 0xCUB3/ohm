@@ -247,13 +247,14 @@ private struct OrbitAskTabContent: View {
                                 .fill(OrbitTokens.hairlineDivider(for: colorScheme))
                                 .frame(width: 0.5)
                                 .overlay {
-                                    OrbitSidebarResizeHandle(
+                                    OrbitResizeSeam(
                                         width: $storedThreadSidebarWidth,
+                                        currentWidth: effectiveThreadSidebarWidth,
                                         range: Self.threadSidebarWidthRange,
                                         defaultWidth: Self.defaultThreadSidebarWidth,
                                         invertDelta: false,
                                         liveWidth: $liveThreadSidebarWidth,
-                                        accessibilityLabelText: "Resize Thread Sidebar"
+                                        accessibilityLabel: "Resize Thread Sidebar"
                                     )
                                 }
                                 .zIndex(1)

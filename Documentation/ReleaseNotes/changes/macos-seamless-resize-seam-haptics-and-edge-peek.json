@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "macos-unified-resize-seams-and-haptics",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Sidebar, Ask, and split view edges now show subtle resize hairlines on hover with gentle magnetic snap detents, drag-to-collapse for the sidebar, and light trackpad haptics."
+    },
+    {
+      "id": "macos-edge-peek-and-tab-reorder-guides",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Edge-peek sidebar reveals feel smoother with cleaner dock handoff, split view drop previews match the resulting pane width across a single edge zone, and tab reordering displays a crisp insertion line with a trailing drop zone and subtle haptic feedback."
+    }
+  ]
+}

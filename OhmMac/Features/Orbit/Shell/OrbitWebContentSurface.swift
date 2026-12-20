@@ -23,10 +23,25 @@ struct OrbitWebContentSurface: View {
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
 
+    private struct SplitDragState: Equatable {
+        let dividerIndex: Int
+        let startFractions: [CGFloat]
+        let translation: CGFloat
+        let zone: OrbitResizeDetentState.Zone
+    }
+
+    private struct SplitDragEvaluation {
+        let visualFractions: [CGFloat]
+        let committedFractions: [CGFloat]
+        let zone: OrbitResizeDetentState.Zone
+        let isAtMinLimit: Bool
+        let isAtMaxLimit: Bool
+    }
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @State private var splitFractions: [CGFloat] = []
+    @GestureState private var activeSplitDrag: SplitDragState?
     @State private var activeSplitDropEdge: HorizontalEdge?
     @State private var activeSplitDropContext: OrbitSplitDropTargetContext?
     @State private var surfaceWidth: CGFloat = 0
@@ -34,7 +49,6 @@ struct OrbitWebContentSurface: View {
     private var usesUnifiedNewTabHome: Bool {
         !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
     }
-    @State private var dragStartFractions: [CGFloat]?
 
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
@@ -95,7 +109,7 @@ struct OrbitWebContentSurface: View {
             }
 
             if let edge = activeSplitDropEdge, canAcceptSplitDrop {
-                OrbitSplitDropPreviewOverlay(edge: edge)
+                OrbitSplitDropPreviewOverlay(edge: edge, currentPaneCount: max(1, shownCards.count))
                     .zIndex(30)
             }
 
@@ -150,9 +164,6 @@ struct OrbitWebContentSurface: View {
             value: activePeekRequest?.id
         )
         .animation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.map(\.id))
-        .onChange(of: shownCards.map(\.id), initial: true) { _, ids in
-            reconcileSplitFractions(count: ids.count)
-        }
         .onChange(of: canAcceptSplitDrop) { _, allowed in
             if !allowed {
                 activeSplitDropEdge = nil
@@ -201,7 +212,17 @@ struct OrbitWebContentSurface: View {
             let gap = OrbitTokens.bezel
             let totalGap = gap * CGFloat(max(0, count - 1))
             let usableWidth = max(1, proxy.size.width - totalGap)
-            let fractions = normalizedFractions(for: count)
+            let savedFractions = savedSplitFractions(for: count)
+            let activeEvaluation = activeSplitDrag.flatMap { drag -> SplitDragEvaluation? in
+                guard drag.startFractions.count == count else { return nil }
+                return evaluateSplitDrag(
+                    from: drag.startFractions,
+                    dividerIndex: drag.dividerIndex,
+                    deltaX: drag.translation,
+                    usableWidth: usableWidth
+                )
+            }
+            let fractions = activeEvaluation?.visualFractions ?? savedFractions
             let widths = paneWidths(usableWidth: usableWidth, fractions: fractions)
 
             ZStack(alignment: .leading) {
@@ -222,22 +243,34 @@ struct OrbitWebContentSurface: View {
                     }
                 }
 
-                // Thin invisible drag handles centered inside each 5 pt frosted gap.
+                // Quiet resize seams centered inside each 5 pt frosted gap.
                 ForEach(0..<max(0, count - 1), id: \.self) { dividerIndex in
                     let xOffset = leadingOffset(forDivider: dividerIndex, widths: widths, gap: gap)
-                    OrbitSplitDividerHandle(
-                        index: dividerIndex,
-                        count: count,
-                        fraction: fractions[dividerIndex],
-                        adjacentFraction: fractions[dividerIndex + 1],
-                        onDragChanged: { deltaX in
-                            updateSplitDrag(
-                                dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth, count: count)
-                        },
-                        onDragEnded: {
-                            commitSplitDrag()
-                        },
-                        onAdjustFraction: { deltaFraction in
+                    let isDraggingDivider = activeSplitDrag?.dividerIndex == dividerIndex
+                    let restingLimits = evaluateSplitDrag(
+                        from: savedFractions,
+                        dividerIndex: dividerIndex,
+                        deltaX: 0,
+                        usableWidth: usableWidth
+                    )
+                    let isAtMin =
+                        isDraggingDivider ? (activeEvaluation?.isAtMinLimit ?? false) : restingLimits.isAtMinLimit
+                    let isAtMax =
+                        isDraggingDivider ? (activeEvaluation?.isAtMaxLimit ?? false) : restingLimits.isAtMaxLimit
+                    let label = count > 2 ? "Resize Split Divider \(dividerIndex + 1)" : "Resize Split Panes"
+                    let value =
+                        count > 2
+                        ? "\(Int((fractions[dividerIndex] * 100).rounded()))% and \(Int((fractions[dividerIndex + 1] * 100).rounded()))%"
+                        : "\(Int((fractions[dividerIndex] * 100).rounded()))%"
+
+                    OrbitResizeSeam(
+                        isDragging: isDraggingDivider,
+                        isAtMinLimit: isAtMin,
+                        isAtMaxLimit: isAtMax,
+                        accessibilityLabel: label,
+                        accessibilityValue: value,
+                        accessibilityIdentifier: "orbit-split-seam-handle",
+                        onAdjust: { deltaFraction in
                             adjustSplitFraction(
                                 dividerIndex: dividerIndex,
                                 deltaFraction: deltaFraction,
@@ -248,6 +281,39 @@ struct OrbitWebContentSurface: View {
                         onDoubleClick: {
                             equalizeSplitFractions(count: count)
                         }
+                    )
+                    .gesture(
+                        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                            .updating($activeSplitDrag) { value, state, _ in
+                                let base =
+                                    (state?.dividerIndex == dividerIndex ? state?.startFractions : nil)
+                                    ?? savedFractions
+                                let evaluation = evaluateSplitDrag(
+                                    from: base,
+                                    dividerIndex: dividerIndex,
+                                    deltaX: value.translation.width,
+                                    usableWidth: usableWidth
+                                )
+                                var detent = OrbitResizeDetentState(zone: state?.zone ?? .interior)
+                                if detent.transition(to: evaluation.zone) {
+                                    MainActor.assumeIsolated { OrbitHaptics.alignment() }
+                                }
+                                state = SplitDragState(
+                                    dividerIndex: dividerIndex,
+                                    startFractions: base,
+                                    translation: value.translation.width,
+                                    zone: detent.zone
+                                )
+                            }
+                            .onEnded { value in
+                                let evaluation = evaluateSplitDrag(
+                                    from: savedFractions,
+                                    dividerIndex: dividerIndex,
+                                    deltaX: value.translation.width,
+                                    usableWidth: usableWidth
+                                )
+                                commitSplitFractions(evaluation.committedFractions)
+                            }
                     )
                     .position(x: xOffset, y: proxy.size.height / 2)
                 }
@@ -286,49 +352,91 @@ struct OrbitWebContentSurface: View {
         return x + gap / 2
     }
 
-    private func normalizedFractions(for count: Int) -> [CGFloat] {
-        guard count > 0 else { return [] }
-        if splitFractions.count == count {
-            let sum = splitFractions.reduce(0, +)
-            if sum > 0.01 { return splitFractions.map { $0 / sum } }
-        }
-        return Array(repeating: 1.0 / CGFloat(count), count: count)
-    }
-
-    private func reconcileSplitFractions(count: Int) {
-        dragStartFractions = nil
-        guard count > 1 else {
-            splitFractions = count == 1 ? [1.0] : []
-            return
-        }
+    /// Computes normalized fractions directly from the core's saved column shares for the
+    /// current member count so adding or removing a pane never double-snaps.
+    private func savedSplitFractions(for count: Int) -> [CGFloat] {
+        guard count > 1 else { return count == 1 ? [1.0] : [] }
         if let space = activeSpace,
             let settled = model.browser.windowModel?.cards(in: space.id),
             settled.columnShares.count == count
         {
             let values = settled.columnShares.map { CGFloat($0) }
             let sum = values.reduce(0, +)
-            if sum > 0.01 {
-                splitFractions = values.map { $0 / sum }
-                return
-            }
+            if sum > 0.01 { return values.map { $0 / sum } }
         }
-        splitFractions = Array(repeating: 1.0 / CGFloat(count), count: count)
+        return Array(repeating: 1.0 / CGFloat(count), count: count)
     }
 
-    private func updateSplitDrag(dividerIndex: Int, deltaX: CGFloat, usableWidth: CGFloat, count: Int) {
-        let base = dragStartFractions ?? normalizedFractions(for: count)
-        if dragStartFractions == nil {
-            dragStartFractions = base
-        }
-        guard
-            let updated = clampedSplitFractions(
-                from: base,
-                dividerIndex: dividerIndex,
-                deltaFraction: deltaX / max(1, usableWidth),
-                usableWidth: usableWidth
+    private func evaluateSplitDrag(
+        from base: [CGFloat],
+        dividerIndex: Int,
+        deltaX: CGFloat,
+        usableWidth: CGFloat
+    ) -> SplitDragEvaluation {
+        let count = base.count
+        guard dividerIndex >= 0, dividerIndex + 1 < count else {
+            return SplitDragEvaluation(
+                visualFractions: base,
+                committedFractions: base,
+                zone: .interior,
+                isAtMinLimit: false,
+                isAtMaxLimit: false
             )
-        else { return }
-        splitFractions = updated
+        }
+        let safeWidth = max(1, usableWidth)
+        let minFraction = min(0.22, 220 / safeWidth)
+        let pairSum = base[dividerIndex] + base[dividerIndex + 1]
+        let minLeft = minFraction
+        let maxLeft = max(minLeft, pairSum - minFraction)
+        let rawLeft = base[dividerIndex] + deltaX / safeWidth
+        let equalFraction = 1.0 / CGFloat(count)
+        let snapFraction = OrbitResizePhysics.snapRadius / safeWidth
+
+        let committedLeft: CGFloat
+        let visualLeft: CGFloat
+        let zone: OrbitResizeDetentState.Zone
+
+        if rawLeft < minLeft {
+            committedLeft = minLeft
+            let overshootPt = (rawLeft - minLeft) * safeWidth
+            visualLeft = minLeft + OrbitResizePhysics.rubberBand(overshoot: overshootPt, limit: 28) / safeWidth
+            zone = .minLimit
+        } else if rawLeft > maxLeft {
+            committedLeft = maxLeft
+            let overshootPt = (rawLeft - maxLeft) * safeWidth
+            visualLeft = maxLeft + OrbitResizePhysics.rubberBand(overshoot: overshootPt, limit: 28) / safeWidth
+            zone = .maxLimit
+        } else if abs(rawLeft - equalFraction) <= snapFraction, equalFraction >= minLeft, equalFraction <= maxLeft {
+            committedLeft = equalFraction
+            visualLeft = equalFraction
+            zone = .snapTarget
+        } else if abs((pairSum - rawLeft) - equalFraction) <= snapFraction,
+            (pairSum - equalFraction) >= minLeft,
+            (pairSum - equalFraction) <= maxLeft
+        {
+            committedLeft = pairSum - equalFraction
+            visualLeft = committedLeft
+            zone = .snapTarget
+        } else {
+            committedLeft = rawLeft
+            visualLeft = rawLeft
+            zone = .interior
+        }
+
+        var visual = base
+        visual[dividerIndex] = visualLeft
+        visual[dividerIndex + 1] = pairSum - visualLeft
+        var committed = base
+        committed[dividerIndex] = committedLeft
+        committed[dividerIndex + 1] = pairSum - committedLeft
+
+        return SplitDragEvaluation(
+            visualFractions: visual,
+            committedFractions: committed,
+            zone: zone,
+            isAtMinLimit: rawLeft <= minLeft + 0.001,
+            isAtMaxLimit: rawLeft >= maxLeft - 0.001
+        )
     }
 
     private func adjustSplitFraction(
@@ -337,57 +445,35 @@ struct OrbitWebContentSurface: View {
         usableWidth: CGFloat,
         count: Int
     ) {
-        guard
-            let updated = clampedSplitFractions(
-                from: normalizedFractions(for: count),
-                dividerIndex: dividerIndex,
-                deltaFraction: deltaFraction,
-                usableWidth: usableWidth
-            )
-        else { return }
-        splitFractions = updated
-        commitSplitDrag()
+        let evaluation = evaluateSplitDrag(
+            from: savedSplitFractions(for: count),
+            dividerIndex: dividerIndex,
+            deltaX: deltaFraction * max(1, usableWidth),
+            usableWidth: usableWidth
+        )
+        commitSplitFractions(evaluation.committedFractions)
     }
 
-    private func clampedSplitFractions(
-        from base: [CGFloat],
-        dividerIndex: Int,
-        deltaFraction: CGFloat,
-        usableWidth: CGFloat
-    ) -> [CGFloat]? {
-        guard dividerIndex >= 0, dividerIndex + 1 < base.count else { return nil }
-        let minFraction: CGFloat = min(0.22, 220 / max(1, usableWidth))
-        let pairSum = base[dividerIndex] + base[dividerIndex + 1]
-        let nextLeft = min(max(base[dividerIndex] + deltaFraction, minFraction), pairSum - minFraction)
-        var updated = base
-        updated[dividerIndex] = nextLeft
-        updated[dividerIndex + 1] = pairSum - nextLeft
-        return updated
-    }
-
-    private func commitSplitDrag() {
-        defer { dragStartFractions = nil }
-        guard splitFractions.count > 1,
+    private func commitSplitFractions(_ fractions: [CGFloat]) {
+        guard fractions.count > 1,
             let space = activeSpace,
             let groupID = model.browser.shownSplitGroupID(in: space)
         else { return }
-        let doubles = splitFractions.map { Double($0) }
         model.commitSplitColumnFractions(
             BrowserSplitWidthTransaction.Resize(
                 groupID: groupID,
                 expectedMembers: shownCards.map(\.id),
-                fractions: doubles
+                fractions: fractions.map { Double($0) }
             )
         )
     }
 
     private func equalizeSplitFractions(count: Int) {
         guard count > 1 else { return }
-        OrbitHaptics.alignment()
+        let equal = Array(repeating: CGFloat(1.0 / CGFloat(count)), count: count)
         withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-            splitFractions = Array(repeating: 1.0 / CGFloat(count), count: count)
+            commitSplitFractions(equal)
         }
-        commitSplitDrag()
     }
 
     private func canJoinDroppedTab(_ item: BrowserTabDragItem) -> Bool {

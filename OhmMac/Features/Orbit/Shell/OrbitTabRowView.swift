@@ -306,7 +306,8 @@ struct OrbitTabRowView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
-    @State private var isDropTargeted = false
+    @State private var dropEdge: OrbitTabDropEdge?
+    @State private var rowSize: CGSize = .zero
 
     private var assignment: BrowserTabRuntimeAssignment {
         BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
@@ -423,10 +424,24 @@ struct OrbitTabRowView: View {
                                 .strokeBorder(OrbitTokens.activeTabRim(for: colorScheme), lineWidth: 0.5)
                         }
                     }
-            } else if isHovered || isDropTargeted {
+            } else if isHovered {
                 RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
                     .fill(OrbitTokens.hoverFill(for: colorScheme))
             }
+        }
+        .overlay(alignment: insertionOverlayAlignment) {
+            if dropEdge != nil {
+                OrbitTabInsertionLine(orientation: layoutMode == .sidebar ? .horizontal : .vertical)
+                    .offset(
+                        x: layoutMode == .topbar ? (dropEdge == .before ? -3 : 3) : 0,
+                        y: layoutMode == .sidebar ? (dropEdge == .before ? -3 : 3) : 0
+                    )
+            }
+        }
+        .onGeometryChange(for: CGSize.self) {
+            $0.size
+        } action: {
+            rowSize = $0
         }
         .orbitTabMorph(id: tab.id, in: tabsNamespace, isSource: isMorphSource)
         .onHover { hovering in
@@ -439,23 +454,71 @@ struct OrbitTabRowView: View {
                 BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
             )
         )
-        .dropDestination(for: BrowserTabDragItem.self) { items, _ in
-            OrbitTabDragTracker.shared.endDrag()
-            guard let item = items.first, item.tabID != tab.id else { return false }
-            return model.browser.moveTab(
-                item,
-                to: tab.placement,
-                folderID: tab.folderID,
-                before: tab.id,
-                matching: spaceAssignment
+        .onDrop(
+            of: [.json],
+            delegate: OrbitTabReorderDropDelegate(
+                resolveEdge: { location in
+                    dropEdge(for: location)
+                },
+                canAccept: { item in
+                    item.tabID != tab.id
+                },
+                activeEdge: $dropEdge,
+                onDropItem: { item, edge in
+                    guard item.tabID != tab.id else { return false }
+                    let anchor = beforeTabID(for: edge, dragging: item.tabID)
+                    let moved = withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
+                        model.browser.moveTab(
+                            item,
+                            to: tab.placement,
+                            folderID: tab.folderID,
+                            before: anchor,
+                            matching: spaceAssignment
+                        )
+                    }
+                    if moved {
+                        OrbitHaptics.alignment()
+                    }
+                    return moved
+                }
             )
-        } isTargeted: { targeted in
-            isDropTargeted = targeted
-        }
+        )
         .contextMenu {
             OrbitTabContextMenuContent(tab: tab, space: space, model: model, onClose: closeTab)
                 .labelStyle(.titleAndIcon)
         }
+    }
+
+    private var insertionOverlayAlignment: Alignment {
+        switch (layoutMode, dropEdge) {
+        case (.sidebar, .after):
+            return .bottom
+        case (.sidebar, _):
+            return .top
+        case (.topbar, .after):
+            return .trailing
+        case (.topbar, _):
+            return .leading
+        }
+    }
+
+    private func dropEdge(for location: CGPoint) -> OrbitTabDropEdge {
+        switch layoutMode {
+        case .sidebar:
+            guard rowSize.height > 0 else { return .before }
+            return location.y < rowSize.height / 2 ? .before : .after
+        case .topbar:
+            guard rowSize.width > 0 else { return .before }
+            return location.x < rowSize.width / 2 ? .before : .after
+        }
+    }
+
+    @MainActor
+    private func beforeTabID(for edge: OrbitTabDropEdge, dragging draggedTabID: UUID) -> UUID? {
+        guard edge == .after else { return tab.id }
+        let siblings = space.tabs.models.filter { $0.placement == tab.placement && $0.folderID == tab.folderID }
+        guard let index = siblings.firstIndex(where: { $0.id == tab.id }) else { return nil }
+        return siblings[(index + 1)...].first(where: { $0.id != draggedTabID })?.id
     }
 
     private func selectTab() {
@@ -469,6 +532,176 @@ struct OrbitTabRowView: View {
 
     private func closeTab() {
         OrbitTabActions.close(tab: tab, in: space, model: model)
+    }
+}
+
+// MARK: - Tab Reorder Insertion Line & Trailing Drop Zone
+
+enum OrbitTabDropEdge: Equatable {
+    case before
+    case after
+}
+
+struct OrbitTabInsertionLine: View {
+    enum Orientation {
+        case horizontal
+        case vertical
+    }
+
+    let orientation: Orientation
+
+    var body: some View {
+        Group {
+            switch orientation {
+            case .horizontal:
+                HStack(spacing: -1) {
+                    Circle()
+                        .frame(width: 5, height: 5)
+                    Capsule(style: .continuous)
+                        .frame(height: 2)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 2)
+            case .vertical:
+                VStack(spacing: -1) {
+                    Circle()
+                        .frame(width: 5, height: 5)
+                    Capsule(style: .continuous)
+                        .frame(width: 2)
+                }
+                .frame(width: 2)
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .foregroundStyle(Color.accentColor)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Invisible trailing append drop target after the last tab in a Sidebar section
+/// or Topbar strip. Shows the 2 pt accent insertion line only while a tab drag
+/// hovers over it, and fires a subtle alignment haptic on a successful move.
+struct OrbitTabTrailingDropZone: View {
+    enum Axis {
+        case vertical
+        case horizontal
+    }
+
+    let axis: Axis
+    let placement: TabPlacement
+    let folderID: UUID?
+    let space: SpaceModel
+    let model: BrowserRootModel
+    var length: CGFloat = 10
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dropEdge: OrbitTabDropEdge?
+
+    private var spaceAssignment: BrowserSpaceRuntimeAssignment {
+        BrowserSpaceRuntimeAssignment(space: space)
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(
+                maxWidth: axis == .vertical ? .infinity : nil,
+                minHeight: axis == .vertical ? length : nil
+            )
+            .frame(
+                width: axis == .horizontal ? length : nil,
+                height: axis == .horizontal ? OrbitTokens.controlHeight : nil
+            )
+            .contentShape(Rectangle())
+            .overlay(alignment: axis == .vertical ? .top : .leading) {
+                if dropEdge != nil {
+                    OrbitTabInsertionLine(orientation: axis == .vertical ? .horizontal : .vertical)
+                        .offset(
+                            x: axis == .horizontal ? -3 : 0,
+                            y: axis == .vertical ? -3 : 0
+                        )
+                }
+            }
+            .onDrop(
+                of: [.json],
+                delegate: OrbitTabReorderDropDelegate(
+                    resolveEdge: { _ in .after },
+                    canAccept: { _ in true },
+                    activeEdge: $dropEdge,
+                    onDropItem: { item, _ in
+                        let moved = withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
+                            model.browser.moveTab(
+                                item,
+                                to: placement,
+                                folderID: folderID,
+                                before: nil,
+                                matching: spaceAssignment
+                            )
+                        }
+                        if moved {
+                            OrbitHaptics.alignment()
+                        }
+                        return moved
+                    }
+                )
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+private struct OrbitTabReorderDropDelegate: DropDelegate {
+    let resolveEdge: (CGPoint) -> OrbitTabDropEdge?
+    let canAccept: @MainActor (BrowserTabDragItem) -> Bool
+    @Binding var activeEdge: OrbitTabDropEdge?
+    let onDropItem: @MainActor (BrowserTabDragItem, OrbitTabDropEdge) -> Bool
+
+    @MainActor
+    private func validatedDragItem() -> BrowserTabDragItem? {
+        guard
+            let item = OrbitTabDragTracker.shared.activeItem
+                ?? OrbitTabDragTracker.decodeItem(from: NSPasteboard(name: .drag)),
+            canAccept(item)
+        else { return nil }
+        return item
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        guard info.hasItemsConforming(to: [.json]) else { return false }
+        return MainActor.assumeIsolated { validatedDragItem() != nil }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let isValid = MainActor.assumeIsolated { validatedDragItem() != nil }
+        let nextEdge = isValid ? resolveEdge(info.location) : nil
+        if activeEdge != nextEdge {
+            activeEdge = nextEdge
+        }
+        return DropProposal(operation: nextEdge != nil ? .move : .cancel)
+    }
+
+    func dropExited(info: DropInfo) {
+        activeEdge = nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let isValid = MainActor.assumeIsolated { validatedDragItem() != nil }
+        let targetEdge = isValid ? (resolveEdge(info.location) ?? activeEdge) : nil
+        activeEdge = nil
+        guard let targetEdge,
+            let provider = info.itemProviders(for: [.json]).first
+        else { return false }
+
+        let onDropItem = self.onDropItem
+        let _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
+            guard let data,
+                let item = try? JSONDecoder().decode(BrowserTabDragItem.self, from: data)
+            else { return }
+            Task { @MainActor in
+                _ = onDropItem(item, targetEdge)
+                OrbitTabDragTracker.shared.endDrag()
+            }
+        }
+        return true
     }
 }
 

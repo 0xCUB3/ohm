@@ -112,6 +112,14 @@ struct OrbitSidebarView: View {
                                         activeSplitTabIDs: activeSplitTabIDs,
                                         depth: 0
                                     )
+                                    OrbitTabTrailingDropZone(
+                                        axis: .vertical,
+                                        placement: .saved,
+                                        folderID: nil,
+                                        space: space,
+                                        model: model,
+                                        length: 10
+                                    )
                                 }
                             }
 
@@ -137,6 +145,14 @@ struct OrbitSidebarView: View {
                                     selectedTabID: selectedTabID,
                                     activeSplitTabIDs: activeSplitTabIDs,
                                     depth: 0
+                                )
+                                OrbitTabTrailingDropZone(
+                                    axis: .vertical,
+                                    placement: .current,
+                                    folderID: nil,
+                                    space: space,
+                                    model: model,
+                                    length: 40
                                 )
                             }
                         }
