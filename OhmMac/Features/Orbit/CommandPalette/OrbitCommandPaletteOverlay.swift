@@ -320,6 +320,7 @@ struct OrbitCommandPaletteOverlay: View {
                     isSelected: index == min(selectedIndex, max(0, items.count - 1)),
                     isHovered: hoveredIndex == index,
                     height: Self.rowHeight,
+                    usesPrimaryFill: true,
                     onSelect: { executeSearchItem(item, openInNewTab: controller.opensInNewTab) },
                     onHover: { hovering in
                         hoveredIndex = hovering ? index : (hoveredIndex == index ? nil : hoveredIndex)

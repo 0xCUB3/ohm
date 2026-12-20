@@ -245,6 +245,7 @@ struct OrbitPaletteSuggestionRow<Icon: View>: View {
     var horizontalPadding: CGFloat = 10
     var cornerRadius: CGFloat = 7
     var showsReturnGlyph = false
+    var usesPrimaryFill = false
     let onSelect: () -> Void
     let onHover: (Bool) -> Void
     @ViewBuilder let icon: () -> Icon
@@ -270,10 +271,13 @@ struct OrbitPaletteSuggestionRow<Icon: View>: View {
             .padding(.horizontal, horizontalPadding).frame(height: height)
             .background {
                 if isSelected || isHovered {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(
-                        isSelected
-                            ? OrbitTokens.activeTabFill(for: colorScheme) : OrbitTokens.hoverFill(for: colorScheme)
-                    )
+                    let isDark = colorScheme == .dark
+                    let fill: Color =
+                        usesPrimaryFill
+                        ? Color.primary.opacity(isSelected ? (isDark ? 0.11 : 0.075) : (isDark ? 0.05 : 0.035))
+                        : (isSelected
+                            ? OrbitTokens.activeTabFill(for: colorScheme) : OrbitTokens.hoverFill(for: colorScheme))
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))

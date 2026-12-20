@@ -94,9 +94,15 @@ struct OrbitVaultSettingsPane: View {
                     Text("Transfer passwords, passkeys, and verification codes securely without CSV files.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    #if os(macOS)
+                        Text("In Apple Passwords, choose File › Export Data to Another App… and pick Ohm.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    #else
+                        Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    #endif
                     #if os(macOS)
                         HStack {
                             Button("Open Apple Passwords…") {

@@ -331,7 +331,8 @@ struct OrbitAskComposerView: View {
     ) {
         let isOriginCurrent: @MainActor () -> Bool = {
             guard let originThreadID else { return originHostDeviceID == nil && currentThreadID() == nil }
-            return currentThreadID() == originThreadID && ask.thread(originThreadID)?.hostDeviceID == originHostDeviceID
+            guard let liveThread = ask.thread(originThreadID) else { return false }
+            return currentThreadID() == originThreadID && liveThread.hostDeviceID == originHostDeviceID
         }
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             if response == .OK { onOK(panel.urls, isOriginCurrent) }
