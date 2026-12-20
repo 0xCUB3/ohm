@@ -303,7 +303,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         else { return }
         var seen = Set<String>()
         var recent: [(title: String, entry: HistoryMenuEntry)] = []
-        for entry in space.history.entries {
+        for entry in space.groupHistory {
             guard seen.insert(entry.url).inserted,
                 let url = URL(string: entry.url),
                 url.webScheme != nil
