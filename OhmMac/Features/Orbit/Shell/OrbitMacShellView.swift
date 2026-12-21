@@ -599,6 +599,7 @@ struct OrbitMacShellView: View {
     private var browserDetail: some View {
         let shellSpace = shellSpace
         let tabs = OrbitTopbarView(model: model, compact: false)
+        let searching = layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked
         return VStack(spacing: 0) {
             if !isReaderFocusMode && tabs.needsStrip
                 && layout.hasSeparateStrip(supportsInlineEditing: tabs.supportsInlineEditing)
@@ -624,14 +625,9 @@ struct OrbitMacShellView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
         }
+        .blur(radius: searching && !reduceTransparency ? 12 : 0)
         .overlay {
-            if layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked {
-                if reduceTransparency {
-                    Color.black.opacity(0.22)
-                } else {
-                    Rectangle().fill(.ultraThinMaterial)
-                }
-            }
+            if searching && reduceTransparency { Color.black.opacity(0.22) }
         }
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
         .allowsHitTesting(!paletteController.isPresented)
