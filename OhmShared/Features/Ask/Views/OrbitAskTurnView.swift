@@ -33,7 +33,9 @@ struct OrbitAskTurnView: View {
     var showsShareButton: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovering = false
+    @State private var isHoveringUser = false
+    @State private var isHoveringReply = false
+    @State private var isUserActionCopied = false
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
@@ -41,11 +43,19 @@ struct OrbitAskTurnView: View {
     private var isSteered: Bool { turn.isSteered || isSteeredTurn }
     private var showsTimeline: Bool { turn.state.isRunning || turn.hasWorkLog }
 
+    private var showsUserActions: Bool {
+        #if os(iOS)
+            return true
+        #else
+            return isHoveringUser || isUserActionCopied
+        #endif
+    }
+
     private var showsReplyActions: Bool {
         #if os(iOS)
             return true
         #else
-            return isHovering || isActionCopied
+            return isHoveringReply || isActionCopied
         #endif
     }
 
@@ -71,7 +81,8 @@ struct OrbitAskTurnView: View {
                 OrbitAskWorkTimelineView(
                     turn: turn,
                     isSteered: isSteered,
-                    reduceMotion: reduceMotion
+                    reduceMotion: reduceMotion,
+                    bodyFontSize: bodyFontSize
                 ) { detail in
                     if !isRemoteTurn, let onRevealPath, detail.hasPrefix("/") {
                         Button {
@@ -100,7 +111,7 @@ struct OrbitAskTurnView: View {
             }
 
             if !turn.reply.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
                     OrbitAskMarkdownView(
                         text: turn.reply,
                         bodyFont: .system(size: bodyFontSize),
@@ -109,10 +120,14 @@ struct OrbitAskTurnView: View {
                     .lineSpacing(4)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                    if turn.state == .done {
+                    if !turn.state.isRunning {
                         replyActionRow
                     }
                 }
+                .contentShape(Rectangle())
+                #if os(macOS)
+                    .onHover { isHoveringReply = $0 }
+                #endif
             }
 
             if let approval = turn.approval {
@@ -134,9 +149,6 @@ struct OrbitAskTurnView: View {
             statusAndFootnotes
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        #if os(macOS)
-            .onHover { isHovering = $0 }
-        #endif
     }
 
     // MARK: - Subviews - User Message
@@ -160,17 +172,14 @@ struct OrbitAskTurnView: View {
                     .background(.quaternary, in: Capsule())
             }
 
-            HStack(spacing: 0) {
-                Spacer(minLength: isCompact ? 16 : 64)
+            OrbitAskUserBubbleWidthLayout(fraction: 0.8) {
                 Text(verbatim: turn.displayPrompt)
                     .font(.system(size: bodyFontSize))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9.5)
+                    .padding(12)
                     .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .frame(maxWidth: isCompact ? .infinity : 540, alignment: .trailing)
                     .contextMenu {
                         Button("Copy", systemImage: "doc.on.doc") {
                             OrbitAskMarkdownView.copyString(turn.displayPrompt)
@@ -182,8 +191,37 @@ struct OrbitAskTurnView: View {
                         }
                     }
             }
+
+            userActionRow
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .contentShape(Rectangle())
+        #if os(macOS)
+            .onHover { isHoveringUser = $0 }
+        #endif
+    }
+
+    private var userActionRow: some View {
+        HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            Text(verbatim: turn.startedAt.formatted(date: .omitted, time: .shortened))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+            OrbitCopyButton(
+                text: turn.displayPrompt,
+                compact: true,
+                onCopied: {
+                    isUserActionCopied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        isUserActionCopied = false
+                    }
+                }
+            )
+        }
+        .opacity(showsUserActions ? 1 : 0.001)
+        .animation(.easeOut(duration: 0.14), value: showsUserActions)
     }
 
     @ViewBuilder
@@ -248,10 +286,10 @@ struct OrbitAskTurnView: View {
     // MARK: - Subviews - Reply Actions & Status
 
     private var replyActionRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             OrbitCopyButton(
                 text: turn.reply,
-                compact: false,
+                compact: true,
                 onCopied: {
                     isActionCopied = true
                     Task {
@@ -262,15 +300,20 @@ struct OrbitAskTurnView: View {
             )
             if showsShareButton {
                 ShareLink(item: turn.reply) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                        .font(.system(size: 11.5, weight: .medium))
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 4)
                         .frame(minHeight: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Share")
             }
+            Text(verbatim: (turn.finishedAt ?? turn.startedAt).formatted(date: .omitted, time: .shortened))
+                .font(.system(size: 11.5))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
             Spacer(minLength: 0)
         }
         .padding(.top, 2)
@@ -360,22 +403,28 @@ struct OrbitAskTurnView: View {
                 }
             }
         case .stopped:
-            HStack(spacing: 8) {
-                Text(verbatim: turn.state.title)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.tertiary)
-                if let retry {
-                    Button("Retry", action: retry)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(retryBlocker != nil)
-                        .help(retryBlocker ?? "")
+            if !showsTimeline || retry != nil {
+                HStack(spacing: 8) {
+                    if !showsTimeline {
+                        Text("You stopped")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if let retry {
+                        Button("Retry", action: retry)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(retryBlocker != nil)
+                            .help(retryBlocker ?? "")
+                    }
                 }
             }
         case .redirected:
-            Text(verbatim: turn.state.title)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.tertiary)
+            if !showsTimeline {
+                Text(verbatim: turn.state.title)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.tertiary)
+            }
         }
 
         if !turn.memoryReceipts.isEmpty {

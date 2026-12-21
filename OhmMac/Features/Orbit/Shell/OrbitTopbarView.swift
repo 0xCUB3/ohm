@@ -154,12 +154,17 @@ struct OrbitTopbarView: View {
                                                 layoutMode: .topbar, selectedTabID: selectedTabID)
                                         } else if let tab = entry.tabs.first {
                                             if compact && tab.id == selectedTabID {
-                                                if let editor {
-                                                    editor
-                                                } else {
-                                                    BrowserLocationButton(model: model, compact: true)
+                                                ZStack {
+                                                    if let editor {
+                                                        editor
+                                                    } else {
+                                                        let showClose =
+                                                            tab.placement != .pinned && hoveredTabID == tab.id
+                                                        BrowserLocationButton(
+                                                            model: model, compact: true, showsCloseButton: showClose
+                                                        )
                                                         .overlay(alignment: .leading) {
-                                                            if tab.placement != .pinned && hoveredTabID == tab.id {
+                                                            if showClose {
                                                                 BrowserTabCloseButton(
                                                                     tab: tab, space: space, model: model)
                                                             }
@@ -181,9 +186,12 @@ struct OrbitTopbarView: View {
                                                             Divider()
                                                             BrowserCustomizeToolbarButton()
                                                         }
-                                                        .background(.regularMaterial, in: Capsule())
-                                                        .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
+                                                    }
                                                 }
+                                                .frame(height: 32)
+                                                .background(.regularMaterial, in: Capsule())
+                                                .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
+                                                .animation(nil, value: editor != nil)
                                             } else {
                                                 OrbitTabRowView(
                                                     tab: tab, space: space, model: model, layoutMode: .topbar,

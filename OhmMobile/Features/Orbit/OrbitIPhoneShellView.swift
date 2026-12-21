@@ -105,7 +105,7 @@ struct OrbitIPhoneShellView: View {
                 bottomOverlayInset: cardBottomOverlayInset,
                 systemSafeAreaBottom: hidesBarForKeyboard ? 0 : restingBottomSafeArea,
                 askPageContext: isSpaceLocked ? nil : model.askPageContext,
-                onOpenPalette: { onOpenPalette(.newTab) },
+                onOpenPalette: { onOpenPalette(.editLocation("")) },
                 onOpenSettings: onOpenSettings,
                 onOpenDevicesSettings: onOpenDevicesSettings
             )
@@ -124,8 +124,8 @@ struct OrbitIPhoneShellView: View {
 
             if !hidesBarForKeyboard, !isPalettePresented, activePage?.isFindPresented != true {
                 bottomChrome(tabs: tabs)
+                    .frame(maxWidth: 334)
                     .padding(.horizontal, 16)
-                    .frame(maxWidth: 354)
                     .zIndex(10)
             }
 
@@ -178,12 +178,17 @@ struct OrbitIPhoneShellView: View {
                             .font(.title3.weight(.medium))
                             .frame(
                                 width: OrbitMobileTokens.iphoneCapsuleHeight,
-                                height: OrbitMobileTokens.iphoneCapsuleHeight)
+                                height: OrbitMobileTokens.iphoneCapsuleHeight
+                            )
+                            .contentShape(.circle)
                     }
                     .buttonStyle(.plain)
                     .disabled(activePage?.live.canGoBack != true)
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityLabel("Back")
+                    .contextMenu {
+                        if let page = activePage { historyItems(page, forward: false) }
+                    }
                     addressPill(tabs: tabs)
                         .glassEffectID("orbit-bottom-pill", in: barNamespace)
                     tabOverviewButton(count: tabs.count)
@@ -196,15 +201,19 @@ struct OrbitIPhoneShellView: View {
     private func addressPill(tabs: [TabStateModel]) -> some View {
         let isDraggingAsk = canAsk && barDrag.verticalDelta < -10
         let askProgress = isDraggingAsk ? min(1, abs(barDrag.verticalDelta) / Self.verticalAskCommit) : 0
+        let hasPageControls = activePage != nil && !isShowingEmptyState && !isShowingAsk
+        let hasTrailingControl = hasPageControls || canAsk
 
-        return HStack(spacing: 6) {
-            if activePage != nil, !isShowingEmptyState, !isShowingAsk {
+        return HStack(spacing: 2) {
+            if hasPageControls {
                 Menu {
                     pillContextMenu
                 } label: {
                     Image(systemName: "doc.text")
                         .font(.body)
-                        .frame(width: 36, height: 44)
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: OrbitMobileTokens.iphoneCapsuleHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Page Menu")
@@ -238,13 +247,15 @@ struct OrbitIPhoneShellView: View {
 
             OrbitMobileAgentBeadsPill(model: model, onPresentAgents: onPresentAgents)
 
-            if let page = activePage, !isShowingEmptyState, !isShowingAsk {
+            if let page = activePage, hasPageControls {
                 Button {
                     page.reloadOrStop()
                 } label: {
                     Image(systemName: page.live.isLoading ? "xmark" : "arrow.clockwise")
                         .font(.body.weight(.medium))
-                        .frame(width: 36, height: 44)
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: OrbitMobileTokens.iphoneCapsuleHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(page.live.isLoading ? "Stop" : "Reload")
@@ -255,25 +266,31 @@ struct OrbitIPhoneShellView: View {
                 } label: {
                     Image(systemName: "sparkles")
                         .font(.body.weight(.medium))
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle().inset(by: -5))
+                        .frame(width: 44, height: OrbitMobileTokens.iphoneCapsuleHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Ask Ohm"))
             }
         }
-        .padding(.leading, activePage != nil && !isShowingEmptyState && !isShowingAsk ? 5 : 14)
-        .padding(.trailing, canAsk || activePage != nil ? 5 : 14)
+        .padding(.leading, hasPageControls ? 2 : 14)
+        .padding(.trailing, hasTrailingControl ? 2 : 14)
         .frame(height: OrbitMobileTokens.iphoneCapsuleHeight)
-        .overlay(alignment: .bottom) {
+        .overlay {
             if let page = activePage, page.live.isLoading {
                 GeometryReader { proxy in
-                    Capsule()
-                        .fill(Color.primary.opacity(0.45))
-                        .frame(width: max(24, proxy.size.width * max(0.08, page.estimatedProgress)), height: 2)
+                    let progress = min(1, max(0.08, page.estimatedProgress))
+                    Rectangle()
+                        .fill(Color(uiColor: .systemBlue))
+                        .frame(
+                            width: min(proxy.size.width, max(24, proxy.size.width * progress)),
+                            height: 2.5
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: progress)
                 }
-                .frame(height: 2)
-                .padding(.horizontal, 20)
+                .clipShape(.capsule)
+                .allowsHitTesting(false)
             }
         }
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -298,7 +315,7 @@ struct OrbitIPhoneShellView: View {
                 HStack(spacing: 10) {
                     if isSpaceLocked {
                         Image(systemName: "lock.fill")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.footnote.weight(.medium))
                     } else if isShowingEmptyState {
                         Image(systemName: "magnifyingglass")
                             .font(.body.weight(.medium))
@@ -339,6 +356,7 @@ struct OrbitIPhoneShellView: View {
                 .font(.title2)
                 .foregroundStyle(.primary)
                 .frame(width: OrbitMobileTokens.iphoneCapsuleHeight, height: OrbitMobileTokens.iphoneCapsuleHeight)
+                .contentShape(.circle)
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
@@ -355,7 +373,8 @@ struct OrbitIPhoneShellView: View {
             }
         }
         .accessibilityLabel(Text("Tab Overview"))
-        .accessibilityValue(count > 0 && !isSpaceLocked ? Text("\(count) tabs") : Text(""))
+        .accessibilityValue(
+            count > 0 && !isSpaceLocked ? (count == 1 ? Text("1 tab") : Text("\(count) tabs")) : Text(""))
     }
 
     private func tuckedPill(tabs: [TabStateModel]) -> some View {
@@ -363,7 +382,7 @@ struct OrbitIPhoneShellView: View {
             scrollObserver.reveal()
         } label: {
             Text(OrbitMobileTokens.displayHost(for: activePageURL) ?? pillTitle)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .padding(.horizontal, 16)
@@ -452,8 +471,30 @@ struct OrbitIPhoneShellView: View {
             }
     }
 
+    private func historyItems(_ page: MobileBrowserPage, forward: Bool) -> some View {
+        ForEach(forward ? page.forwardHistory : page.backHistory) { item in
+            Button {
+                guard activePage === page, (forward ? page.forwardHistory : page.backHistory).contains(item) else {
+                    return
+                }
+                page.goToHistory(item)
+            } label: {
+                Label(item.title, systemImage: "globe")
+            }
+        }
+    }
+
     @ViewBuilder
     private var pillContextMenu: some View {
+        if let page = activePage, page.live.canGoForward {
+            Menu {
+                historyItems(page, forward: true)
+            } label: {
+                Label("Forward", systemImage: "arrow.right")
+            } primaryAction: {
+                if activePage === page { page.goForward() }
+            }
+        }
         if !isSpaceLocked, let tab = browser.shownTab {
             OrbitMobileTabMenu(
                 tab: tab,
@@ -543,26 +584,7 @@ struct OrbitIPhoneShellView: View {
                         closeOverview { model.openNewTab() }
                     }
                     .disabled(isSpaceLocked)
-                    Spacer()
-                    if let page = activePage {
-                        Button("Back", systemImage: "arrow.left") {
-                            page.goBack()
-                            isTabOverviewPresented = false
-                        }
-                        .disabled(!page.live.canGoBack)
-                        Button("Forward", systemImage: "arrow.right") {
-                            page.goForward()
-                            isTabOverviewPresented = false
-                        }
-                        .disabled(!page.live.canGoForward)
-                        Button(
-                            page.live.isLoading ? "Stop" : "Reload",
-                            systemImage: page.live.isLoading ? "xmark" : "arrow.clockwise"
-                        ) {
-                            page.reloadOrStop()
-                            isTabOverviewPresented = false
-                        }
-                    }
+
                 }
             }
         }

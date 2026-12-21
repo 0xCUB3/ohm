@@ -73,6 +73,11 @@ struct OrbitSpacePickerButton: View {
             .lineLimit(1)
         }
         .accessibilityLabel(Text("Switch Space"))
+        .accessibilityValue(
+            model.browser.isPrivateBrowsing
+                ? Text("Private Browsing")
+                : Text(currentSpace?.settings.name ?? String(localized: "Space"))
+        )
     }
 }
 
@@ -245,7 +250,7 @@ struct OrbitFavoritesGridView: View {
                         OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 20, cornerRadius: 4)
                             .orbitSidebarFavoriteTileChrome(
                                 cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
-                                height: OrbitMobileTokens.ipadFavoriteTileHeight,
+                                height: max(44, OrbitMobileTokens.ipadFavoriteTileHeight),
                                 fill: isSelected
                                     ? Color(uiColor: .secondarySystemFill)
                                     : Color(uiColor: .tertiarySystemFill),
@@ -257,6 +262,7 @@ struct OrbitFavoritesGridView: View {
                         Button("Unpin Favorite", systemImage: "pin.slash") { onUnpin(tab.id) }
                     }
                     .accessibilityLabel(Text(tab.displayTitle))
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
         }
@@ -341,20 +347,6 @@ struct OrbitUnboxedTabListView: View {
                         trailing: Self.listHorizontalInset
                     )
                 )
-            }
-
-            if isSidebar {
-                spaceMenuRow
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(
-                        EdgeInsets(
-                            top: hasFavorites ? 0 : 2,
-                            leading: Self.listHorizontalInset,
-                            bottom: 2,
-                            trailing: Self.listHorizontalInset
-                        )
-                    )
             }
 
             ForEach(savedEntries) { entry in
@@ -448,43 +440,6 @@ struct OrbitUnboxedTabListView: View {
     }
 
     // MARK: - Subviews
-
-    private var spaceMenuRow: some View {
-        Menu {
-            OrbitSpacePicker(model: model)
-        } label: {
-            HStack(spacing: Self.iconTitleSpacing) {
-                Image(
-                    systemName: OrbitSpacePicker.symbolName(
-                        for: space,
-                        isLocked: model.spaceAccess.isLocked(space)
-                    )
-                )
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: Self.iconColumnWidth)
-
-                Text(space.settings.name)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-                    .frame(width: Self.trailingColumnWidth)
-            }
-            .padding(.horizontal, Self.rowHorizontalPadding)
-            .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .tint(.primary)
-        .accessibilityLabel(Text("Switch Space"))
-        .accessibilityValue(Text(space.settings.name))
-    }
 
     private var sectionSeparatorRow: some View {
         Rectangle()
@@ -627,6 +582,7 @@ struct OrbitUnboxedTabListView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isFocused ? [.isButton, .isSelected] : .isButton)
                 .contextMenu { tabContextMenu(for: member) }
 
                 if idx < members.count - 1 {

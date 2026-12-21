@@ -5,6 +5,7 @@ import SwiftUI
 enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
+    case history
     case search(opensInNewTab: Bool)
     case editLocation(String)
     case ask(attachingPage: Bool)
@@ -36,6 +37,7 @@ final class BrowserChromeState {
         set { publish(newValue, into: \.commandPaletteModeStorage, as: \.commandPaletteMode) }
     }
     @ObservationIgnored private var commandPaletteModeStorage: BrowserCommandPaletteMode?
+    private(set) var paletteRevision = 0
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
     var isDownloadsPresented = false
     var isAskDrawerPresented = false
@@ -68,12 +70,8 @@ final class BrowserChromeState {
         open(.editLocation(address))
     }
 
-    func toggleLocation(_ address: String) {
-        if isEditingLocation {
-            dismissCommandPalette()
-        } else {
-            openLocation(address)
-        }
+    func showHistory() {
+        open(.history)
     }
 
     func presentCommandPalette() {
@@ -105,6 +103,7 @@ final class BrowserChromeState {
     private func open(_ mode: BrowserCommandPaletteMode) {
         askModeSwitchRequest = nil
         commandPaletteMode = mode
+        paletteRevision &+= 1
     }
 
     func openNewTab(in browser: BrowserStore, pages: BrowserPagePool, spaceAccess: BrowserSpaceAccessController) {
@@ -118,6 +117,7 @@ final class BrowserChromeState {
     func dismissCommandPalette() {
         askModeSwitchRequest = nil
         commandPaletteMode = nil
+        paletteRevision &+= 1
     }
 
     func showNotice(_ notice: BrowserNotice) {

@@ -200,7 +200,7 @@ final class AskSessionStore {
             if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
                 thread.turns[index].state = .stopped
                 thread.turns[index].approval = nil
-                Self.settleUnfinishedSteps(of: &thread.turns[index], asError: true)
+                Self.settleUnfinishedSteps(of: &thread.turns[index], as: .interrupted)
             }
             return thread
         }.sorted { $0.updatedAt > $1.updatedAt }
@@ -974,7 +974,7 @@ final class AskSessionStore {
     /// prompt only.
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
-        turnID: UUID? = nil, clearsPendingAttachments: Bool = true
+        turnID: UUID? = nil, clearsPendingAttachments: Bool = true, keepQueue: Bool = false
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, let thread = thread(id) else { return }
@@ -989,13 +989,13 @@ final class AskSessionStore {
             {
                 draftsByThreadID[id] = nil
             }
-            restoreQueuedFollowUps(in: id)
+            if !keepQueue { restoreQueuedFollowUps(in: id) }
             running.removeValue(forKey: replaced.id)?.cancel()
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             setTurn(replaced.id, in: id) {
                 $0.state = .redirected
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, asError: true)
+                Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
             }
         }
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
@@ -1144,6 +1144,36 @@ final class AskSessionStore {
         return true
     }
 
+    /// Edit in place so the page, attachments and queue position stay with this message.
+    @discardableResult
+    func editQueuedFollowUp(_ itemID: UUID, in threadID: UUID, prompt: String) -> Bool {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let thread = thread(threadID), thread.isRunning,
+            var queue = queuedFollowUpsByThreadID[threadID],
+            let index = queue.firstIndex(where: { $0.id == itemID }),
+            canSubmit(in: thread, page: queue[index].page)
+        else { return false }
+        let item = queue[index]
+        queue[index] = QueuedAskFollowUp(id: item.id, prompt: text, page: item.page, attachments: item.attachments)
+        queuedFollowUpsByThreadID[threadID] = queue
+        return true
+    }
+
+    /// Explicitly steer with one queued message. Recheck access before removing
+    /// anything, leaving the composer draft and all other queued messages intact.
+    @discardableResult
+    func steerWithQueuedFollowUp(_ itemID: UUID, in threadID: UUID) -> Bool {
+        guard let thread = thread(threadID), thread.isRunning,
+            let item = queuedFollowUps(in: threadID).first(where: { $0.id == itemID }),
+            canAutoDispatchQueued(item, in: thread), canSubmit(in: thread, page: item.page)
+        else { return false }
+        removeQueuedFollowUp(item.id, in: threadID)
+        send(
+            item.prompt, in: threadID, page: item.page, attachments: item.attachments,
+            clearsPendingAttachments: false, keepQueue: true)
+        return true
+    }
+
     /// Removes a queued follow-up item before it runs.
     func removeQueuedFollowUp(_ itemID: UUID, in threadID: UUID) {
         guard var queue = queuedFollowUpsByThreadID[threadID] else { return }
@@ -1265,7 +1295,7 @@ final class AskSessionStore {
         setTurn(turn.id, in: id) {
             $0.state = .stopped
             Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-            Self.settleUnfinishedSteps(of: &$0, asError: true)
+            Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
         }
         save()
         let backend = backend(for: thread.hostDeviceID)
@@ -1717,6 +1747,10 @@ final class AskSessionStore {
             setTurn(turnID, in: id) { $0.modelTitle = title }
         case .stepStarted(let callID, let toolName):
             setTurn(turnID, in: id) { turn in
+                if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
+                    turn.steps[index].toolName = toolName
+                    return
+                }
                 let narration = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !narration.isEmpty {
                     let hasRecordedOffset = turn.steps.contains { ($0.reasoningOffset ?? 0) > 0 }
@@ -1733,13 +1767,12 @@ final class AskSessionStore {
                     }
                     turn.reply = ""
                 }
-                if let index = turn.steps.firstIndex(where: { $0.id == callID }) {
-                    turn.steps[index].toolName = toolName
-                } else {
-                    turn.steps.append(
-                        BrowserAskStep(id: callID, toolName: toolName, reasoningOffset: turn.reasoning.count)
-                    )
-                }
+                let offset = turn.reasoning.count
+                turn.steps.append(
+                    BrowserAskStep(
+                        id: callID, toolName: toolName, reasoningOffset: offset,
+                        narrationStart: narration.isEmpty ? nil : offset - narration.count)
+                )
             }
         case .stepDetail(let callID, let detail, let kind):
             setTurn(turnID, in: id) { turn in
@@ -1830,7 +1863,7 @@ final class AskSessionStore {
                 $0.state = .done
                 $0.finishedAt = Date()
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, asError: false)
+                Self.settleUnfinishedSteps(of: &$0, as: .completed)
             }
             markUnreadIfUnseen(id)
         case .failed(let message):
@@ -1838,7 +1871,7 @@ final class AskSessionStore {
                 $0.state = .failed(message)
                 $0.finishedAt = Date()
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, asError: true)
+                Self.settleUnfinishedSteps(of: &$0, as: .failed)
             }
             if thread(id)?.turns.last?.id == turnID {
                 restoreQueuedFollowUps(in: id)
@@ -1849,7 +1882,7 @@ final class AskSessionStore {
                 $0.state = .stopped
                 $0.finishedAt = Date()
                 Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, asError: true)
+                Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
             }
             if thread(id)?.turns.last?.id == turnID {
                 restoreQueuedFollowUps(in: id)
@@ -1868,7 +1901,7 @@ final class AskSessionStore {
                 turn.state = .done
                 turn.finishedAt = Date()
                 Self.clearApprovals(of: &turn, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &turn, asError: false)
+                Self.settleUnfinishedSteps(of: &turn, as: .completed)
                 completedImplicitly = true
             }
             turnState = turn.state
@@ -1895,11 +1928,23 @@ final class AskSessionStore {
         save()
     }
 
-    private static func settleUnfinishedSteps(of turn: inout BrowserAskTurn, asError: Bool) {
+    private struct UnfinishedStepOutcome {
+        static let completed = Self(isError: false, wasInterrupted: nil)
+        static let failed = Self(isError: true, wasInterrupted: nil)
+        static let interrupted = Self(isError: false, wasInterrupted: true)
+
+        let isError: Bool
+        let wasInterrupted: Bool?
+    }
+
+    private static func settleUnfinishedSteps(of turn: inout BrowserAskTurn, as outcome: UnfinishedStepOutcome) {
         for index in turn.steps.indices where !turn.steps[index].isFinished {
             turn.steps[index].isFinished = true
-            if asError {
+            if outcome.isError {
                 turn.steps[index].isError = true
+            }
+            if let wasInterrupted = outcome.wasInterrupted {
+                turn.steps[index].wasInterrupted = wasInterrupted
             }
         }
     }

@@ -15,6 +15,8 @@ struct BrowserToolbar: CustomizableToolbarContent {
     let onAsk: () -> Void
     let onAskTab: () -> Void
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.browserMacWindows) private var windows
+    @Environment(\.layoutDirection) private var layoutDirection
 
     private var locked: Bool { model.selectedSpaceIsLocked }
 
@@ -40,12 +42,12 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
         }
         ToolbarItem(id: "back", placement: .navigation) {
-            Button("Back", systemImage: "chevron.left") { model.pages.goBack() }
-                .disabled(locked || !model.pages.canGoBack)
+            BrowserHistoryButton(
+                model: model, direction: .back, symbolSize: 13, frameSize: CGSize(width: 28, height: 28))
         }
         ToolbarItem(id: "forward", placement: .navigation) {
-            Button("Forward", systemImage: "chevron.right") { model.pages.goForward() }
-                .disabled(locked || !model.pages.canGoForward)
+            BrowserHistoryButton(
+                model: model, direction: .forward, symbolSize: 13, frameSize: CGSize(width: 28, height: 28))
         }
         ToolbarItem(id: "blocking", placement: .navigation) {
             BrowserBlockingMenu(model: model)
@@ -56,15 +58,25 @@ struct BrowserToolbar: CustomizableToolbarContent {
                 let maximum = min(availableWidth, tabs.compactWidth)
                 tabs.frame(minWidth: 160, idealWidth: maximum, maxWidth: maximum)
             } else {
-                Group {
+                ZStack {
                     if let editor { editor } else { BrowserLocationButton(model: model) }
                 }
                 .frame(minWidth: 120, idealWidth: min(availableWidth, 620), maxWidth: min(availableWidth, 620))
+                .frame(height: 32)
+                .animation(nil, value: editor != nil)
             }
         }
         .customizationBehavior(.disabled)
         ToolbarItem(id: "downloads") {
             OrbitDownloadsButton(model: model)
+        }
+        ToolbarItem(id: "share") {
+            let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
+            Button("Share", systemImage: "square.and.arrow.up") {
+                actions.perform(.sharePage)
+            }
+            .disabled(locked || !actions.canPerform(.sharePage) || actions.commandPage?.linkToCopy == nil)
+            .help("Share")
         }
         ToolbarItem(id: "activity") {
             if canShowAsk {
@@ -114,13 +126,15 @@ struct BrowserLocationButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var inSidebar = false
     var compact = false
+    var showsCloseButton = false
 
     private var page: BrowserPage? {
         model.selectedSpaceIsLocked || model.browser.shownTab?.surface.showsPage != true ? nil : model.pages.activePage
     }
 
     private var isPlaceholder: Bool {
-        location.isEmpty && !model.isShowingAskSurface && (!compact || model.browser.shownTab?.nativeView == nil)
+        location.isEmpty && !model.isShowingAskSurface
+            && (!compact || model.browser.shownTab?.nativeView == nil || model.browser.shownTab?.surface == .startPage)
     }
 
     private var location: String {
@@ -132,7 +146,9 @@ struct BrowserLocationButton: View {
         if model.selectedSpaceIsLocked { return String(localized: "Locked") }
         if model.isShowingAskSurface { return String(localized: "Ask") }
         if location.isEmpty {
-            if compact, let view = model.browser.shownTab?.nativeView { return String(localized: view.title) }
+            if compact, let view = model.browser.shownTab?.nativeView, model.browser.shownTab?.surface != .startPage {
+                return String(localized: view.title)
+            }
             if inSidebar && !model.browser.isPrivateBrowsing {
                 if let view = model.browser.shownTab?.nativeView { return String(localized: view.title) }
                 return String(localized: "New Tab")
@@ -155,49 +171,41 @@ struct BrowserLocationButton: View {
                     if model.isShowingAskSurface {
                         Image(systemName: "sparkles")
                     } else if !model.selectedSpaceIsLocked, !inSidebar, !model.browser.isPrivateBrowsing,
-                        let tab = model.browser.shownTab, !location.isEmpty || (compact && tab.nativeView != nil)
+                        let tab = model.browser.shownTab,
+                        !location.isEmpty || (compact && !isPlaceholder && tab.nativeView != nil)
                     {
                         OrbitTabFaviconView(
                             tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
                     } else if model.browser.isPrivateBrowsing {
                         Image(systemName: "hand.raised.fill")
-                    } else if location.isEmpty && !inSidebar && !compact {
+                            .opacity(isPlaceholder && showsCloseButton ? 0 : 1)
+                    } else if location.isEmpty && !inSidebar {
                         Image(systemName: model.selectedSpaceIsLocked ? "lock.fill" : "magnifyingglass")
+                            .font(.system(size: 12, weight: .medium))
+                            .frame(width: 16)
+                            .opacity(showsCloseButton ? 0 : 1)
                     }
                     Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                 }
-                .font(inSidebar ? .system(size: 13, weight: .medium) : .body)
+                .font(inSidebar || isPlaceholder ? .system(size: 13, weight: .medium) : .body)
                 .foregroundStyle(isPlaceholder && !inSidebar ? .secondary : .primary)
                 .frame(
-                    maxWidth: .infinity, minHeight: inSidebar ? OrbitSidebarMetrics.rowHeight : 30,
-                    alignment: inSidebar || (isPlaceholder && !compact) ? .leading : .center
+                    maxWidth: .infinity, minHeight: inSidebar ? OrbitSidebarMetrics.rowHeight : 32,
+                    alignment: inSidebar || isPlaceholder ? .leading : .center
                 )
                 .contentShape(Rectangle())
             }
             .padding(.leading, !inSidebar && page != nil ? 26 : 0)
             .accessibilityLabel("Smart Search Field")
             .accessibilityValue(label)
+            .modifier(
+                LocationContextMenuModifier(enabled: !inSidebar) {
+                    locationContextMenu
+                }
+            )
             if inSidebar {
-                let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
                 Menu {
-                    if actions.hasCommandPage {
-                        Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
-                        if actions.commandPageSupports(.find) {
-                            Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
-                        }
-                        Divider()
-                    }
-                    if actions.canZoom {
-                        Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
-                        Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
-                        Button("Actual Size", action: actions.resetZoom)
-                        Divider()
-                    }
-                    Button("Settings…", systemImage: "gearshape") {
-                        guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return }
-                        windows?.openSettings(
-                            .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
-                    }
+                    pageMenuItems
                 } label: {
                     Label("Page Menu", systemImage: "slider.horizontal.3")
                         .labelStyle(.iconOnly)
@@ -209,6 +217,7 @@ struct BrowserLocationButton: View {
             } else if let page {
                 let loading = page.live.isLoading
                 Button {
+                    model.chrome.dismissCommandPalette()
                     model.pages.reloadOrStop()
                 } label: {
                     Image(systemName: loading ? "xmark" : "arrow.clockwise").frame(width: 22, height: 26)
@@ -232,6 +241,155 @@ struct BrowserLocationButton: View {
             }
         }
         .disabled(model.selectedSpaceIsLocked)
+    }
+
+    // MARK: - Actions - Menus
+
+    @ViewBuilder
+    private var locationContextMenu: some View {
+        Group {
+            if compact, let tab = model.browser.shownTab, let space = model.browser.shownSpace {
+                OrbitTabContextMenuContent(
+                    tab: tab, space: space, model: model,
+                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
+                )
+                if !model.selectedSpaceIsLocked {
+                    Divider()
+                    Menu("Page Menu", systemImage: "slider.horizontal.3") {
+                        pageMenuItems
+                    }
+                }
+                Divider()
+            } else if !model.selectedSpaceIsLocked {
+                pageMenuItems
+                Divider()
+            }
+            BrowserCustomizeToolbarButton()
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    @ViewBuilder
+    private var pageMenuItems: some View {
+        let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
+        Group {
+            if !model.selectedSpaceIsLocked {
+                if actions.hasCommandPage {
+                    Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
+                    if actions.commandPageSupports(.find) {
+                        Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
+                    }
+                    Divider()
+                }
+                if actions.canZoom {
+                    Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
+                    Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
+                    Button("Actual Size", systemImage: "1.magnifyingglass", action: actions.resetZoom)
+                    Divider()
+                }
+                Button("Settings…", systemImage: "gearshape") {
+                    guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return }
+                    windows?.openSettings(
+                        .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
+                }
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+}
+
+private struct LocationContextMenuModifier<MenuContent: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.contextMenu(menuItems: menuContent)
+        } else {
+            content
+        }
+    }
+}
+
+struct BrowserHistoryDirection: Sendable {
+    // MARK: - Static Variables
+
+    static let back = Self(
+        title: String(localized: "Back"),
+        symbol: "chevron.left",
+        canNavigate: { $0.canGoBack },
+        history: { $0.backHistory },
+        navigate: { $0.goBack() },
+        navigateToItem: { $0.goBack(to: $1) }
+    )
+
+    static let forward = Self(
+        title: String(localized: "Forward"),
+        symbol: "chevron.right",
+        canNavigate: { $0.canGoForward },
+        history: { $0.forwardHistory },
+        navigate: { $0.goForward() },
+        navigateToItem: { $0.goForward(to: $1) }
+    )
+
+    // MARK: - Variables
+
+    let title: String
+    let symbol: String
+    let canNavigate: @MainActor @Sendable (BrowserPagePool) -> Bool
+    let history: @MainActor @Sendable (BrowserPagePool) -> [BrowserNavigationHistoryItem]
+    let navigate: @MainActor @Sendable (BrowserPagePool) -> Void
+    let navigateToItem: @MainActor @Sendable (BrowserPagePool, BrowserNavigationHistoryItem) -> Void
+}
+
+struct BrowserHistoryButton: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let direction: BrowserHistoryDirection
+    let symbolSize: CGFloat
+    let frameSize: CGSize
+
+    private var canNavigate: Bool {
+        !model.selectedSpaceIsLocked && direction.canNavigate(model.pages)
+    }
+
+    var body: some View {
+        Menu {
+            history
+        } label: {
+            Image(systemName: direction.symbol)
+                .font(.system(size: symbolSize, weight: .medium))
+                .frame(width: frameSize.width, height: frameSize.height)
+                .contentShape(Rectangle())
+        } primaryAction: {
+            guard canNavigate else { return }
+            model.chrome.dismissCommandPalette()
+            direction.navigate(model.pages)
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .contextMenu { history }
+        .disabled(!canNavigate)
+        .help(direction.title)
+        .accessibilityLabel(direction.title)
+    }
+
+    @ViewBuilder private var history: some View {
+        if canNavigate, let page = model.pages.activePage {
+            ForEach(direction.history(model.pages)) { item in
+                Button {
+                    guard canNavigate, model.pages.activePage === page,
+                        direction.history(model.pages).contains(item)
+                    else { return }
+                    model.chrome.dismissCommandPalette()
+                    direction.navigateToItem(model.pages, item)
+                } label: {
+                    Label(item.title, systemImage: "globe")
+                }
+                .help(item.url.absoluteString)
+            }
+        }
     }
 }
 

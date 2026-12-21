@@ -113,6 +113,72 @@
       "category": "new",
       "message": "Control-click the toolbar to choose which buttons appear.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "mac-aligned-location-results",
+      "category": "fixed",
+      "message": "Address suggestions stay centered under the field as you type.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-empty-location-return",
+      "category": "fixed",
+      "message": "Pressing Return in an empty address field no longer opens an unrelated page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-location-draft-switch",
+      "category": "fixed",
+      "message": "Switching tabs clears the previous tab’s address draft.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-local-history-search",
+      "category": "new",
+      "message": "Press Command-Y to search local browsing history.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-tab-history-menus",
+      "category": "new",
+      "message": "Use the Back and Forward menus to pick a page from the current tab’s history.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-start-page-reuse",
+      "category": "fixed",
+      "message": "Searching from the Start Page uses the same tab.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-tab-progress",
+      "category": "improved",
+      "message": "iPad tabs show loading progress and highlight the selected pin.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "apple-ask-work-order",
+      "category": "improved",
+      "message": "Ask shows replies and tool calls in the order they happened.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-ask-interruption-status",
+      "category": "fixed",
+      "message": "Stopping or redirecting Ask no longer marks unfinished tools as failed.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-ask-queued-follow-ups",
+      "category": "new",
+      "message": "Edit a queued follow-up or send it right away.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-ask-model-choice",
+      "category": "new",
+      "message": "Choose a model and effort level in Ask on iPhone and iPad.",
+      "platforms": ["ios"]
     }
   ]
 }

@@ -10,6 +10,10 @@ final class OrbitCommandPaletteController {
 
     let searchEngine = OrbitPaletteSearchEngine()
     var selectedID: String?
+    // The toolbar and results are separate views. Both need the same reveal
+    // state so Return can only activate a row that was offered to the user.
+    var revealsMatches = false
+    @ObservationIgnored weak var resultsPanel: NSView?
     var allowsInlineCompletion = false
     var lastObservedQuery = ""
     var heldModifiers: NSEvent.ModifierFlags = []
@@ -58,10 +62,8 @@ final class OrbitCommandPaletteController {
         return tld.count >= 2 && tld.allSatisfy(\.isLetter)
     }
 
-    var fieldCenter: CGFloat? {
-        guard let field = paletteTextField, field.window != nil else { return nil }
-        return field.convert(field.bounds, to: nil).midX
-    }
+    /// Window coordinates of the complete toolbar item, including its accessories.
+    var toolbarField: CGRect?
 
     // MARK: - Actions - Presentation
 
@@ -97,6 +99,20 @@ final class OrbitCommandPaletteController {
         }
         attachesActivePage = attachPage
         isPresented = true
+        focusRevision &+= 1
+    }
+
+    func selection(in ids: [String]) -> String? {
+        guard revealsMatches else { return nil }
+        if let selectedID { return ids.contains(selectedID) ? selectedID : nil }
+        return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : ids.first
+    }
+
+    func reselectLocation() {
+        revealsMatches = false
+        selectedID = nil
+        allowsInlineCompletion = false
+        selectAllOnFocus = true
         focusRevision &+= 1
     }
 
@@ -144,6 +160,8 @@ final class OrbitCommandPaletteController {
         previousWindow = nil
         previousResponder = nil
         isPresented = false
+        toolbarField = nil
+        revealsMatches = false
 
         guard restoreFocus,
             let window,

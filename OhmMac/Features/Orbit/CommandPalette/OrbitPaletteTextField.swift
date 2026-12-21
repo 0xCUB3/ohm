@@ -142,9 +142,9 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                 }
                 parent.onAcceptInlineCompletion?()
                 return true
-            case #selector(NSResponder.insertBacktab(_:)) where parent.onTab?() == true:
-                return true
-            case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)):
+            case #selector(NSResponder.insertBacktab(_:)):
+                return false
+            case #selector(NSResponder.moveUp(_:)):
                 guard let up = parent.onMoveUp else { return false }
                 up()
                 return true

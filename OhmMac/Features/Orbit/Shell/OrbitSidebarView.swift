@@ -202,7 +202,7 @@ struct OrbitSidebarView: View {
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 Image(systemName: "plus")
                     .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                Text("Add Tab")
+                Text("New Tab")
             }
             .font(OrbitSidebarMetrics.titleFont)
             .padding(.horizontal, OrbitSidebarMetrics.rowInset)

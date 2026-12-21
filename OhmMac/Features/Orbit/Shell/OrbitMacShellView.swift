@@ -26,6 +26,7 @@ struct OrbitMacShellView: View {
     /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
     @State private var paletteController = OrbitCommandPaletteController()
+    @State private var editingTabID: UUID?
     @State private var selectionDot = OrbitSelectionDotController()
     @State private var agentBeads = OrbitAgentBeadsController()
     @State private var isReaderFocusMode = false
@@ -93,14 +94,19 @@ struct OrbitMacShellView: View {
     private var shellWithCoreModifiers: some View {
         shellWithDrawerModifiers
             // Sync ⌘L / ⌘T / ⌘K / Ask menu commands (`chrome.commandPaletteMode`) -> `paletteController`.
-            .onChange(of: model.chrome.commandPaletteMode) { _, mode in
+            .onChange(of: model.chrome.paletteRevision) { _, _ in
+                let mode = model.chrome.commandPaletteMode
                 guard !model.selectedSpaceIsLocked else {
                     if mode != nil { model.chrome.dismissCommandPalette() }
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                     return
                 }
                 if let mode {
+                    let sameTab = editingTabID == model.browser.shownTab?.id
+                    editingTabID = model.browser.shownTab?.id
                     switch mode {
+                    case .history:
+                        paletteController.open(mode: .search, canUseAsk: canUseAsk)
                     case .newTab:
                         paletteController.open(
                             mode: nil,
@@ -122,6 +128,10 @@ struct OrbitMacShellView: View {
                             attachPage: model.pages.activePage != nil
                         )
                     case .editLocation(let text):
+                        if sameTab, paletteController.isPresented, paletteController.mode == .search {
+                            paletteController.reselectLocation()
+                            return
+                        }
                         paletteController.open(
                             mode: .search,
                             canUseAsk: canUseAsk,
@@ -155,7 +165,12 @@ struct OrbitMacShellView: View {
                     model.chrome.dismissCommandPalette()
                 }
             }
-            .onChange(of: model.browser.shownTab?.id) { _, _ in _ = selectionDot.promote() }
+            .onChange(of: model.browser.shownTab?.id) { _, id in
+                _ = selectionDot.promote()
+                if paletteController.isPresented, editingTabID != id {
+                    paletteController.dismiss(restoreFocus: false)
+                }
+            }
             .onChange(of: model.browser.shownSpace?.id) { _, _ in
                 if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 quickSwitcher.cancel()
@@ -585,14 +600,16 @@ struct OrbitMacShellView: View {
                 .contextMenu { BrowserLayoutPicker(layout: $layout) }
             Spacer(minLength: 0)
             HStack(spacing: 0) {
-                navigationButton("Back", symbol: "chevron.left") { model.pages.goBack() }
-                    .disabled(locked || !model.pages.canGoBack)
+                BrowserHistoryButton(
+                    model: model, direction: .back, symbolSize: 15, frameSize: CGSize(width: 36, height: 36))
                 if !locked && model.pages.canGoForward {
-                    navigationButton("Forward", symbol: "chevron.right") { model.pages.goForward() }
+                    BrowserHistoryButton(
+                        model: model, direction: .forward, symbolSize: 15, frameSize: CGSize(width: 36, height: 36))
                 }
             }
             .orbitGlassSurface(in: Capsule(), interactive: true)
             navigationButton(loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise") {
+                model.chrome.dismissCommandPalette()
                 model.pages.reloadOrStop()
             }
             .disabled(locked || model.pages.activePage == nil)
@@ -661,7 +678,7 @@ struct OrbitMacShellView: View {
             if searching && reduceTransparency { Color.black.opacity(0.22) }
         }
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-        .allowsHitTesting(!paletteController.isPresented)
+        .allowsHitTesting(!paletteController.isPresented || usesToolbar)
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(shellSpace))
         } action: {

@@ -27,6 +27,7 @@ struct OrbitAIMemorySettingsPane: View {
     #if os(iOS)
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
+        @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
     #endif
 
     private var memoryTaskKey: MemoryTaskKey {
@@ -167,6 +168,10 @@ struct OrbitAIMemorySettingsPane: View {
         private func mobileAskSection(_ deviceLink: DeviceLinkSessionStore) -> some View {
             Section {
                 Toggle("Attach Current Page by Default", isOn: $attachesPageByDefault)
+                Toggle(isOn: $workingShelfEnabled) {
+                    Text("Working section")
+                    Text("Group background running threads into a collapsible Working section.")
+                }
 
                 if deviceLink.pairedMacs.isEmpty {
                     Button("Open Devices Settings", action: onOpenDevices)

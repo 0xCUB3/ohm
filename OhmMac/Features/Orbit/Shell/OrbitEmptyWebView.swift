@@ -12,24 +12,32 @@ struct OrbitEmptyWebView: View {
         Color(nsColor: .windowBackgroundColor)
             .onTapGesture(perform: onOpenCommandPalette)
             .overlay {
-                if let model, let space = model.browser.shownSpace,
-                    !model.browser.isPrivateBrowsing, !model.spaceAccess.isLocked(space)
-                {
-                    BrowserStartPage(
-                        space: space, access: model.spaceAccess,
-                        spaceForTab: { model.browser.core.state.spaceID(forTab: $0) },
-                        reopen: { id in
-                            let assignment = BrowserSpaceRuntimeAssignment(space: space)
-                            if model.browser.restoreArchivedTab(id, matching: assignment) { model.pages.select() }
-                        },
-                        openAsk: {
-                            if model.browser.openAsk() != nil { model.pages.select() }
+                if let model {
+                    let isLocked = model.browser.shownSpace.map(model.spaceAccess.isLocked) ?? false
+                    if !isLocked {
+                        if model.browser.isPrivateBrowsing {
+                            ContentUnavailableView("Private Browsing", systemImage: "eyeglasses")
+                                .allowsHitTesting(false)
+                        } else if let space = model.browser.shownSpace {
+                            BrowserStartPage(
+                                space: space, access: model.spaceAccess,
+                                spaceForTab: { model.browser.core.state.spaceID(forTab: $0) },
+                                reopen: { id in
+                                    let assignment = BrowserSpaceRuntimeAssignment(space: space)
+                                    if model.browser.restoreArchivedTab(id, matching: assignment) {
+                                        model.pages.select()
+                                    }
+                                },
+                                openAsk: {
+                                    if model.browser.openAsk() != nil { model.pages.select() }
+                                }
+                            ) {
+                                let pins = Array(space.shownPins.prefix(8))
+                                if !pins.isEmpty { OrbitStartFavoritesGrid(tabs: pins, model: model) }
+                            }
+                            .id(space.id)
                         }
-                    ) {
-                        let pins = Array(space.shownPins.prefix(8))
-                        if !pins.isEmpty { OrbitStartFavoritesGrid(tabs: pins, model: model) }
                     }
-                    .id(space.id)
                 }
             }
             .accessibilityIdentifier("orbit-empty-canvas")

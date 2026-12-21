@@ -153,7 +153,7 @@ struct BrowserMacCommand {
     }
     static let collapseAllFolders = BrowserMacCommand(
         .collapseAllFolders, isAvailable: { $0.canCollapseAllFolders }, run: { $0.collapseAllFolders() })
-    static let showHistory = BrowserMacCommand(.showHistory) { $0.chrome.openLocation("") }
+    static let showHistory = BrowserMacCommand(.showHistory) { $0.chrome.showHistory() }
     static let showArchive = BrowserMacCommand(
         .showArchive, isAvailable: { _ in false }, isOfferedInMenuBar: false, run: { _ in })
     static let showDownloads = BrowserMacCommand(

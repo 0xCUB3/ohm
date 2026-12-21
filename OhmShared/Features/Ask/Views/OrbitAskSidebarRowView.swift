@@ -67,6 +67,9 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     let id: String
     let title: String
     let hostName: String?
+    let providerID: String?
+    let providerSymbol: String
+    let contextLabel: String?
     let status: BrowserAskLifecycleState
     let relativeTime: String
     let isSettled: Bool
@@ -81,10 +84,15 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerID = thread.providerID ?? thread.turns.last?.providerID
+        let providerSymbol = ask.provider(providerID, for: thread.hostDeviceID)?.symbol ?? "cpu"
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Thread") : title,
             hostName: host?.name,
+            providerID: providerID,
+            providerSymbol: providerSymbol,
+            contextLabel: thread.contextLabel,
             status: thread.lifecycleState,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
             isSettled: thread.isSettled
@@ -100,11 +108,15 @@ struct OrbitAskSidebarRowContent: View {
     let showHost: Bool
     let isSelected: Bool
     var isHovered: Bool = false
+    var hidesRelativeTime: Bool = false
 
     private var subtitleText: String? {
         var parts: [String] = []
         if snapshot.status.surfacesInShellStatus, !snapshot.status.title.isEmpty {
             parts.append(snapshot.status.title)
+        }
+        if let contextLabel = snapshot.contextLabel, !contextLabel.isEmpty {
+            parts.append(contextLabel)
         }
         if showHost, let hostName = snapshot.hostName, !hostName.isEmpty {
             parts.append(hostName)
@@ -122,17 +134,27 @@ struct OrbitAskSidebarRowContent: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 statusIndicator
+                if let providerID = snapshot.providerID, !providerID.isEmpty {
+                    OrbitProviderIcon(
+                        providerID: providerID,
+                        fallbackSymbol: snapshot.providerSymbol,
+                        size: 12,
+                        muted: isMutedSettled
+                    )
+                }
                 Text(verbatim: snapshot.title)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.92))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
-                Text(verbatim: snapshot.relativeTime)
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
+                if !hidesRelativeTime {
+                    Text(verbatim: snapshot.relativeTime)
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
             if let subtitleText {
                 HStack(spacing: 4) {

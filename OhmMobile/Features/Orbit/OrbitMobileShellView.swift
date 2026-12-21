@@ -23,6 +23,8 @@ struct OrbitMobileShellView: View {
     @State private var paletteSession = OrbitMobilePaletteSession()
     @State private var isAgentsSheetPresented = false
     @State private var downloadsAssignment: BrowserSpaceRuntimeAssignment?
+    @State private var historyAssignment: BrowserSpaceRuntimeAssignment?
+    @State private var archiveAssignment: BrowserSpaceRuntimeAssignment?
     @State private var isAddressEditing = false
     @State private var storedSidebarWidth: Double = Double(OrbitMobileTokens.ipadSidebarWidth)
     @State private var availableRootSize = CGSize.zero
@@ -109,6 +111,18 @@ struct OrbitMobileShellView: View {
                     pages: pages,
                     assignment: assignment,
                     spaceAccess: spaceAccess
+                )
+            }
+            .sheet(item: $historyAssignment) { assignment in
+                OrbitMobileHistorySheet(
+                    model: model,
+                    assignment: assignment
+                )
+            }
+            .sheet(item: $archiveAssignment) { assignment in
+                OrbitMobileArchiveSheet(
+                    model: model,
+                    assignment: assignment
                 )
             }
             .modifier(
@@ -201,6 +215,7 @@ struct OrbitMobileShellView: View {
             model: model,
             session: paletteSession,
             isCompact: isCompact,
+            ipadLayoutMode: ipadLayoutMode,
             supportsSplit: !isCompact,
             pageContext: model.askPageContext,
             onDismiss: { dismissPalette() },
@@ -228,6 +243,8 @@ struct OrbitMobileShellView: View {
             paletteSession: paletteSession,
             isAgentsSheetPresented: $isAgentsSheetPresented,
             downloadsAssignment: $downloadsAssignment,
+            historyAssignment: $historyAssignment,
+            archiveAssignment: $archiveAssignment,
             availableRootSize: $availableRootSize
         )
     }
@@ -275,6 +292,30 @@ struct OrbitMobileShellView: View {
         downloadsAssignment = BrowserSpaceRuntimeAssignment(space: space)
     }
 
+    private func presentHistory() {
+        guard let space = browser.shownSpace, !model.selectedSpaceIsLocked else { return }
+        dismissPalette()
+        historyAssignment = BrowserSpaceRuntimeAssignment(space: space)
+    }
+
+    private func presentArchive() {
+        guard let space = browser.shownSpace, !model.selectedSpaceIsLocked else { return }
+        dismissPalette()
+        archiveAssignment = BrowserSpaceRuntimeAssignment(space: space)
+    }
+
+    private func openNewTabAndEdit() {
+        guard !model.selectedSpaceIsLocked else { return }
+        let before = browser.shownTab?.id
+        model.openNewTab()
+        guard !model.selectedSpaceIsLocked,
+            let tab = browser.shownTab,
+            OrbitMobileTokens.isStartSurface(tab) || tab.id != before
+        else { return }
+        paletteSession.focusRevision &+= 1
+        openPalette(.editLocation(""))
+    }
+
     private func openPalette(_ request: OrbitCommandPaletteRequest) {
         guard !model.selectedSpaceIsLocked else { return }
         if case .ask = request, browser.isPrivateBrowsing { return }
@@ -307,7 +348,7 @@ struct OrbitMobileShellView: View {
             usesPageToolbars: false,
             togglePrivateBrowsing: togglePrivateBrowsing,
             openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
-            openNewTab: model.openNewTab,
+            openNewTab: openNewTabAndEdit,
             openLocation: {
                 guard !model.selectedSpaceIsLocked else { return }
                 let address = pages.activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
@@ -317,8 +358,8 @@ struct OrbitMobileShellView: View {
             toggleSidebar: {
                 if !isCompact { toggleIPadLayout() }
             },
-            presentHistory: { openPalette(.newTab) },
-            presentArchive: { openPalette(.newTab) },
+            presentHistory: presentHistory,
+            presentArchive: presentArchive,
             presentDownloads: presentDownloads
         )
     }
@@ -334,6 +375,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let paletteSession: OrbitMobilePaletteSession
     @Binding var isAgentsSheetPresented: Bool
     @Binding var downloadsAssignment: BrowserSpaceRuntimeAssignment?
+    @Binding var historyAssignment: BrowserSpaceRuntimeAssignment?
+    @Binding var archiveAssignment: BrowserSpaceRuntimeAssignment?
     @Binding var availableRootSize: CGSize
 
     func body(content: Content) -> some View {
@@ -365,6 +408,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
                     paletteRequest = nil
                     isAgentsSheetPresented = false
                     downloadsAssignment = nil
+                    historyAssignment = nil
+                    archiveAssignment = nil
                 }
             }
             .onChange(of: browser.isPrivateBrowsing) { _, isPrivate in
@@ -424,5 +469,216 @@ private struct OrbitMobileNoticeToastView: View {
         .padding(.vertical, 8)
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: notice.action == nil ? .combine : .contain)
+    }
+}
+
+private struct OrbitMobileHistorySheet: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let assignment: BrowserSpaceRuntimeAssignment
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    private var browser: BrowserStore { model.browser }
+    private var space: SpaceModel? {
+        browser.selectedUnlockedSpace(matching: assignment, accessController: model.spaceAccess)
+    }
+
+    private var filteredEntries: [HistoryEntryState] {
+        guard let space else { return [] }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return space.groupHistory.filter { entry in
+            guard URL(string: entry.url)?.webScheme != nil else { return false }
+            guard !query.isEmpty else { return true }
+            return entry.title.lowercased().contains(query) || entry.url.lowercased().contains(query)
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if filteredEntries.isEmpty {
+                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContentUnavailableView("No History", systemImage: "clock")
+                    } else {
+                        ContentUnavailableView.search(text: searchText)
+                    }
+                } else {
+                    List(filteredEntries) { entry in
+                        historyRow(entry)
+                    }
+                }
+            }
+            .navigationTitle("History")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: Text("Search History"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .onChange(of: space == nil) { _, gone in
+            if gone { dismiss() }
+        }
+    }
+
+    // MARK: - Actions - Rows
+
+    private func historyRow(_ entry: HistoryEntryState) -> some View {
+        let host = OrbitMobileTokens.displayHost(for: URL(string: entry.url))
+        let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmedTitle.isEmpty ? (host ?? entry.url) : trimmedTitle
+
+        return Button {
+            guard let space, let url = URL(string: entry.url), url.webScheme != nil else { return }
+            if browser.openAddress(url, in: space.id, placesAsNewTab: true) {
+                model.activateSelectedTab()
+                dismiss()
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let host {
+                        Text(verbatim: host)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Text(entry.lastVisitedAt, format: .relative(presentation: .named))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct OrbitMobileArchiveSheet: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let assignment: BrowserSpaceRuntimeAssignment
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var searchText = ""
+
+    private var browser: BrowserStore { model.browser }
+    private var space: SpaceModel? {
+        browser.selectedUnlockedSpace(matching: assignment, accessController: model.spaceAccess)
+    }
+
+    private var filteredEntries: [ArchivedTabState] {
+        guard let space else { return [] }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return space.archive.entries
+            .sorted { $0.archivedAt > $1.archivedAt }
+            .filter { entry in
+                guard !query.isEmpty else { return true }
+                return entry.tab.title.lowercased().contains(query)
+                    || (entry.tab.url?.lowercased().contains(query) == true)
+            }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if filteredEntries.isEmpty {
+                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ContentUnavailableView("No Archived Tabs", systemImage: "archivebox")
+                    } else {
+                        ContentUnavailableView.search(text: searchText)
+                    }
+                } else {
+                    List(filteredEntries, id: \.tab.id) { entry in
+                        archiveRow(entry)
+                    }
+                }
+            }
+            .navigationTitle("Archive")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: Text("Search Archive"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .onChange(of: space == nil) { _, gone in
+            if gone { dismiss() }
+        }
+    }
+
+    // MARK: - Actions - Rows
+
+    private func archiveRow(_ entry: ArchivedTabState) -> some View {
+        let host = entry.tab.url.flatMap { OrbitMobileTokens.displayHost(for: URL(string: $0)) }
+        let trimmedTitle = entry.tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmedTitle.isEmpty ? (host ?? String(localized: "Archived Tab")) : trimmedTitle
+
+        return Button {
+            guard space != nil else { return }
+            if browser.restoreArchivedTab(entry.tab.id, matching: assignment) {
+                model.activateSelectedTab()
+                dismiss()
+            }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: entry.reason.symbol)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let host {
+                        Text(verbatim: host)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(entry.reason.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Text(entry.archivedAt, format: .relative(presentation: .named))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

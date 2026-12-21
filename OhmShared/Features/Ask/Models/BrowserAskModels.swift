@@ -160,9 +160,15 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var kind: BrowserAskStepKind? = nil
     var isFinished = false
     var isError = false
+    /// Whether this step was interrupted before finishing (stop, steer/redirect, or quit)
+    /// rather than failing or completing normally; `nil` for non-interrupted and legacy steps.
+    var wasInterrupted: Bool? = nil
     /// Character offset into `BrowserAskTurn.reasoning` when this step began,
     /// or `nil` for legacy steps persisted before offsets were recorded.
     var reasoningOffset: Int? = nil
+    /// When a reply preceded this tool, the portion from here to reasoningOffset
+    /// is assistant Markdown. Older archives only record the end offset.
+    var narrationStart: Int? = nil
 
     init(
         id: String,
@@ -171,7 +177,8 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         kind: BrowserAskStepKind? = nil,
         isFinished: Bool = false,
         isError: Bool = false,
-        reasoningOffset: Int? = nil
+        wasInterrupted: Bool? = nil,
+        reasoningOffset: Int? = nil, narrationStart: Int? = nil
     ) {
         self.id = id
         self.toolName = toolName
@@ -179,7 +186,9 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         self.kind = kind
         self.isFinished = isFinished
         self.isError = isError
+        self.wasInterrupted = wasInterrupted
         self.reasoningOffset = reasoningOffset
+        self.narrationStart = narrationStart
     }
 
     init(from decoder: any Decoder) throws {
@@ -190,7 +199,9 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         kind = try values.decodeIfPresent(String.self, forKey: .kind).flatMap(BrowserAskStepKind.init(rawValue:))
         isFinished = try values.decodeIfPresent(Bool.self, forKey: .isFinished) ?? false
         isError = try values.decodeIfPresent(Bool.self, forKey: .isError) ?? false
+        wasInterrupted = try values.decodeIfPresent(Bool.self, forKey: .wasInterrupted)
         reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset)
+        narrationStart = try values.decodeIfPresent(Int.self, forKey: .narrationStart)
     }
 }
 

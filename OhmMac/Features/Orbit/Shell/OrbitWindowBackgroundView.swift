@@ -63,6 +63,14 @@ extension View {
         )
     }
 
+    func ohmPopover<Content: View>(
+        isPresented: Binding<Bool>, arrowEdge: Edge, @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        popover(isPresented: isPresented, arrowEdge: arrowEdge) {
+            content().orbitPopoverSurface()
+        }
+    }
+
     /// Shared native popover chrome using the window background surface.
     func orbitPopoverSurface(colorScheme _: ColorScheme = .light) -> some View {
         presentationBackground(Color(nsColor: .windowBackgroundColor))

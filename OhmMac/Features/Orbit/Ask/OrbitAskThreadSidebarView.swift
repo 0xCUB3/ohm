@@ -60,14 +60,16 @@ struct OrbitAskThreadSidebar: View {
                             }
                             if !currentBuckets.working.isEmpty {
                                 threadSection(
-                                    "Working (\(currentBuckets.working.count))",
+                                    "Working",
+                                    count: currentBuckets.working.count,
                                     isExpanded: $workingExpanded,
                                     items: currentBuckets.working
                                 )
                             }
                             if !currentBuckets.settled.isEmpty {
                                 threadSection(
-                                    "Done (\(currentBuckets.settled.count))",
+                                    "Settled",
+                                    count: currentBuckets.settled.count,
                                     isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true),
                                     items: currentBuckets.settled
                                 )
@@ -130,7 +132,8 @@ struct OrbitAskThreadSidebar: View {
 
     // MARK: - Actions - Rows
 
-    private func toggleDone(for item: BrowserAskThread) {
+    private func toggleSettle(for item: BrowserAskThread) {
+        guard ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) else { return }
         if item.isSettled {
             ask.unsettleThread(item.id)
         } else {
@@ -139,7 +142,12 @@ struct OrbitAskThreadSidebar: View {
     }
 
     @ViewBuilder
-    private func threadSection(_ title: String, isExpanded: Binding<Bool>, items: [BrowserAskThread]) -> some View {
+    private func threadSection(
+        _ title: String,
+        count: Int? = nil,
+        isExpanded: Binding<Bool>,
+        items: [BrowserAskThread]
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
@@ -150,6 +158,12 @@ struct OrbitAskThreadSidebar: View {
                     Text(verbatim: title)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
+                    if let count {
+                        Text(verbatim: "\(count)")
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
                     Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
                         .font(.system(size: 8.5, weight: .semibold))
                         .foregroundStyle(.tertiary)
@@ -188,29 +202,52 @@ struct OrbitAskThreadSidebar: View {
         } else {
             let isSelected = item.id == selectedThreadID
             let isHovered = item.id == hoveredThreadID
-            Button {
-                onSelect(item.id)
-            } label: {
-                OrbitAskSidebarRowContent(
-                    snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
-                    showHost: showHost,
-                    isSelected: isSelected,
-                    isHovered: isHovered
-                )
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    isSelected
-                        ? AnyShapeStyle(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-                        : isHovered
-                            ? AnyShapeStyle(.quaternary)
-                            : AnyShapeStyle(.clear),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            let showsHoverSettle = isHovered && (item.canSettle || item.isSettled)
+            let rowShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            HStack(spacing: 4) {
+                Button {
+                    onSelect(item.id)
+                } label: {
+                    OrbitAskSidebarRowContent(
+                        snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
+                        showHost: showHost,
+                        isSelected: isSelected,
+                        isHovered: isHovered,
+                        hidesRelativeTime: showsHoverSettle
+                    )
+                    .padding(.leading, 10)
+                    .padding(.trailing, showsHoverSettle ? 2 : 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if showsHoverSettle {
+                    Button {
+                        toggleSettle(for: item)
+                    } label: {
+                        Image(systemName: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 6)
+                    .help(item.isSettled ? "Reopen" : "Settle")
+                    .accessibilityLabel(item.isSettled ? "Reopen \(item.title)" : "Settle \(item.title)")
+                }
             }
-            .buttonStyle(.plain)
+            .background(
+                isSelected
+                    ? AnyShapeStyle(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+                    : isHovered
+                        ? AnyShapeStyle(.quaternary)
+                        : AnyShapeStyle(.clear),
+                in: rowShape
+            )
+            .contentShape(rowShape)
             .onHover { hovering in
                 if hovering {
                     hoveredThreadID = item.id
@@ -222,10 +259,10 @@ struct OrbitAskThreadSidebar: View {
                 Group {
                     if item.canSettle || item.isSettled {
                         Button {
-                            toggleDone(for: item)
+                            toggleSettle(for: item)
                         } label: {
                             Label(
-                                item.isSettled ? "Reopen" : "Mark as Done",
+                                item.isSettled ? "Reopen" : "Settle",
                                 systemImage: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
                             )
                         }
@@ -274,7 +311,7 @@ struct OrbitAskThreadSidebar: View {
 
     private var undoPill: some View {
         HStack(spacing: 8) {
-            Text("Marked as Done").font(.system(size: 11.5)).foregroundStyle(.primary)
+            Text("Settled").font(.system(size: 11.5)).foregroundStyle(.primary)
             Spacer(minLength: 4)
             Button("Undo", action: onUndoSettle)
                 .buttonStyle(.borderless)

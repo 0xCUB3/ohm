@@ -20,9 +20,6 @@ struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
-    #if !os(macOS)
-        @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
-    #endif
 
     // MARK: - Actions - Migration
 
@@ -105,10 +102,6 @@ struct OrbitGeneralSettingsPane: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    Toggle(isOn: $workingShelfEnabled) {
-                        Text("Working section")
-                        Text("Group background running threads into a collapsible Working section.")
-                    }
                 }
 
                 Section("Search") {

@@ -193,7 +193,7 @@ struct OrbitAskTabView: View {
 private struct OrbitAskTabContent: View {
     // MARK: - Static Variables
 
-    static let readingWidth: CGFloat = 680
+    static let readingWidth: CGFloat = 736
 
     // MARK: - Types
 
@@ -214,6 +214,7 @@ private struct OrbitAskTabContent: View {
     let onDockToSidebar: ((UUID) -> Void)?
     let onCloseDrawer: (() -> Void)?
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
@@ -469,16 +470,6 @@ private struct OrbitAskTabContent: View {
             } else {
                 transcriptArea(contentWidth: width)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if let thread, let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
-                    OrbitAskHandoffRow(
-                        from: pending.from,
-                        to: pending.to,
-                        isPending: true,
-                        hairlineColor: Color(nsColor: .separatorColor)
-                    )
-                    .padding(.horizontal, OrbitTokens.inset)
-                    .frame(width: width)
-                }
                 composerBar()
                     .frame(maxWidth: isDrawer ? .infinity : width)
             }
@@ -504,8 +495,10 @@ private struct OrbitAskTabContent: View {
         }
         .help("Conversation History")
         .accessibilityIdentifier("orbit-ask-drawer-threads")
-        .popover(isPresented: $showsThreadList, arrowEdge: .bottom) {
-            threadList(inline: false).frame(width: 320, height: 360)
+        .ohmPopover(isPresented: $showsThreadList, arrowEdge: .bottom) {
+            threadList(inline: false)
+                .frame(width: 320, height: 360)
+
         }
     }
 
@@ -540,7 +533,7 @@ private struct OrbitAskTabContent: View {
                             toggleSettle(thread)
                         } label: {
                             Label(
-                                thread.isSettled ? "Reopen" : "Mark as Done",
+                                thread.isSettled ? "Reopen" : "Settle",
                                 systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
                             )
                         }
@@ -714,14 +707,14 @@ private struct OrbitAskTabContent: View {
     @ViewBuilder
     private func transcriptArea(contentWidth: CGFloat) -> some View {
         if let thread, !thread.turns.isEmpty {
-            let bodySize: CGFloat = isDrawer ? 13 : 14
+            let bodySize: CGFloat = 14
             OrbitAskTranscriptScrollView(
                 scrollIdentity: thread.id,
                 isRunning: thread.isRunning,
                 bottomInset: isDrawer ? 12 : 16,
                 scrollToBottomTrigger: scrollToBottomTrigger
             ) {
-                LazyVStack(alignment: .leading, spacing: isDrawer ? 20 : 28) {
+                LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
                         VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
                             if index > 0,
@@ -791,6 +784,14 @@ private struct OrbitAskTabContent: View {
                                 }
                             )
                         }
+                    }
+                    if let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
+                        OrbitAskHandoffRow(
+                            from: pending.from,
+                            to: pending.to,
+                            isPending: true,
+                            hairlineColor: Color(nsColor: .separatorColor)
+                        )
                     }
                 }
                 .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)

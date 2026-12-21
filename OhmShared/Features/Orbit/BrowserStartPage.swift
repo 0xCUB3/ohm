@@ -10,14 +10,26 @@ struct BrowserStartPage<Favorites: View>: View {
     let spaceForTab: (UUID) -> UUID?
     let reopen: (UUID) -> Void
     let openAsk: () -> Void
+    var bottomOverlayInset: CGFloat = 0
     @ViewBuilder let favorites: () -> Favorites
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavorites = false
+    @AppStorage("ohm.emptyPage.showsFavorites") private var storedShowsFavorites: Bool?
     @AppStorage("ohm.emptyPage.showsRecentlyClosedTabs") private var showsClosed = true
     @AppStorage("ohm.emptyPage.showsRecentChats") private var showsChats = false
     @State private var editing = false
     @State private var expanded = false
+
+    private var showsFavorites: Bool {
+        storedShowsFavorites ?? !space.shownPins.isEmpty
+    }
+
+    private var showsFavoritesBinding: Binding<Bool> {
+        Binding(
+            get: { showsFavorites },
+            set: { storedShowsFavorites = $0 }
+        )
+    }
 
     private var closed: [ArchivedTabState] {
         guard showsClosed, !access.isLocked(space) else { return [] }
@@ -43,7 +55,7 @@ struct BrowserStartPage<Favorites: View>: View {
             let threads = chats
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
-                    if showsFavorites { favorites().frame(maxWidth: .infinity) }
+                    if showsFavorites && !space.shownPins.isEmpty { favorites().frame(maxWidth: .infinity) }
                     if !tabs.isEmpty {
                         VStack(spacing: 12) {
                             HStack {
@@ -96,6 +108,7 @@ struct BrowserStartPage<Favorites: View>: View {
                 .background(Color(nsColor: .underPageBackgroundColor))
                 .overlay(alignment: .bottomTrailing) { editButton.padding(16) }
             #else
+                .safeAreaPadding(.bottom, bottomOverlayInset)
                 .background(Color(uiColor: .systemGroupedBackground))
             #endif
         }
@@ -110,7 +123,7 @@ struct BrowserStartPage<Favorites: View>: View {
             .buttonBorderShape(.capsule)
             .popover(isPresented: $editing) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Favorites", systemImage: "star", isOn: $showsFavorites)
+                    Toggle("Favorites", systemImage: "star", isOn: showsFavoritesBinding)
                     Toggle("Recently Closed Tabs", systemImage: "clock.arrow.circlepath", isOn: $showsClosed)
                     Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
                 }

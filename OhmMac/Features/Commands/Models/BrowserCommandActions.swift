@@ -214,15 +214,13 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         NSApp.keyWindow?.performClose(nil)
     }
 
-    /// Closes the palette when it is open, or else the selected tab the way
-    /// the core closes it, or the window when the core says only the window
-    /// is left to close.
+    /// An inline location editor belongs to the tab. Only a floating palette
+    /// takes precedence over closing the tab.
     func closeTabOrWindow() {
-        // An open palette closes alone, as Escape closes it, since it is in
-        // front of everything else.
         if chrome.isCommandPalettePresented {
+            let inline = chrome.isEditingLocation && !BrowserTabLayout.preferred.showsSidebar
             chrome.dismissCommandPalette()
-            return
+            if !inline { return }
         }
         // A Peek open over the tab closes first, as it is what shows.
         if pages.closePeek() { return }
@@ -290,10 +288,8 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         }
     }
 
-    /// Edits the shown tab's address, or puts the editor away when it is
-    /// already showing, as pressing its keys again does.
     func openLocation() {
-        chrome.toggleLocation(browser.shownTab?.url ?? "")
+        chrome.openLocation(browser.shownTab?.url ?? "")
     }
 
     /// Opens local documents as ordinary tabs in the Space on screen.

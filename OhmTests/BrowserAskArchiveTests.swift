@@ -521,6 +521,40 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testQueuedSteerPreservesOtherMessagesAndDraft() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+        await store.refreshProviders()
+
+        let thread = store.startThread()
+        store.send("First", in: thread.id)
+        await backend.waitForRun()
+        let page = BrowserAskPageContext(link: nil, title: "Page")
+        XCTAssertTrue(store.enqueue("Second", in: thread.id))
+        XCTAssertTrue(store.enqueue("Third", in: thread.id, page: page))
+        store.setDraft("Unsent", for: thread.id)
+        let id = try XCTUnwrap(store.queuedFollowUps(in: thread.id).last?.id)
+        XCTAssertFalse(store.editQueuedFollowUp(id, in: thread.id, prompt: " "))
+        XCTAssertTrue(store.editQueuedFollowUp(id, in: thread.id, prompt: " Revised "))
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Second", "Revised"])
+        XCTAssertTrue(store.steerWithQueuedFollowUp(id, in: thread.id))
+        XCTAssertFalse(store.steerWithQueuedFollowUp(id, in: thread.id))
+        XCTAssertEqual(store.thread(thread.id)?.runningTurn?.prompt, "Revised")
+        XCTAssertEqual(store.thread(thread.id)?.runningTurn?.attachedPage, page)
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Second"])
+        XCTAssertEqual(store.draft(for: thread.id), "Unsent")
+        store.stop(thread.id)
+        backend.finishStream()
+    }
+
+    @MainActor
     func testEnqueueQueuesWhileRunningDrainsFIFOOnCompletedAndClearsOnStop() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -707,7 +741,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         await backend.waitForRun()
         let page = BrowserAskPageContext(link: nil, title: "Vault", spaceID: pageSpaceID)
         XCTAssertTrue(store.enqueue("Read vault", in: globalThread.id, page: page))
+        let hiddenID = try XCTUnwrap(store.queuedFollowUps(in: globalThread.id).first?.id)
         lockedSpaces.insert(pageSpaceID)
+        XCTAssertFalse(store.editQueuedFollowUp(hiddenID, in: globalThread.id, prompt: "Changed"))
+        XCTAssertFalse(store.steerWithQueuedFollowUp(hiddenID, in: globalThread.id))
+        XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).first?.prompt, "Read vault")
+        XCTAssertEqual(store.thread(globalThread.id)?.runningTurn?.id, secondTurnID)
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
         XCTAssertTrue(store.visibleQueuedFollowUps(in: globalThread.id).isEmpty)
         backend.emit(.completed("done"), for: secondTurnID)
@@ -1021,10 +1060,12 @@ final class BrowserAskArchiveTests: XCTestCase {
             detail: "README.md",
             isFinished: true,
             isError: false,
+            wasInterrupted: true,
             reasoningOffset: 42
         )
         let encoded = try JSONEncoder().encode(step)
         let decoded = try JSONDecoder().decode(BrowserAskStep.self, from: encoded)
+        XCTAssertEqual(decoded.wasInterrupted, true)
         XCTAssertEqual(decoded.reasoningOffset, 42)
 
         let toolFirstStep = BrowserAskStep(
@@ -1034,12 +1075,15 @@ final class BrowserAskArchiveTests: XCTestCase {
             isError: false,
             reasoningOffset: 0
         )
-        let toolFirstDecoded = try JSONDecoder().decode(
-            BrowserAskStep.self, from: JSONEncoder().encode(toolFirstStep))
+        let toolFirstEncoded = try JSONEncoder().encode(toolFirstStep)
+        XCTAssertFalse(String(decoding: toolFirstEncoded, as: UTF8.self).contains("wasInterrupted"))
+        let toolFirstDecoded = try JSONDecoder().decode(BrowserAskStep.self, from: toolFirstEncoded)
+        XCTAssertNil(toolFirstDecoded.wasInterrupted)
         XCTAssertEqual(toolFirstDecoded.reasoningOffset, 0)
 
         let legacyJSON = Data(#"{"id":"call-0","toolName":"workspace_read","isFinished":true,"isError":false}"#.utf8)
         let legacyDecoded = try JSONDecoder().decode(BrowserAskStep.self, from: legacyJSON)
+        XCTAssertNil(legacyDecoded.wasInterrupted)
         XCTAssertNil(legacyDecoded.reasoningOffset)
     }
 
@@ -1229,6 +1273,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(settledDone.steps[0].detail, "README.md")
         XCTAssertTrue(settledDone.steps[0].isFinished)
         XCTAssertFalse(settledDone.steps[0].isError)
+        XCTAssertNil(settledDone.steps[0].wasInterrupted)
 
         // Failed turn settles unfinished steps as errors.
         store.send("Fail work", in: thread.id)
@@ -1248,13 +1293,16 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(settledFail.steps.count, 1)
         XCTAssertTrue(settledFail.steps[0].isFinished)
         XCTAssertTrue(settledFail.steps[0].isError)
+        XCTAssertNil(settledFail.steps[0].wasInterrupted)
 
-        // Steered send marks continuation and settles redirected turn's unfinished step as error.
+        // Steered send marks continuation, preserves genuine failures, and settles unfinished step as interrupted.
         store.send("Long run", in: thread.id)
         let originalTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-prev-fail", toolName: "workspace_write"))
+        backend.emit(.stepFinished(id: "call-prev-fail", isError: true))
         backend.emit(.stepStarted(id: "call-run", toolName: "bash"))
-        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == originalTurnID }?.steps.count == 1 }
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == originalTurnID }?.steps.count == 2 }
         store.send("Redirect now", in: thread.id)
         let steeredTurn = try XCTUnwrap(store.thread(thread.id)?.turns.last)
         XCTAssertTrue(steeredTurn.isSteered)
@@ -1262,11 +1310,69 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(redirectedTurn.isSteered)
         let decodedSteered = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(steeredTurn))
         XCTAssertTrue(decodedSteered.isSteered)
-        XCTAssertEqual(redirectedTurn.steps.count, 1)
+        XCTAssertEqual(redirectedTurn.steps.count, 2)
         XCTAssertTrue(redirectedTurn.steps[0].isFinished)
         XCTAssertTrue(redirectedTurn.steps[0].isError)
+        XCTAssertNil(redirectedTurn.steps[0].wasInterrupted)
+        XCTAssertTrue(redirectedTurn.steps[1].isFinished)
+        XCTAssertFalse(redirectedTurn.steps[1].isError)
+        XCTAssertEqual(redirectedTurn.steps[1].wasInterrupted, true)
         await backend.waitForRun()
+
+        // Explicit stop preserves genuine failures and settles unfinished steps as interrupted.
+        let stopTurnID = steeredTurn.id
+        backend.emit(.stepStarted(id: "call-stop-fail", toolName: "workspace_write"))
+        backend.emit(.stepFinished(id: "call-stop-fail", isError: true))
+        backend.emit(.stepStarted(id: "call-stop-run", toolName: "bash"))
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == stopTurnID }?.steps.count == 2 }
+        store.stop(thread.id, turn: stopTurnID)
+        let stoppedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == stopTurnID })
+        XCTAssertEqual(stoppedTurn.state, .stopped)
+        XCTAssertTrue(stoppedTurn.steps[0].isError)
+        XCTAssertNil(stoppedTurn.steps[0].wasInterrupted)
+        XCTAssertTrue(stoppedTurn.steps[1].isFinished)
+        XCTAssertFalse(stoppedTurn.steps[1].isError)
+        XCTAssertEqual(stoppedTurn.steps[1].wasInterrupted, true)
         backend.finishStream()
+
+        // Backend-reported `.stopped` settles unfinished steps as interrupted.
+        store.send("Remote stop", in: thread.id)
+        let backendStopTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "call-remote-stop", toolName: "bash"))
+        backend.emit(.stopped)
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.first { $0.id == backendStopTurnID }?.state == .stopped }
+        let backendStoppedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == backendStopTurnID })
+        XCTAssertTrue(backendStoppedTurn.steps[0].isFinished)
+        XCTAssertFalse(backendStoppedTurn.steps[0].isError)
+        XCTAssertEqual(backendStoppedTurn.steps[0].wasInterrupted, true)
+
+        // Archived running turn recovered on launch settles unfinished steps as interrupted.
+        let recoveryArchive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "recovery.json"))
+        let runningTurn = BrowserAskTurn(
+            id: UUID(),
+            prompt: "Interrupted on quit",
+            steps: [
+                BrowserAskStep(id: "done-fail", toolName: "workspace_write", isFinished: true, isError: true),
+                BrowserAskStep(id: "in-flight", toolName: "bash", isFinished: false, isError: false),
+            ],
+            state: .running
+        )
+        recoveryArchive.write([BrowserAskThread(id: UUID(), title: "Recovery", turns: [runningTurn])])
+        let recoveredStore = AskSessionStore(
+            local: nil,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: recoveryArchive
+        )
+        let recoveredTurn = try XCTUnwrap(recoveredStore.threads.first?.turns.first)
+        XCTAssertEqual(recoveredTurn.state, .stopped)
+        XCTAssertTrue(recoveredTurn.steps[0].isError)
+        XCTAssertNil(recoveredTurn.steps[0].wasInterrupted)
+        XCTAssertTrue(recoveredTurn.steps[1].isFinished)
+        XCTAssertFalse(recoveredTurn.steps[1].isError)
+        XCTAssertEqual(recoveredTurn.steps[1].wasInterrupted, true)
     }
 
     @MainActor
@@ -1298,6 +1404,9 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let turn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == turnID })
         XCTAssertEqual(turn.reasoning, "Thinking first.\n\nChecking the page.")
+        let restored = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(turn))
+        let start = try XCTUnwrap(restored.steps.first?.narrationStart)
+        XCTAssertEqual(String(restored.reasoning.dropFirst(start)), "Checking the page.")
         XCTAssertEqual(turn.reply, "Final answer.")
         XCTAssertEqual(turn.steps.count, 1)
         XCTAssertTrue(turn.steps[0].isFinished)

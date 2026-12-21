@@ -4,6 +4,27 @@ import XCTest
 
 @MainActor
 final class OrbitCommandPaletteTests: XCTestCase {
+    func testLocationReturnRequiresVisibleCurrentResultOrExplicitHistorySelection() {
+        let controller = OrbitCommandPaletteController()
+        controller.open(mode: .search)
+        let ids = ["history", "tab"]
+        XCTAssertNil(controller.selection(in: ids))
+        controller.revealsMatches = true
+        controller.query = "  "
+        XCTAssertNil(controller.selection(in: ids))
+        controller.selectedID = "tab"
+        XCTAssertEqual(controller.selection(in: ids), "tab")
+        XCTAssertNil(controller.selection(in: ["history"]))
+        controller.query = "example"
+        controller.selectedID = nil
+        XCTAssertEqual(controller.selection(in: ids), "history")
+        controller.reselectLocation()
+        XCTAssertNil(controller.selection(in: ids))
+        XCTAssertEqual(controller.query, "example")
+        XCTAssertTrue(controller.selectAllOnFocus)
+        controller.dismiss(restoreFocus: false)
+    }
+
     func testDefaultCommandBarModePersistence() {
         let suiteName = "ohm.tests.commandbar.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

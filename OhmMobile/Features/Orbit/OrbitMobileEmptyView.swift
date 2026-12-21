@@ -7,6 +7,7 @@ struct OrbitMobileEmptyView: View {
     let spaceAccess: BrowserSpaceAccessController
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
+    var bottomOverlayInset: CGFloat = 0
     let onTap: () -> Void
 
     @Environment(OhmKernel.self) private var core: OhmKernel?
@@ -29,17 +30,25 @@ struct OrbitMobileEmptyView: View {
         Color(uiColor: .systemGroupedBackground)
             .onTapGesture(perform: onTap)
             .overlay {
-                if let space, let commandContext, !commandContext.isPrivateBrowsing, !spaceAccess.isLocked(space) {
-                    BrowserStartPage(
-                        space: space, access: spaceAccess,
-                        spaceForTab: { core?.state.spaceID(forTab: $0) },
-                        reopen: { commandContext.reopenArchivedTab($0) },
-                        openAsk: { commandContext.openAsk() }
-                    ) {
-                        let pins = Array(space.shownPins.prefix(8))
-                        if !pins.isEmpty { favoritesGrid(pins) }
+                let isLocked = space.map(spaceAccess.isLocked) ?? false
+                if let commandContext, !isLocked {
+                    if commandContext.isPrivateBrowsing {
+                        ContentUnavailableView("Private Browsing", systemImage: "eyeglasses")
+                            .safeAreaPadding(.bottom, bottomOverlayInset)
+                            .allowsHitTesting(false)
+                    } else if let space {
+                        BrowserStartPage(
+                            space: space, access: spaceAccess,
+                            spaceForTab: { core?.state.spaceID(forTab: $0) },
+                            reopen: { commandContext.reopenArchivedTab($0) },
+                            openAsk: { commandContext.openAsk() },
+                            bottomOverlayInset: bottomOverlayInset
+                        ) {
+                            let pins = Array(space.shownPins.prefix(8))
+                            if !pins.isEmpty { favoritesGrid(pins) }
+                        }
+                        .id(space.id)
                     }
-                    .id(space.id)
                 }
             }
             .clipShape(shape)
