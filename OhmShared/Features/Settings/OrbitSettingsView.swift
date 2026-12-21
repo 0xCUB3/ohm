@@ -61,7 +61,7 @@ struct OrbitSettingsView: View {
             var preferredContentHeight: CGFloat {
                 switch self {
                 case .general: 200
-                case .tabs: 150
+                case .tabs: 202
                 case .spaces: 340
                 case .privacy: 460
                 case .passwords: 500

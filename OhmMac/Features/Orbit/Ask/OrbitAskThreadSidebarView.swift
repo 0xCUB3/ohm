@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Native macOS sidebar listing Ask threads with collapsible Pinned, Active, Working, and Done sections.
+/// Searchable conversation history shared by Ask tabs and the inspector.
 struct OrbitAskThreadSidebar: View {
     // MARK: - Variables
 
@@ -14,6 +14,7 @@ struct OrbitAskThreadSidebar: View {
     let isSpaceLocked: (UUID) -> Bool
     var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
 
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFieldFocused: Bool
     @FocusState private var renamingFieldFocused: Bool
@@ -96,8 +97,11 @@ struct OrbitAskThreadSidebar: View {
                 .controlSize(.small)
                 .focused($searchFieldFocused)
                 .onExitCommand {
-                    searchText = ""
-                    searchFieldFocused = false
+                    if searchText.isEmpty {
+                        dismiss()
+                    } else {
+                        searchText = ""
+                    }
                 }
             if !searchText.isEmpty {
                 Button {

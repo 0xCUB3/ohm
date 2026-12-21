@@ -193,30 +193,9 @@ private struct OrbitAskTabContent: View {
             let mainWidth = proxy.size.width
             let width = isDrawer ? mainWidth : min(mainWidth, Self.readingWidth + 2 * OrbitTokens.inset)
             let isCenteredEmpty = !isDrawer && (thread?.turns.isEmpty ?? true)
-            let listing = showsThreadList || (isDrawer && thread == nil)
             VStack(spacing: 0) {
-                header(listing: listing)
-                Divider()
-
-                if listing {
-                    OrbitAskThreadSidebar(
-                        ask: ask,
-                        selectedThreadID: activeThreadID,
-                        recentlySettledID: recentlySettledID,
-                        onSelect: { id in
-                            selectThread(id)
-                            requestComposerFocus()
-                        },
-                        onSettle: { settleWithUndo($0) },
-                        onUndoSettle: { undoSettle() },
-                        onRequestDelete: { threadPendingDeletion = $0 },
-                        isSpaceLocked: isSpaceLocked,
-                        spaceIDForTab: spaceIDForTab
-                    )
-                    .frame(maxWidth: width, maxHeight: .infinity)
-                    Divider()
-                    composerBar().frame(maxWidth: width)
-                } else if isCenteredEmpty {
+                header
+                if isCenteredEmpty {
                     let canvasHeight = max(0, proxy.size.height - OrbitTokens.topbarHeight)
                     let emptyTopInset = max(64, min(220, canvasHeight * 0.28))
                     VStack(spacing: 12) {
@@ -251,6 +230,7 @@ private struct OrbitAskTabContent: View {
             }
             .frame(width: mainWidth, height: proxy.size.height)
         }
+        .onChange(of: isDrawerPresented) { _, presented in if !presented { showsThreadList = false } }
         .onChange(of: activeThreadID) { _, _ in showsThreadList = false }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)
@@ -343,7 +323,7 @@ private struct OrbitAskTabContent: View {
         dropdownMaxHeight: CGFloat = 240,
         presentsCommandListBelow: Bool = false
     ) -> some View {
-        let targetThread = showsThreadList ? nil : thread
+        let targetThread = thread
         return OrbitAskComposerView(
             ask: ask,
             model: model,
@@ -358,7 +338,7 @@ private struct OrbitAskTabContent: View {
             isComposerFocused: $isComposerFocused,
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
-            currentThreadID: { showsThreadList ? nil : activeThreadID },
+            currentThreadID: { activeThreadID },
             ensureActiveThread: {
                 if let current = targetThread { return current }
                 return startFreshThread()
@@ -378,25 +358,44 @@ private struct OrbitAskTabContent: View {
 
     // MARK: - Actions - Header & Threads
 
-    private func header(listing: Bool) -> some View {
-        HStack(spacing: 6) {
-            if !listing || !isDrawer || thread != nil {
-                Button(
-                    listing ? "Show Conversation" : "Show Threads",
-                    systemImage: listing ? "chevron.left" : "list.bullet"
-                ) {
-                    showsThreadList.toggle()
+    private var header: some View {
+        HStack(spacing: 3) {
+            Button {
+                showsThreadList.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .frame(width: 26, height: 26)
+                    if let thread, !thread.turns.isEmpty {
+                        Text(verbatim: thread.title)
+                            .lineLimit(1)
+                            .font(.body.weight(.medium))
+                    }
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("orbit-ask-drawer-threads")
+                .contentShape(Rectangle())
             }
-            if listing {
-                Text("Ask").font(.headline)
-            } else {
-                threadSwitcherMenu
+            .buttonStyle(OrbitPressButtonStyle(showsHoverFill: true))
+            .foregroundStyle(.secondary)
+            .help("Conversation History")
+            .accessibilityLabel("Conversation History")
+            .accessibilityIdentifier("orbit-ask-drawer-threads")
+            .popover(isPresented: $showsThreadList, arrowEdge: .bottom) {
+                OrbitAskThreadSidebar(
+                    ask: ask,
+                    selectedThreadID: activeThreadID,
+                    recentlySettledID: recentlySettledID,
+                    onSelect: { id in
+                        selectThread(id)
+                        requestComposerFocus()
+                    },
+                    onSettle: { settleWithUndo($0) },
+                    onUndoSettle: { undoSettle() },
+                    onRequestDelete: { threadPendingDeletion = $0 },
+                    isSpaceLocked: isSpaceLocked,
+                    spaceIDForTab: spaceIDForTab
+                )
+                .frame(width: 320, height: 360)
             }
-
             Spacer(minLength: 8)
 
             OrbitButton(
@@ -434,7 +433,7 @@ private struct OrbitAskTabContent: View {
                 .accessibilityIdentifier("orbit-ask-drawer-expand")
             }
 
-            if !listing { overflowMenu }
+            if thread != nil { overflowMenu }
 
             if let onCloseDrawer {
                 OrbitButton(
@@ -449,8 +448,8 @@ private struct OrbitAskTabContent: View {
                 .accessibilityIdentifier("orbit-ask-drawer-close")
             }
         }
-        .padding(.horizontal, isDrawer ? 10 : OrbitTokens.inset)
-        .frame(height: OrbitTokens.topbarHeight)
+        .padding(.horizontal, isDrawer ? 6 : OrbitTokens.inset)
+        .frame(height: 34)
     }
 
     private var overflowMenu: some View {
@@ -550,41 +549,6 @@ private struct OrbitAskTabContent: View {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(sections.joined(separator: "\n\n---\n\n"), forType: .string)
-    }
-
-    private var threadSwitcherMenu: some View {
-        Menu {
-            OrbitAskThreadMenuContent(
-                buckets: ask.triageBuckets(
-                    workingShelfEnabled: workingShelfEnabled,
-                    isSpaceLocked: isSpaceLocked,
-                    spaceIDForTab: spaceIDForTab
-                ),
-                selectedThreadID: thread?.id,
-                onSelect: { selectThread($0) },
-                onNewThread: {
-                    let created = ask.startThread(select: boundThreadID == nil)
-                    selectThread(created.id)
-                    requestComposerFocus()
-                },
-                maxItemsPerSection: 15
-            )
-            .labelStyle(.titleAndIcon)
-        } label: {
-            let headerTitle: String = {
-                guard let t = thread, !t.turns.isEmpty else { return "Ask" }
-                let trimmed = t.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty || trimmed == "New Thread" ? "Ask" : trimmed
-            }()
-            Text(verbatim: headerTitle)
-                .font(.system(size: OrbitTokens.prose, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.visible)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .accessibilityLabel("Ask conversations")
     }
 
     private func selectThread(_ id: UUID?) {

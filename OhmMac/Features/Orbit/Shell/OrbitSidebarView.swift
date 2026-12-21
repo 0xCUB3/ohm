@@ -4,47 +4,24 @@ struct OrbitSidebarView: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
+    @Environment(\.layoutDirection) private var layoutDirection
     var editingLocation = false
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    private var activeSpace: SpaceModel? {
-        model.browser.shownSpace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pageID: UUID?
+    @State private var swipeOrigin: UUID?
+
+    private var spaces: [SpaceModel] {
+        model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
     }
 
-    private var isActiveSpaceLocked: Bool {
-        guard let space = activeSpace else { return false }
-        return model.spaceAccess.isLocked(space)
-    }
-
-    private var selectedTabID: UUID? {
-        guard !isActiveSpaceLocked else { return nil }
-        return model.browser.shownTab?.id
-    }
-
-    private var activeSplitTabIDs: Set<UUID> {
-        guard !isActiveSpaceLocked else { return [] }
-        return Set(model.browser.shownCards.map(\.id))
-    }
-
-    private var pinnedTabs: [TabStateModel] {
-        guard !isActiveSpaceLocked else { return [] }
-        return activeSpace?.shownPins ?? []
-    }
-
-    private var savedRows: [SidebarRow] {
-        guard !isActiveSpaceLocked else { return [] }
-        return activeSpace?.sidebar.section(.saved).rows ?? []
-    }
-
-    private var currentRows: [SidebarRow] {
-        guard !isActiveSpaceLocked else { return [] }
-        return activeSpace?.sidebar.section(.current).rows ?? []
-    }
+    private var activeID: UUID? { model.browser.shownSpace?.id }
 
     // MARK: - Body
 
     var body: some View {
         VStack(spacing: 4) {
-            if let space = activeSpace {
+            if let space = model.browser.shownSpace {
                 if layout.showsSidebar {
                     BrowserLocationButton(model: model, inSidebar: true)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
@@ -52,32 +29,90 @@ struct OrbitSidebarView: View {
                         .opacity(editingLocation ? 0 : 1)
                         .accessibilityHidden(editingLocation)
                 }
-                if isActiveSpaceLocked {
-                    spacePicker
+                if layout.showsSidebar, spaces.count > 1 {
+                    spacePager
                 } else {
-                    sidebarList(in: space)
+                    spacePage(space)
                 }
             }
-            Spacer(minLength: 0)
         }
+    }
+
+    // MARK: - Actions - Spaces
+
+    private var spacePager: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 0) {
+                ForEach(spaces) { space in
+                    spacePage(space)
+                        .containerRelativeFrame(.horizontal)
+                        .allowsHitTesting(activeID == space.id)
+                        .accessibilityHidden(activeID != space.id)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.paging)
+        .scrollDisabled(editingLocation)
+        .scrollPosition(id: $pageID, anchor: .center)
+        .onAppear { pageID = activeID }
+        .onChange(of: activeID) { previous, selected in
+            swipeOrigin = nil
+            withAnimation(reduceMotion || previous == nil ? nil : .snappy) { pageID = selected }
+        }
+        // Only commit a user swipe once it settles. A menu or keyboard change cancels the gesture.
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { swipeOrigin = activeID }
+            if phase == .idle, let origin = swipeOrigin {
+                swipeOrigin = nil
+                guard origin == activeID, let pageID, spaces.contains(where: { $0.id == pageID }) else {
+                    self.pageID = activeID
+                    return
+                }
+                selectSpace(pageID)
+            }
+        }
+    }
+
+    private func selectSpace(_ id: UUID) {
+        guard id != activeID, !editingLocation, !model.browser.isDeleting(id) else {
+            pageID = activeID
+            return
+        }
+        model.commandActions(windows: nil, layoutDirection: layoutDirection).selectSpace(id)
+        if activeID != id { pageID = activeID }
+    }
+
+    @ViewBuilder
+    private func spacePage(_ space: SpaceModel) -> some View {
+        if model.spaceAccess.isLocked(space) {
+            spacePicker(space).padding(8).frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            sidebarList(in: space)
+        }
+    }
+
+    private func spacePicker(_ space: SpaceModel) -> some View {
+        OrbitSpacePickerView(model: model, style: .sidebarHeader, displayedSpace: space)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Actions - Tabs
 
-    private var spacePicker: some View {
-        OrbitSpacePickerView(model: model, style: .sidebarHeader)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     private func sidebarList(in space: SpaceModel) -> some View {
-        ScrollView {
+        let selectedTabID = model.browser.selectedTabID(in: space.id)
+        let activeSplitTabIDs = Set(model.browser.cards(in: space).map(\.id))
+        let savedRows = space.sidebar.section(.saved).rows
+        let currentRows = space.sidebar.section(.current).rows
+        return ScrollView {
             LazyVStack(spacing: 3) {
-                spacePicker.padding(.vertical, 6)
-                if !pinnedTabs.isEmpty {
+                if !space.shownPins.isEmpty {
                     favoritesGrid(in: space)
-                        .padding(.bottom, 6)
+                        .padding(.top, 4)
+                        .padding(.bottom, 3)
                 }
-
+                spacePicker(space).padding(.vertical, 3)
                 if !savedRows.isEmpty {
                     OrbitSidebarRowList(
                         rows: savedRows,
@@ -88,7 +123,7 @@ struct OrbitSidebarView: View {
                     )
                 }
 
-                if !pinnedTabs.isEmpty || !savedRows.isEmpty {
+                if !space.shownPins.isEmpty || !savedRows.isEmpty {
                     OrbitTabTrailingDropZone(
                         axis: .vertical, placement: .saved, folderID: nil, space: space, model: model, length: 12
                     )
@@ -119,11 +154,11 @@ struct OrbitSidebarView: View {
     }
 
     private func favoritesGrid(in space: SpaceModel) -> some View {
-        let pins = pinnedTabs
+        let pins = space.shownPins
         return VStack(spacing: 6) {
-            favoriteRows(pins.prefix(8), columns: 4, height: 32, space: space)
+            favoriteRows(pins.prefix(8), columns: 4, height: 34, space: space)
             if pins.count > 8 {
-                favoriteRows(pins.dropFirst(8), columns: 2, height: 46, space: space)
+                favoriteRows(pins.dropFirst(8), columns: 2, height: 48, space: space)
             }
         }
     }
@@ -137,7 +172,7 @@ struct OrbitSidebarView: View {
                     height: height, tab: tab,
                     space: space,
                     model: model,
-                    isActive: tab.id == selectedTabID
+                    isActive: tab.id == model.browser.selectedTabID(in: space.id)
                 )
             }
         }
@@ -149,8 +184,9 @@ struct OrbitSidebarView: View {
                 Image(systemName: "plus").frame(width: 16)
                 Text("New Tab")
             }
-            .padding(.horizontal, 6)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            .font(.system(size: 14, weight: .medium))
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(SidebarActionStyle())
@@ -169,6 +205,47 @@ private struct SidebarActionStyle: ButtonStyle {
                 in: RoundedRectangle(cornerRadius: 8)
             )
             .onHover { hovered = $0 }
+    }
+}
+
+struct SidebarSpaceIndicators: View {
+    let model: BrowserRootModel
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    var body: some View {
+        let spaces = model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
+        if spaces.count > 1 {
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 1) {
+                        ForEach(spaces) { space in
+                            let selected = model.browser.shownSpace?.id == space.id
+                            let symbol = model.spaceAccess.isLocked(space) ? "lock.fill" : space.settings.symbol
+                            Button {
+                                model.commandActions(windows: nil, layoutDirection: layoutDirection).selectSpace(
+                                    space.id)
+                            } label: {
+                                Image(systemName: selected && !symbol.isEmpty ? symbol : "circle.fill")
+                                    .font(.system(size: selected && !symbol.isEmpty ? 13 : 6, weight: .medium))
+                                    .foregroundStyle(selected ? .primary : .tertiary)
+                                    .frame(width: 23, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(space.settings.name)
+                            .accessibilityLabel(space.settings.name)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        }
+                    }
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
+                .scrollIndicators(.hidden)
+                .frame(height: 24)
+                .onChange(of: model.browser.shownSpace?.id, initial: true) { _, id in
+                    if let id { reader.scrollTo(id, anchor: .center) }
+                }
+            }
+        }
     }
 }
 
@@ -207,12 +284,12 @@ private struct OrbitFavoriteTile: View {
             OrbitTabFaviconView(
                 tab: tab,
                 favicons: model.browser.core.state.favicons,
-                size: height > 32 ? 20 : 17,
+                size: height > 34 ? 20 : 18,
                 cornerRadius: 4,
                 isLoading: isLoading
             )
             .orbitSidebarFavoriteTileChrome(
-                cornerRadius: height > 32 ? OrbitTokens.favoriteTileRadius : 7,
+                cornerRadius: OrbitTokens.favoriteTileRadius,
                 height: height,
                 fill: tileFill,
                 activeRim: isActive ? Color(nsColor: .separatorColor).opacity(0.75) : nil
@@ -347,12 +424,10 @@ private struct OrbitSidebarFolderRow: View {
                             .frame(width: 16)
                         Text(verbatim: folder.title).lineLimit(1)
                         Spacer(minLength: 0)
-                        Image(systemName: folder.isCollapsed ? "chevron.right" : "chevron.down")
-                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                    .font(.body.weight(.medium))
-                    .padding(.horizontal, 6)
-                    .frame(height: 32)
+                    .font(.system(size: 14, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .frame(height: 34)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SidebarActionStyle())

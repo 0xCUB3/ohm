@@ -124,7 +124,7 @@ struct OrbitIPhoneShellView: View {
             if !hidesBarForKeyboard, !isPalettePresented, activePage?.isFindPresented != true {
                 bottomChrome(tabs: tabs)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                    .frame(maxWidth: 354)
                     .zIndex(10)
             }
 
@@ -170,6 +170,19 @@ struct OrbitIPhoneShellView: View {
                     .glassEffectID("orbit-bottom-pill", in: barNamespace)
             } else {
                 HStack(spacing: 8) {
+                    Button {
+                        activePage?.goBack()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.title3.weight(.medium))
+                            .frame(
+                                width: OrbitMobileTokens.iphoneCapsuleHeight,
+                                height: OrbitMobileTokens.iphoneCapsuleHeight)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(activePage?.live.canGoBack != true)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .accessibilityLabel("Back")
                     addressPill(tabs: tabs)
                         .glassEffectID("orbit-bottom-pill", in: barNamespace)
                     tabOverviewButton(count: tabs.count)
@@ -184,7 +197,17 @@ struct OrbitIPhoneShellView: View {
         let askProgress = isDraggingAsk ? min(1, abs(barDrag.verticalDelta) / Self.verticalAskCommit) : 0
 
         return HStack(spacing: 6) {
-            // Center/leading tap target: opens bottom-docked Safari-style search sheet (or unlocks Space).
+            if activePage != nil, !isShowingEmptyState, !isShowingAsk {
+                Menu {
+                    pillContextMenu
+                } label: {
+                    Image(systemName: "doc.text")
+                        .font(.body)
+                        .frame(width: 36, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Page Menu")
+            }
             Button {
                 if isSpaceLocked {
                     Task { await model.unlockSelectedSpace() }
@@ -214,14 +237,23 @@ struct OrbitIPhoneShellView: View {
 
             OrbitMobileAgentBeadsPill(model: model, onPresentAgents: onPresentAgents)
 
-            if canAsk {
+            if let page = activePage, !isShowingEmptyState, !isShowingAsk {
+                Button {
+                    page.reloadOrStop()
+                } label: {
+                    Image(systemName: page.live.isLoading ? "xmark" : "arrow.clockwise")
+                        .font(.body.weight(.medium))
+                        .frame(width: 36, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(page.live.isLoading ? "Stop" : "Reload")
+            } else if canAsk {
                 Button {
                     hapticCount += 1
                     onOpenPalette(.ask(attachingPage: activePage != nil))
                 } label: {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.body.weight(.medium))
                         .frame(width: 34, height: 34)
                         .contentShape(Circle().inset(by: -5))
                 }
@@ -229,8 +261,8 @@ struct OrbitIPhoneShellView: View {
                 .accessibilityLabel(Text("Ask Ohm"))
             }
         }
-        .padding(.leading, isShowingEmptyState && !isSpaceLocked ? 14 : 16)
-        .padding(.trailing, canAsk ? 8 : 14)
+        .padding(.leading, activePage != nil && !isShowingEmptyState && !isShowingAsk ? 5 : 14)
+        .padding(.trailing, canAsk || activePage != nil ? 5 : 14)
         .frame(height: OrbitMobileTokens.iphoneCapsuleHeight)
         .overlay(alignment: .bottom) {
             if let page = activePage, page.live.isLoading {
@@ -262,21 +294,20 @@ struct OrbitIPhoneShellView: View {
                     .foregroundStyle(barDrag.armedAsk ? Color.primary : Color.secondary)
                     .opacity(Double(0.35 + askProgress * 0.65))
             } else {
-                HStack(spacing: 6) {
+                HStack(spacing: 10) {
                     if isSpaceLocked {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 12.5, weight: .medium))
                     } else if isShowingEmptyState {
                         Image(systemName: "magnifyingglass")
-                            .font(.system(size: 15, weight: .regular))
-                            .foregroundStyle(.secondary)
+                            .font(.body.weight(.medium))
                     } else if browser.isPrivateBrowsing {
                         Image(systemName: "hand.raised.fill")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
                     Text(pillTitle)
-                        .font(.system(size: 16, weight: isShowingEmptyState || isSpaceLocked ? .regular : .medium))
+                        .font(isShowingEmptyState || isSpaceLocked ? .subheadline : .body)
                         .foregroundStyle(isShowingEmptyState || isSpaceLocked ? .secondary : .primary)
                         .lineLimit(1)
                 }
@@ -303,22 +334,10 @@ struct OrbitIPhoneShellView: View {
             guard !isSpaceLocked else { return }
             isTabOverviewPresented = true
         } label: {
-            Group {
-                if count > 0, !isSpaceLocked {
-                    Text("\(count)")
-                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                        .frame(width: 24, height: 24)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(lineWidth: 1.5)
-                        }
-                } else {
-                    Image(systemName: "square.on.square")
-                        .font(.system(size: 17, weight: .medium))
-                }
-            }
-            .foregroundStyle(.primary)
-            .frame(width: OrbitMobileTokens.iphoneCapsuleHeight, height: OrbitMobileTokens.iphoneCapsuleHeight)
+            Image(systemName: "square.on.square")
+                .font(.title2)
+                .foregroundStyle(.primary)
+                .frame(width: OrbitMobileTokens.iphoneCapsuleHeight, height: OrbitMobileTokens.iphoneCapsuleHeight)
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)

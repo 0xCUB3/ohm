@@ -126,7 +126,8 @@ struct BrowserLocationButton: View {
                 .font(.body)
                 .foregroundStyle(location.isEmpty ? .secondary : .primary)
                 .frame(
-                    maxWidth: .infinity, minHeight: 30, alignment: inSidebar || location.isEmpty ? .leading : .center
+                    maxWidth: .infinity, minHeight: inSidebar ? 34 : 30,
+                    alignment: inSidebar || location.isEmpty ? .leading : .center
                 )
                 .contentShape(Rectangle())
             }
@@ -143,7 +144,7 @@ struct BrowserLocationButton: View {
             }
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, inSidebar ? 12 : 8)
         .disabled(model.selectedSpaceIsLocked)
     }
 }

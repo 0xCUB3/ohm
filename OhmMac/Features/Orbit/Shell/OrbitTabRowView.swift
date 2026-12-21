@@ -196,14 +196,14 @@ private struct OrbitTabCellView: View {
                     isLoading: isLoading
                 )
                 Text(verbatim: displayTitle)
-                    .font(.system(size: 13, weight: !centered && isActive ? .medium : .regular))
+                    .font(.system(size: centered ? 13 : 14, weight: !centered && isActive ? .medium : .regular))
                     .foregroundStyle(!centered || isActive || isHovered ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .padding(.leading, centered ? 20 : 6)
+            .padding(.leading, centered ? 20 : 9)
             .padding(.trailing, audioSession != nil ? 42 : (isHovered || centered ? 22 : 6))
-            .frame(height: maxHeight == nil ? OrbitTokens.controlHeight : nil)
+            .frame(height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : 34) : nil)
             .frame(
                 minWidth: minWidth, maxWidth: maxWidth, maxHeight: maxHeight, alignment: centered ? .center : .leading
             )

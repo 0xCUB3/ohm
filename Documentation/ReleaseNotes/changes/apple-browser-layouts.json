@@ -17,6 +17,18 @@
       "category": "improved",
       "message": "Reopen recently closed tabs from the Start Page, add recent chats from your Space, or switch from search to Ask without retyping.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-sidebar-space-swipes",
+      "category": "new",
+      "message": "Swipe left or right over vertical tabs to switch Spaces, or choose a Space at the bottom of the sidebar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-address-field-navigation",
+      "category": "improved",
+      "message": "Edit an address just above the iPhone keyboard and reach Back, Reload, and Tabs from the bottom bar.",
+      "platforms": ["ios"]
     }
   ]
 }

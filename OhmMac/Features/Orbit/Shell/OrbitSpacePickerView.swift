@@ -16,7 +16,9 @@ struct OrbitSpacePickerView: View {
 
     let model: BrowserRootModel
     var style: Style = .topbarPill
+    var displayedSpace: SpaceModel?
 
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -26,7 +28,7 @@ struct OrbitSpacePickerView: View {
     }
 
     private var activeSpace: SpaceModel? {
-        model.browser.shownSpace ?? spaces.first
+        displayedSpace ?? model.browser.shownSpace ?? spaces.first
     }
 
     private var activeSpaceLocked: Bool {
@@ -37,11 +39,7 @@ struct OrbitSpacePickerView: View {
     private var selectionBinding: Binding<UUID> {
         Binding(
             get: { activeSpace?.id ?? UUID() },
-            set: { nextID in
-                guard nextID != model.browser.selectedSpaceID else { return }
-                model.browser.selectSpace(nextID)
-                model.pages.selectSpace(accessController: model.spaceAccess)
-            }
+            set: { model.commandActions(windows: windows, layoutDirection: layoutDirection).selectSpace($0) }
         )
     }
 
@@ -138,7 +136,7 @@ struct OrbitSpacePickerView: View {
             .contentShape(shape)
 
         case .sidebarHeader:
-            HStack(spacing: 6) {
+            HStack(spacing: 9) {
                 if let space = activeSpace {
                     Image(systemName: spaceSymbol(for: space, isLocked: activeSpaceLocked))
                         .font(.system(size: 11.5, weight: .medium))
@@ -146,13 +144,14 @@ struct OrbitSpacePickerView: View {
                         .frame(width: 14)
                 }
                 Text(verbatim: name)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(isHovered ? .primary : .secondary)
+                    .foregroundStyle(.secondary)
+                    .opacity(isHovered ? 1 : 0)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 7)

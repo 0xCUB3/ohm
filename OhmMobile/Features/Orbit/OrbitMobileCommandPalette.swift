@@ -83,10 +83,7 @@ final class OrbitMobilePaletteSession {
             attachesPage = unlockedPageContext != nil && OrbitMobileAskView.prefersAttachingPage
         }
         selectedMacID = OrbitMobileAskView.defaultMacID
-        textSelection =
-            request.replacesCurrentTab && !query.isEmpty
-            ? TextSelection(range: query.startIndex..<query.endIndex)
-            : nil
+        textSelection = nil
         isAskExpanded = request.startsInAsk && !isPrivateBrowsing
         askThreadID = nil
         selectedIndex = nil
@@ -185,7 +182,7 @@ struct OrbitMobileCommandPalette: View {
 
     private var paletteContent: some View {
         Group {
-            if isCompact { compactSheetContent } else { regularOverlayContent }
+            if isCompact { compactOverlay } else { regularOverlayContent }
         }
         .defaultFocus($isInputFocused, true)
         .sensoryFeedback(.selection, trigger: switchHapticCount)
@@ -220,6 +217,7 @@ struct OrbitMobileCommandPalette: View {
                 clearLockedState()
                 return
             }
+            let isNewRequest = session.requestID != request.id
             session.seedIfNeeded(
                 for: request,
                 unlockedPageContext: unlockedPageContext,
@@ -230,6 +228,11 @@ struct OrbitMobileCommandPalette: View {
             Task { @MainActor in
                 guard !model.selectedSpaceIsLocked else { return }
                 isInputFocused = true
+                // Acquiring focus places the caret at the end. Select only the original address.
+                guard isNewRequest, request.replacesCurrentTab, !session.query.isEmpty,
+                    session.query == request.initialQuery, !session.isAskExpanded
+                else { return }
+                session.textSelection = TextSelection(range: session.query.startIndex..<session.query.endIndex)
             }
         }
         .onDisappear { searchEngine.cancel() }
@@ -238,7 +241,7 @@ struct OrbitMobileCommandPalette: View {
 
     // MARK: - Compact iPhone Layout (Bottom-Docked Field + Safari Suggestions)
 
-    private var compactSheetContent: some View {
+    private var compactOverlay: some View {
         VStack(spacing: 0) {
             if isAskExpandedAndAllowed {
                 inlineAskSheet(maxHeight: .infinity)
@@ -266,7 +269,7 @@ struct OrbitMobileCommandPalette: View {
 
                     Button(action: onDismiss) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .medium))
+                            .font(.title3)
                             .frame(
                                 width: OrbitMobileTokens.iphoneCapsuleHeight,
                                 height: OrbitMobileTokens.iphoneCapsuleHeight
@@ -276,11 +279,15 @@ struct OrbitMobileCommandPalette: View {
                     .glassEffect(.regular.interactive(), in: .circle)
                     .accessibilityLabel(Text("Close"))
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
             }
             .padding(.top, 6)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, onDismiss)
     }
 
     @ViewBuilder
@@ -436,20 +443,23 @@ struct OrbitMobileCommandPalette: View {
 
     private var inputRow: some View {
         HStack(spacing: 10) {
-            Image(
-                systemName: isAskExpandedAndAllowed
-                    ? "sparkles" : (trimmedQuery.hasPrefix(">") ? "command" : "magnifyingglass")
-            )
-            .font(.system(size: 15))
-            .foregroundStyle(.secondary)
-            .frame(width: 18)
+            if !isCompact || isAskExpandedAndAllowed || trimmedQuery.hasPrefix(">") {
+                Image(
+                    systemName: isAskExpandedAndAllowed
+                        ? "sparkles" : (trimmedQuery.hasPrefix(">") ? "command" : "magnifyingglass")
+                )
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            }
 
             TextField(
-                isAskExpandedAndAllowed ? "Ask anything…" : "Search or Go",
+                isAskExpandedAndAllowed ? "Ask anything…" : "Search or enter website name",
                 text: $session.query,
                 selection: $session.textSelection
             )
-            .font(.system(size: 16))
+            .font(isCompact ? .body : .system(size: 16))
+            .keyboardType(isAskExpandedAndAllowed ? .default : .webSearch)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(isAskExpandedAndAllowed ? .send : .go)
@@ -478,7 +488,7 @@ struct OrbitMobileCommandPalette: View {
                 Button(action: toggleSearchAndAsk) {
                     HStack(spacing: 4) {
                         Image(systemName: isAskExpandedAndAllowed ? "magnifyingglass" : "sparkles")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(isCompact ? .body : .system(size: 12, weight: .medium))
                         if !isCompact {
                             Text(isAskExpandedAndAllowed ? "Search" : "Ask")
                                 .font(.system(size: 11.5, weight: .medium))
@@ -487,14 +497,15 @@ struct OrbitMobileCommandPalette: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, isCompact ? 7 : 8)
                     .frame(height: isCompact ? 30 : 24)
-                    .background(.fill.tertiary, in: Capsule())
+                    .background(.fill.tertiary.opacity(isCompact ? 0 : 1), in: Capsule())
                     .contentShape(Rectangle().inset(by: -6))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(isAskExpandedAndAllowed ? "Switch to Search" : "Switch to Ask"))
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 14)
+        .padding(.trailing, isCompact ? 6 : 14)
         .accessibilityActions {
             if canAsk {
                 Button(isAskExpandedAndAllowed ? "Switch to Search" : "Switch to Ask", action: toggleSearchAndAsk)
@@ -623,6 +634,7 @@ struct OrbitMobileCommandPalette: View {
                 OrbitMobileAskPairingPrompt(compact: true, onOpenDevicesSettings: onOpenDevicesSettings)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 14)
+                if isCompact { Spacer(minLength: 0) }
             } else if let thread, !thread.turns.isEmpty, let ask {
                 OrbitAskTranscriptScrollView(
                     scrollIdentity: thread.id,

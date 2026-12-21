@@ -18,11 +18,9 @@ struct OrbitMobileShellView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mobileOpenInPrivateBrowsing) private var openInPrivateBrowsing
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @State private var paletteRequest: OrbitCommandPaletteRequest?
     @State private var paletteSession = OrbitMobilePaletteSession()
-    @State private var pendingSettingsSection: OrbitSettingsView.SectionID?
     @State private var isAgentsSheetPresented = false
     @State private var downloadsAssignment: BrowserSpaceRuntimeAssignment?
     @State private var isAddressEditing = false
@@ -68,22 +66,10 @@ struct OrbitMobileShellView: View {
         !model.selectedUtilityDownloads.isEmpty
     }
 
-    private var shouldBlockPaletteSheetDismiss: Bool {
-        guard !model.selectedSpaceIsLocked, !browser.isPrivateBrowsing else { return false }
-        guard paletteSession.isAskExpanded else { return false }
-        if !paletteSession.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return true
-        }
-        guard let ask = ohm?.intelligence?.ask,
-            let thread = paletteSession.askThreadID.flatMap({ ask.thread($0) })
-        else { return false }
-        return thread.isRunning || !thread.turns.isEmpty
-    }
-
     var body: some View {
         let commandContext = buildCommandContext()
         shellStack
-            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: !isCompact && paletteRequest != nil)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: paletteRequest != nil)
             .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
             .environment(\.mobileBrowserCommandContext, commandContext)
             .sheet(isPresented: settingsSheetBinding) {
@@ -107,12 +93,6 @@ struct OrbitMobileShellView: View {
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-            }
-            .sheet(item: compactPaletteBinding, onDismiss: handleCompactPaletteDismiss) { request in
-                commandPaletteView(for: request)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-                    .interactiveDismissDisabled(shouldBlockPaletteSheetDismiss)
             }
             .onAppear {
                 guard !hasSyncedInitialIPadLayout else { return }
@@ -169,6 +149,8 @@ struct OrbitMobileShellView: View {
                         Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
                     }
                 )
+                .accessibilityHidden(paletteRequest != nil)
+                .allowsHitTesting(paletteRequest == nil)
             } else {
                 OrbitIPadShellView(
                     model: model,
@@ -189,7 +171,7 @@ struct OrbitMobileShellView: View {
                 )
             }
 
-            if !isCompact, let request = paletteRequest {
+            if let request = paletteRequest {
                 commandPaletteView(for: request)
                     .zIndex(30)
                     .transition(.opacity)
@@ -242,10 +224,8 @@ struct OrbitMobileShellView: View {
             pages: pages,
             transientBrowsing: transientBrowsing,
             suspendsCompactPagePresentation: suspendsCompactPagePresentation,
-            isCompact: isCompact,
             paletteRequest: $paletteRequest,
             paletteSession: paletteSession,
-            pendingSettingsSection: $pendingSettingsSection,
             isAgentsSheetPresented: $isAgentsSheetPresented,
             downloadsAssignment: $downloadsAssignment,
             availableRootSize: $availableRootSize
@@ -261,40 +241,14 @@ struct OrbitMobileShellView: View {
         )
     }
 
-    private var compactPaletteBinding: Binding<OrbitCommandPaletteRequest?> {
-        Binding(
-            get: { isCompact ? paletteRequest : nil },
-            set: { newValue in
-                guard isCompact else { return }
-                paletteRequest = newValue
-            }
-        )
-    }
-
     private func dismissPalette() {
         paletteRequest = nil
-        if !isCompact {
-            paletteSession.reset()
-        }
-    }
-
-    private func handleCompactPaletteDismiss() {
-        if paletteRequest == nil {
-            paletteSession.reset()
-        }
-        guard let section = pendingSettingsSection else { return }
-        pendingSettingsSection = nil
-        model.openSettings(section: section)
+        paletteSession.reset()
     }
 
     private func openSettingsFromPalette(_ section: OrbitSettingsView.SectionID) {
-        if isCompact, paletteRequest != nil {
-            pendingSettingsSection = section
-            paletteRequest = nil
-        } else {
-            dismissPalette()
-            model.openSettings(section: section)
-        }
+        dismissPalette()
+        model.openSettings(section: section)
     }
 
     private func presentAgents() {
@@ -376,10 +330,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let pages: MobileBrowserPageStore
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let suspendsCompactPagePresentation: Bool
-    let isCompact: Bool
     @Binding var paletteRequest: OrbitCommandPaletteRequest?
     let paletteSession: OrbitMobilePaletteSession
-    @Binding var pendingSettingsSection: OrbitSettingsView.SectionID?
     @Binding var isAgentsSheetPresented: Bool
     @Binding var downloadsAssignment: BrowserSpaceRuntimeAssignment?
     @Binding var availableRootSize: CGSize
@@ -411,7 +363,6 @@ private struct OrbitMobileShellObservers: ViewModifier {
                     }
                     paletteSession.clearSensitiveContent()
                     paletteRequest = nil
-                    pendingSettingsSection = nil
                     isAgentsSheetPresented = false
                     downloadsAssignment = nil
                 }
@@ -422,7 +373,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 }
             }
             .onChange(of: paletteRequest == nil) { _, isNil in
-                if isNil, !isCompact {
+                if isNil {
                     paletteSession.reset()
                 }
             }

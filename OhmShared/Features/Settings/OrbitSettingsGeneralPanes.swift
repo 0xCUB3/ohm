@@ -157,17 +157,77 @@ struct OrbitGeneralSettingsPane: View {
 
         var body: some View {
             Form {
-                Picker("Tab layout", selection: $layout) {
-                    ForEach(BrowserTabLayout.all) { option in
-                        Label(option.title, systemImage: option.symbol).tag(option)
+                LabeledContent("Tab layout") {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(BrowserTabLayout.all) { option in
+                            Button {
+                                layout = option
+                            } label: {
+                                VStack(spacing: 6) {
+                                    preview(option)
+                                    Text(verbatim: option.title).font(.callout)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(layout == option ? .isSelected : [])
+                        }
                     }
+                    .padding(.bottom, 8)
                 }
-                .pickerStyle(.segmented)
                 Toggle("Group background threads in Working", isOn: $workingShelfEnabled)
             }
             .formStyle(.columns)
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        private func preview(_ option: BrowserTabLayout) -> some View {
+            let shape = RoundedRectangle(cornerRadius: 6)
+            return HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 2) {
+                        ForEach(0..<3) { _ in Circle().fill(.secondary).frame(width: 3, height: 3) }
+                        if !option.showsSidebar {
+                            Spacer(minLength: 0)
+                            if option.inline { tab(false) }
+                            tab(true).frame(width: 38)
+                            if option.inline { tab(false) }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    if option.showsSidebar {
+                        tab(true)
+                        ForEach(0..<3) { _ in tab(false) }
+                        Spacer(minLength: 0)
+                    } else if !option.inline {
+                        HStack(spacing: 2) {
+                            tab(false)
+                            tab(true)
+                            tab(false)
+                        }
+                    }
+                }
+                .padding(4)
+                .frame(width: option.showsSidebar ? 31 : nil)
+                .background(.quaternary)
+                .frame(maxHeight: .infinity, alignment: .top)
+                if option.showsSidebar { Spacer(minLength: 0) }
+            }
+            .frame(width: 96, height: 62)
+            .background(Color(nsColor: .textBackgroundColor))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.separator))
+            .overlay {
+                if layout == option {
+                    shape.inset(by: -2).strokeBorder(Color.accentColor, lineWidth: 3)
+                }
+            }
+            .accessibilityHidden(true)
+        }
+
+        private func tab(_ selected: Bool) -> some View {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(selected ? Color.accentColor : Color.secondary.opacity(0.35))
+                .frame(height: 6)
         }
     }
 

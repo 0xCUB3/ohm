@@ -541,7 +541,7 @@ struct OrbitMacShellView: View {
     private var sidebarActions: some View {
         HStack {
             OrbitDownloadsButton(model: model, arrowEdge: .top)
-            Spacer()
+            SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
                     ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
@@ -598,6 +598,7 @@ struct OrbitMacShellView: View {
                     onExpandToFullTab: promoteDrawerToFullTab,
                     onCloseDrawer: { closeAskDrawer() }
                 )
+                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .inspectorColumnWidth(min: 300, ideal: 380, max: 640)
                 .accessibilityIdentifier("orbit-ask-drawer")
                 .background {
