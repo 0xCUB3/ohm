@@ -68,12 +68,22 @@ struct RemoteChatRelayTests {
 
         let req = RemoteChatSendRequest(
             sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com",
-            activeTabTitle: "Stripe", clearWorkspace: true)
+            activeTabTitle: "Stripe", clearWorkspace: true,
+            providerID: "claude", modelID: "claude-opus-4-6", effortID: "high")
         let reply = try await client.sendChatMessage(req)
         #expect(reply.messages.first?.text == "iPhone: Summarize")
         #expect(reply.messages.last?.isStreaming == true)
         #expect(sent.value == [req])
         #expect(sent.value.first?.clearWorkspace == true)
+        #expect(sent.value.first?.providerID == "claude")
+        #expect(sent.value.first?.modelID == "claude-opus-4-6")
+        #expect(sent.value.first?.effortID == "high")
+
+        // Legacy payload without provider/model/effort still decodes cleanly.
+        let legacySend = #"{"prompt":"Legacy","steer":false}"#
+        let decodedLegacy = try JSONDecoder().decode(RemoteChatSendRequest.self, from: Data(legacySend.utf8))
+        #expect(decodedLegacy.prompt == "Legacy")
+        #expect(decodedLegacy.providerID == nil && decodedLegacy.modelID == nil && decodedLegacy.effortID == nil)
 
         #expect(try await client.stopChatSession(sessionID))
         await #expect(throws: (any Error).self) { try await client.stopChatSession(UUID()) }

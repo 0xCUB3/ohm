@@ -729,6 +729,10 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let clearWorkspace: Bool
     /// Optional client-assigned turn identifier echoed on live streaming frames.
     public let turnID: String?
+    /// Optional provider, model, and reasoning effort chosen by the remote client for this turn.
+    public let providerID: String?
+    public let modelID: String?
+    public let effortID: String?
 
     public init(
         sessionID: UUID? = nil,
@@ -738,7 +742,10 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabTitle: String? = nil,
         workspacePath: String? = nil,
         clearWorkspace: Bool = false,
-        turnID: String? = nil
+        turnID: String? = nil,
+        providerID: String? = nil,
+        modelID: String? = nil,
+        effortID: String? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -748,6 +755,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.workspacePath = workspacePath
         self.clearWorkspace = clearWorkspace
         self.turnID = turnID
+        self.providerID = providerID
+        self.modelID = modelID
+        self.effortID = effortID
     }
 
     public init(from decoder: Decoder) throws {
@@ -760,6 +770,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
         clearWorkspace = try c.decodeIfPresent(Bool.self, forKey: .clearWorkspace) ?? false
         turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
+        modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
+        effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
     }
 }
 

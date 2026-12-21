@@ -408,7 +408,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page(request.activeTabURL, title: request.activeTabTitle),
-                turnID: requestedTurnID)
+                turnID: requestedTurnID,
+                providerID: request.providerID, modelID: request.modelID, effortID: request.effortID)
         else { return nil }
         return detail(thread)
     }

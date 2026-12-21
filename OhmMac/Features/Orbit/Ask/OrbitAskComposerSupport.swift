@@ -364,14 +364,24 @@ final class OrbitAskComposerNSTextView: NSTextView {
     }
 }
 
-/// Quiet host switcher rendered ONLY when at least one linked Mac is online via Device Link.
+/// Quiet host switcher rendered when paired Macs are available via Device Link.
 struct OrbitAskHostMenu: View {
+    // MARK: - Types
+
+    enum Style {
+        case inline
+        case pill
+    }
+
     // MARK: - Variables
 
     let ask: AskSessionStore
     let selectedHostID: UUID?
     var isDisabled: Bool = false
+    var style: Style = .inline
     let onSelect: (UUID?) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     private var selectedHost: BrowserAskHost? {
         ask.hosts.first { $0.id == selectedHostID } ?? ask.hosts.first
@@ -381,30 +391,52 @@ struct OrbitAskHostMenu: View {
 
     var body: some View {
         Menu {
-            ForEach(ask.hosts) { candidate in
-                Button {
-                    onSelect(candidate.id)
-                } label: {
-                    Label(
-                        candidate.isLocal
-                            ? candidate.name : "\(candidate.name)\(candidate.isReachable ? "" : " (Offline)")",
-                        systemImage: candidate.id == selectedHost?.id ? "checkmark" : candidate.symbol
-                    )
+            Section("Run on") {
+                ForEach(ask.hosts) { candidate in
+                    Button {
+                        onSelect(candidate.id)
+                    } label: {
+                        Label(
+                            candidate.isLocal
+                                ? candidate.name : "\(candidate.name)\(candidate.isReachable ? "" : " (Offline)")",
+                            systemImage: candidate.id == selectedHost?.id ? "checkmark" : candidate.symbol
+                        )
+                    }
+                    .disabled(!candidate.isReachable && candidate.id != selectedHost?.id)
                 }
-                .disabled(!candidate.isReachable && candidate.id != selectedHost?.id)
             }
             .labelStyle(.titleAndIcon)
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: selectedHost?.symbol ?? "desktopcomputer").font(.system(size: 10.5))
-                Text(verbatim: selectedHost?.name ?? "This Mac").font(.system(size: 11.5)).lineLimit(1)
+            switch style {
+            case .inline:
+                HStack(spacing: 4) {
+                    Image(systemName: selectedHost?.symbol ?? "desktopcomputer").font(.system(size: 10.5))
+                    Text(verbatim: selectedHost?.name ?? "This Mac").font(.system(size: 11.5)).lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+            case .pill:
+                HStack(spacing: 6) {
+                    Image(systemName: selectedHost?.symbol ?? "desktopcomputer")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: selectedHost?.name ?? "This Mac")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.84))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
             }
-            .foregroundStyle(.secondary)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .disabled(isDisabled)
+        .help("Switch Mac")
     }
 }
 
