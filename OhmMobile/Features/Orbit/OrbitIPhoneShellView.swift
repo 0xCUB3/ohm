@@ -38,6 +38,7 @@ struct OrbitIPhoneShellView: View {
 
     @Namespace private var barNamespace
     @State private var isTabOverviewPresented = false
+    @State private var overviewDetent: PresentationDetent = .large
     @State private var afterOverviewDismiss: (() -> Void)?
     @State private var scrollObserver = OrbitWebViewScrollObserver()
     @State private var isKeyboardVisible = false
@@ -155,7 +156,7 @@ struct OrbitIPhoneShellView: View {
         }
         .sheet(isPresented: $isTabOverviewPresented, onDismiss: runAfterOverviewDismiss) {
             tabOverviewSheet
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.medium, .large], selection: $overviewDetent)
                 .presentationDragIndicator(.visible)
         }
     }

@@ -723,6 +723,7 @@ struct OrbitMobileCommandPalette: View {
         }
 
         let rankedItems = searchEngine.mappedNavigationItems(
+            for: session.query,
             favicons: browser.core.state.favicons,
             includeFolders: false,
             limit: limit

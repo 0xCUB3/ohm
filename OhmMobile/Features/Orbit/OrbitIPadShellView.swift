@@ -66,7 +66,9 @@ struct OrbitIPadShellView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: columns) {
             VStack(spacing: 0) {
-                locationField.padding(.horizontal, 12)
+                locationField
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 sidebarView
                 HStack {
                     OrbitSpacePickerButton(
@@ -81,7 +83,7 @@ struct OrbitIPadShellView: View {
                 .padding(.horizontal, 16)
                 .frame(minHeight: 48)
             }
-            .navigationTitle(activeSpace?.settings.name ?? String(localized: "Tabs"))
+            .navigationTitle(isSpaceLocked ? String(localized: "Locked") : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) { historyButtons }
@@ -144,13 +146,19 @@ struct OrbitIPadShellView: View {
     }
 
     private var locationField: some View {
-        HStack {
+        let inSidebar = layoutMode == .sidebar
+        return HStack(spacing: 4) {
             Button {
                 onOpenPalette(.editLocation(activePage?.live.displayURL?.absoluteString ?? ""))
             } label: {
                 Text(activePage?.live.displayURL?.host() ?? String(localized: "Search or Go"))
+                    .font(inSidebar ? .subheadline.weight(.medium) : .body)
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity)
+                    .truncationMode(.middle)
+                    .frame(
+                        maxWidth: .infinity, minHeight: inSidebar ? 44 : 36, alignment: inSidebar ? .leading : .center
+                    )
+                    .contentShape(Rectangle())
             }
             if let activePage, browser.shownTab?.surface.showsPage == true {
                 Button(
@@ -160,13 +168,15 @@ struct OrbitIPadShellView: View {
                     activePage.reloadOrStop()
                 }
                 .labelStyle(.iconOnly)
+                .frame(minWidth: inSidebar ? 36 : nil)
             }
         }
         .disabled(isSpaceLocked)
         .foregroundStyle(.primary)
         .frame(minWidth: 140, idealWidth: 400, maxWidth: 620, minHeight: 36)
-        .padding(.horizontal, 12)
-        .background(.regularMaterial, in: Capsule())
+        .padding(.leading, 12)
+        .padding(.trailing, inSidebar ? 4 : 12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: inSidebar ? 12 : 18, style: .continuous))
     }
 
     @ViewBuilder
@@ -299,7 +309,7 @@ struct OrbitIPadShellView: View {
         Group {
             if let space = activeSpace, !spaceAccess.isLocked(space) {
                 OrbitUnboxedTabListView(
-                    model: model, space: space, rowHeight: 38, isSidebar: true,
+                    model: model, space: space, rowHeight: 44, isSidebar: true,
                     pinnedTabs: space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab), favoritesColumns: 4,
                     onSelectTab: model.selectTab, onCloseTab: model.closeTab,
                     onNewTab: model.openNewTab, onSplitWithTab: splitWithTab,

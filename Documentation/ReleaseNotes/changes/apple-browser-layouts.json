@@ -1,6 +1,12 @@
 {
   "entries": [
     {
+      "id": "apple-address-suggestion-timing",
+      "category": "fixed",
+      "message": "Pressing Return now opens the full address even when suggestions for the first few letters are still on screen.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "apple-vertical-tabs-sidebar",
       "category": "improved",
       "message": "Vertical tabs move navigation and the address field into the sidebar on Mac and iPad, giving pages the full window height.",

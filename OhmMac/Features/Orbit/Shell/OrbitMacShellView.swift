@@ -536,6 +536,7 @@ struct OrbitMacShellView: View {
         .labelStyle(.iconOnly)
         .padding(.trailing, 12)
         .frame(height: 36)
+        .padding(.bottom, 4)
     }
 
     private var sidebarActions: some View {

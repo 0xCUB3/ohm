@@ -101,6 +101,30 @@ final class OrbitCommandPaletteTests: XCTestCase {
         )
     }
 
+    func testReturnCannotUseResultsFromAPrefixWhileTheAddressIsStillRanking() async throws {
+        let space = SpaceState.Seed(
+            name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [.startPage()]
+        )
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let engine = OrbitPaletteSearchEngine()
+        func rank(_ text: String) {
+            engine.queryLocation(
+                text: text, windowID: browser.windowID, spaceID: space.id,
+                tabID: browser.shownTab?.id, pageID: nil, core: browser.core,
+                allowsCompletion: true, allowsRemoteSuggestions: false
+            )
+        }
+
+        rank("ht")
+        try await waitUntil("the prefix to have a search result") { !engine.rows(for: "ht").isEmpty }
+        let address = "https://example.com"
+        XCTAssertTrue(engine.rows(for: address).isEmpty)
+        rank(address)
+        XCTAssertTrue(engine.rows(for: address).isEmpty)
+        try await waitUntil("the full address to be ranked") { !engine.rows(for: address).isEmpty }
+        XCTAssertTrue(engine.rows(for: "ht").isEmpty)
+    }
+
     func testRemoteSuggestionsOnlyReceiveShortSearchText() {
         XCTAssertTrue(OrbitCommandPaletteController.allowsSuggestions("weather boston", isPrivate: false))
         XCTAssertFalse(OrbitCommandPaletteController.allowsSuggestions("weather boston", isPrivate: true))

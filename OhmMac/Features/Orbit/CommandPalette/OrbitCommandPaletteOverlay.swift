@@ -204,7 +204,8 @@ struct OrbitCommandPaletteOverlay: View {
         let w = min(min(640, max(320, size.width * 0.54)), maxW)
         return CGRect(
             x: inSidebar ? Self.margin : (size.width - w) / 2,
-            y: OrbitTokens.bezel, width: w, height: OrbitTokens.controlHeight)
+            y: inSidebar ? Self.margin : OrbitTokens.bezel, width: w,
+            height: inSidebar ? OrbitSidebarMetrics.rowHeight : OrbitTokens.controlHeight)
     }
 
     private func dropdownFrame(for field: CGRect, in size: CGSize) -> CGRect {
@@ -227,7 +228,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func addressField(flatRows: [DropdownRow]) -> some View {
         let isAsk = activeMode == .ask
-        let shape = Capsule()
+        let shape = RoundedRectangle(cornerRadius: inSidebar ? OrbitSidebarMetrics.rowRadius : 16, style: .continuous)
         return HStack(spacing: 6) {
             Image(systemName: isAsk ? "sparkle" : (isCommandQuery ? "chevron.right" : "magnifyingglass"))
                 .font(.system(size: 12, weight: .medium))
@@ -243,7 +244,7 @@ struct OrbitCommandPaletteOverlay: View {
                 selectAllOnFocus: controller.selectAllOnFocus,
                 onMoveUp: isAsk ? nil : { moveSelection(by: -1, in: flatRows) },
                 onMoveDown: isAsk ? nil : { moveSelection(by: 1, in: flatRows) },
-                onReturn: { handleReturn(modifiers: $0, in: flatRows) },
+                onReturn: { handleReturn(modifiers: $0) },
                 onEscape: { controller.dismiss() },
                 onTab: { controller.toggleMode(canUseAsk: canUseAsk) },
                 onAcceptInlineCompletion: {
@@ -427,11 +428,14 @@ struct OrbitCommandPaletteOverlay: View {
         controller.selectedID = rows[(idx + delta + rows.count) % rows.count].id
     }
 
-    private func handleReturn(modifiers: NSEvent.ModifierFlags, in rows: [DropdownRow]) {
+    private func handleReturn(modifiers: NSEvent.ModifierFlags) {
+        guard !model.selectedSpaceIsLocked else { return }
         if activeMode == .ask {
             dispatchAsk(OrbitAskDispatchDestination.resolve(modifiers: modifiers, hasAttachedPage: hasAttachedWebPage))
             return
         }
+        // Return can precede SwiftUI's next update, so resolve against the live editor text.
+        let rows = buildSections().flatMap(\.rows)
         let openInNewTab = shouldOpenSearchInNewTab || modifiers.contains(.command)
         if let id = resolvedSelectedID(in: rows), let row = rows.first(where: { $0.id == id }) {
             execute(row, openInNewTab: openInNewTab)
@@ -551,7 +555,7 @@ struct OrbitCommandPaletteOverlay: View {
             if historyMeta[key] == nil { historyMeta[key] = (entry.title, entry.lastVisitedAt) }
         }
 
-        let allowed = controller.searchEngine.rankedRows.compactMap {
+        let allowed = controller.searchEngine.rows(for: controller.query).compactMap {
             OrbitPaletteNavigationItem.map($0, favicons: favicons, includeFolders: true)
         }.filter { Self.isNavigationItemAllowed($0, in: model) }
 

@@ -87,9 +87,10 @@ struct OrbitSpacePickerView: View {
             }
             .labelStyle(.titleAndIcon)
         } label: {
-            triggerLabel
+            triggerLabel.accessibilityElement(children: .combine)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize(horizontal: style == .topbarPill, vertical: true)
         .onHover { hovering in
@@ -136,15 +137,15 @@ struct OrbitSpacePickerView: View {
             .contentShape(shape)
 
         case .sidebarHeader:
-            HStack(spacing: 9) {
+            HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 if let space = activeSpace {
                     Image(systemName: spaceSymbol(for: space, isLocked: activeSpaceLocked))
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 14)
+                        .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                 }
                 Text(verbatim: name)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -154,12 +155,12 @@ struct OrbitSpacePickerView: View {
                     .opacity(isHovered ? 1 : 0)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 7)
-            .frame(height: 26)
+            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+            .frame(height: OrbitSidebarMetrics.rowHeight)
             .background {
-                if isHovered { shape.fill(.quaternary) }
+                if isHovered { OrbitSidebarMetrics.rowShape.fill(.quaternary) }
             }
-            .contentShape(shape)
+            .contentShape(OrbitSidebarMetrics.rowShape)
         }
     }
 

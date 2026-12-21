@@ -176,9 +176,9 @@ struct OrbitPaletteNavigationItem: Identifiable {
 final class OrbitPaletteSearchEngine {
     // MARK: - Variables
 
-    private(set) var rankedRows: [PaletteRankedRow] = []
+    private var rankedRows: [PaletteRankedRow] = []
     private(set) var inlineCompletion: AddressCompletion? = nil
-    private(set) var lastQueryText: String = ""
+    private var lastQueryText: String = ""
 
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -220,12 +220,17 @@ final class OrbitPaletteSearchEngine {
         )
     }
 
-    func mappedNavigationItems(favicons: FaviconAssets, includeFolders: Bool, limit: Int)
+    // A key event can arrive before ranking finishes for the new field value.
+    func rows(for text: String) -> [PaletteRankedRow] {
+        text == lastQueryText ? rankedRows : []
+    }
+
+    func mappedNavigationItems(for text: String, favicons: FaviconAssets, includeFolders: Bool, limit: Int)
         -> [OrbitPaletteNavigationItem]
     {
         var items: [OrbitPaletteNavigationItem] = []
         var seen = Set<String>()
-        for ranked in rankedRows {
+        for ranked in rows(for: text) {
             guard
                 let mapped = OrbitPaletteNavigationItem.map(ranked, favicons: favicons, includeFolders: includeFolders),
                 seen.insert(mapped.id).inserted

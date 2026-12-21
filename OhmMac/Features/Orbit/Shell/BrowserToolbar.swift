@@ -123,10 +123,10 @@ struct BrowserLocationButton: View {
                     }
                     Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                 }
-                .font(.body)
+                .font(inSidebar ? OrbitSidebarMetrics.titleFont : .body)
                 .foregroundStyle(location.isEmpty ? .secondary : .primary)
                 .frame(
-                    maxWidth: .infinity, minHeight: inSidebar ? 34 : 30,
+                    maxWidth: .infinity, minHeight: inSidebar ? OrbitSidebarMetrics.rowHeight : 30,
                     alignment: inSidebar || location.isEmpty ? .leading : .center
                 )
                 .contentShape(Rectangle())

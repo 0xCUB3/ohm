@@ -1,5 +1,17 @@
 import SwiftUI
 
+/// The Space header, folders, actions and tabs share one icon and title column.
+enum OrbitSidebarMetrics {
+    static let iconSize: CGFloat = 16
+    static let iconSpacing: CGFloat = 9
+    static let rowInset: CGFloat = 8
+    static let rowHeight: CGFloat = 32
+    static let rowSpacing: CGFloat = 4
+    static let rowRadius: CGFloat = 9
+    static let titleFont = Font.system(size: 13, weight: .medium)
+    static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
+}
+
 struct OrbitSidebarView: View {
     // MARK: - Variables
 
@@ -24,7 +36,7 @@ struct OrbitSidebarView: View {
             if let space = model.browser.shownSpace {
                 if layout.showsSidebar {
                     BrowserLocationButton(model: model, inSidebar: true)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
+                        .background(.quaternary, in: OrbitSidebarMetrics.rowShape)
                         .padding(.horizontal, 8)
                         .opacity(editingLocation ? 0 : 1)
                         .accessibilityHidden(editingLocation)
@@ -106,13 +118,13 @@ struct OrbitSidebarView: View {
         let savedRows = space.sidebar.section(.saved).rows
         let currentRows = space.sidebar.section(.current).rows
         return ScrollView {
-            LazyVStack(spacing: 3) {
+            LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
                 if !space.shownPins.isEmpty {
                     favoritesGrid(in: space)
                         .padding(.top, 4)
-                        .padding(.bottom, 3)
+                        .padding(.bottom, 4)
                 }
-                spacePicker(space).padding(.vertical, 3)
+                spacePicker(space)
                 if !savedRows.isEmpty {
                     OrbitSidebarRowList(
                         rows: savedRows,
@@ -125,9 +137,9 @@ struct OrbitSidebarView: View {
 
                 if !space.shownPins.isEmpty || !savedRows.isEmpty {
                     OrbitTabTrailingDropZone(
-                        axis: .vertical, placement: .saved, folderID: nil, space: space, model: model, length: 12
+                        axis: .vertical, placement: .saved, folderID: nil, space: space, model: model, length: 20
                     )
-                    .overlay { Divider().allowsHitTesting(false) }
+                    .overlay { Divider().padding(.horizontal, OrbitSidebarMetrics.rowInset).allowsHitTesting(false) }
                 }
 
                 newTabRow
@@ -155,10 +167,10 @@ struct OrbitSidebarView: View {
 
     private func favoritesGrid(in space: SpaceModel) -> some View {
         let pins = space.shownPins
-        return VStack(spacing: 6) {
-            favoriteRows(pins.prefix(8), columns: 4, height: 34, space: space)
+        return VStack(spacing: 7) {
+            favoriteRows(pins.prefix(8), columns: 4, height: 28, space: space)
             if pins.count > 8 {
-                favoriteRows(pins.dropFirst(8), columns: 2, height: 48, space: space)
+                favoriteRows(pins.dropFirst(8), columns: 2, height: 44, space: space)
             }
         }
     }
@@ -166,7 +178,7 @@ struct OrbitSidebarView: View {
     private func favoriteRows(_ tabs: ArraySlice<TabStateModel>, columns: Int, height: CGFloat, space: SpaceModel)
         -> some View
     {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: columns), spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: columns), spacing: 7) {
             ForEach(tabs) { tab in
                 OrbitFavoriteTile(
                     height: height, tab: tab,
@@ -180,13 +192,14 @@ struct OrbitSidebarView: View {
 
     private var newTabRow: some View {
         Button(action: model.openNewTab) {
-            HStack(spacing: 9) {
-                Image(systemName: "plus").frame(width: 16)
+            HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
+                Image(systemName: "plus")
+                    .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                 Text("New Tab")
             }
-            .font(.system(size: 14, weight: .medium))
-            .padding(.horizontal, 9)
-            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
+            .font(OrbitSidebarMetrics.titleFont)
+            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+            .frame(maxWidth: .infinity, minHeight: OrbitSidebarMetrics.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(SidebarActionStyle())
@@ -202,7 +215,7 @@ private struct SidebarActionStyle: ButtonStyle {
         configuration.label
             .background(
                 .primary.opacity(configuration.isPressed ? 0.12 : hovered ? 0.07 : 0),
-                in: RoundedRectangle(cornerRadius: 8)
+                in: OrbitSidebarMetrics.rowShape
             )
             .onHover { hovered = $0 }
     }
@@ -284,12 +297,12 @@ private struct OrbitFavoriteTile: View {
             OrbitTabFaviconView(
                 tab: tab,
                 favicons: model.browser.core.state.favicons,
-                size: height > 34 ? 20 : 18,
+                size: OrbitSidebarMetrics.iconSize,
                 cornerRadius: 4,
                 isLoading: isLoading
             )
             .orbitSidebarFavoriteTileChrome(
-                cornerRadius: OrbitTokens.favoriteTileRadius,
+                cornerRadius: min(OrbitTokens.favoriteTileRadius, height / 4),
                 height: height,
                 fill: tileFill,
                 activeRim: isActive ? Color(nsColor: .separatorColor).opacity(0.75) : nil
@@ -412,22 +425,22 @@ private struct OrbitSidebarFolderRow: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: OrbitSidebarMetrics.rowSpacing) {
             if isRenaming {
                 renameFieldRow
             } else {
                 Button {
                     isExpandedBinding.wrappedValue.toggle()
                 } label: {
-                    HStack(spacing: 9) {
+                    HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                         Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                            .frame(width: 16)
+                            .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                         Text(verbatim: folder.title).lineLimit(1)
                         Spacer(minLength: 0)
                     }
-                    .font(.system(size: 14, weight: .medium))
-                    .padding(.horizontal, 9)
-                    .frame(height: 34)
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+                    .frame(height: OrbitSidebarMetrics.rowHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SidebarActionStyle())
@@ -487,16 +500,16 @@ private struct OrbitSidebarFolderRow: View {
     // MARK: - Actions - Subviews & Menus
 
     private var renameFieldRow: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
             Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 18)
+                .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
 
             TextField("Folder Name", text: $renameDraft)
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.small)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .semibold))
                 .focused($isRenameFocused)
                 .defaultFocus($isRenameFocused, true)
                 .onAppear { isRenameFocused = true }
@@ -508,7 +521,8 @@ private struct OrbitSidebarFolderRow: View {
                     }
                 }
         }
-        .frame(height: OrbitTokens.controlHeight)
+        .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+        .frame(height: OrbitSidebarMetrics.rowHeight)
     }
 
     @ViewBuilder

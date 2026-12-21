@@ -187,23 +187,25 @@ private struct OrbitTabCellView: View {
             model.browser.selectTab(tab.id)
             model.pages.select()
         } label: {
-            HStack(spacing: centered ? 6 : 9) {
+            HStack(spacing: centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
                 OrbitTabFaviconView(
                     tab: tab,
                     favicons: model.browser.core.state.favicons,
-                    size: 16,
+                    size: centered ? 16 : OrbitSidebarMetrics.iconSize,
                     cornerRadius: 4,
                     isLoading: isLoading
                 )
                 Text(verbatim: displayTitle)
-                    .font(.system(size: centered ? 13 : 14, weight: !centered && isActive ? .medium : .regular))
+                    .font(centered ? .system(size: 13) : OrbitSidebarMetrics.titleFont)
                     .foregroundStyle(!centered || isActive || isHovered ? .primary : .secondary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
-            .padding(.leading, centered ? 20 : 9)
+            .padding(.leading, centered ? 20 : OrbitSidebarMetrics.rowInset)
             .padding(.trailing, audioSession != nil ? 42 : (isHovered || centered ? 22 : 6))
-            .frame(height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : 34) : nil)
+            .frame(
+                height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight) : nil
+            )
             .frame(
                 minWidth: minWidth, maxWidth: maxWidth, maxHeight: maxHeight, alignment: centered ? .center : .leading
             )
@@ -343,10 +345,10 @@ struct OrbitTabRowView: View {
                 if layoutMode == .topbar {
                     Capsule().fill(.background)
                 } else {
-                    RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.13))
+                    OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.13))
                 }
             } else if layoutMode == .sidebar && isHovered {
-                RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.07))
+                OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.07))
             }
         }
         .overlay(alignment: layoutMode.alignment(for: dropEdge)) {
@@ -580,7 +582,7 @@ private struct OrbitTabReorderDropDelegate: DropDelegate {
 
 // MARK: - Inline Split-Tab Row (Sidebar & Topbar)
 
-/// Renders 2 or more tabs belonging to the same split group inside a single `30 pt` row.
+/// Renders 2 or more tabs belonging to the same split group inside a single row.
 struct OrbitInlineSplitTabRowView: View {
     let members: [TabStateModel]
     let space: SpaceModel
@@ -594,7 +596,10 @@ struct OrbitInlineSplitTabRowView: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+        let shape =
+            layoutMode == .sidebar
+            ? OrbitSidebarMetrics.rowShape
+            : RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
         HStack(spacing: 0) {
             ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
                 if index > 0 {
@@ -611,7 +616,7 @@ struct OrbitInlineSplitTabRowView: View {
                 )
             }
         }
-        .frame(height: OrbitTokens.controlHeight)
+        .frame(height: layoutMode == .sidebar ? OrbitSidebarMetrics.rowHeight : OrbitTokens.controlHeight)
         .background {
             if containsSelected {
                 shape
@@ -646,7 +651,7 @@ private struct OrbitSplitMemberCell: View {
             tab: tab,
             space: space,
             model: model,
-            centered: true,
+            centered: layoutMode == .topbar,
             isActive: isActive,
             isHovered: isHovered,
             minWidth: layoutMode == .topbar ? 76 : nil,
