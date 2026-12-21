@@ -188,16 +188,20 @@ private struct OrbitTabCellView: View {
             model.pages.select()
         } label: {
             HStack(spacing: centered ? 6 : OrbitSidebarMetrics.iconSpacing) {
-                OrbitTabFaviconView(
-                    tab: tab,
-                    favicons: model.browser.core.state.favicons,
-                    size: centered ? 16 : OrbitSidebarMetrics.iconSize,
-                    cornerRadius: 4,
-                    isLoading: isLoading
-                )
+                if tab.nativeView == .ask {
+                    Image(systemName: "sparkles").frame(width: centered ? 16 : OrbitSidebarMetrics.iconSize)
+                } else {
+                    OrbitTabFaviconView(
+                        tab: tab,
+                        favicons: model.browser.core.state.favicons,
+                        size: centered ? 16 : OrbitSidebarMetrics.iconSize,
+                        cornerRadius: 4,
+                        isLoading: isLoading
+                    )
+                }
                 Text(verbatim: displayTitle)
                     .font(centered ? .system(size: 13) : OrbitSidebarMetrics.titleFont)
-                    .foregroundStyle(!centered || isActive || isHovered ? .primary : .secondary)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -226,28 +230,16 @@ private struct OrbitTabCellView: View {
             }
         }
         .overlay(alignment: .trailing) {
-            if audioSession != nil || isHovered {
-                HStack(spacing: 2) {
-                    if let audioSession {
-                        OrbitTabAudioButton(isMuted: audioSession.isMuted) {
-                            model.pages.setMuted(!audioSession.isMuted, matching: assignment)
-                        }
-                    }
-                    if isHovered {
-                        Button {
-                            OrbitTabActions.close(tab: tab, in: space, model: model)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 18, height: 18)
-                        }
-                        .buttonStyle(.borderless)
-                        .help(String(localized: "Close Tab"))
-                        .accessibilityLabel("Close Tab")
-                    }
+            if let audioSession {
+                OrbitTabAudioButton(isMuted: audioSession.isMuted) {
+                    model.pages.setMuted(!audioSession.isMuted, matching: assignment)
                 }
-                .padding(.trailing, 5)
+                .padding(.trailing, !centered && isHovered ? 25 : 5)
+            }
+        }
+        .overlay(alignment: centered ? .leading : .trailing) {
+            if isHovered {
+                BrowserTabCloseButton(tab: tab, space: space, model: model)
             }
         }
         .draggable(
@@ -262,7 +254,32 @@ private struct OrbitTabCellView: View {
                 model: model,
                 onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
             )
+            if centered {
+                Divider()
+                BrowserCustomizeToolbarButton()
+            }
         }
+    }
+}
+
+struct BrowserTabCloseButton: View {
+    let tab: TabStateModel
+    let space: SpaceModel
+    let model: BrowserRootModel
+
+    var body: some View {
+        Button {
+            OrbitTabActions.close(tab: tab, in: space, model: model)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .semibold))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("Close Tab")
+        .accessibilityLabel("Close Tab")
+        .padding(.horizontal, 5)
     }
 }
 
@@ -550,6 +567,61 @@ struct OrbitTabTrailingDropZone: View {
                 )
             )
             .accessibilityHidden(true)
+    }
+}
+
+/// Pins stay outside the scrolling tab strip, including while a pin owns the address field.
+struct OrbitPinnedTab: View {
+    let tab: TabStateModel
+    let space: SpaceModel
+    let model: BrowserRootModel
+    let selected: Bool
+    @State private var hovered = false
+    @State private var dropEdge: OrbitTabDropEdge?
+
+    var body: some View {
+        let title = tab.shownTitle(in: model.browser.core.state)
+        Button {
+            model.browser.selectTab(tab.id)
+            model.pages.select()
+        } label: {
+            OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
+                .frame(width: 34, height: 30)
+                .background(.primary.opacity(selected ? 0.13 : hovered ? 0.07 : 0), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .frame(width: 37)
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .draggable(
+            OrbitTabDragTracker.shared.beginDrag(
+                BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+        )
+        .contextMenu {
+            OrbitTabContextMenuContent(
+                tab: tab, space: space, model: model,
+                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) })
+        }
+        .overlay(alignment: dropEdge == .after ? .trailing : .leading) {
+            if dropEdge != nil { OrbitTabInsertionLine(orientation: .vertical) }
+        }
+        .onDrop(
+            of: [.json],
+            delegate: OrbitTabReorderDropDelegate(
+                resolveEdge: { $0.x < 18.5 ? .before : .after },
+                canAccept: { $0.tabID != tab.id },
+                activeEdge: $dropEdge,
+                onDropItem: { item, edge in
+                    guard !model.spaceAccess.isLocked(space), item.tabID != tab.id else { return false }
+                    let pins = space.shownPins.filter { $0.id != item.tabID }
+                    guard let index = pins.firstIndex(where: { $0.id == tab.id }) else { return false }
+                    let before = edge == .before ? tab.id : pins.dropFirst(index + 1).first?.id
+                    return model.browser.moveTab(
+                        item, to: .pinned, before: before, matching: BrowserSpaceRuntimeAssignment(space: space))
+                }))
     }
 }
 
@@ -841,7 +913,7 @@ struct OrbitTabContextMenuContent: View {
                     }
                 } label: {
                     Label(
-                        tab.placement == .pinned ? "Unpin Favorite" : "Pin to Favorites",
+                        tab.placement == .pinned ? "Unpin Tab" : "Pin Tab",
                         systemImage: tab.placement == .pinned ? "pin.slash" : "pin"
                     )
                 }

@@ -6,6 +6,7 @@ import SwiftUI
 struct OrbitAskHandoffEndpoint: Equatable, Sendable {
     let providerID: String?
     let label: String
+    var deviceSymbol: String?
 }
 
 // MARK: - Context Handoff Row
@@ -76,6 +77,13 @@ struct OrbitAskHandoffRow: View {
         let prevMID = normalizedID(prevTurn.modelID)
         let nextMID = normalizedID(nextTurn.modelID)
         let modelChanged = prevMID != nil && nextMID != nil && prevMID != nextMID
+        if let previous = prevTurn.host, let next = nextTurn.host, previous != next {
+            let includeModel = providerChanged || modelChanged
+            return (
+                deviceEndpoint(previous, model: includeModel ? prevTurn.modelTitle ?? prevMID : nil, ask: ask),
+                deviceEndpoint(next, model: includeModel ? nextTurn.modelTitle ?? nextMID : nil, ask: ask)
+            )
+        }
         guard providerChanged || modelChanged else { return nil }
 
         let resolvedPrevPID = prevTurn.providerID ?? fallbackProviderID
@@ -92,26 +100,28 @@ struct OrbitAskHandoffRow: View {
         ask: AskSessionStore
     ) -> (from: OrbitAskHandoffEndpoint, to: OrbitAskHandoffEndpoint)? {
         guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
-        let rawSelectedPID = thread.providerID ?? ask.defaultProviderID
-        let selectedPID = normalizedID(rawSelectedPID)
-        let lastPID = normalizedID(lastTurn.providerID)
-        let providerChanged = selectedPID != nil && lastPID != nil && selectedPID != lastPID
+        let defaults = ask.defaultSelection(for: thread.hostDeviceID)
+        let providerID = thread.providerID ?? defaults.providerID
+        let modelID = thread.modelID ?? defaults.modelID
+        let provider = ask.provider(providerID, for: thread.hostDeviceID)
+        let selected = BrowserAskTurn(
+            id: lastTurn.id, prompt: "", providerID: providerID, modelID: modelID,
+            modelTitle: provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title,
+            host: .init(deviceID: thread.hostDeviceID))
+        return transition(from: lastTurn, to: selected, fallbackProviderID: providerID, ask: ask)
+    }
 
-        let selectedMID = normalizedID(thread.modelID ?? ask.defaultModelID)
-        let lastMID = normalizedID(lastTurn.modelID)
-        let modelChanged = selectedMID != nil && lastMID != nil && selectedMID != lastMID
-        guard providerChanged || modelChanged else { return nil }
-
-        let resolvedPrevPID = lastTurn.providerID ?? rawSelectedPID
-        let resolvedNextPID = rawSelectedPID ?? lastTurn.providerID
-        let selectedProvider = ask.provider(resolvedNextPID)
-        let selectedModelTitle =
-            selectedProvider?.models.first(where: { normalizedID($0.id) == selectedMID })?.title
-            ?? selectedProvider?.defaultModel?.title
-        return (
-            from: endpoint(providerID: resolvedPrevPID, modelID: lastMID, modelTitle: lastTurn.modelTitle, ask: ask),
-            to: endpoint(providerID: resolvedNextPID, modelID: selectedMID, modelTitle: selectedModelTitle, ask: ask)
-        )
+    @MainActor
+    private static func deviceEndpoint(_ host: BrowserAskTurn.Host, model: String?, ask: AskSessionStore)
+        -> OrbitAskHandoffEndpoint
+    {
+        let device = ask.hosts.first { $0.id == host.deviceID }
+        let name =
+            device?.name ?? (host.deviceID == nil ? String(localized: "This Mac") : String(localized: "Paired Mac"))
+        return OrbitAskHandoffEndpoint(
+            providerID: nil,
+            label: model.map { name + " · " + conciseModelLabel($0) } ?? name,
+            deviceSymbol: device?.symbol ?? "desktopcomputer")
     }
 
     @MainActor
@@ -159,12 +169,16 @@ struct OrbitAskHandoffRow: View {
 
     private func endpointChip(_ endpoint: OrbitAskHandoffEndpoint) -> some View {
         HStack(spacing: 5) {
-            OrbitProviderIcon(providerID: endpoint.providerID, size: 14)
+            if let symbol = endpoint.deviceSymbol {
+                Image(systemName: symbol).foregroundStyle(.secondary)
+            } else {
+                OrbitProviderIcon(providerID: endpoint.providerID, size: 14)
+            }
             Text(verbatim: endpoint.label)
                 .font(.orbitAsk(13, weight: .medium, iOS: .footnote))
                 .foregroundStyle(Color.primary.opacity(0.88))
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .truncationMode(.middle)
         }
     }
 }
@@ -713,7 +727,6 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         let completedSteps = turn.steps.filter(\.isFinished)
         let activeStep = turn.steps.last(where: { !$0.isFinished })
         let completedSummary = OrbitAskWorkSummary.describe(steps: completedSteps)
-        let showsThinking = turn.reply.isEmpty && turn.approval == nil && activeStep == nil
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
@@ -740,12 +753,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
             if let activeStep {
                 stepRow(activeStep)
-            } else if showsThinking {
-                OrbitAskThinkingPulseRow(reduceMotion: reduceMotion)
             }
-
-            Divider()
-                .padding(.top, 2)
         }
     }
 
@@ -987,27 +995,6 @@ struct OrbitActivityShimmer<Content: View>: View {
             content()
                 .foregroundStyle(Color.primary.opacity(0.82))
         }
-    }
-}
-
-struct OrbitAskThinkingPulseRow: View {
-    // MARK: - Variables
-
-    let reduceMotion: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "brain")
-                .font(.orbitAsk(13.5, iOS: .footnote))
-                .foregroundStyle(.secondary)
-                .frame(width: 20, alignment: .center)
-            OrbitActivityShimmer(reduceMotion: reduceMotion) {
-                Text("Thinking")
-                    .font(.orbitAsk(13, iOS: .footnote))
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: 22)
     }
 }
 

@@ -18,6 +18,7 @@ private actor HardeningTestBridge: OhmBrowserBridge {
     var rejectStaleGeneration = false
     var recordedEvaluations: [(expression: String, inPageWorld: Bool, expectedOrigin: String?)] = []
     var recordedEngineSwitches: [(tabID: UUID, compatibility: Bool)] = []
+    var recordedNavigations: [(tabID: UUID, action: String, url: String?)] = []
     var seenApprovalRequests: [AgentApprovalRequest] = []
 
     init(url: String = "https://app.example/home", title: String = "App", paragraphs: [String] = ["Hello"]) {
@@ -191,6 +192,12 @@ private actor HardeningTestBridge: OhmBrowserBridge {
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool {
         recordedEngineSwitches.append((tabID: tabID, compatibility: compatibility))
         return true
+    }
+    func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
+        recordedNavigations.append((tabID: tabID, action: action, url: url?.absoluteString))
+        return tabs.first { $0.id == tabID }
+            ?? AgentTabSummary(
+                id: tabID, title: "", urlString: url?.absoluteString ?? "", isPrivate: false, isActive: true)
     }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
@@ -841,10 +848,72 @@ struct AgentToolSchemaHardeningTests {
             pageTitle: "Docs", pageAddress: "https://example.com", tabID: id, memory: .empty, isPrivateSpace: false)
         #expect(text?.contains(id.uuidString) == true)
         #expect(text?.contains("active_page_excerpt") == false)
+        let idOnly = OhmContextLayer.turnContext(
+            pageTitle: nil, pageAddress: nil, tabID: id, memory: .empty, isPrivateSpace: false)
+        #expect(idOnly?.contains(id.uuidString) == true)
+        let addressOnly = OhmContextLayer.turnContext(
+            pageTitle: nil, pageAddress: "https://video.example/watch?v=1", tabID: id, memory: .empty,
+            isPrivateSpace: false)
+        #expect(addressOnly?.contains("https://video.example/watch?v=1") == true)
+        #expect(addressOnly?.contains(id.uuidString) == true)
         #expect(
             OhmContextLayer.turnContext(
                 pageTitle: "Docs", pageAddress: "https://example.com", tabID: id, memory: .empty, isPrivateSpace: true)
                 == nil)
+        #expect(
+            OhmContextLayer.turnContext(
+                pageTitle: nil, pageAddress: nil, tabID: id, memory: .empty, isPrivateSpace: true)
+                == nil)
+    }
+
+    @Test("browser_navigate reloads and navigates attached tab in place while preserving scope and read-only gate")
+    func navigateReloadAndGotoRespectScopeAndTrustDial() async {
+        let tabA = UUID()
+        let tabB = UUID()
+        let bridge = HardeningTestBridge(url: "https://video.example/watch?v=1", title: "Video")
+        await bridge.setTabs([
+            AgentTabSummary(
+                id: tabA, title: "Docs", urlString: "https://example.com/docs", isPrivate: false, isActive: false),
+            AgentTabSummary(
+                id: tabB, title: "Video", urlString: "https://video.example/watch?v=1", isPrivate: false,
+                isActive: true),
+        ])
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.replaceAttachedTab(tabB)
+        await dispatcher.resetScopeForNewRun()
+        await dispatcher.startDriving(attachedTabs: 1)
+
+        // Read-only mode still blocks browser_navigate.
+        let readOnly = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_navigate", argumentsJSON: #"{"action":"reload"}"#),
+            context: AgentPolicyContext(trustDialMode: .look))
+        #expect(readOnly.isError)
+        #expect(await bridge.recordedNavigations.isEmpty)
+
+        // Reload without explicit tabID targets the attached video tab.
+        let reloaded = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_navigate", argumentsJSON: #"{"action":"reload"}"#))
+        #expect(!reloaded.isError)
+
+        // Goto without explicit tabID navigates the attached tab in place.
+        let navigated = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"action":"goto","url":"https://example.com/next"}"#))
+        #expect(!navigated.isError)
+
+        // Explicit navigation against an unattached tab is still rejected.
+        let blocked = await dispatcher.dispatch(
+            AgentToolCall(
+                name: "browser_navigate",
+                argumentsJSON: #"{"tabID":"\#(tabA.uuidString)","action":"reload"}"#))
+        #expect(blocked.isError)
+        #expect(blocked.contentJSON.contains(AgentDispatchError.tabOutOfScope(tabID: tabA).description))
+
+        let calls = await bridge.recordedNavigations
+        #expect(calls.count == 2)
+        #expect(calls[0].tabID == tabB && calls[0].action == "reload" && calls[0].url == nil)
+        #expect(calls[1].tabID == tabB && calls[1].action == "goto" && calls[1].url == "https://example.com/next")
     }
 
     @Test("OhmContextLayer.userPageExcerptBlock frames untrusted content and escapes angle brackets")

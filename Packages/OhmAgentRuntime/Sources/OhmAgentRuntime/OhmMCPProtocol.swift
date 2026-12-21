@@ -152,9 +152,12 @@ public enum OhmMCPProtocol {
         Ohm is the user's Mac browser. Verify live facts rather than answering from memory. Answer from \
         `<active_page_excerpt>` when provided and sufficient; call `browser_read` only when truncated or needing more \
         detail, and `browser_snapshot` only to inspect interactive elements or act (`browser_act`/`browser_batch`). \
-        Public URLs/APIs: `browser_fetch`. JS- or cookie-heavy pages: `browser_open(returnRead: true)`. Multi-step \
-        JS: `browser_repl`. Localhost debug: `browser_console`/`browser_network`. Private Space tabs are off-limits. \
-        On `kind: "stopped_by_user"`, stop immediately.
+        Reload or navigate the current/attached tab in place with `browser_navigate` (`reload`/`goto`/`back`/`forward`; \
+        `tabID` defaults to the attached/active tab), bring a tab forward with `browser_focus`, and use `browser_open` \
+        only for a new tab. Public URLs/APIs: `browser_fetch`. JS- or cookie-heavy pages: \
+        `browser_open(returnRead: true)`. Multi-step JS: `browser_repl`. Localhost debug: \
+        `browser_console`/`browser_network`. Private Space tabs are off-limits. On `kind: "stopped_by_user"`, stop \
+        immediately.
         """
 
     public static let stoppedByUserKind = "stopped_by_user"

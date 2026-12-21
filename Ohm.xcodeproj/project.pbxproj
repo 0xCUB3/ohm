@@ -19251,6 +19251,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OhmCredentialProviderExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -19453,6 +19454,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = OhmCredentialProviderExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

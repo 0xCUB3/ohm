@@ -179,6 +179,7 @@ final class OrbitPaletteSearchEngine {
     private var rankedRows: [PaletteRankedRow] = []
     private(set) var inlineCompletion: AddressCompletion? = nil
     private var lastQueryText: String = ""
+    private var rankedOrigin: PaletteOrigin?
 
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -189,6 +190,7 @@ final class OrbitPaletteSearchEngine {
         sequence &+= 1
         task?.cancel()
         task = nil
+        rankedOrigin = nil
         if !rankedRows.isEmpty { rankedRows = [] }
         if inlineCompletion != nil { inlineCompletion = nil }
         if !lastQueryText.isEmpty { lastQueryText = "" }
@@ -223,6 +225,16 @@ final class OrbitPaletteSearchEngine {
     // A key event can arrive before ranking finishes for the new field value.
     func rows(for text: String) -> [PaletteRankedRow] {
         text == lastQueryText ? rankedRows : []
+    }
+
+    /// Keep the panel mounted during a prefix edit. These rows are for
+    /// display only. Resolve every action through rows(for:) with live text.
+    func displayRows(for text: String, origin: PaletteOrigin) -> [PaletteRankedRow] {
+        guard rankedOrigin == origin else { return [] }
+        guard !text.isEmpty, !lastQueryText.isEmpty,
+            text.hasPrefix(lastQueryText) || lastQueryText.hasPrefix(text)
+        else { return rows(for: text) }
+        return rankedRows
     }
 
     func mappedNavigationItems(for text: String, favicons: FaviconAssets, includeFolders: Bool, limit: Int)
@@ -267,6 +279,7 @@ final class OrbitPaletteSearchEngine {
                 try? core.query(match)
             }.value
             guard !Task.isCancelled, let self, revision == self.sequence else { return }
+            self.rankedOrigin = origin
             guard let frame = initial else {
                 self.rankedRows = []
                 self.inlineCompletion = nil

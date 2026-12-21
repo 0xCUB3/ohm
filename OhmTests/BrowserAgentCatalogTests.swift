@@ -115,4 +115,80 @@ final class BrowserAgentCatalogTests: XCTestCase {
         let entries = try XCTUnwrap(result["entries"]?.decoded(as: [Visit].self))
         XCTAssertEqual(entries.map(\.url), [groupURL.absoluteString])
     }
+
+    func testAskBridgeTargetsActiveNormalWindowAndRespectsExplicitPageAndLocks() async throws {
+        let fixture = try BrowserAgentFixture()
+        let app = fixture.application
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+
+        let space = fixture.space
+        let firstTabID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: try XCTUnwrap(URL(string: "https://example.com/first")), in: space.id, selecting: true))
+        let videoTabID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: try XCTUnwrap(URL(string: "https://video.example/watch?v=1")), in: space.id, selecting: true))
+        app.browser.selectSpace(space.id)
+        app.browser.selectTab(firstTabID)
+
+        // Active tab follows the normal window model, not the headless application.browser store.
+        let activeID = await bridge.activeTabID()
+        XCTAssertEqual(activeID, videoTabID)
+        let listed = await bridge.listTabs(includePrivate: false)
+        XCTAssertTrue(listed.contains { $0.id == videoTabID && $0.isActive })
+        XCTAssertFalse(listed.contains { $0.id == firstTabID && $0.isActive })
+
+        // Focusing mutates the normal window model instead of only application.browser.
+        let focused = await bridge.focusTab(id: firstTabID)
+        XCTAssertTrue(focused)
+        XCTAssertEqual(model.browser.selectedTabID(in: space.id), firstTabID)
+
+        // Shared pinned tabs selected in a Sub-Space resolve as active and return metadata.
+        let pinnedID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: try XCTUnwrap(URL(string: "https://video.example/pinned")), in: space.id, selecting: false))
+        model.browser.selectSpace(space.id)
+        model.browser.pinTab(pinnedID)
+        XCTAssertEqual(space.tabs.model(pinnedID)?.placement, .pinned)
+        let beforeIDs = Set(model.browser.spaceModels.map(\.id))
+        try model.browser.addSubSpace(after: space.id)
+        let subSpace = try XCTUnwrap(model.browser.spaceModels.first { !beforeIDs.contains($0.id) })
+        model.browser.selectSpace(subSpace.id)
+        model.browser.selectTab(pinnedID)
+        let subActiveID = await bridge.activeTabID()
+        XCTAssertEqual(subActiveID, pinnedID)
+        let subMeta = bridge.tabMetadata(for: pinnedID, in: subSpace.id)
+        XCTAssertEqual(subMeta.address, "https://video.example/pinned")
+
+        // Locked Space suppresses activeTabID and tabMetadata.
+        app.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: subSpace.id)
+        let lockedActiveID = await bridge.activeTabID()
+        XCTAssertNil(lockedActiveID)
+        let lockedMeta = bridge.tabMetadata(for: pinnedID, in: subSpace.id)
+        XCTAssertNil(lockedMeta.title)
+        XCTAssertNil(lockedMeta.address)
+        app.browser.unlockForTesting(subSpace.value.seed)
+        app.browser.updateSpaceAccessPolicy(.open, in: subSpace.id)
+
+        // Explicit per-turn attached page overrides a stale thread boundTabID.
+        let explicitLink = app.browser.core.linkToCopy(
+            try XCTUnwrap(URL(string: "https://video.example/watch?v=1")), title: "Video")
+        let explicitPage = BrowserAskPageContext(
+            link: explicitLink, title: "Video", tabID: videoTabID, spaceID: space.id)
+        let turnWithPage = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "reload", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: explicitPage,
+            boundTabID: firstTabID, spaceID: space.id)
+        XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithPage), videoTabID)
+        let turnWithoutPage = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "reload", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: nil,
+            boundTabID: firstTabID, spaceID: space.id)
+        XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithoutPage), firstTabID)
+    }
 }

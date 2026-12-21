@@ -269,9 +269,17 @@ struct OrbitMacShellView: View {
         return nil
     }
 
+    private var activePicker: BrowserElementPicker? {
+        guard !model.selectedSpaceIsLocked, let page = model.pages.activePage,
+            page.elementPicker.isActive
+        else { return nil }
+        return page.elementPicker
+    }
+
     private var hasEscapeDismissTarget: Bool {
         paletteController.isPresented
             || selectionDot.isExpanded
+            || activePicker != nil
             || activeFindPage != nil
             || activePeekRequest != nil
             || isAskDrawerVisible
@@ -290,7 +298,7 @@ struct OrbitMacShellView: View {
         {
             return true
         }
-        if canDismissAskDrawerOnEscape() {
+        if activePicker != nil || canDismissAskDrawerOnEscape() {
             return true
         }
         return isReaderFocusMode || activeFindPage != nil
@@ -303,6 +311,8 @@ struct OrbitMacShellView: View {
             selectionDot.dismiss()
         } else if activePeekRequest != nil {
             dismissActivePeek()
+        } else if let activePicker {
+            activePicker.cancel()
         } else if canDismissAskDrawerOnEscape() {
             closeAskDrawer()
         } else if isReaderFocusMode {
@@ -324,14 +334,29 @@ struct OrbitMacShellView: View {
         stylesWindow && layout.showsSidebar && showsSidebar && !isContentFullscreen && !isReaderFocusMode
     }
 
+    private var toolbarAccent: BrowserTabIconAccent? {
+        guard usesToolbar, layout.inline, !model.selectedSpaceIsLocked, !model.browser.isPrivateBrowsing,
+            model.browser.shownTab?.surface.showsPage == true,
+            let accent = model.pages.activePage?.siteThemeIconAccent, accent.isDistinctive
+        else { return nil }
+        return accent
+    }
+
     private var shellWithDrawerModifiers: some View {
-        rootShellStack
+        let accent = toolbarAccent
+        let tint = accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
+        return
+            rootShellStack
             .environment(model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // AppKit centers the native traffic lights in its unified titlebar. The page draws
             // through it, and the only visible navigation controls live in the sidebar.
             .toolbar(usesToolbar ? .automatic : (sidebarTitlebar ? .visible : .hidden), for: .windowToolbar)
-            .toolbarBackground(sidebarTitlebar ? .hidden : .automatic, for: .windowToolbar)
+            .toolbarBackground(tint ?? .clear, for: .windowToolbar)
+            .toolbarBackgroundVisibility(
+                sidebarTitlebar ? .hidden : (tint == nil ? .automatic : .visible), for: .windowToolbar
+            )
+            .toolbarColorScheme(accent.map { $0.toolbarScheme }, for: .windowToolbar)
             .orbitOptionDoubleTap {
                 if paletteController.isPresented {
                     paletteController.dismiss()
@@ -587,6 +612,7 @@ struct OrbitMacShellView: View {
                 OrbitAgentBeadsButton(
                     ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
                     currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
+                navigationButton("Open Ask in Tab", symbol: "sparkles", action: openAskTab)
                 navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
                     .orbitGlassSurface(in: Circle(), interactive: true)
                     .help("Toggle Ask Sidebar (⌥⌘A)")
@@ -624,6 +650,11 @@ struct OrbitMacShellView: View {
             .environment(\.browserPagePresentationWindowID, model.pages.windowID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
+            .overlay(alignment: .bottom) {
+                if let picker = activePicker {
+                    BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
+                }
+            }
         }
         .blur(radius: searching && !reduceTransparency ? 12 : 0)
         .overlay {
@@ -641,6 +672,7 @@ struct OrbitMacShellView: View {
                 OrbitAskTabView(
                     boundThreadID: $drawerSelectedThreadID,
                     isDrawerPresented: isAskDrawerVisible,
+                    usesWindowToolbar: usesToolbar,
                     onOpenSettings: openSettingsDestination,
                     onExpandToFullTab: promoteDrawerToFullTab,
                     onCloseDrawer: { closeAskDrawer() }
@@ -659,11 +691,11 @@ struct OrbitMacShellView: View {
             if usesToolbar {
                 BrowserToolbar(
                     model: model, layout: $layout, sidebar: showsSidebar,
-                    availableWidth: max(160, detailFrame.width - 420),
+                    detailWidth: detailFrame.width,
                     editor: paletteController.isPresented ? palette(fieldOnly: true) : nil,
                     onToggleSidebar: toggleSidebarLayout,
                     agentBeads: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                    canShowAsk: canShowAskDrawer, onAsk: toggleAskDrawer
+                    canShowAsk: canShowAskDrawer, onAsk: toggleAskDrawer, onAskTab: openAskTab
                 )
             }
         }
@@ -780,10 +812,8 @@ struct OrbitMacShellView: View {
             } else {
                 drawerSelectedThreadID = nil
             }
-            withAnimation(paneAnimation) {
-                showsAskDrawer = true
-                agentBeads.closeCard()
-            }
+            showsAskDrawer = true
+            agentBeads.closeCard()
         }
     }
 
@@ -822,12 +852,10 @@ struct OrbitMacShellView: View {
         _ = ohm?.activate()
         if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         model.chrome.dismissCommandPalette()
-        withAnimation(paneAnimation) {
-            drawerSelectedThreadID = threadID
-            showsAskDrawer = true
-            agentBeads.closeCard()
-            agentBeads.dismissUrgentPopover()
-        }
+        drawerSelectedThreadID = threadID
+        showsAskDrawer = true
+        agentBeads.closeCard()
+        agentBeads.dismissUrgentPopover()
     }
 
     private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
@@ -868,11 +896,20 @@ struct OrbitMacShellView: View {
         {
             lastDrawerThreadByTabID[tabID] = id
         }
-        withAnimation(paneAnimation) {
-            showsAskDrawer = false
-        }
+        showsAskDrawer = false
         if shouldRestorePageFocus, let page = model.pages.activePage {
             page.focusRestoration.requestPageFocus()
+        }
+    }
+
+    private func openAskTab() {
+        guard canUseAsk else { return }
+        model.chrome.dismissCommandPalette()
+        if isAskDrawerVisible {
+            promoteDrawerToFullTab()
+        } else {
+            model.browser.openAsk()
+            model.pages.select()
         }
     }
 

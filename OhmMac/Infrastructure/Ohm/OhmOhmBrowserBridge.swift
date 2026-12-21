@@ -98,15 +98,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func activeTabID() async -> UUID? {
-        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
+        guard let browser = activeBrowser,
+            let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
             let selected = browser.selectedTabID(in: space.id),
-            let tab = space.tabs.model(selected), tab.nativeView == nil
+            let tab = space.shownTab(selected), tab.nativeView == nil
         else { return nil }
         return selected
     }
 
     func listSpaces() async -> [AgentSpaceSummary] {
-        let shown = browser.shownSpace?.id
+        let shown = activeBrowser?.shownSpace?.id
         return spaces().map {
             AgentSpaceSummary(
                 id: $0.id, name: $0.settings.name, isActive: $0.id == shown, tabCount: $0.tabs.models.count)
@@ -114,7 +115,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
+        guard let browser = activeBrowser,
+            let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
             let id = browser.openNewTab(url: url, in: space.id, selecting: !background)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
         if !background { browser.selectTab(id) }
@@ -132,8 +134,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func closeTab(id: UUID) async -> Bool {
-        guard locate(id) != nil else { return false }
-        guard browser.closeTab(id) else { return false }
+        guard let (space, _) = locate(id),
+            let target = normalWindowModels(over: space).first?.browser ?? activeBrowser,
+            !target.isPrivateBrowsing,
+            target.closeTab(id, in: space.id)
+        else { return false }
         forget(id)
         application.vault.clearTrackedSecrets(forTab: id)
         return true
@@ -141,8 +146,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     func focusTab(id: UUID) async -> Bool {
         guard let (space, _) = locate(id) else { return false }
-        browser.selectSpace(space.id)
-        browser.selectTab(id)
+        let window = normalWindowModels(over: space).first
+        guard let target = window?.browser ?? activeBrowser, !target.isPrivateBrowsing else { return false }
+        // Keep the user in their current Sub-Space when focusing a shared pinned tab shown there.
+        let targetSpaceID: UUID
+        if let shown = target.shownSpace, !application.spaceAccess.isLocked(shown), shown.shownTab(id) != nil {
+            targetSpaceID = shown.id
+        } else {
+            targetSpaceID = space.id
+        }
+        target.selectSpace(targetSpaceID)
+        target.selectTab(id)
+        window?.pages.select()
         return true
     }
 
@@ -214,10 +229,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Actions - Ohm Vault (Blind Agentic Credentials)
 
     func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
+        guard !frontmostWindowIsPrivate, let browser = activeBrowser, !browser.isPrivateBrowsing else {
+            throw OhmVaultError.privateSpaceBlocked
+        }
         guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space) else {
             throw OhmVaultError.lockedSpaceBlocked
         }
-        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         let items = try await application.vault.listSummaries(
             in: space.id,
             browser: browser,
@@ -677,13 +694,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// access, which reads no memory at all; a bound Space that is no longer
     /// unlocked never falls back to another.
     func memoryOrigin(for request: BrowserAskTurnRequest) -> (spaceID: UUID?, access: MemoryAccessContext) {
+        let active = activeBrowser
         let space =
             if let requestedID = request.spaceID {
                 spaces().first { $0.id == requestedID }
             } else {
-                browser.shownSpace.flatMap { shown in spaces().first { $0.id == shown.id } }
+                active?.shownSpace.flatMap { shown in spaces().first { $0.id == shown.id } }
             }
-        let tab = browser.shownTab.flatMap { $0.nativeView == nil ? $0.url : nil }
+        let tab =
+            (request.spaceID == nil || space?.id == active?.shownSpace?.id)
+            ? active?.shownTab.flatMap { $0.nativeView == nil ? $0.url : nil }
+            : nil
         let page = (request.page?.address ?? tab).flatMap(URL.init(string:)).flatMap { $0.webScheme == nil ? nil : $0 }
         let folder = request.workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         return (
@@ -693,6 +714,22 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 projectSlug: folder?.lastPathComponent.lowercased(), projectPath: folder?.path,
                 turnID: request.turnID)
         )
+    }
+
+    /// Metadata for an unlocked, non-private web tab without loading or reading its page.
+    func tabMetadata(for tabID: UUID, in spaceID: UUID?) -> (title: String?, address: String?) {
+        let resolved: (SpaceModel, TabStateModel)?
+        if let spaceID {
+            resolved = spaces().first(where: { $0.id == spaceID }).flatMap { space in
+                space.shownTab(tabID).flatMap { $0.nativeView == nil ? (space, $0) : nil }
+            }
+        } else {
+            resolved = locate(tabID)
+        }
+        guard let (_, tab) = resolved else { return (nil, nil) }
+        let address = tab.url.flatMap { URL(string: $0)?.webScheme != nil || $0 == "about:blank" ? $0 : nil }
+        let title = tab.displayTitle.isEmpty ? nil : tab.displayTitle
+        return (title, address)
     }
 
     /// Whether `access` may reach its Space's memory right now. Private and
@@ -1168,7 +1205,32 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Actions - Reach
 
     private var browser: BrowserStore { application.browser }
-    private var core: OhmKernel { browser.core }
+    private var core: OhmKernel { application.browser.core }
+
+    private var frontmostWindowIsPrivate: Bool {
+        application.stackedWindowIDs.first == application.privatePages.windowID
+    }
+
+    /// The frontmost non-temporary, non-private window's store, or `nil` when
+    /// the private window is frontmost. Falls back to `application.browser`
+    /// only when no normal window is open yet (for example in headless tests).
+    private var activeBrowser: BrowserStore? {
+        if frontmostWindowIsPrivate { return nil }
+        if let front = normalWindowModels().first { return front.browser }
+        return application.browser.isPrivateBrowsing ? nil : application.browser
+    }
+
+    /// Normal non-private window models in AppKit stacking order, followed by
+    /// open models whose native views have not attached yet.
+    private func normalWindowModels(over space: SpaceModel? = nil) -> [BrowserMacWindowModel] {
+        let stacked = application.stackedWindowIDs
+        let pending = application.windowCoordinator.openWindowPages.map(\.windowID).filter { !stacked.contains($0) }
+        return (stacked + pending).compactMap { application.windowCoordinator.existingModel(for: $0) }
+            .filter { model in
+                guard !model.isTemporary, !model.browser.isPrivateBrowsing else { return false }
+                return space.map { model.browser.spaceModel($0.id) != nil } ?? true
+            }
+    }
 
     /// The engine pages open on unless a person moves them.
     private var defaultEngine: EngineKind {
@@ -1211,7 +1273,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let enginePage = page.enginePage
         if held[tabID] != enginePage.id,
             enginePage.holdRendering(
-                true, size: NSApp.mainWindow?.contentLayoutRect.size ?? CGSize(width: 1280, height: 800))
+                true,
+                size: normalWindowModels(over: space).first?.pages.presentationWindow?.contentLayoutRect.size
+                    ?? NSApp.mainWindow?.contentLayoutRect.size ?? CGSize(width: 1280, height: 800))
         {
             held[tabID] = enginePage.id
         }

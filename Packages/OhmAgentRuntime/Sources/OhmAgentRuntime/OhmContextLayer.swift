@@ -148,6 +148,7 @@ public struct OhmContextLayer: Sendable {
                     - For data trends, comparisons, or distributions, emit a fenced `ohm-chart` JSON block (`{"type":"line|bar|area|point","title":"...","series":[{"name":"...","data":[{"x":"...","y":123}]}]}`) to render an interactive native chart.
                     - For diagrams, layouts, or visual explanations, emit a self-contained fenced `ohm-visual` static HTML/CSS/SVG block (using CSS variables `--fg`, `--muted`, `--border`, `--accent`, no JavaScript or `<script>`, zero external URLs, never starting a local server).
                     - Check the active tab URL and snapshot in this prompt first. If the answer is already present or refs are visible, act directly with `browser_act` / `browser_batch` without redundant `browser_snapshot` calls.
+                    - To reload, go back/forward, or navigate the current/attached tab in place, call `browser_navigate` (`action`: `reload`, `goto`, `back`, or `forward`; `tabID` defaults to the attached/active tab). Use `browser_focus` to bring a tab forward, and `browser_open` only to open a new tab.
                     - For public web facts, docs, sitemaps, or APIs, call `browser_search` or `browser_fetch(urls: [...])` first (0 tabs). For signed-in or JS pages, use `browser_open(urls: [...], returnRead: true)`, `browser_snapshot` -> `browser_act` / `browser_batch`, or `browser_repl` for multi-step JS.
                     - For localhost debugging, use `browser_console` and `browser_network`.
                     - Private Space tabs and Sovereign Memory in Private Spaces are strictly off-limits.
@@ -327,9 +328,18 @@ public struct OhmContextLayer: Sendable {
         isPrivateSpace: Bool
     ) -> String? {
         guard !isPrivateSpace else { return nil }
-        let page = pageTitle.map { title in
-            let idSuffix = tabID.map { " [tabID: \($0.uuidString)]" } ?? ""
-            return "The person is looking at “\(title)”, \(pageAddress ?? "")\(idSuffix)."
+        let cleanTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAddress = pageAddress?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let idSuffix = tabID.map { " [tabID: \($0.uuidString)]" } ?? ""
+        let page: String?
+        if let cleanTitle, !cleanTitle.isEmpty {
+            page = "The person is looking at “\(cleanTitle)”, \(cleanAddress ?? "")\(idSuffix)."
+        } else if let cleanAddress, !cleanAddress.isEmpty {
+            page = "The person is looking at \(cleanAddress)\(idSuffix)."
+        } else if tabID != nil {
+            page = "The current attached tab is\(idSuffix)."
+        } else {
+            page = nil
         }
         let parts = [page, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")

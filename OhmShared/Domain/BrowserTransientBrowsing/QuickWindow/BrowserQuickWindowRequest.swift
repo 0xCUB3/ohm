@@ -1,5 +1,27 @@
 import Foundation
 
+struct BrowserQuickWindowGeometry: Hashable, Sendable {
+    let width: Double?
+    let height: Double?
+    let x: Double?
+    let y: Double?
+    let allowsResizing: Bool
+
+    init(
+        width: Double? = nil,
+        height: Double? = nil,
+        x: Double? = nil,
+        y: Double? = nil,
+        allowsResizing: Bool = true
+    ) {
+        self.width = width
+        self.height = height
+        self.x = x
+        self.y = y
+        self.allowsResizing = allowsResizing
+    }
+}
+
 struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
     private static let emptyLookupURL: URL = {
         var components = URLComponents()
@@ -17,6 +39,8 @@ struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
     /// page asked for, which its target window hosts until the Quick Window
     /// takes it. A window a relaunch restores has none and loads `url`.
     let openedPageID: UUID?
+    /// Requested popup geometry from `window.open` features, if any.
+    let geometry: BrowserQuickWindowGeometry?
     /// The schemeless input validated for the initial palette navigation.
     let paletteFallbackInput: String?
 
@@ -33,6 +57,7 @@ struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
         targetWindowID: UUID? = nil,
         sourcePresentation: BrowserPeekSourcePresentation? = nil,
         openedPageID: UUID? = nil,
+        geometry: BrowserQuickWindowGeometry? = nil,
         paletteFallbackInput: String? = nil
     ) {
         self.id = id
@@ -41,6 +66,7 @@ struct BrowserQuickWindowRequest: Hashable, Identifiable, Sendable {
         self.targetWindowID = targetWindowID
         self.sourcePresentation = sourcePresentation
         self.openedPageID = openedPageID
+        self.geometry = geometry
         self.paletteFallbackInput = paletteFallbackInput
     }
 

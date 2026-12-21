@@ -35,6 +35,84 @@
       "category": "improved",
       "message": "Edit an address just above the iPhone keyboard and reach Back, Reload, and Tabs from the bottom bar.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "mac-address-results",
+      "category": "fixed",
+      "message": "Search suggestions stay visible as you type, and repeat visits to the same page share one history result.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-popup-sign-in",
+      "category": "fixed",
+      "message": "Sign-in popups stay connected to the page that opened them and use the window size the site requests.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-active-page",
+      "category": "fixed",
+      "message": "Ask can reload the attached tab or open a link in it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-ask-device-handoff",
+      "category": "improved",
+      "message": "Ask shows when a conversation moves between Macs, even if the model stays the same.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-custom-filter-lists",
+      "category": "new",
+      "message": "Add a custom ad blocking list by pasting its HTTPS address in Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-passwords-registration",
+      "category": "fixed",
+      "message": "Ohm registers with macOS as a credential provider for Apple Passwords.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-tab-history",
+      "category": "improved",
+      "message": "Open Ask from the sparkle button in the toolbar to see your conversations beside the chat in wide windows.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-compact-tab-progress",
+      "category": "improved",
+      "message": "Compact tabs pick up the site color and show loading progress below the address.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-tab-previews",
+      "category": "new",
+      "message": "Click the previews in the upper right of Ask to return to tabs it used.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ad-blocker-shield",
+      "category": "new",
+      "message": "Use the shield beside the address to pause blocking on a site, hide an element until you reload, or block it on future visits.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-horizontal-pins",
+      "category": "fixed",
+      "message": "Pinned tabs stay on the left as you scroll through other tabs in Compact and Separate layouts.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "apple-astronaut-icon",
+      "category": "improved",
+      "message": "The new app icon shows an astronaut resting on a crescent moon.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-browser-toolbar-customization",
+      "category": "new",
+      "message": "Control-click the toolbar to choose which buttons appear.",
+      "platforms": ["mac"]
     }
   ]
 }

@@ -388,16 +388,32 @@ struct OrbitPaletteItemIcon: View {
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         } else {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isSelected ? AnyShapeStyle(Color.white.opacity(0.92)) : AnyShapeStyle(.secondary))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isSelected ? AnyShapeStyle(Color.white.opacity(0.95)) : AnyShapeStyle(.secondary))
         }
     }
 }
 
 // MARK: - Inline URL Autocompletion Helper
+
+struct OrbitPaletteHistoryMetadata: Equatable, Sendable {
+    let title: String
+    let lastVisitedAt: Date
+}
+
+struct OrbitPaletteGroupedHistoryItem: Identifiable {
+    let id: String
+    let key: String
+    let title: String
+    let host: String?
+    let lastVisitedAt: Date?
+    let faviconData: Data?
+    let action: OrbitPaletteNavigationAction
+    let repeatCount: Int
+}
 
 enum OrbitPaletteCompletionHelper {
     static func activeCompletion(
@@ -464,6 +480,161 @@ enum OrbitPaletteCompletionHelper {
         let host = OrbitPaletteNavigationItem.stripWWW(rawHost)
         let path = url.path == "/" ? "" : url.path.lowercased()
         return host + path
+    }
+
+    static func normalizedHost(for urlString: String) -> String? {
+        guard let rawHost = URL(string: urlString)?.host()?.lowercased(), !rawHost.isEmpty else {
+            return nil
+        }
+        return OrbitPaletteNavigationItem.stripWWW(rawHost)
+    }
+
+    static func targetURL(of action: OrbitPaletteNavigationAction) -> String? {
+        switch action {
+        case .openAddress(let url):
+            return url
+        case .commitPick(let commit, let fallbackInput):
+            if case .paletteAddressTarget(let target) = commit.target {
+                return target.address
+            }
+            return fallbackInput
+        case .commitDirect(let commit):
+            if case .paletteAddressTarget(let target) = commit.target {
+                return target.address
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// Normalizes a history URL for repeat deduplication while preserving distinct paths and query values.
+    static func historyDedupKey(for urlString: String) -> String {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard var components = URLComponents(string: trimmed),
+            let rawHost = components.host?.lowercased(),
+            !rawHost.isEmpty
+        else {
+            return trimmed.lowercased()
+        }
+        let host = OrbitPaletteNavigationItem.stripWWW(rawHost)
+        let scheme = components.scheme?.lowercased()
+        let portSuffix: String = {
+            guard let port = components.port else { return "" }
+            if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) { return "" }
+            return ":\(port)"
+        }()
+        var path = components.path.lowercased()
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        if path == "/" { path = "" }
+
+        components.fragment = nil
+        let querySuffix: String
+        if let items = components.queryItems, !items.isEmpty {
+            let sorted = items.sorted {
+                if $0.name != $1.name { return $0.name < $1.name }
+                return ($0.value ?? "") < ($1.value ?? "")
+            }
+            var queryComponents = URLComponents()
+            queryComponents.queryItems = sorted
+            querySuffix = queryComponents.percentEncodedQuery.map { "?\($0)" } ?? ""
+        } else {
+            querySuffix = ""
+        }
+        return "\(host)\(portSuffix)\(path)\(querySuffix)"
+    }
+
+    static func historyMetadata(for entries: [HistoryEntryState]) -> [String: OrbitPaletteHistoryMetadata] {
+        var meta: [String: OrbitPaletteHistoryMetadata] = [:]
+        for entry in entries {
+            let key = historyDedupKey(for: entry.url)
+            guard !key.isEmpty else { continue }
+            let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let existing = meta[key] {
+                let newestDate = max(existing.lastVisitedAt, entry.lastVisitedAt)
+                let bestTitle: String =
+                    if entry.lastVisitedAt > existing.lastVisitedAt, !trimmedTitle.isEmpty {
+                        trimmedTitle
+                    } else if !existing.title.isEmpty {
+                        existing.title
+                    } else {
+                        trimmedTitle
+                    }
+                meta[key] = OrbitPaletteHistoryMetadata(title: bestTitle, lastVisitedAt: newestDate)
+            } else {
+                meta[key] = OrbitPaletteHistoryMetadata(title: trimmedTitle, lastVisitedAt: entry.lastVisitedAt)
+            }
+        }
+        return meta
+    }
+
+    /// Groups repeated history URLs in ranked order, keeping the winning entry's target,
+    /// the newest visit date, the best non-empty title, and a held favicon if any repeat has one.
+    static func groupedHistoryItems(
+        from items: [OrbitPaletteNavigationItem],
+        excludedKeys: Set<String> = [],
+        metadataByKey: [String: OrbitPaletteHistoryMetadata] = [:],
+        faviconByHost: [String: Data] = [:],
+        limit: Int = 6
+    ) -> [OrbitPaletteGroupedHistoryItem] {
+        guard limit > 0 else { return [] }
+        var orderedKeys: [String] = []
+        var grouped: [String: OrbitPaletteGroupedHistoryItem] = [:]
+        var fallbackTitles = Set<String>()
+
+        for item in items where item.kind == .history {
+            let url = targetURL(of: item.action)
+            let key = url.map(historyDedupKey(for:)).flatMap { $0.isEmpty ? nil : $0 } ?? item.id
+            guard !excludedKeys.contains(key) else { continue }
+            let host =
+                url.flatMap(normalizedHost(for:))
+                ?? item.subtitle.flatMap { $0.isEmpty ? nil : OrbitPaletteNavigationItem.stripWWW($0.lowercased()) }
+            let trimmedTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let meta = metadataByKey[key]
+            let resolvedFavicon = item.faviconData ?? host.flatMap { faviconByHost[$0] }
+
+            if let existing = grouped[key] {
+                let existingHost = existing.host ?? host
+                let richerTitle =
+                    !trimmedTitle.isEmpty
+                    && existingHost.map { trimmedTitle.caseInsensitiveCompare($0) != .orderedSame } != false
+                    && fallbackTitles.remove(key) != nil
+                grouped[key] = OrbitPaletteGroupedHistoryItem(
+                    id: existing.id,
+                    key: key,
+                    title: richerTitle ? trimmedTitle : existing.title,
+                    host: existingHost,
+                    lastVisitedAt: existing.lastVisitedAt ?? meta?.lastVisitedAt,
+                    faviconData: existing.faviconData ?? resolvedFavicon,
+                    action: existing.action,
+                    repeatCount: existing.repeatCount + 1
+                )
+            } else {
+                orderedKeys.append(key)
+                let titleIsFallback =
+                    trimmedTitle.isEmpty
+                    || host.map { trimmedTitle.caseInsensitiveCompare($0) == .orderedSame } == true
+                if titleIsFallback { fallbackTitles.insert(key) }
+                let preferredTitle =
+                    titleIsFallback
+                    ? ((meta?.title.isEmpty == false ? meta?.title : nil)
+                        ?? (!trimmedTitle.isEmpty ? trimmedTitle : (host ?? url ?? "")))
+                    : trimmedTitle
+                grouped[key] = OrbitPaletteGroupedHistoryItem(
+                    id: "hist-url-\(key)",
+                    key: key,
+                    title: preferredTitle,
+                    host: host,
+                    lastVisitedAt: meta?.lastVisitedAt,
+                    faviconData: resolvedFavicon,
+                    action: item.action,
+                    repeatCount: 1
+                )
+            }
+        }
+
+        return orderedKeys.prefix(limit).compactMap { grouped[$0] }
     }
 }
 

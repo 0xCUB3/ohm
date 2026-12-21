@@ -1111,7 +1111,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
-    func testHandoffComparesRawProviderIDsAndPreservesModelFamilyNames() {
+    func testHandoffComparesRawProviderIDsAndPreservesModelFamilyNames() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = AskSessionStore(
@@ -1137,6 +1137,30 @@ final class BrowserAskArchiveTests: XCTestCase {
             OrbitAskHandoffRow.transition(from: first, to: sameProvider, fallbackProviderID: nil, ask: store)
         )
 
+        let local = BrowserAskTurn(
+            id: UUID(), prompt: "A", state: .done, providerID: "codex",
+            modelID: "gpt-5.2", host: .init(deviceID: nil))
+        let remote = BrowserAskTurn(
+            id: UUID(), prompt: "B", state: .done, providerID: "codex",
+            modelID: "gpt-5.2", host: .init(deviceID: UUID()))
+        let saved = try JSONEncoder().encode([first, local, remote])
+        let restored = try JSONDecoder().decode([BrowserAskTurn].self, from: saved)
+        XCTAssertNil(restored[0].host)
+        XCTAssertEqual(restored[1].host, local.host)
+        XCTAssertEqual(restored[2].host, remote.host)
+        XCTAssertNil(OrbitAskHandoffRow.transition(from: first, to: remote, fallbackProviderID: nil, ask: store))
+        XCTAssertNil(OrbitAskHandoffRow.transition(from: local, to: restored[1], fallbackProviderID: nil, ask: store))
+        let move = try XCTUnwrap(
+            OrbitAskHandoffRow.transition(
+                from: restored[1], to: restored[2],
+                fallbackProviderID: nil, ask: store))
+        XCTAssertNotNil(move.from.deviceSymbol)
+        XCTAssertNotNil(move.to.deviceSymbol)
+        let moved = BrowserAskThread(
+            id: UUID(), title: "Move", hostDeviceID: remote.host?.deviceID,
+            providerID: "codex", modelID: "gpt-5.2", turns: [local])
+        XCTAssertEqual(OrbitAskHandoffRow.pendingTransition(for: moved, ask: store)?.to, move.to)
+
         let thread = BrowserAskThread(
             id: UUID(), title: "Switch", providerID: "codex-2", modelID: "gpt-5.2", turns: [first]
         )
@@ -1147,6 +1171,34 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Gemini 3 Pro"), "Gemini 3 Pro")
         XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Google Gemini 3 Pro"), "Gemini 3 Pro")
         XCTAssertEqual(OrbitAskHandoffRow.conciseModelLabel("Anthropic Claude Opus 5.5"), "Claude Opus 5.5")
+    }
+
+    @MainActor
+    func testPreviewTabsStayInTheLocalThreadAndExpireOnDeletion() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+
+        let thread = store.startThread()
+        store.send("Run work", in: thread.id)
+        await backend.waitForRun()
+        let opened = UUID()
+        backend.emit(.previewTabs([opened]))
+        backend.emit(.previewTabs([opened]))
+        backend.emit(.completed("Done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+        XCTAssertEqual(store.previewTabIDs[thread.id], [opened])
+        let archived = try JSONEncoder().encode(store.threads)
+        XCTAssertFalse(String(decoding: archived, as: UTF8.self).contains(opened.uuidString))
+        store.deleteThread(thread.id)
+        XCTAssertNil(store.previewTabIDs[thread.id])
     }
 
     @MainActor

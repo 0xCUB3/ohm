@@ -13,6 +13,7 @@ final class BrowserElementPicker {
     enum Command: String {
         case wider
         case narrower
+        case zap
         case block
         case cancel
     }
@@ -42,7 +43,15 @@ final class BrowserElementPicker {
 
     func narrow() { send?(.narrower) }
 
-    func block() { send?(.block) }
+    func zap() {
+        guard isActive, selector != nil else { return }
+        send?(.zap)
+    }
+
+    func block() {
+        guard isActive, selector != nil else { return }
+        send?(.block)
+    }
 
     /// Stops picking at once; the bridge confirms as it closes.
     func cancel() {

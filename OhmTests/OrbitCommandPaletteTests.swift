@@ -101,6 +101,135 @@ final class OrbitCommandPaletteTests: XCTestCase {
         )
     }
 
+    func testHistoryDedupKeyNormalizesRepeatsWhilePreservingDistinctTargets() {
+        let canonical = OrbitPaletteCompletionHelper.historyDedupKey(for: "https://www.Reddit.com/")
+        XCTAssertEqual(canonical, "reddit.com")
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com"), canonical)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "http://www.reddit.com/"), canonical)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com/?"), canonical)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com/#top"), canonical)
+
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://www.reddit.com/r/swift/"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://reddit.com/r/swift#comments")
+        )
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://example.com/search?b=2&a=1"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://example.com/search?a=1&b=2")
+        )
+        XCTAssertNotEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://youtube.com/watch?v=abc"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://youtube.com/watch?v=xyz")
+        )
+        XCTAssertNotEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://localhost:3000/"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "https://localhost:8080/")
+        )
+        XCTAssertEqual(
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "http://localhost:80/"),
+            OrbitPaletteCompletionHelper.historyDedupKey(for: "http://localhost/")
+        )
+    }
+
+    func testGroupedHistoryDeduplicatesRepeatsPreservesTargetAndSelection() {
+        let older = Date(timeIntervalSince1970: 1_000)
+        let newer = Date(timeIntervalSince1970: 2_000)
+        let redditIcon = Data([0x01, 0x02, 0x03])
+
+        let entries = [
+            HistoryEntryState(
+                id: UUID(), url: "https://www.reddit.com/", title: "",
+                firstVisitedAt: older, lastVisitedAt: newer, visitCount: 3
+            ),
+            HistoryEntryState(
+                id: UUID(), url: "https://reddit.com", title: "Reddit",
+                firstVisitedAt: older, lastVisitedAt: older, visitCount: 1
+            ),
+        ]
+        let meta = OrbitPaletteCompletionHelper.historyMetadata(for: entries)
+        XCTAssertEqual(meta["reddit.com"]?.lastVisitedAt, newer)
+        XCTAssertEqual(meta["reddit.com"]?.title, "Reddit")
+
+        let firstCommit = CommitPalettePick(
+            origin: PaletteOrigin(
+                windowID: UUID(), spaceID: UUID(), tabID: nil, pageID: nil, surface: .location),
+            text: "red",
+            target: .paletteAddressTarget(
+                PaletteAddressTarget(address: "https://www.reddit.com/r/swift", httpFallback: nil)),
+            opening: .here,
+            remember: nil
+        )
+        let items = [
+            OrbitPaletteNavigationItem(
+                id: "hist-excluded", title: "Top Hit", subtitle: "top.example", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://www.top.example/")),
+            OrbitPaletteNavigationItem(
+                id: "hist-reddit-1", title: "reddit.com", subtitle: "reddit.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://www.reddit.com/")),
+            OrbitPaletteNavigationItem(
+                id: "hist-reddit-2", title: "Reddit: Dive into anything", subtitle: "reddit.com", symbol: "clock",
+                faviconData: redditIcon, kind: .history, action: .openAddress("https://reddit.com")),
+            OrbitPaletteNavigationItem(
+                id: "hist-swift-1", title: "r/swift", subtitle: "reddit.com", symbol: "clock",
+                faviconData: nil, kind: .history,
+                action: .commitPick(firstCommit, fallbackInput: "https://www.reddit.com/r/swift")),
+            OrbitPaletteNavigationItem(
+                id: "hist-swift-2", title: "r/swift", subtitle: "reddit.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://reddit.com/r/swift/")),
+            OrbitPaletteNavigationItem(
+                id: "hist-video-a", title: "Video A", subtitle: "youtube.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://youtube.com/watch?v=a")),
+            OrbitPaletteNavigationItem(
+                id: "hist-video-b", title: "Video B", subtitle: "youtube.com", symbol: "clock",
+                faviconData: nil, kind: .history, action: .openAddress("https://youtube.com/watch?v=b")),
+        ]
+
+        let grouped = OrbitPaletteCompletionHelper.groupedHistoryItems(
+            from: items,
+            excludedKeys: ["top.example"],
+            metadataByKey: meta,
+            faviconByHost: ["reddit.com": redditIcon],
+            limit: 4
+        )
+
+        XCTAssertEqual(
+            grouped.map(\.key),
+            ["reddit.com", "reddit.com/r/swift", "youtube.com/watch?v=a", "youtube.com/watch?v=b"]
+        )
+        XCTAssertEqual(grouped[0].id, "hist-url-reddit.com")
+        XCTAssertEqual(grouped[0].title, "Reddit: Dive into anything")
+        XCTAssertEqual(grouped[0].faviconData, redditIcon)
+        XCTAssertEqual(grouped[0].lastVisitedAt, newer)
+        XCTAssertEqual(grouped[0].repeatCount, 2)
+        XCTAssertEqual(OrbitPaletteCompletionHelper.targetURL(of: grouped[0].action), "https://www.reddit.com/")
+
+        // The winning commitPick action for /r/swift is preserved instead of overwritten by its duplicate.
+        guard case .commitPick(let chosen, _) = grouped[1].action else {
+            return XCTFail("Expected winning commitPick target to be preserved")
+        }
+        XCTAssertEqual(chosen.origin.spaceID, firstCommit.origin.spaceID)
+        XCTAssertEqual(grouped[1].repeatCount, 2)
+        XCTAssertEqual(grouped[1].faviconData, redditIcon)
+
+        // Selection by grouped ID remains intact when duplicates reorder on a later ranking pass.
+        let initialRows = grouped.map {
+            OrbitOmniboxRow(id: $0.id, title: $0.title, symbol: "clock", action: .navigation($0.action))
+        }
+        let selectedID = OrbitOmniboxRow.moveSelection(nil, by: 1, in: initialRows)
+        XCTAssertEqual(selectedID, "hist-url-reddit.com/r/swift")
+
+        let reordered = OrbitPaletteCompletionHelper.groupedHistoryItems(
+            from: [items[4], items[3], items[2], items[1], items[5], items[6]],
+            excludedKeys: ["top.example"],
+            metadataByKey: meta,
+            faviconByHost: ["reddit.com": redditIcon],
+            limit: 4
+        ).map {
+            OrbitOmniboxRow(id: $0.id, title: $0.title, symbol: "clock", action: .navigation($0.action))
+        }
+        XCTAssertEqual(OrbitOmniboxRow.resolvedSelectedID(selectedID, in: reordered), "hist-url-reddit.com/r/swift")
+    }
+
     func testReturnCannotUseResultsFromAPrefixWhileTheAddressIsStillRanking() async throws {
         let space = SpaceState.Seed(
             name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [.startPage()]
@@ -119,7 +248,14 @@ final class OrbitCommandPaletteTests: XCTestCase {
         try await waitUntil("the prefix to have a search result") { !engine.rows(for: "ht").isEmpty }
         let address = "https://example.com"
         XCTAssertTrue(engine.rows(for: address).isEmpty)
+        var origin = PaletteOrigin(
+            windowID: browser.windowID, spaceID: space.id, tabID: browser.shownTab?.id,
+            pageID: nil, surface: .location)
         rank(address)
+        XCTAssertFalse(engine.displayRows(for: address, origin: origin).isEmpty)
+        XCTAssertTrue(engine.displayRows(for: "different", origin: origin).isEmpty)
+        origin.spaceID = UUID()
+        XCTAssertTrue(engine.displayRows(for: address, origin: origin).isEmpty)
         XCTAssertTrue(engine.rows(for: address).isEmpty)
         try await waitUntil("the full address to be ranked") { !engine.rows(for: address).isEmpty }
         XCTAssertTrue(engine.rows(for: "ht").isEmpty)

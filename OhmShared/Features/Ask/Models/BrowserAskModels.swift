@@ -338,6 +338,12 @@ struct BrowserAskMemoryReceipt: Identifiable, Hashable, Sendable, Codable {
 /// One prompt and the reply to it. `id` is the turn ID that Stop and
 /// Redirect name, so a late stop never reaches the turn that replaced it.
 struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
+    /// A known local turn has a nil device ID. Older archives have no host at all.
+    struct Host: Hashable, Sendable, Codable {
+        let deviceID: UUID?
+    }
+
+    let host: Host?
     let id: UUID
     var prompt: String
     var reply = ""
@@ -390,7 +396,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         pendingApprovals: [BrowserAskApproval] = [], state: BrowserAskTurnState = .running,
         providerID: String? = nil, modelID: String? = nil, modelTitle: String? = nil, startedAt: Date = Date(),
         finishedAt: Date? = nil,
-        remoteMessageID: UUID? = nil,
+        host: Host? = nil, remoteMessageID: UUID? = nil,
         attachedPage: BrowserAskPageContext? = nil, spaceID: UUID? = nil,
         memoryReceipts: [BrowserAskMemoryReceipt] = [], actionReceipts: [BrowserAskActionReceipt] = [],
         isSteered: Bool = false,
@@ -412,6 +418,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.modelTitle = modelTitle
         self.startedAt = startedAt
         self.finishedAt = finishedAt
+        self.host = host
         self.remoteMessageID = remoteMessageID
         self.attachedPage = attachedPage
         self.spaceID = spaceID
@@ -435,7 +442,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     enum CodingKeys: String, CodingKey {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
             startedAt
-        case finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered, attachments
+        case host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered,
+            attachments
     }
 }
 
@@ -461,6 +469,7 @@ extension BrowserAskTurn {
         modelTitle = try values.decodeIfPresent(String.self, forKey: .modelTitle)
         startedAt = try values.decodeIfPresent(Date.self, forKey: .startedAt) ?? Date()
         finishedAt = try values.decodeIfPresent(Date.self, forKey: .finishedAt)
+        host = try values.decodeIfPresent(Host.self, forKey: .host)
         remoteMessageID = try values.decodeIfPresent(UUID.self, forKey: .remoteMessageID)
         attachedPage = try values.decodeIfPresent(BrowserAskPageContext.self, forKey: .attachedPage)
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
@@ -485,6 +494,7 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(modelTitle, forKey: .modelTitle)
         try container.encode(startedAt, forKey: .startedAt)
         try container.encodeIfPresent(finishedAt, forKey: .finishedAt)
+        try container.encodeIfPresent(host, forKey: .host)
         try container.encodeIfPresent(remoteMessageID, forKey: .remoteMessageID)
         try container.encodeIfPresent(attachedPage, forKey: .attachedPage)
         try container.encodeIfPresent(spaceID, forKey: .spaceID)
@@ -965,6 +975,8 @@ enum BrowserAskEvent: Sendable {
     case stepStarted(id: String, toolName: String)
     case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil)
     case stepFinished(id: String, isError: Bool)
+    /// Local presentation only. No images or tab IDs are relayed or archived.
+    case previewTabs(Set<UUID>)
     case approval(BrowserAskApproval)
     /// Removes a pending approval that was cancelled or settled on the host.
     case approvalResolved(UUID)

@@ -110,9 +110,9 @@ struct BrowserStartPage<Favorites: View>: View {
             .buttonBorderShape(.capsule)
             .popover(isPresented: $editing) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Favorites", isOn: $showsFavorites)
-                    Toggle("Recently Closed Tabs", isOn: $showsClosed)
-                    Toggle("Recent Chats", isOn: $showsChats)
+                    Toggle("Favorites", systemImage: "star", isOn: $showsFavorites)
+                    Toggle("Recently Closed Tabs", systemImage: "clock.arrow.circlepath", isOn: $showsClosed)
+                    Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
                 }
                 .padding()
                 .frame(width: 260)

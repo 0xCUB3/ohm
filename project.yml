@@ -415,6 +415,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OhmCredentialProviderExtension/Info.plist
+        ENABLE_APP_SANDBOX: YES
         OHM_MAC_BUNDLE_IDENTIFIER: app.ohm.browser
         PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider
         PRODUCT_MODULE_NAME: OhmCredentialProviderExtension

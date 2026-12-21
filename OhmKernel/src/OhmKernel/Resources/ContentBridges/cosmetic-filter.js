@@ -1054,6 +1054,13 @@
     const commands = {
       wider() { const parent = chosen()?.parentElement; if (parent) { chain.push(parent); update(); } },
       narrower() { if (chain.length > 1) { chain.pop(); update(); } },
+      // Zap only the selected node in this document. Do not add a site rule.
+      zap() {
+        const element = chosen();
+        if (!selector || !element?.isConnected) return;
+        close();
+        hide(element);
+      },
       block: commit,
       cancel: close,
     };

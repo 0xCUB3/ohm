@@ -97,7 +97,7 @@ extension BrowserPage: WKUIDelegate {
         })
         let webKitPage = webKitAdapter?.webKitPage
         let foreground = corePage.selectsOpenedWindow(gesture: navigationAction.linkGesture)
-        let popup = WebKitPopup(configuration: configuration, wantsWindow: windowFeatures.requestsPopupWindow)
+        let popup = WebKitPopup(configuration: configuration, features: windowFeatures.popupWindowFeatures)
         let request = navigationAction.request
         return popups.resolveOpen(for: navigationAction, currentURL: webView.url) { _ in
             webKitPage?.offer(popup, for: request, foreground: foreground)?.webView

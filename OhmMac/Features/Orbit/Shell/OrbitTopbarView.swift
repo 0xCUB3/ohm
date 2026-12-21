@@ -9,9 +9,18 @@ struct OrbitTopbarView: View {
     let model: BrowserRootModel
     let compact: Bool
     var editor: OrbitCommandPaletteOverlay?
+    @State private var hoveredTabID: UUID?
 
     var supportsInlineEditing: Bool {
-        horizontalEntries.contains { $0.tabs.count == 1 && $0.id == selectedTabID }
+        selectedPin != nil || horizontalEntries.contains { $0.tabs.count == 1 && $0.id == selectedTabID }
+    }
+
+    private var selectedPin: TabStateModel? {
+        pinnedTabs.first { $0.id == selectedTabID }
+    }
+
+    var compactWidth: CGFloat {
+        CGFloat(pinnedTabs.count) * 37 + CGFloat(horizontalEntries.count + (selectedPin == nil ? 0 : 1)) * 624
     }
 
     var needsStrip: Bool {
@@ -30,11 +39,6 @@ struct OrbitTopbarView: View {
     private var selectedTabID: UUID? {
         guard !isActiveSpaceLocked else { return nil }
         return model.browser.shownTab?.id
-    }
-
-    private var activeSplitTabIDs: Set<UUID> {
-        guard !isActiveSpaceLocked else { return [] }
-        return Set(model.browser.shownCards.map(\.id))
     }
 
     private var pinnedTabs: [TabStateModel] {
@@ -98,74 +102,136 @@ struct OrbitTopbarView: View {
 
     var body: some View {
         if let space = activeSpace, !isActiveSpaceLocked {
-            let entries = horizontalEntries
+            let pins = pinnedTabs
+            // Keep the address in the same row when the selected page is a pin.
+            let address = compact ? selectedPin.map { TopbarEntry(id: $0.id, tabs: [$0]) } : nil
+            let entries = [address].compactMap { $0 } + horizontalEntries
+            let beforeSelection = entries.prefix { $0.id != selectedTabID }.last?.id
             GeometryReader { proxy in
-                let available = proxy.size.width - CGFloat(pinnedTabs.count) * 37
-                let extra: CGFloat = compact ? 96 : 0
-                let width = max(compact ? 78 : 108, floor((available - 11 - extra) / CGFloat(max(1, entries.count))))
-                ScrollViewReader { scroll in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 1) {
-                            ForEach(pinnedTabs) { pin in
+                let slots = max(1, Int((proxy.size.width * 0.4) / 37))
+                let visibleCount = pins.count > slots ? slots - 1 : pins.count
+                let available = proxy.size.width - CGFloat(min(slots, pins.count)) * 37
+                let extra: CGFloat = compact && available / CGFloat(max(1, entries.count)) < 260 ? 80 : 0
+                let width = max(compact ? 78 : 108, floor((available - 4 - extra) / CGFloat(max(1, entries.count))))
+                HStack(spacing: 0) {
+                    ForEach(pins.prefix(visibleCount)) { pin in
+                        OrbitPinnedTab(tab: pin, space: space, model: model, selected: pin.id == selectedTabID)
+                    }
+                    if pins.count > visibleCount {
+                        let overflow = pins.dropFirst(visibleCount)
+                        Menu {
+                            ForEach(overflow) { pin in
                                 Button {
+                                    guard model.browser.shownSpace?.id == space.id, !model.spaceAccess.isLocked(space),
+                                        space.shownPins.contains(where: { $0.id == pin.id })
+                                    else { return }
                                     model.browser.selectTab(pin.id)
                                     model.pages.select()
                                 } label: {
-                                    OrbitTabFaviconView(
-                                        tab: pin, favicons: model.browser.core.state.favicons,
-                                        size: 16, cornerRadius: 4
-                                    ).frame(width: 36, height: 30)
+                                    Label(
+                                        pin.shownTitle(in: model.browser.core.state),
+                                        systemImage: pin.id == selectedTabID ? "checkmark" : "pin")
                                 }
-                                .buttonStyle(.plain)
-                                .help(pin.shownTitle(in: model.browser.core.state))
-                                .accessibilityLabel(pin.shownTitle(in: model.browser.core.state))
                             }
-                            ForEach(entries) { entry in
-                                Group {
-                                    if entry.tabs.count > 1 {
-                                        OrbitInlineSplitTabRowView(
-                                            members: entry.tabs, space: space, model: model,
-                                            layoutMode: .topbar, selectedTabID: selectedTabID)
-                                    } else if let tab = entry.tabs.first {
-                                        if compact && tab.id == selectedTabID {
-                                            if let editor {
-                                                editor
+                        } label: {
+                            Image(systemName: "chevron.right.2")
+                                .frame(width: 34, height: 28)
+                                .background(
+                                    .primary.opacity(overflow.contains { $0.id == selectedTabID } ? 0.12 : 0),
+                                    in: Capsule())
+                        }
+                        .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
+                        .accessibilityLabel("More Pinned Tabs").help("More Pinned Tabs").frame(width: 37)
+                    }
+                    ScrollViewReader { scroll in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 1) {
+                                ForEach(entries) { entry in
+                                    Group {
+                                        if entry.tabs.count > 1 {
+                                            OrbitInlineSplitTabRowView(
+                                                members: entry.tabs, space: space, model: model,
+                                                layoutMode: .topbar, selectedTabID: selectedTabID)
+                                        } else if let tab = entry.tabs.first {
+                                            if compact && tab.id == selectedTabID {
+                                                if let editor {
+                                                    editor
+                                                } else {
+                                                    BrowserLocationButton(model: model, compact: true)
+                                                        .overlay(alignment: .leading) {
+                                                            if tab.placement != .pinned && hoveredTabID == tab.id {
+                                                                BrowserTabCloseButton(
+                                                                    tab: tab, space: space, model: model)
+                                                            }
+                                                        }
+                                                        .onHover { hoveredTabID = $0 ? tab.id : nil }
+                                                        .draggable(
+                                                            OrbitTabDragTracker.shared.beginDrag(
+                                                                BrowserTabDragItem(
+                                                                    tabID: tab.id, spaceID: space.id,
+                                                                    profileID: space.profileID))
+                                                        )
+                                                        .contextMenu {
+                                                            OrbitTabContextMenuContent(
+                                                                tab: tab, space: space, model: model,
+                                                                onClose: {
+                                                                    OrbitTabActions.close(
+                                                                        tab: tab, in: space, model: model)
+                                                                })
+                                                            Divider()
+                                                            BrowserCustomizeToolbarButton()
+                                                        }
+                                                        .background(.regularMaterial, in: Capsule())
+                                                        .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
+                                                }
                                             } else {
-                                                BrowserLocationButton(model: model, compact: true)
-                                                    .background(.background, in: Capsule())
+                                                OrbitTabRowView(
+                                                    tab: tab, space: space, model: model, layoutMode: .topbar,
+                                                    isActive: tab.id == selectedTabID)
                                             }
-                                        } else {
-                                            OrbitTabRowView(
-                                                tab: tab, space: space, model: model, layoutMode: .topbar,
-                                                isActive: tab.id == selectedTabID)
                                         }
                                     }
-                                }
-                                .frame(width: width - 1 + (entry.id == selectedTabID ? extra : 0))
-                                .overlay(alignment: .trailing) {
-                                    if entry.id != entries.last?.id && entry.id != selectedTabID {
-                                        Rectangle().fill(.separator).frame(width: 1, height: 16)
+                                    .frame(width: width - 1 + (entry.id == selectedTabID ? extra : 0))
+                                    .overlay(alignment: .trailing) {
+                                        if entry.id != entries.last?.id && entry.id != selectedTabID
+                                            && entry.id != beforeSelection
+                                        {
+                                            Rectangle().fill(.separator).frame(width: 1, height: 16)
+                                        }
                                     }
+                                    .id(entry.id)
                                 }
-                                .id(entry.id)
                             }
-                            OrbitTabTrailingDropZone(
-                                axis: .horizontal, placement: .current, folderID: nil,
-                                space: space, model: model, length: 6)
+                            .overlay(alignment: .trailing) {
+                                OrbitTabTrailingDropZone(
+                                    axis: .horizontal, placement: .current, folderID: nil,
+                                    space: space, model: model, length: 4)
+                            }
+                            .padding(.horizontal, 2)
+                            .frame(height: 36)
                         }
-                        .padding(.horizontal, 2)
-                        .frame(height: 36)
+                        .frame(width: max(0, available))
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .onChange(of: selectedTabID, initial: true) { _, selected in
+                            guard let selected,
+                                let entry = entries.first(where: { $0.tabs.contains { $0.id == selected } })
+                            else { return }
+                            scroll.scrollTo(entry.id)
+                        }
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .onChange(of: selectedTabID, initial: true) { _, selected in
-                        guard let selected else { return }
-                        scroll.scrollTo(entries.first { $0.tabs.contains { $0.id == selected } }?.id ?? selected)
+                }
+                .overlay(alignment: .leading) {
+                    if pins.isEmpty {
+                        OrbitTabTrailingDropZone(
+                            axis: .horizontal, placement: .pinned, folderID: nil,
+                            space: space, model: model, length: 12)
                     }
                 }
             }
             .frame(height: 36)
-            .background(
-                .quaternary.opacity(compact ? 0.45 : 0.22), in: RoundedRectangle(cornerRadius: compact ? 18 : 0))
+            .background {
+                if !compact { Rectangle().fill(.quaternary.opacity(0.22)) }
+            }
         }
     }
 }

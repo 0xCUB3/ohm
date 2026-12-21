@@ -19,6 +19,12 @@ struct BrowserMacWindowKind: Hashable {
     /// though the content runs under it.
     static let browserContentSize = CGSize(width: 1440, height: 900)
     static let browserMinimumContentSize = CGSize(width: 500, height: 350)
+    /// Default and minimum content sizes for a popup Quick Window.
+    static let quickWindowContentSize = CGSize(width: 520, height: 660)
+    static let quickWindowMinimumContentSize = CGSize(width: 320, height: 240)
+    private static let quickWindowStyle: NSWindow.StyleMask = [
+        .titled, .closable, .miniaturizable, .resizable,
+    ]
 
     /// A browser window over the person's own Spaces, which keeps its frame
     /// under its identity and cascades from the window the person is using.
@@ -34,11 +40,20 @@ struct BrowserMacWindowKind: Hashable {
         contentSize: browserContentSize,
         minimumContentSize: browserMinimumContentSize,
         hasWindowModel: true, hasPageRow: true)
+    /// A compact standalone window for a page popup (such as OAuth sign-in)
+    /// or a link opened in a Quick Window, preserving opener and Space ownership.
+    static let quickWindow = BrowserMacWindowKind(
+        name: "quickWindow", title: ProductIdentity.name, styleMask: quickWindowStyle,
+        contentSize: quickWindowContentSize,
+        minimumContentSize: quickWindowMinimumContentSize,
+        sizingOptions: [],
+        collectionBehavior: [.moveToActiveSpace],
+        accessibilitySubrole: .floatingWindow)
     /// The one private browsing window.
     static let `private` = BrowserMacWindowKind(
         name: "private", title: String(localized: "Private Browsing"), styleMask: browsingStyle, hidesTitle: true,
         contentSize: CGSize(width: 1200, height: 820), hasPageRow: true, isSingleton: true)
-    static let all: [BrowserMacWindowKind] = [browser, temporary, `private`]
+    static let all: [BrowserMacWindowKind] = [browser, temporary, quickWindow, `private`]
 
     // MARK: - Variables
 

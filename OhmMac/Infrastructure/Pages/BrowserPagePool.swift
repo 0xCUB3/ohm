@@ -790,16 +790,37 @@ final class BrowserPagePool:
             page.release(keepingState: false)
             return
         }
+        let geometry = (opened.built as? WebKitEnginePage)?.popupWindowGeometry
         present(
             BrowserQuickWindowRequest(
                 url: url, spaceAssignment: BrowserSpaceRuntimeAssignment(space: space), targetWindowID: windowID,
-                openedPageID: adopted.pageID))
+                openedPageID: adopted.pageID, geometry: geometry))
         Task { @MainActor [weak host] in
             try? await Task.sleep(for: Self.popupWindowWait)
             guard let page = host?.takePopupWindowPage(adopted.pageID) else { return }
             DiagnosticLog.popups.notice("No Quick Window took popup page \(adopted.pageID); it goes")
             page.release(keepingState: false)
         }
+    }
+
+    /// Claims the parked popup page `pageID` and wraps it in a transient lease
+    /// without loading `url`, so WebKit keeps owning `window.opener` and the
+    /// popup's initial `about:blank` or redirect navigation.
+    func takePopupWindowPageLease(pageID: UUID, url: URL) -> BrowserTransientPageLease? {
+        guard let page = host.takePopupWindowPage(pageID) else { return nil }
+        let lease = BrowserTransientPageLease(
+            page: page,
+            url: url,
+            contentBlockingPolicy: browser.core.state.contentBlockingPolicy,
+            balancedContentRuleLists: contentBlocking.balancedRuleLists ?? [],
+            rebuild: { nil },
+            userActivity: {},
+            onDownloadOnlyNavigation: nil,
+            loadsURL: false
+        )
+        lease.setActive(true)
+        host.keep(lease)
+        return lease
     }
 
     /// Whether this pool is the one to host the window `adopted` names: the

@@ -377,7 +377,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_navigate",
             description:
-                "Navigate a tab: `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default).",
+                "Reload or navigate a tab in place (`tabID` defaults to the attached/active tab): `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default). Use `browser_open` only for a new tab.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"action":{"type":"string","enum":["goto","back","forward","reload"],"default":"goto"},"url":{"type":"string"},"engine":{"type":"string","enum":["compatibility","default"]}}}"#
         ),

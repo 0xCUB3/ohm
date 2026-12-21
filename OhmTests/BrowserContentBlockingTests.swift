@@ -257,6 +257,27 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertEqual(Set(available), [kept, foreign])
     }
 
+    func testTemporaryAndSavedHidesRequireALiveSelection() {
+        let picker = BrowserElementPicker()
+        var commands: [BrowserElementPicker.Command] = []
+        picker.send = { commands.append($0) }
+        picker.apply(.init(active: true, selector: nil, canWiden: false, canNarrow: false))
+        picker.zap()
+        picker.block()
+        XCTAssertTrue(commands.isEmpty)
+
+        picker.apply(.init(active: true, selector: "#promo", canWiden: true, canNarrow: false))
+        picker.zap()
+        XCTAssertEqual(commands, [.zap])
+        picker.end()
+        picker.block()
+        picker.zap()
+        XCTAssertEqual(commands, [.zap])
+        picker.apply(.init(active: true, selector: "#promo", canWiden: true, canNarrow: false))
+        picker.block()
+        XCTAssertEqual(commands, [.zap, .block])
+    }
+
     func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
         let picker = BrowserElementPicker()
         var answered: [ObjectIdentifier] = []

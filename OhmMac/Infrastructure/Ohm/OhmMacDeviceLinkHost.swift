@@ -392,6 +392,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stepDetail(let id, let detail, let kind):
             guard let detail, !detail.isEmpty else { return nil }
             return .toolCallDetail(id: id, detail: detail, kind: kind?.rawValue)
+        case .previewTabs: return nil
         case .stepFinished(let id, let isError): return .toolCallFinished(id: id, isError: isError)
         case .approval(let approval): return .approvalRequired(Self.approval(approval))
         case .completed(let finalText):

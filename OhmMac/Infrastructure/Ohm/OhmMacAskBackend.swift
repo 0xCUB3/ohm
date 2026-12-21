@@ -488,9 +488,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         let origin = browser.memoryOrigin(for: request)
+        let pageSpaceAllowed =
+            request.page?.spaceID.map {
+                browser.allowsMemory(MemoryAccessContext(spaceID: $0.memorySpaceID, isPrivateSpace: false))
+            } ?? true
+        let contextIsPrivate = origin.access.isPrivateSpace || !pageSpaceAllowed
         let policy = approvals.policy(
             threadID: request.threadID, turnID: request.turnID, access: origin.access, events: continuation)
-        let targetTabID = request.boundTabID ?? request.page?.tabID
+        let targetTabID = pageSpaceAllowed ? Self.targetTabID(for: request) : nil
         async let hostTask = openHost(for: request.threadID)
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
         async let promptTask = Self.prompt(for: request)
@@ -647,14 +652,23 @@ final class OhmMacAskBackend: BrowserAskBackend {
         } else {
             resumeFallbackPrompt = nil
         }
+        let tabMetadata: (title: String?, address: String?) =
+            if request.page == nil, !contextIsPrivate, browser.allowsMemory(origin.access),
+                let targetTabID
+            {
+                browser.tabMetadata(for: targetTabID, in: origin.spaceID)
+            } else {
+                (nil, nil)
+            }
         let harnessRequest = makeHarnessRequest(
             sessionID: active.sessionID,
             prompt: prompt,
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: OhmContextLayer.turnContext(
-                pageTitle: request.page?.title, pageAddress: request.page?.address,
-                tabID: request.page?.tabID ?? request.boundTabID, memory: bundle,
-                isPrivateSpace: origin.access.isPrivateSpace),
+                pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
+                pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
+                tabID: contextIsPrivate ? nil : targetTabID, memory: bundle,
+                isPrivateSpace: contextIsPrivate),
             modelID: request.modelID,
             effortID: request.effortID,
             workingDirectory: validatedWorkspace,
@@ -665,8 +679,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
             resumeSessionID: savedACP,
             server: host.server)
         var sawOutput = false
+        var reportedTabs = Set<UUID>()
         for await event in await active.transport.start(request: harnessRequest) {
             guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
+            switch event {
+            case .toolCallFinished, .completed:
+                if !origin.access.isPrivateSpace {
+                    let tabs = await host.dispatcher.attachedTabIDs
+                    guard turns.isActive(threadID: request.threadID, turnID: request.turnID) else { return }
+                    let additions = tabs.subtracting(reportedTabs)
+                    if !additions.isEmpty { continuation.yield(.previewTabs(additions)) }
+                    reportedTabs = tabs
+                }
+            default: break
+            }
             switch event {
             case .textDelta(let text):
                 sawOutput = true
@@ -1068,6 +1094,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return host
     }
 
+    static func targetTabID(for request: BrowserAskTurnRequest) -> UUID? {
+        request.page?.tabID ?? request.boundTabID
+    }
+
     private static func resumesNatively(_ kind: HarnessKind) -> Bool {
         kind == .claudeCode || kind == .codex
     }
@@ -1075,9 +1105,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// Resets per-turn taint scope and loop breaker on the thread's dispatcher
     /// and binds it to the turn's tab, dropping any previous turn's tab grant.
     private func prepareDispatcher(_ dispatcher: AgentToolDispatcher, for tabID: UUID?) async {
-        await dispatcher.resetScopeForNewRun()
         await dispatcher.resetLoopBreaker()
         await dispatcher.replaceAttachedTab(tabID)
+        await dispatcher.resetScopeForNewRun()
         if tabID == nil {
             await dispatcher.handBack(attachedTabs: 1)
         } else {

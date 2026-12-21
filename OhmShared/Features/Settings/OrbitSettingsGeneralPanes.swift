@@ -417,6 +417,18 @@ struct OrbitGeneralSettingsPane: View {
 // MARK: - Ad Blocker
 
 struct OrbitAdBlockerSettingsPane: View {
+    // MARK: - Types
+
+    private struct CustomFilterListCheckMessage: CustomFilterListCheckVisitor {
+        func customFilterListReady(_ value: CustomFilterListReady) -> String? { nil }
+        func customFilterListRejected(_ value: CustomFilterListRejected) -> String? { value.message }
+    }
+
+    private struct CustomFilterListNote {
+        let text: LocalizedStringResource
+        let isError: Bool
+    }
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -427,6 +439,8 @@ struct OrbitAdBlockerSettingsPane: View {
     @State private var isUpdatingLists = false
     @State private var updateStatus: String?
     @State private var updateFailed = false
+    @State private var newFilterListURL = ""
+    @State private var customListError: String?
     @State private var newExceptionDomain = ""
     @State private var exceptionError: String?
 
@@ -440,10 +454,10 @@ struct OrbitAdBlockerSettingsPane: View {
     }
 
     private func filterListSummary(for lists: FilterLists) -> String {
-        let activeCount = lists.lists.filter(\.isOn).count + lists.customLists.count
+        let activeCount = lists.lists.filter(\.isOn).count + lists.customLists.filter(\.list.isOn).count
         let failingCount =
             lists.lists.filter { $0.isOn && $0.isFailing }.count
-            + lists.customLists.filter(\.isFailing).count
+            + lists.customLists.filter { $0.list.isOn && $0.isFailing }.count
         let countLabel =
             activeCount == 1
             ? String(localized: "1 list active")
@@ -456,6 +470,20 @@ struct OrbitAdBlockerSettingsPane: View {
             return "\(countLabel) · \(failureLabel)"
         }
         return countLabel
+    }
+
+    private func customFilterListNote(for entry: CustomFilterListState) -> CustomFilterListNote? {
+        guard entry.list.isOn else { return nil }
+        if entry.isTooLarge {
+            return CustomFilterListNote(text: SettingsLabel.filterListTooLarge.text, isError: true)
+        }
+        if entry.isFailing {
+            return CustomFilterListNote(text: SettingsLabel.filterListUpdateFailed.text, isError: true)
+        }
+        if entry.updatedAt == nil {
+            return CustomFilterListNote(text: SettingsLabel.filterListNotYetUpdated.text, isError: false)
+        }
+        return nil
     }
 
     var body: some View {
@@ -514,6 +542,86 @@ struct OrbitAdBlockerSettingsPane: View {
                 Text(lists.level.summary)
             }
 
+            Section {
+                ForEach(lists.customLists, id: \.list.id) { entry in
+                    let removeLabel = String(
+                        format: String(localized: SettingsLabel.removeFilterList.text),
+                        entry.title
+                    )
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.title)
+                                .lineLimit(1)
+                            Text(entry.list.url)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(entry.list.url)
+                            if let note = customFilterListNote(for: entry) {
+                                Text(note.text)
+                                    .font(.caption)
+                                    .foregroundStyle(note.isError ? Color.red : Color.secondary)
+                            }
+                        }
+                        Spacer()
+                        Toggle(
+                            entry.title,
+                            isOn: Binding(
+                                get: { entry.list.isOn },
+                                set: { setCustomFilterList(entry.list.id, isOn: $0) }
+                            )
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        Button {
+                            removeCustomFilterList(entry.list.id)
+                        } label: {
+                            Image(systemName: "minus.circle")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(removeLabel)
+                        .accessibilityLabel(removeLabel)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField(
+                        String(localized: SettingsLabel.filterListAddress.text),
+                        text: $newFilterListURL,
+                        prompt: Text(verbatim: "https://example.com/list.txt")
+                    )
+                    .labelsHidden()
+                    .accessibilityLabel(SettingsLabel.filterListAddress.text)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                    #endif
+                    .onSubmit(addCustomFilterList)
+                    .onChange(of: newFilterListURL) { _, _ in
+                        if customListError != nil { customListError = nil }
+                    }
+
+                    Button(String(localized: SettingsLabel.addFilterList.text), action: addCustomFilterList)
+                        .disabled(newFilterListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if let customListError {
+                    Text(customListError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            } header: {
+                if let title = SettingsSection.customFilterLists.title {
+                    Text(title)
+                }
+            } footer: {
+                Text(SettingsFootnote.customFilterListsSubscribe.text)
+            }
+            .disabled(!lists.level.blocksContent)
+
             Section("Paused Sites") {
                 HStack(spacing: 8) {
                     TextField("example.com", text: $newExceptionDomain)
@@ -550,6 +658,55 @@ struct OrbitAdBlockerSettingsPane: View {
         }
         .formStyle(.grouped)
     }
+
+    // MARK: - Actions - Custom Filter Lists
+
+    private func addCustomFilterList() {
+        let url = newFilterListURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return }
+        do {
+            if let rejection = try core.query(CheckCustomFilterList(url: url)).visit(
+                with: CustomFilterListCheckMessage()
+            ) {
+                customListError = rejection
+                return
+            }
+            _ = try core.send(AddCustomFilterList(id: UUID(), url: url))
+            newFilterListURL = ""
+            customListError = nil
+        } catch {
+            if error.filterListAddressInvalid != nil {
+                customListError = String(localized: SettingsLabel.enterHttpsAddress.text)
+            } else if let limitReached = error.customFilterListLimitReached {
+                customListError = String(
+                    format: String(localized: SettingsLabel.customFilterListLimitReached.text),
+                    Int64(limitReached.limit)
+                )
+            } else {
+                customListError = error.explanation
+            }
+        }
+    }
+
+    private func setCustomFilterList(_ id: UUID, isOn: Bool) {
+        do {
+            _ = try core.send(SetCustomFilterList(id: id, isOn: isOn))
+            customListError = nil
+        } catch {
+            customListError = error.explanation
+        }
+    }
+
+    private func removeCustomFilterList(_ id: UUID) {
+        do {
+            _ = try core.send(RemoveCustomFilterList(id: id))
+            customListError = nil
+        } catch {
+            customListError = error.explanation
+        }
+    }
+
+    // MARK: - Actions - Exceptions and Updates
 
     private func addException() {
         guard
@@ -597,7 +754,7 @@ struct OrbitAdBlockerSettingsPane: View {
         let updatedLists = core.state.filterLists
         let failingCount =
             updatedLists.lists.filter { $0.isOn && $0.isFailing }.count
-            + updatedLists.customLists.filter(\.isFailing).count
+            + updatedLists.customLists.filter { $0.list.isOn && $0.isFailing }.count
         if failingCount > 0 {
             updateFailed = true
             updateStatus =

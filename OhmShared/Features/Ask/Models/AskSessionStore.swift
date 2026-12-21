@@ -48,6 +48,7 @@ final class AskSessionStore {
 
     /// Every thread, most recently used first.
     private(set) var threads: [BrowserAskThread]
+    private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var selectedThreadID: UUID?
     /// Each thread's unsent prompt, under nil before a thread exists, so
     /// every composer showing a thread edits the same words. Never saved.
@@ -876,6 +877,7 @@ final class AskSessionStore {
         } else {
             runningRemoteStop = nil
         }
+        previewTabIDs[id] = nil
         threads.removeAll { $0.id == id }
         draftsByThreadID[id] = nil
         attachedPagesByThreadID[id] = nil
@@ -1005,7 +1007,8 @@ final class AskSessionStore {
             providerID: turnProviderID, modelID: turnModelID, hostDeviceID: thread.hostDeviceID)
         let turn = BrowserAskTurn(
             id: turnID ?? UUID(), prompt: prompt, providerID: turnProviderID, modelID: turnModelID,
-            modelTitle: turnModelTitle, attachedPage: page, isSteered: replaced != nil, attachments: attachments)
+            modelTitle: turnModelTitle, host: .init(deviceID: thread.hostDeviceID), attachedPage: page,
+            isSteered: replaced != nil, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         update(id) {
             if $0.turns.isEmpty { $0.title = Self.title(for: prompt) }
@@ -1748,6 +1751,9 @@ final class AskSessionStore {
                     turn.steps[index].kind = kind
                 }
             }
+        case .previewTabs(let ids):
+            let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
+            previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
         case .stepFinished(let callID, let isError):
             setTurn(turnID, in: id) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }

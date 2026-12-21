@@ -1079,9 +1079,12 @@ public struct HarnessRequest: Sendable {
         `--muted`, `--surface`, `--border`, `--accent`; no JavaScript/`<script>`, external URLs, or local servers). \
         Web: verify live rather than answering from memory. Answer directly from `<active_page_excerpt>` when sufficient; \
         call `browser_read` only if truncated or more detail is needed, and `browser_snapshot` only to inspect \
-        interactive elements or act. Unknown URL: `browser_search` (auto-fetches top hits). Known public URLs: \
-        `browser_fetch`. JS- or cookie-heavy pages: `browser_open(returnRead: true)`. Multi-step forms: \
-        `browser_batch`. On CAPTCHA/bot check, stop and tell the user.
+        interactive elements or act. Reload or navigate the current/attached tab in place with `browser_navigate` \
+        (`action`: `reload`, `goto`, `back`, or `forward`; `tabID` defaults to the attached/active tab); use \
+        `browser_focus` to bring a tab forward and `browser_open` only for a new tab. Unknown URL: `browser_search` \
+        (auto-fetches top hits). Known public URLs: `browser_fetch`. JS- or cookie-heavy pages: \
+        `browser_open(returnRead: true)`. Multi-step forms: `browser_batch`. On CAPTCHA/bot check, stop and tell the \
+        user.
         """
 
     private static let browserAgentPreamble = """

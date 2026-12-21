@@ -14,7 +14,8 @@ struct OrbitAskThreadSidebar: View {
     let isSpaceLocked: (UUID) -> Bool
     var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
 
-    @Environment(\.dismiss) private var dismiss
+    let onNewThread: (() -> Void)?
+    let onExitSearch: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFieldFocused: Bool
     @FocusState private var renamingFieldFocused: Bool
@@ -98,11 +99,18 @@ struct OrbitAskThreadSidebar: View {
                 .focused($searchFieldFocused)
                 .onExitCommand {
                     if searchText.isEmpty {
-                        dismiss()
+                        onExitSearch()
                     } else {
                         searchText = ""
                     }
                 }
+            if let onNewThread {
+                Button("New Thread", systemImage: "square.and.pencil", action: onNewThread)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("New Thread")
+                    .accessibilityIdentifier("orbit-ask-new-thread")
+            }
             if !searchText.isEmpty {
                 Button {
                     searchText = ""
