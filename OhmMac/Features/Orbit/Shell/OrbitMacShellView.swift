@@ -16,7 +16,8 @@ struct OrbitMacShellView: View {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-    @State private var detailWidth: CGFloat = 800
+    @Namespace private var shellSpace
+    @State private var detailFrame = CGRect(x: 0, y: 0, width: 800, height: 600)
     @State private var showsAskDrawer = false
     /// Independent thread selection for Ask Side (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
@@ -318,11 +319,18 @@ struct OrbitMacShellView: View {
         _ = transientBrowsing.dismissPeek(request)
     }
 
+    private var sidebarTitlebar: Bool {
+        stylesWindow && layout.showsSidebar && showsSidebar && !isContentFullscreen && !isReaderFocusMode
+    }
+
     private var shellWithDrawerModifiers: some View {
         rootShellStack
             .environment(model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .toolbar(usesToolbar ? .automatic : .hidden, for: .windowToolbar)
+            // AppKit centers the native traffic lights in its unified titlebar. The page draws
+            // through it, and the only visible navigation controls live in the sidebar.
+            .toolbar(usesToolbar ? .automatic : (sidebarTitlebar ? .visible : .hidden), for: .windowToolbar)
+            .toolbarBackground(sidebarTitlebar ? .hidden : .automatic, for: .windowToolbar)
             .orbitOptionDoubleTap {
                 if paletteController.isPresented {
                     paletteController.dismiss()
@@ -421,8 +429,10 @@ struct OrbitMacShellView: View {
             }
 
             palette(fieldOnly: false)
+                .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .zIndex(100)
         }
+        .coordinateSpace(name: shellSpace)
     }
 
     // MARK: - Actions - Window layout
@@ -448,7 +458,7 @@ struct OrbitMacShellView: View {
             onToggleSidebar: { toggleSidebarLayout() },
             onOpenSettings: { destination in openSettingsDestination(destination) }, fieldOnly: fieldOnly,
             usesToolbar: usesToolbar,
-            inSidebar: layout.showsSidebar && showsSidebar
+            verticalPage: layout.showsSidebar && !isContentFullscreen ? detailFrame : nil
         )
     }
 
@@ -461,9 +471,20 @@ struct OrbitMacShellView: View {
                     if layout.showsSidebar { sidebarActions }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .frame(minWidth: 210)
-                .navigationSplitViewColumnWidth(min: 210, ideal: 250, max: 420)
+                .frame(minWidth: layout.showsSidebar ? 256 : 210)
+                .navigationSplitViewColumnWidth(min: layout.showsSidebar ? 256 : 210, ideal: 256, max: 420)
                 .toolbar(removing: .sidebarToggle)
+                .toolbar {
+                    if sidebarTitlebar {
+                        if #available(macOS 26, *) {
+                            ToolbarSpacer(.flexible, placement: .navigation)
+                        } else {
+                            ToolbarItem(placement: .navigation) {
+                                Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
             } detail: {
                 browserDetail
             }
@@ -514,49 +535,68 @@ struct OrbitMacShellView: View {
         }
     }
 
+    private func navigationButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void)
+        -> some View
+    {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(Text(title))
+    }
+
     private var sidebarNavigation: some View {
-        HStack(spacing: 8) {
-            Color.clear.frame(width: OrbitTokens.trafficLightsSpacerWidth)
-            Button("Hide Sidebar", systemImage: "sidebar.left", action: toggleSidebarLayout)
+        let locked = model.selectedSpaceIsLocked
+        let loading = !locked && model.pages.activePage?.live.isLoading == true
+        return HStack(spacing: 4) {
+            Color.clear.frame(width: OrbitTokens.trafficLightsSpacerWidth + 14)
+            navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
+                .orbitGlassSurface(in: Circle(), interactive: true)
                 .contextMenu { BrowserLayoutPicker(layout: $layout) }
             Spacer(minLength: 0)
-            Button("Back", systemImage: "arrow.left") { model.pages.goBack() }
-                .disabled(model.selectedSpaceIsLocked || !model.pages.canGoBack)
-            Button("Forward", systemImage: "arrow.right") { model.pages.goForward() }
-                .disabled(model.selectedSpaceIsLocked || !model.pages.canGoForward)
-            Button(
-                model.pages.activePage?.live.isLoading == true ? "Stop" : "Reload",
-                systemImage: model.pages.activePage?.live.isLoading == true ? "xmark" : "arrow.clockwise"
-            ) {
+            HStack(spacing: 0) {
+                navigationButton("Back", symbol: "chevron.left") { model.pages.goBack() }
+                    .disabled(locked || !model.pages.canGoBack)
+                if !locked && model.pages.canGoForward {
+                    navigationButton("Forward", symbol: "chevron.right") { model.pages.goForward() }
+                }
+            }
+            .orbitGlassSurface(in: Capsule(), interactive: true)
+            navigationButton(loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise") {
                 model.pages.reloadOrStop()
             }
-            .disabled(model.selectedSpaceIsLocked || model.pages.activePage == nil)
+            .disabled(locked || model.pages.activePage == nil)
+            .orbitGlassSurface(in: Circle(), interactive: true)
         }
-        .buttonStyle(.borderless)
-        .labelStyle(.iconOnly)
-        .padding(.trailing, 12)
-        .frame(height: 36)
-        .padding(.bottom, 4)
+        .padding(.trailing, 8)
+        .frame(height: 52)
     }
 
     private var sidebarActions: some View {
-        HStack {
-            OrbitDownloadsButton(model: model, arrowEdge: .top)
+        HStack(spacing: 6) {
+            if !model.selectedSpaceIsLocked {
+                OrbitSpacePickerView(model: model, style: .sidebarFooter)
+            }
             SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
                     ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
                     currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
-                Button("Ask", systemImage: "sidebar.right", action: toggleAskDrawer)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
+                navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
+                    .orbitGlassSurface(in: Circle(), interactive: true)
                     .help("Toggle Ask Sidebar (⌥⌘A)")
             }
+            OrbitDownloadsButton(model: model, arrowEdge: .top)
         }
-        .padding(12)
+        .padding(8)
     }
 
     private var browserDetail: some View {
+        let shellSpace = shellSpace
         let tabs = OrbitTopbarView(model: model, compact: false)
         return VStack(spacing: 0) {
             if !isReaderFocusMode && tabs.needsStrip
@@ -585,10 +625,10 @@ struct OrbitMacShellView: View {
         }
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
         .allowsHitTesting(!paletteController.isPresented)
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .named(shellSpace))
         } action: {
-            detailWidth = $0
+            detailFrame = $0
         }
         .inspector(isPresented: inspector) {
             if canShowAskDrawer {
@@ -612,7 +652,8 @@ struct OrbitMacShellView: View {
         .toolbar(id: "browser") {
             if usesToolbar {
                 BrowserToolbar(
-                    model: model, layout: $layout, sidebar: showsSidebar, availableWidth: max(160, detailWidth - 420),
+                    model: model, layout: $layout, sidebar: showsSidebar,
+                    availableWidth: max(160, detailFrame.width - 420),
                     editor: paletteController.isPresented ? palette(fieldOnly: true) : nil,
                     onToggleSidebar: toggleSidebarLayout,
                     agentBeads: agentBeads, activeDrawerThreadID: activeDrawerThreadID,

@@ -10,6 +10,7 @@ struct OrbitSpacePickerView: View {
         case topbarPill
         /// Quiet inline header used in Sidebar mode.
         case sidebarHeader
+        case sidebarFooter
     }
 
     // MARK: - Variables
@@ -92,7 +93,7 @@ struct OrbitSpacePickerView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize(horizontal: style == .topbarPill, vertical: true)
+        .fixedSize(horizontal: style != .sidebarHeader, vertical: true)
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) {
                 isHovered = hovering
@@ -135,6 +136,15 @@ struct OrbitSpacePickerView: View {
                 if isHovered { shape.fill(.quaternary) }
             }
             .contentShape(shape)
+
+        case .sidebarFooter:
+            if let space = activeSpace {
+                Image(systemName: spaceSymbol(for: space, isLocked: activeSpaceLocked))
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 32, height: 32)
+                    .orbitGlassSurface(in: Circle(), interactive: true)
+                    .help(name)
+            }
 
         case .sidebarHeader:
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {

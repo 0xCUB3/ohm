@@ -3,12 +3,12 @@ import SwiftUI
 /// The Space header, folders, actions and tabs share one icon and title column.
 enum OrbitSidebarMetrics {
     static let iconSize: CGFloat = 16
-    static let iconSpacing: CGFloat = 9
-    static let rowInset: CGFloat = 8
-    static let rowHeight: CGFloat = 32
+    static let iconSpacing: CGFloat = 12
+    static let rowInset: CGFloat = 10
+    static let rowHeight: CGFloat = 36
     static let rowSpacing: CGFloat = 4
-    static let rowRadius: CGFloat = 9
-    static let titleFont = Font.system(size: 13, weight: .medium)
+    static let rowRadius: CGFloat = 12
+    static let titleFont = Font.system(size: 13, weight: .regular)
     static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
 }
 
@@ -17,6 +17,7 @@ struct OrbitSidebarView: View {
 
     let model: BrowserRootModel
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.colorScheme) private var colorScheme
     var editingLocation = false
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -36,10 +37,8 @@ struct OrbitSidebarView: View {
             if let space = model.browser.shownSpace {
                 if layout.showsSidebar {
                     BrowserLocationButton(model: model, inSidebar: true)
-                        .background(.quaternary, in: OrbitSidebarMetrics.rowShape)
+                        .background(OrbitTokens.hoverFill(for: colorScheme), in: Capsule())
                         .padding(.horizontal, 8)
-                        .opacity(editingLocation ? 0 : 1)
-                        .accessibilityHidden(editingLocation)
                 }
                 if layout.showsSidebar, spaces.count > 1 {
                     spacePager
@@ -117,15 +116,23 @@ struct OrbitSidebarView: View {
         let activeSplitTabIDs = Set(model.browser.cards(in: space).map(\.id))
         let savedRows = space.sidebar.section(.saved).rows
         let currentRows = space.sidebar.section(.current).rows
+        let hasPins = !space.shownPins.isEmpty
+        let hasSaved = !savedRows.isEmpty
         return ScrollView {
             LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
-                if !space.shownPins.isEmpty {
+                if hasPins {
                     favoritesGrid(in: space)
                         .padding(.top, 4)
                         .padding(.bottom, 4)
                 }
-                spacePicker(space)
-                if !savedRows.isEmpty {
+                if !layout.showsSidebar {
+                    spacePicker(space)
+                }
+                if hasPins && hasSaved {
+                    sidebarSeparator
+                        .padding(.vertical, 3)
+                }
+                if hasSaved {
                     OrbitSidebarRowList(
                         rows: savedRows,
                         space: space,
@@ -135,11 +142,11 @@ struct OrbitSidebarView: View {
                     )
                 }
 
-                if !space.shownPins.isEmpty || !savedRows.isEmpty {
+                if hasPins || hasSaved {
                     OrbitTabTrailingDropZone(
                         axis: .vertical, placement: .saved, folderID: nil, space: space, model: model, length: 20
                     )
-                    .overlay { Divider().padding(.horizontal, OrbitSidebarMetrics.rowInset).allowsHitTesting(false) }
+                    .overlay { sidebarSeparator }
                 }
 
                 newTabRow
@@ -165,23 +172,23 @@ struct OrbitSidebarView: View {
         }
     }
 
-    private func favoritesGrid(in space: SpaceModel) -> some View {
-        let pins = space.shownPins
-        return VStack(spacing: 7) {
-            favoriteRows(pins.prefix(8), columns: 4, height: 28, space: space)
-            if pins.count > 8 {
-                favoriteRows(pins.dropFirst(8), columns: 2, height: 44, space: space)
-            }
-        }
+    private var sidebarSeparator: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor).opacity(0.6))
+            .frame(height: 0.5)
+            .padding(.horizontal, OrbitSidebarMetrics.rowInset)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
-    private func favoriteRows(_ tabs: ArraySlice<TabStateModel>, columns: Int, height: CGFloat, space: SpaceModel)
-        -> some View
-    {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: columns), spacing: 7) {
-            ForEach(tabs) { tab in
+    private func favoritesGrid(in space: SpaceModel) -> some View {
+        let pins = space.shownPins
+        let columns = max(1, min(4, pins.count))
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+            ForEach(pins) { tab in
                 OrbitFavoriteTile(
-                    height: height, tab: tab,
+                    height: 44,
+                    tab: tab,
                     space: space,
                     model: model,
                     isActive: tab.id == model.browser.selectedTabID(in: space.id)
@@ -195,7 +202,7 @@ struct OrbitSidebarView: View {
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 Image(systemName: "plus")
                     .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                Text("New Tab")
+                Text("Add Tab")
             }
             .font(OrbitSidebarMetrics.titleFont)
             .padding(.horizontal, OrbitSidebarMetrics.rowInset)
@@ -222,6 +229,7 @@ private struct SidebarActionStyle: ButtonStyle {
 }
 
 struct SidebarSpaceIndicators: View {
+    @Environment(\.colorScheme) private var colorScheme
     let model: BrowserRootModel
     @Environment(\.layoutDirection) private var layoutDirection
 
@@ -230,18 +238,21 @@ struct SidebarSpaceIndicators: View {
         if spaces.count > 1 {
             ScrollViewReader { reader in
                 ScrollView(.horizontal) {
-                    HStack(spacing: 1) {
+                    HStack(spacing: 0) {
                         ForEach(spaces) { space in
                             let selected = model.browser.shownSpace?.id == space.id
-                            let symbol = model.spaceAccess.isLocked(space) ? "lock.fill" : space.settings.symbol
                             Button {
                                 model.commandActions(windows: nil, layoutDirection: layoutDirection).selectSpace(
                                     space.id)
                             } label: {
-                                Image(systemName: selected && !symbol.isEmpty ? symbol : "circle.fill")
-                                    .font(.system(size: selected && !symbol.isEmpty ? 13 : 6, weight: .medium))
-                                    .foregroundStyle(selected ? .primary : .tertiary)
-                                    .frame(width: 23, height: 24)
+                                Circle()
+                                    .fill(
+                                        selected
+                                            ? (colorScheme == .dark ? Color.white : Color.black)
+                                            : Color.gray.opacity(0.6)
+                                    )
+                                    .frame(width: 6, height: 6)
+                                    .frame(width: 16, height: 24)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -253,7 +264,10 @@ struct SidebarSpaceIndicators: View {
                 }
                 .defaultScrollAnchor(.center, for: .alignment)
                 .scrollIndicators(.hidden)
+                .frame(maxWidth: CGFloat(spaces.count) * 16)
                 .frame(height: 24)
+                .padding(.horizontal, 5)
+                .orbitGlassSurface(in: Capsule())
                 .onChange(of: model.browser.shownSpace?.id, initial: true) { _, id in
                     if let id { reader.scrollTo(id, anchor: .center) }
                 }
@@ -274,6 +288,7 @@ private struct OrbitFavoriteTile: View {
     let isActive: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     private var isLoading: Bool {
@@ -282,8 +297,13 @@ private struct OrbitFavoriteTile: View {
     }
 
     private var tileFill: Color {
-        if isActive { return .primary.opacity(0.22) }
-        return .primary.opacity(isHovered ? 0.16 : 0.10)
+        if isActive {
+            return colorScheme == .dark ? Color.white.opacity(0.18) : Color.white.opacity(0.72)
+        }
+        if isHovered {
+            return colorScheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.50)
+        }
+        return OrbitTokens.hoverFill(for: colorScheme)
     }
 
     // MARK: - Body
@@ -302,10 +322,12 @@ private struct OrbitFavoriteTile: View {
                 isLoading: isLoading
             )
             .orbitSidebarFavoriteTileChrome(
-                cornerRadius: min(OrbitTokens.favoriteTileRadius, height / 4),
+                cornerRadius: OrbitSidebarMetrics.rowRadius,
                 height: height,
                 fill: tileFill,
-                activeRim: isActive ? Color(nsColor: .separatorColor).opacity(0.75) : nil
+                activeRim: isActive
+                    ? (colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.07))
+                    : nil
             )
         }
         .buttonStyle(OrbitFavoriteTileButtonStyle(pressedScale: 0.97))
@@ -433,9 +455,18 @@ private struct OrbitSidebarFolderRow: View {
                     isExpandedBinding.wrappedValue.toggle()
                 } label: {
                     HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-                        Image(systemName: folder.isCollapsed ? "folder" : "folder.fill")
+                        Image(systemName: "folder.fill")
+                            .foregroundStyle(.cyan)
                             .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
-                        Text(verbatim: folder.title).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(verbatim: folder.title)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
+                        }
                         Spacer(minLength: 0)
                     }
                     .font(.system(size: 13, weight: .semibold))

@@ -202,7 +202,7 @@ private struct OrbitTabCellView: View {
                     .truncationMode(.tail)
             }
             .padding(.leading, centered ? 20 : OrbitSidebarMetrics.rowInset)
-            .padding(.trailing, audioSession != nil ? 42 : (isHovered || centered ? 22 : 6))
+            .padding(.trailing, audioSession != nil ? 42 : (isHovered || centered ? 22 : OrbitSidebarMetrics.rowInset))
             .frame(
                 height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight) : nil
             )
@@ -345,7 +345,7 @@ struct OrbitTabRowView: View {
                 if layoutMode == .topbar {
                     Capsule().fill(.background)
                 } else {
-                    OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.13))
+                    OrbitSidebarActiveTabBackground()
                 }
             } else if layoutMode == .sidebar && isHovered {
                 OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.07))
@@ -432,6 +432,25 @@ struct OrbitTabRowView: View {
         let siblings = space.tabs.models.filter { $0.placement == tab.placement && $0.folderID == tab.folderID }
         guard let index = siblings.firstIndex(where: { $0.id == tab.id }) else { return nil }
         return siblings[(index + 1)...].first(where: { $0.id != draggedTabID })?.id
+    }
+}
+
+private struct OrbitSidebarActiveTabBackground: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let fill = isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.72)
+        let rim = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+        let shadow = Color.black.opacity(isDark ? 0.24 : 0.07)
+        OrbitSidebarMetrics.rowShape
+            .fill(fill)
+            .shadow(color: shadow, radius: 3, x: 0, y: 1)
+            .overlay {
+                OrbitSidebarMetrics.rowShape
+                    .strokeBorder(rim, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -617,13 +636,18 @@ struct OrbitInlineSplitTabRowView: View {
             }
         }
         .frame(height: layoutMode == .sidebar ? OrbitSidebarMetrics.rowHeight : OrbitTokens.controlHeight)
+        .clipShape(shape)
         .background {
             if containsSelected {
-                shape
-                    .fill(Color.primary.opacity(0.08))
-                    .overlay {
-                        shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.5)
-                    }
+                if layoutMode == .sidebar {
+                    OrbitSidebarActiveTabBackground()
+                } else {
+                    shape
+                        .fill(Color.primary.opacity(0.08))
+                        .overlay {
+                            shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.5)
+                        }
+                }
             } else if layoutMode == .topbar {
                 shape
                     .fill(Color.primary.opacity(0.04))
@@ -632,7 +656,6 @@ struct OrbitInlineSplitTabRowView: View {
                     }
             }
         }
-        .clipShape(shape)
     }
 }
 

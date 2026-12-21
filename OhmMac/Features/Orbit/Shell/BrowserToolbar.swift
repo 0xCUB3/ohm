@@ -87,6 +87,8 @@ struct BrowserLocationButton: View {
 
     let model: BrowserRootModel
 
+    @Environment(\.browserMacWindows) private var windows
+    @Environment(\.layoutDirection) private var layoutDirection
     var inSidebar = false
     var compact = false
 
@@ -102,10 +104,15 @@ struct BrowserLocationButton: View {
     private var label: String {
         if model.selectedSpaceIsLocked { return String(localized: "Locked") }
         if location.isEmpty {
-            if (inSidebar || compact) && !model.browser.isPrivateBrowsing { return String(localized: "Search or Go") }
+            if inSidebar && !model.browser.isPrivateBrowsing {
+                if let view = model.browser.shownTab?.nativeView { return String(localized: view.title) }
+                return String(localized: "New Tab")
+            }
+            if compact && !model.browser.isPrivateBrowsing { return String(localized: "Search or Go") }
             return model.browser.isPrivateBrowsing
                 ? String(localized: "Private Browsing") : String(localized: "Search or enter website name")
         }
+        if inSidebar, location.hasPrefix("data:") { return "data:" }
         return BrowserAddressPresentation.publishedHost(page?.live.displayAddress, spelling: page?.live.address)
             ?? BrowserAddressPresentation(location).domain
     }
@@ -123,8 +130,8 @@ struct BrowserLocationButton: View {
                     }
                     Text(verbatim: label).lineLimit(1).truncationMode(.middle)
                 }
-                .font(inSidebar ? OrbitSidebarMetrics.titleFont : .body)
-                .foregroundStyle(location.isEmpty ? .secondary : .primary)
+                .font(inSidebar ? .system(size: 13, weight: .medium) : .body)
+                .foregroundStyle(location.isEmpty && !inSidebar ? .secondary : .primary)
                 .frame(
                     maxWidth: .infinity, minHeight: inSidebar ? OrbitSidebarMetrics.rowHeight : 30,
                     alignment: inSidebar || location.isEmpty ? .leading : .center
@@ -133,7 +140,36 @@ struct BrowserLocationButton: View {
             }
             .accessibilityLabel("Smart Search Field")
             .accessibilityValue(label)
-            if let page, !inSidebar {
+            if inSidebar {
+                let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
+                Menu {
+                    if actions.hasCommandPage {
+                        Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
+                        if actions.commandPageSupports(.find) {
+                            Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
+                        }
+                        Divider()
+                    }
+                    if actions.canZoom {
+                        Button("Zoom In", systemImage: "plus.magnifyingglass", action: actions.zoomIn)
+                        Button("Zoom Out", systemImage: "minus.magnifyingglass", action: actions.zoomOut)
+                        Button("Actual Size", action: actions.resetZoom)
+                        Divider()
+                    }
+                    Button("Settings…", systemImage: "gearshape") {
+                        guard let space = model.browser.shownSpace, !model.selectedSpaceIsLocked else { return }
+                        windows?.openSettings(
+                            .general, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
+                    }
+                } label: {
+                    Label("Page Menu", systemImage: "slider.horizontal.3")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 28)
+                }
+                .menuStyle(.button)
+                .menuIndicator(.hidden)
+            } else if let page {
                 let loading = page.live.isLoading
                 Button {
                     model.pages.reloadOrStop()
