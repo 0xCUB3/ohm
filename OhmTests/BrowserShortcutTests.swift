@@ -22,14 +22,6 @@ final class BrowserShortcutTests: XCTestCase {
         XCTAssertEqual(store.command(for: event, isEnabled: { _ in true }), .newTab)
     }
 
-    func testDisplayStringUsesSpecialKeyGlyphsAndTitles() {
-        XCTAssertEqual(special(.tab, [.control]).displayString, "⌃⇥")
-        XCTAssertEqual(special(.leftArrow, [.command]).displayString, "⌘←")
-        XCTAssertEqual(special(.rightArrow, [.command]).displayString, "⌘→")
-        XCTAssertEqual(special(.f12, []).displayString, "F12")
-        XCTAssertEqual(special(.space, [.command]).displayString, "⌘\(String(localized: "Space"))")
-    }
-
     @MainActor
     func testSettingsModelSearchConflictAndReset() throws {
         let store = BrowserShortcutStore()

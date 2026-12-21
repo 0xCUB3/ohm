@@ -1,0 +1,46 @@
+import SwiftUI
+
+/// Vertical tabs keep the page at full height even when the sidebar is hidden.
+struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
+    // MARK: - Static Variables
+
+    static let storageKey = "ohm.browser.tabLayout"
+    static let standard = Self("standard", String(localized: "Separate"), "rectangle.topthird.inset.filled")
+    static let compact = Self("compact", String(localized: "Compact"), "rectangle.compress.vertical", inline: true)
+    static let vertical = Self("vertical", String(localized: "Vertical"), "sidebar.left", sidebar: true)
+    static let all = [standard, compact, vertical]
+    static var preferred: Self {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(Self.init(rawValue:)) ?? .standard
+    }
+
+    // MARK: - Variables
+
+    let rawValue: String
+    let title: String
+    let symbol: String
+    let inline: Bool
+    let showsSidebar: Bool
+    var id: String { rawValue }
+    var initialColumns: NavigationSplitViewVisibility { showsSidebar ? .all : .detailOnly }
+
+    // MARK: - Initializers
+
+    private init(_ id: String, _ title: String, _ symbol: String, inline: Bool = false, sidebar: Bool = false) {
+        rawValue = id
+        self.title = title
+        self.symbol = symbol
+        self.inline = inline
+        showsSidebar = sidebar
+    }
+
+    init?(rawValue: String) {
+        guard let layout = Self.all.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = layout
+    }
+
+    // MARK: - Actions - Presentation
+
+    func hasSeparateStrip(supportsInlineEditing: Bool) -> Bool {
+        !(inline && supportsInlineEditing) && !showsSidebar
+    }
+}

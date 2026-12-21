@@ -221,6 +221,11 @@ extension MobileBrowserRootModel {
         return true
     }
 
+    func openNewTab() {
+        guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }
+        activateSelectedTab()
+    }
+
     func activateSelectedTab() {
         if routeSelectedSettingsAction() { return }
         pages.select()
@@ -235,6 +240,7 @@ extension MobileBrowserRootModel {
     /// Opens the Ask workbench tab in the shown Space and shows it.
     func openAskTab() {
         ask.isPresented = false
+        guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
         guard browser.openAsk() != nil else { return }
         pages.select()
         address = ""

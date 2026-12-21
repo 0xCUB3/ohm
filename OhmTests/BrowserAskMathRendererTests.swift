@@ -198,9 +198,12 @@ final class BrowserAskMathRendererTests: XCTestCase {
                     XCTAssertEqual(attr.link, expectedURL)
                     sawLinkedText = true
                 }
-            case .math(let latex, _, let link):
+            case .math(let latex, let raw, let link):
                 XCTAssertEqual(latex, "f(x)")
                 XCTAssertEqual(link, expectedURL)
+                let fallback = BrowserAskRichParagraph.linkedMathFallback(latex: latex, raw: raw, link: expectedURL)
+                XCTAssertEqual(String(fallback.characters), "f(x)")
+                XCTAssertEqual(fallback.link, expectedURL)
                 sawLinkedMath = true
             }
         }
@@ -208,7 +211,7 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertTrue(sawLinkedMath)
     }
 
-    func testAdjacentBlockquoteSplitsFromSurroundingParagraphs() {
+    func testBlockquoteSplittingAndBareQuoteMarker() {
         let markdown = """
             Intro paragraph
             > Quoted line 1
@@ -223,6 +226,13 @@ final class BrowserAskMathRendererTests: XCTestCase {
                 .paragraph("Following paragraph"),
             ]
         )
+
+        let bare = ">\n> quoted"
+        XCTAssertEqual(BrowserAskMathParser.blocks(in: bare), [.paragraph(">\n> quoted")])
+        let firstLine =
+            bare.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+            .map(String.init) ?? ""
+        XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
     }
 
     func testCombiningMarkAfterInlineMathKeepsMathRunAndDropsPlaceholder() {
@@ -246,16 +256,6 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertEqual(textChunks, ["a ", "\u{0301}b"])
     }
 
-    func testBareQuoteMarkerStartsBlockquoteParagraph() {
-        let markdown = ">\n> quoted"
-        let blocks = BrowserAskMathParser.blocks(in: markdown)
-        XCTAssertEqual(blocks, [.paragraph(">\n> quoted")])
-        let firstLine =
-            markdown.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
-            .map(String.init) ?? ""
-        XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
-    }
-
     func testLinkedMathFallbackPreservesDestinationURL() {
         let url = URL(string: "https://example.com/formula")!
         let runs = BrowserAskRichParagraph.inlineRuns(in: "[see $x^2$](https://example.com/formula)")
@@ -272,8 +272,8 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertEqual(fallback.link, url)
     }
 
-    func testNestedBacktickCodeFenceDoesNotCloseEarlyOrParseMath() {
-        let markdown = [
+    func testNestedAndTildeCodeFencesDoNotCloseEarlyOrParseMath() {
+        let nested = [
             "````markdown",
             "```swift",
             "let note = \"keep literal\"",
@@ -284,7 +284,7 @@ final class BrowserAskMathRendererTests: XCTestCase {
         ].joined(separator: "\n")
 
         XCTAssertEqual(
-            BrowserAskMathParser.blocks(in: markdown),
+            BrowserAskMathParser.blocks(in: nested),
             [
                 .code(
                     language: "markdown",
@@ -298,10 +298,8 @@ final class BrowserAskMathRendererTests: XCTestCase {
                 .paragraph("Outside $z$"),
             ]
         )
-    }
 
-    func testTildeCodeFenceDoesNotParseMathOrCloseOnBackticks() {
-        let markdown = [
+        let tilde = [
             "~~~tex",
             "```",
             "$y^2$",
@@ -309,7 +307,7 @@ final class BrowserAskMathRendererTests: XCTestCase {
         ].joined(separator: "\n")
 
         XCTAssertEqual(
-            BrowserAskMathParser.blocks(in: markdown),
+            BrowserAskMathParser.blocks(in: tilde),
             [
                 .code(language: "tex", code: "```\n$y^2$")
             ]

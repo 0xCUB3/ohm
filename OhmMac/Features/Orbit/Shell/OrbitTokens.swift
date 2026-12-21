@@ -34,15 +34,8 @@ enum OrbitTokens {
     static let favoriteTileHeight: CGFloat = 32
     /// Continuous corner radius of Favorites tiles in Sidebar mode.
     static let favoriteTileRadius: CGFloat = 10
-    /// Leading x-coordinate of the first traffic light button.
-    static let trafficLightsLeadingX: CGFloat = 14
-    /// Vertical center of the traffic lights inside the 40 pt header band.
-    static let trafficLightsCenterY: CGFloat = 20
     /// Horizontal spacer width reserved for the three native traffic light buttons.
     static let trafficLightsSpacerWidth: CGFloat = 70
-    /// Compact width range for left-aligned Topbar tabs.
-    static let topbarTabMinWidth: CGFloat = 104
-    static let topbarTabMaxWidth: CGFloat = 184
     /// Per-level horizontal indentation for nested Sidebar folders.
     static let folderIndent: CGFloat = 14
 

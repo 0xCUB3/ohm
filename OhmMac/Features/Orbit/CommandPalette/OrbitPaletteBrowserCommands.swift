@@ -3,10 +3,8 @@ import SwiftUI
 
 // MARK: - Types
 
-/// A browser action shared by the Command Bar and the Universal New Tab omnibox.
+/// A browser action shared by the address bar dropdown and the New Tab composer.
 struct OrbitPaletteBrowserCommand: Identifiable {
-    // MARK: - Variables
-
     let id: String
     let title: String
     let symbol: String
@@ -16,8 +14,7 @@ struct OrbitPaletteBrowserCommand: Identifiable {
     let action: @MainActor () -> Void
 }
 
-/// Single source of truth for `>` browser commands across Command Bar surfaces,
-/// derived directly from `BrowserMacCommand.all` plus palette-only actions.
+/// Catalog of `>` browser commands derived from `ShortcutCommand.all` plus palette-only actions.
 enum OrbitPaletteBrowserCommands {
     // MARK: - Static Variables
 
@@ -47,22 +44,17 @@ enum OrbitPaletteBrowserCommands {
             onOpenSettings: onOpenSettings
         )
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if needle.isEmpty {
-            return allowAllWhenEmpty ? commands : []
+        guard !needle.isEmpty else { return allowAllWhenEmpty ? commands : [] }
+
+        return commands.compactMap { command -> (score: Int, command: OrbitPaletteBrowserCommand)? in
+            let titleLower = command.title.lowercased()
+            if titleLower.hasPrefix(needle) { return (0, command) }
+            if titleLower.contains(needle) { return (1, command) }
+            if command.keywords.contains(where: { $0.contains(needle) }) { return (2, command) }
+            return nil
         }
-        return
-            commands
-            .compactMap { command -> (score: Int, command: OrbitPaletteBrowserCommand)? in
-                let titleLower = command.title.lowercased()
-                if titleLower.hasPrefix(needle) { return (0, command) }
-                if titleLower.contains(needle) { return (1, command) }
-                if command.keywords.contains(where: { $0.contains(needle) }) {
-                    return (2, command)
-                }
-                return nil
-            }
-            .sorted { $0.score < $1.score }
-            .map(\.command)
+        .sorted { $0.score < $1.score }
+        .map(\.command)
     }
 
     // MARK: - Actions - Catalog
@@ -82,14 +74,11 @@ enum OrbitPaletteBrowserCommands {
         let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
 
         func appendUnique(_ command: OrbitPaletteBrowserCommand) {
-            let normalizedTitle = command.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard seenIDs.insert(command.id).inserted,
-                seenTitles.insert(normalizedTitle).inserted
-            else { return }
+            let key = command.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard seenIDs.insert(command.id).inserted, seenTitles.insert(key).inserted else { return }
             list.append(command)
         }
 
-        // Derive available menu commands directly from the shared Mac command registry.
         for command in ShortcutCommand.all {
             guard command.offersInPalette,
                 windows != nil || !windowCommandKinds.contains(command.kind),
@@ -102,16 +91,12 @@ enum OrbitPaletteBrowserCommands {
             let shortcut = model.browser.core.state.shortcuts[command]?.keys
                 .flatMap(BrowserShortcut.init(boundKeys:))?
                 .displayString
-            var keywords: [String] = []
-            if let searchTerms = command.searchTerms {
-                keywords.append(String(localized: searchTerms).lowercased())
-            }
-            if command.kind == .toggleSidebar {
-                keywords.append("topbar layout sidebar")
-            } else if command.kind == .copyPageLink {
-                keywords.append("clean link copy url super copy")
-            } else if command.kind == .toggleContentBlocking {
-                keywords.append("adblock ad blocker shield ads pause resume")
+            var keywords = command.searchTerms.map { [String(localized: $0).lowercased()] } ?? []
+            switch command.kind {
+            case .toggleSidebar: keywords.append("topbar layout sidebar")
+            case .copyPageLink: keywords.append("clean link copy url super copy")
+            case .toggleContentBlocking: keywords.append("adblock ad blocker shield ads pause resume")
+            default: break
             }
 
             appendUnique(
@@ -134,7 +119,6 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        // Palette-only: active tab mute toggle when a media session exists.
         if let assignment = model.browser.shownTabAssignment,
             let session = model.pages.mediaSession(matching: assignment)
         {
@@ -150,49 +134,48 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        // Palette-only: engine switching for the active page and site.
         if let page = activeWebPage, !page.corePage.otherEngines.isEmpty {
             let siteOrigin = page.corePage.currentSiteOrigin
             let isPrivate = page.corePage.isInPrivateWorkspace
-            for otherEngine in page.corePage.otherEngines {
-                let engineName = String(localized: otherEngine.title)
-                let engineKeyword = engineName.lowercased()
+            for other in page.corePage.otherEngines {
+                let engineName = String(localized: other.title)
+                let engineKey = engineName.lowercased()
                 appendUnique(
                     OrbitPaletteBrowserCommand(
-                        id: "cmd-switch-engine-page-\(otherEngine.name)",
+                        id: "cmd-switch-engine-page-\(other.name)",
                         title: "Open Page in \(engineName)",
                         symbol: "arrow.triangle.2.circlepath",
-                        keywords: ["engine", "switch engine", "tab", "page", "webkit", "chromium", engineKeyword],
-                        action: { page.corePage.move(to: otherEngine) }
+                        keywords: ["engine", "switch engine", "tab", "page", "webkit", "chromium", engineKey],
+                        action: { page.corePage.move(to: other) }
                     )
                 )
                 if let siteOrigin {
-                    let siteName = siteOrigin.shortDisplayName
+                    let site = siteOrigin.shortDisplayName
                     appendUnique(
                         OrbitPaletteBrowserCommand(
-                            id: "cmd-switch-engine-site-\(otherEngine.name)",
+                            id: "cmd-switch-engine-site-\(other.name)",
                             title: isPrivate
-                                ? "Use \(engineName) for \(siteName) This Session"
-                                : "Always Open \(siteName) in \(engineName)",
+                                ? "Use \(engineName) for \(site) This Session"
+                                : "Always Open \(site) in \(engineName)",
                             symbol: "globe",
                             keywords: [
                                 "engine", "switch engine", "site", "always", "webkit", "chromium",
-                                engineKeyword, siteName.lowercased(),
+                                engineKey, site.lowercased(),
                             ],
-                            action: { page.corePage.openCurrentSite(on: otherEngine) }
+                            action: { page.corePage.openCurrentSite(on: other) }
                         )
                     )
                 }
             }
             if let rule = page.corePage.savedSiteEngineRule {
-                let siteName = rule.origin.shortDisplayName
+                let site = rule.origin.shortDisplayName
                 appendUnique(
                     OrbitPaletteBrowserCommand(
                         id: "cmd-forget-engine-site",
-                        title: "Use Default Engine for \(siteName)",
+                        title: "Use Default Engine for \(site)",
                         symbol: "arrow.uturn.backward",
                         keywords: [
-                            "engine", "default engine", "reset", "site", "webkit", "chromium", siteName.lowercased(),
+                            "engine", "default engine", "reset", "site", "webkit", "chromium", site.lowercased(),
                         ],
                         action: { page.corePage.forgetSavedSiteEngineRule() }
                     )
@@ -200,7 +183,6 @@ enum OrbitPaletteBrowserCommands {
             }
         }
 
-        // Palette-only: switching to other unlocked Spaces.
         let currentSpaceID = model.browser.shownSpace?.id
         for candidate in model.browser.spaceModels
         where candidate.id != currentSpaceID && !model.spaceAccess.isLocked(candidate) {
@@ -217,7 +199,6 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        // Palette-only: open Settings.
         if let onOpenSettings {
             appendUnique(
                 OrbitPaletteBrowserCommand(

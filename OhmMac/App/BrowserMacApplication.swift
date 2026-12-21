@@ -277,7 +277,7 @@ final class BrowserMacApplication {
         filterLists = BrowserFilterListUpdater(core: core)
         let initialLayout = windowLayouts.layout(for: BrowserMacWindowRequest.initial.id)
         self.chrome = BrowserChromeState(
-            sidebarIsPresented: initialLayout?.sidebarIsPresented ?? true
+            sidebarIsPresented: initialLayout?.sidebarIsPresented ?? BrowserTabLayout.preferred.showsSidebar
         )
         self.transientBrowsing = transientBrowsing
         let windowCoordinator = BrowserMacWindowCoordinator(

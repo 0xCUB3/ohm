@@ -59,12 +59,12 @@ extension BrowserAskPageContext {
     }
 }
 
-/// Ultra-minimal Typst/Orbit Ask view for when an Ask thread is opened as a normal Tab
-/// or normal Orbit Split Pane. 100% self-contained with zero legacy Ohm chrome dependencies.
+/// Native Ask view used both inside the macOS AI inspector sidebar (`onCloseDrawer != nil`)
+/// and when an Ask thread is opened as a full browser tab or split pane.
 struct OrbitAskTabView: View {
     // MARK: - Variables
 
-    /// Optional independent thread binding (used by Ask Side so it never collides
+    /// Optional independent thread binding (used by the AI sidebar so it never collides
     /// with the full Ask tab's `ask.selectedThreadID`).
     var boundThreadID: Binding<UUID?>? = nil
     var isDrawerPresented: Bool = true
@@ -98,7 +98,6 @@ struct OrbitAskTabView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background { if onCloseDrawer == nil { Color(nsColor: .textBackgroundColor) } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -116,8 +115,13 @@ private struct OrbitAskTabContent: View {
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 680
-    private static let defaultThreadSidebarWidth: Double = 248
-    private static let threadSidebarWidthRange: ClosedRange<Double> = 190...440
+
+    // MARK: - Types
+
+    private struct TurnScrollKey: Equatable {
+        let threadID: UUID?
+        let turnCount: Int
+    }
 
     // MARK: - Variables
 
@@ -131,26 +135,16 @@ private struct OrbitAskTabContent: View {
     let onCloseDrawer: (() -> Void)?
 
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
+    @State private var showsThreadList = false
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
-    @AppStorage("orbit.ask.showsThreadSidebar") private var showsThreadSidebar = true
-    @AppStorage("orbit.ask.threadSidebarWidth") private var storedThreadSidebarWidth: Double = 248
-    @State private var liveThreadSidebarWidth: Double?
     @State private var recentlySettledID: UUID?
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
-    @State private var emptyComposerBottomY: CGFloat = 0
     @State private var threadPendingDeletion: BrowserAskThread?
     @State private var scrollToBottomTrigger = 0
     @State private var lastObservedTurnState = TurnScrollKey(threadID: nil, turnCount: 0)
-
-    private struct TurnScrollKey: Equatable {
-        let threadID: UUID?
-        let turnCount: Int
-    }
 
     private var activeTurnStateKey: TurnScrollKey {
         TurnScrollKey(threadID: thread?.id, turnCount: thread?.turns.count ?? 0)
@@ -178,7 +172,10 @@ private struct OrbitAskTabContent: View {
         guard let candidate else { return nil }
         return ask.visibleThread(id: candidate, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)?.id
     }
-    private var visibleThreadID: UUID? { (!isDrawer || isDrawerPresented) ? activeThreadID : nil }
+    private var visibleThreadID: UUID? {
+        guard !showsThreadList, !isDrawer || isDrawerPresented else { return nil }
+        return activeThreadID
+    }
     private var thread: BrowserAskThread? {
         if let id = activeThreadID {
             return ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
@@ -188,46 +185,20 @@ private struct OrbitAskTabContent: View {
             : nil
     }
     private var host: BrowserAskHost? { ask.host(of: thread) }
-    private var trimmedPrompt: String { ask.draft(for: thread?.id).trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isUniversalNewTab: Bool { !isDrawer && (thread?.turns.isEmpty ?? true) && (host?.isLocal ?? true) }
-    private var favoriteTabs: [TabStateModel] {
-        guard isUniversalNewTab, trimmedPrompt.isEmpty, let model, !model.selectedSpaceIsLocked else { return [] }
-        return Array((model.browser.shownSpace?.shownPins ?? []).prefix(6))
-    }
-    private var restingThreadSidebarWidth: CGFloat {
-        CGFloat(
-            min(
-                Self.threadSidebarWidthRange.upperBound,
-                max(Self.threadSidebarWidthRange.lowerBound, storedThreadSidebarWidth)
-            )
-        )
-    }
-
-    private var effectiveThreadSidebarWidth: CGFloat {
-        guard let liveThreadSidebarWidth else { return restingThreadSidebarWidth }
-        return CGFloat(
-            min(
-                Self.threadSidebarWidthRange.upperBound,
-                max(Self.threadSidebarWidthRange.lowerBound, liveThreadSidebarWidth)
-            )
-        )
-    }
 
     // MARK: - Body
 
     var body: some View {
         GeometryReader { proxy in
-            let canShowSidebar = !isDrawer && proxy.size.width >= 720
-            let sidebarVisible = canShowSidebar && showsThreadSidebar
-            let sidebarWidth: CGFloat = sidebarVisible ? effectiveThreadSidebarWidth : 0
-            let mainWidth = max(0, proxy.size.width - sidebarWidth)
+            let mainWidth = proxy.size.width
             let width = isDrawer ? mainWidth : min(mainWidth, Self.readingWidth + 2 * OrbitTokens.inset)
             let isCenteredEmpty = !isDrawer && (thread?.turns.isEmpty ?? true)
-            let sidebarAnimation: Animation? =
-                reduceMotion ? nil : (sidebarVisible ? OrbitTokens.sidebarOpenSpring : OrbitTokens.sidebarCloseSpring)
+            let listing = showsThreadList || (isDrawer && thread == nil)
+            VStack(spacing: 0) {
+                header(listing: listing)
+                Divider()
 
-            HStack(spacing: 0) {
-                if !isDrawer {
+                if listing {
                     OrbitAskThreadSidebar(
                         ask: ask,
                         selectedThreadID: activeThreadID,
@@ -238,118 +209,49 @@ private struct OrbitAskTabContent: View {
                         },
                         onSettle: { settleWithUndo($0) },
                         onUndoSettle: { undoSettle() },
-                        onNewThread: { hostID, workspacePath in
-                            let created = ask.startThread(
-                                on: hostID, workspacePath: workspacePath, select: boundThreadID == nil)
-                            selectThread(created.id)
-                            requestComposerFocus()
-                        },
                         onRequestDelete: { threadPendingDeletion = $0 },
                         isSpaceLocked: isSpaceLocked,
                         spaceIDForTab: spaceIDForTab
                     )
-                    .frame(width: effectiveThreadSidebarWidth)
-                    .frame(maxHeight: .infinity)
-                    .offset(x: sidebarVisible ? 0 : -12)
-                    .opacity(sidebarVisible ? 1 : 0)
-                    .overlay(alignment: .trailing) {
-                        if sidebarVisible {
-                            Rectangle()
-                                .fill(OrbitTokens.hairlineDivider(for: colorScheme))
-                                .frame(width: 0.5)
-                                .overlay {
-                                    OrbitResizeSeam(
-                                        width: $storedThreadSidebarWidth,
-                                        currentWidth: restingThreadSidebarWidth,
-                                        range: Self.threadSidebarWidthRange,
-                                        defaultWidth: Self.defaultThreadSidebarWidth,
-                                        invertDelta: false,
-                                        liveWidth: $liveThreadSidebarWidth,
-                                        accessibilityLabel: "Resize Thread Sidebar"
-                                    )
-                                }
-                                .zIndex(1)
+                    .frame(maxWidth: width, maxHeight: .infinity)
+                    Divider()
+                    composerBar().frame(maxWidth: width)
+                } else if isCenteredEmpty {
+                    let canvasHeight = max(0, proxy.size.height - OrbitTokens.topbarHeight)
+                    let emptyTopInset = max(64, min(220, canvasHeight * 0.28))
+                    VStack(spacing: 12) {
+                        if let contextLabel = thread?.workspaceName {
+                            Label(contextLabel, systemImage: "folder")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
                         }
-                    }
-                    .frame(width: sidebarWidth, alignment: .leading)
-                    .clipped()
-                    .allowsHitTesting(sidebarVisible)
-                    .accessibilityHidden(!sidebarVisible)
-                }
-
-                VStack(spacing: 0) {
-                    header(showsSidebarToggle: canShowSidebar).frame(maxWidth: .infinity)
-                    if !isDrawer {
-                        Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
-                    }
-                    if isCenteredEmpty {
-                        let canvasHeight = max(0, proxy.size.height - OrbitTokens.topbarHeight)
-                        let emptyTopInset = max(64, min(220, canvasHeight * 0.28))
-                        let remainingBelowComposer =
-                            emptyComposerBottomY > 0
-                            ? canvasHeight - emptyComposerBottomY - 18
-                            : canvasHeight - emptyTopInset - 150
-                        let availableDropdownHeight = min(280, max(0, remainingBelowComposer))
-                        VStack(spacing: 14) {
-                            if let contextLabel = thread?.workspaceName {
-                                Label(contextLabel, systemImage: "folder")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
-                            }
-                            composerBar(dropdownMaxHeight: availableDropdownHeight)
-                                .frame(width: width)
-                                .onGeometryChange(for: CGFloat.self) {
-                                    $0.frame(in: .named("orbitEmptyCanvas")).maxY
-                                } action: {
-                                    emptyComposerBottomY = $0
-                                }
-                                .zIndex(10)
-                            if !favoriteTabs.isEmpty, let model {
-                                OrbitStartFavoritesGrid(tabs: favoriteTabs, model: model)
-                                    .frame(maxWidth: width)
-                                    .padding(.top, 6)
-                                    .transition(.opacity)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.top, emptyTopInset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .coordinateSpace(name: "orbitEmptyCanvas")
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: favoriteTabs.isEmpty)
-                    } else {
-                        transcriptArea(contentWidth: width)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        if let thread, let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
-                            OrbitAskHandoffRow(
-                                from: pending.from,
-                                to: pending.to,
-                                isPending: true,
-                                hairlineColor: OrbitTokens.hairlineDivider(for: colorScheme)
-                            )
-                            .padding(.horizontal, OrbitTokens.inset)
+                        composerBar(presentsCommandListBelow: true)
                             .frame(width: width)
-                        }
-                        composerBar().frame(width: width)
+                            .zIndex(10)
+                        Spacer(minLength: 0)
                     }
-                }
-                .frame(width: mainWidth, height: proxy.size.height)
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .animation(sidebarAnimation, value: sidebarVisible)
-            .background {
-                if !isDrawer {
-                    ZStack {
-                        Color(nsColor: .textBackgroundColor)
-                        OrbitSpaceAtmosphere(
-                            style: .canvas,
-                            spaceTint: model?.activeSpaceTint
+                    .padding(.top, emptyTopInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } else {
+                    transcriptArea(contentWidth: width)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if let thread, let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
+                        OrbitAskHandoffRow(
+                            from: pending.from,
+                            to: pending.to,
+                            isPending: true,
+                            hairlineColor: Color(nsColor: .separatorColor)
                         )
-                        .opacity(isUniversalNewTab ? 1 : 0)
+                        .padding(.horizontal, OrbitTokens.inset)
+                        .frame(width: width)
                     }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: isUniversalNewTab)
+                    composerBar()
+                        .frame(maxWidth: isDrawer ? .infinity : width)
                 }
             }
+            .frame(width: mainWidth, height: proxy.size.height)
         }
+        .onChange(of: activeThreadID) { _, _ in showsThreadList = false }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)
         }
@@ -368,6 +270,7 @@ private struct OrbitAskTabContent: View {
                 ask.visibleThread(id: boundID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
             {
                 boundThreadID?.wrappedValue = nil
+                showsThreadList = false
             }
             if let settledID = recentlySettledID,
                 ask.visibleThread(id: settledID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
@@ -380,11 +283,6 @@ private struct OrbitAskTabContent: View {
             {
                 threadPendingDeletion = nil
             }
-        }
-        .onChange(of: model?.chrome.startPageFocusRequest) { _, _ in
-            guard !isDrawer else { return }
-            selectThread(nil)
-            requestComposerFocus()
         }
         .onDisappear { ask.setViewedThread(nil, forSurface: surfaceID) }
         .task(id: thread?.id) {
@@ -420,6 +318,9 @@ private struct OrbitAskTabContent: View {
             Button("Delete", role: .destructive) {
                 if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
                     ask.deleteThread(thread.id)
+                    if activeThreadID == thread.id {
+                        showsThreadList = false
+                    }
                 }
                 threadPendingDeletion = nil
             }
@@ -438,53 +339,62 @@ private struct OrbitAskTabContent: View {
         focusRequest &+= 1
     }
 
-    private func composerBar(dropdownMaxHeight: CGFloat = 280) -> some View {
-        OrbitAskComposerView(
+    private func composerBar(
+        dropdownMaxHeight: CGFloat = 240,
+        presentsCommandListBelow: Bool = false
+    ) -> some View {
+        let targetThread = showsThreadList ? nil : thread
+        return OrbitAskComposerView(
             ask: ask,
             model: model,
-            thread: thread,
-            host: host,
-            isUniversalNewTab: isUniversalNewTab,
+            thread: targetThread,
+            host: ask.host(of: targetThread),
             isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented,
             readingWidth: isDrawer ? .infinity : Self.readingWidth,
             dropdownMaxHeight: dropdownMaxHeight,
+            presentsCommandListBelow: presentsCommandListBelow,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
-            currentThreadID: { activeThreadID },
-            ensureActiveThread: ensureActiveThread
+            currentThreadID: { showsThreadList ? nil : activeThreadID },
+            ensureActiveThread: {
+                if let current = targetThread { return current }
+                return startFreshThread()
+            }
         )
+    }
+
+    private func startFreshThread() -> BrowserAskThread {
+        let created = ask.startThread(select: boundThreadID == nil, adoptsUnsavedComposer: true)
+        if let boundThreadID {
+            ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
+            boundThreadID.wrappedValue = created.id
+        }
+        showsThreadList = false
+        return created
     }
 
     // MARK: - Actions - Header & Threads
 
-    private func header(showsSidebarToggle: Bool) -> some View {
-        let sidebarVisible = showsSidebarToggle && showsThreadSidebar
-        return HStack(spacing: 4) {
-            if showsSidebarToggle {
-                OrbitButton(
-                    systemImage: "sidebar.left",
-                    accessibilityLabel: showsThreadSidebar ? "Hide Threads Sidebar" : "Show Threads Sidebar",
-                    size: 26,
-                    iconSize: 12.5
+    private func header(listing: Bool) -> some View {
+        HStack(spacing: 6) {
+            if !listing || !isDrawer || thread != nil {
+                Button(
+                    listing ? "Show Conversation" : "Show Threads",
+                    systemImage: listing ? "chevron.left" : "list.bullet"
                 ) {
-                    withAnimation(
-                        reduceMotion
-                            ? nil
-                            : (showsThreadSidebar ? OrbitTokens.sidebarCloseSpring : OrbitTokens.sidebarOpenSpring)
-                    ) { showsThreadSidebar.toggle() }
+                    showsThreadList.toggle()
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("orbit-ask-drawer-threads")
             }
-            if !sidebarVisible {
-                threadSwitcherMenu.layoutPriority(0)
-            } else if let thread, !thread.turns.isEmpty {
-                Text(verbatim: thread.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.86))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if listing {
+                Text("Ask").font(.headline)
+            } else {
+                threadSwitcherMenu
             }
 
             Spacer(minLength: 8)
@@ -524,7 +434,7 @@ private struct OrbitAskTabContent: View {
                 .accessibilityIdentifier("orbit-ask-drawer-expand")
             }
 
-            overflowMenu
+            if !listing { overflowMenu }
 
             if let onCloseDrawer {
                 OrbitButton(
@@ -686,6 +596,7 @@ private struct OrbitAskTabContent: View {
             } else {
                 ask.selectThread(nil, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
             }
+            showsThreadList = false
             return
         }
         guard ask.visibleThread(id: id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) != nil else {
@@ -697,6 +608,7 @@ private struct OrbitAskTabContent: View {
         } else {
             ask.selectThread(id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
         }
+        showsThreadList = false
     }
 
     private func toggleSettle(_ thread: BrowserAskThread) {
@@ -720,7 +632,11 @@ private struct OrbitAskTabContent: View {
                 isSpaceLocked: isSpaceLocked,
                 spaceIDForTab: spaceIDForTab
             )
-            selectThread(buckets.pinned.first?.id ?? buckets.active.first?.id ?? buckets.working.first?.id)
+            if isDrawer {
+                selectThread(nil)
+            } else {
+                selectThread(buckets.pinned.first?.id ?? buckets.active.first?.id ?? buckets.working.first?.id)
+            }
         }
         recentlySettledID = id
         undoClearTask?.cancel()
@@ -744,12 +660,7 @@ private struct OrbitAskTabContent: View {
 
     private func ensureActiveThread() -> BrowserAskThread {
         if let thread { return thread }
-        let created = ask.startThread(select: boundThreadID == nil, adoptsUnsavedComposer: true)
-        if let boundThreadID {
-            ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
-            boundThreadID.wrappedValue = created.id
-        }
-        return created
+        return startFreshThread()
     }
 
     // MARK: - Actions - Transcript
@@ -779,7 +690,7 @@ private struct OrbitAskTabContent: View {
                                     from: handoff.from,
                                     to: handoff.to,
                                     isPending: false,
-                                    hairlineColor: OrbitTokens.hairlineDivider(for: colorScheme)
+                                    hairlineColor: Color(nsColor: .separatorColor)
                                 )
                             }
                             OrbitAskTurnView(
@@ -841,7 +752,20 @@ private struct OrbitAskTabContent: View {
                 .padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
-            .orbitScrollEdgeFade(top: 6, bottom: 16)
+        } else {
+            VStack(spacing: 8) {
+                if let contextLabel = thread?.workspaceName {
+                    Label(contextLabel, systemImage: "folder")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                Text("Ask anything about this page or a task.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -855,11 +779,10 @@ private struct OrbitAskTabContent: View {
     }
 }
 
-/// Quiet header overflow `Menu` button matching `OrbitButton`'s resting/hover ink and fill.
+/// Quiet header overflow `Menu` button with native hover ink and fill.
 private struct OrbitAskOverflowMenuButton<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
@@ -867,14 +790,12 @@ private struct OrbitAskOverflowMenuButton<Content: View>: View {
         Menu(content: content) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(
-                    isHovered ? OrbitTokens.primaryInk(for: colorScheme) : OrbitTokens.secondaryInk(for: colorScheme)
-                )
+                .foregroundStyle(isHovered ? .primary : .secondary)
                 .frame(width: 26, height: 26)
                 .background {
                     if isHovered {
                         RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
-                            .fill(OrbitTokens.hoverFill(for: colorScheme))
+                            .fill(.quaternary)
                     }
                 }
                 .contentShape(RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous))

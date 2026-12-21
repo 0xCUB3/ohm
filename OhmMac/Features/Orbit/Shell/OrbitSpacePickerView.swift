@@ -3,12 +3,16 @@ import SwiftUI
 /// Native SwiftUI `Menu` with inline Space `Picker` for switching isolated Spaces/profiles
 /// and creating or managing Spaces with zero custom popover geometry.
 struct OrbitSpacePickerView: View {
+    // MARK: - Types
+
     enum Style {
         /// Compact `30 pt` pill used in Topbar mode.
         case topbarPill
         /// Quiet inline header used in Sidebar mode.
         case sidebarHeader
     }
+
+    // MARK: - Variables
 
     let model: BrowserRootModel
     var style: Style = .topbarPill
@@ -25,6 +29,11 @@ struct OrbitSpacePickerView: View {
         model.browser.shownSpace ?? spaces.first
     }
 
+    private var activeSpaceLocked: Bool {
+        guard let space = activeSpace else { return false }
+        return model.spaceAccess.isLocked(space)
+    }
+
     private var selectionBinding: Binding<UUID> {
         Binding(
             get: { activeSpace?.id ?? UUID() },
@@ -36,6 +45,8 @@ struct OrbitSpacePickerView: View {
         )
     }
 
+    // MARK: - Body
+
     var body: some View {
         Menu {
             Group {
@@ -46,11 +57,7 @@ struct OrbitSpacePickerView: View {
                             isLocked
                             ? "\(space.settings.name) (\(String(localized: "Locked")))"
                             : space.settings.name
-                        let symbol =
-                            isLocked
-                            ? "lock.fill"
-                            : (space.settings.symbol.isEmpty ? "circle.grid.2x2" : space.settings.symbol)
-                        Label(title, systemImage: symbol)
+                        Label(title, systemImage: spaceSymbol(for: space, isLocked: isLocked))
                             .tag(space.id)
                     }
                 }
@@ -97,6 +104,8 @@ struct OrbitSpacePickerView: View {
         .accessibilityIdentifier("orbit-space-picker")
     }
 
+    // MARK: - Actions - Presentation
+
     @ViewBuilder
     private var triggerLabel: some View {
         let rawName = activeSpace?.settings.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -106,6 +115,11 @@ struct OrbitSpacePickerView: View {
         switch style {
         case .topbarPill:
             HStack(spacing: 5) {
+                if activeSpaceLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
                 Text(verbatim: name)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary)
@@ -124,7 +138,13 @@ struct OrbitSpacePickerView: View {
             .contentShape(shape)
 
         case .sidebarHeader:
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
+                if let space = activeSpace {
+                    Image(systemName: spaceSymbol(for: space, isLocked: activeSpaceLocked))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)
+                }
                 Text(verbatim: name)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
@@ -135,12 +155,17 @@ struct OrbitSpacePickerView: View {
                     .foregroundStyle(isHovered ? .primary : .secondary)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
+            .padding(.horizontal, 7)
+            .frame(height: 26)
             .background {
                 if isHovered { shape.fill(.quaternary) }
             }
             .contentShape(shape)
         }
+    }
+
+    private func spaceSymbol(for space: SpaceModel, isLocked: Bool) -> String {
+        if isLocked { return "lock.fill" }
+        return space.settings.symbol.isEmpty ? "circle.grid.2x2" : space.settings.symbol
     }
 }

@@ -12,7 +12,6 @@ struct OrbitMobileAskView: View {
 
     // MARK: - Variables
 
-    var space: SpaceModel? = nil
     let spaceAccess: BrowserSpaceAccessController
     let isPrivateBrowsing: Bool
     var pageContext: BrowserAskPageContext? = nil
@@ -34,11 +33,9 @@ struct OrbitMobileAskView: View {
     var body: some View {
         Group {
             if let intelligence = ohm?.intelligence {
-                let effectiveSpace = isPrivateBrowsing ? nil : space
                 OrbitMobileAskContent(
                     ask: intelligence.ask,
                     deviceLink: intelligence.deviceLink,
-                    space: effectiveSpace,
                     isPrivateBrowsing: isPrivateBrowsing,
                     lockedSpaceIDs: spaceAccess.lockedSpaceIDs,
                     spaceIDForTab: { core?.state.spaceID(forTab: $0) },
@@ -68,7 +65,6 @@ private struct OrbitMobileAskContent: View {
 
     let ask: AskSessionStore
     let deviceLink: DeviceLinkSessionStore
-    let space: SpaceModel?
     let isPrivateBrowsing: Bool
     let lockedSpaceIDs: Set<UUID>
     let spaceIDForTab: (UUID) -> UUID?
@@ -82,10 +78,7 @@ private struct OrbitMobileAskContent: View {
         return { locked.contains($0) }
     }
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @State private var attachesPage = OrbitMobileAskView.prefersAttachingPage
     @State private var isRetryingHost = false
@@ -103,11 +96,6 @@ private struct OrbitMobileAskContent: View {
 
     private var horizontalMargin: CGFloat {
         horizontalSizeClass == .regular ? 24 : 16
-    }
-
-    private var spaceTint: Color? {
-        guard let space else { return nil }
-        return OrbitAtmosphericBackdrop.spaceTintColor(for: space, isDark: colorScheme == .dark)
     }
 
     private var activeHost: BrowserAskHost? {
@@ -158,19 +146,6 @@ private struct OrbitMobileAskContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(askBackdrop)
-        .animation(
-            reduceMotion ? nil : .easeOut(duration: 0.25), value: OrbitAtmosphericBackdrop.spaceTintKey(for: space)
-        )
-    }
-
-    private var askBackdrop: some View {
-        OrbitAtmosphericBackdrop(space: space, ignoresSafeArea: false)
-            .overlay {
-                Color(uiColor: .systemBackground)
-                    .opacity(reduceTransparency ? 1 : (colorScheme == .dark ? 0.65 : 0.72))
-            }
-            .accessibilityHidden(true)
     }
 
     private var headerBar: some View {
@@ -203,9 +178,6 @@ private struct OrbitMobileAskContent: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
 
             Spacer(minLength: 8)
@@ -236,19 +208,7 @@ private struct OrbitMobileAskContent: View {
         .padding(.horizontal, horizontalMargin)
         .frame(maxWidth: .infinity)
         .frame(height: 44)
-        .overlay(alignment: .bottom) {
-            LinearGradient(
-                colors: [
-                    Color.clear,
-                    Color(uiColor: .separator).opacity(0.65),
-                    Color.clear,
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 0.5)
-            .padding(.horizontal, horizontalMargin)
-        }
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private func settleButton(for thread: BrowserAskThread) -> some View {
@@ -324,37 +284,7 @@ private struct OrbitMobileAskContent: View {
             }
             .scrollDismissesKeyboard(.interactively)
         } else {
-            ScrollView {
-                VStack(spacing: 12) {
-                    ZStack {
-                        if !reduceTransparency, let spaceTint {
-                            Circle()
-                                .fill(
-                                    RadialGradient(
-                                        colors: [
-                                            spaceTint.opacity(colorScheme == .dark ? 0.16 : 0.12),
-                                            Color.clear,
-                                        ],
-                                        center: .center,
-                                        startRadius: 4,
-                                        endRadius: 56
-                                    )
-                                )
-                                .frame(width: 112, height: 112)
-                        }
-                        OrbitOhmEmblem(size: 46)
-                            .foregroundStyle(.primary.opacity(0.18))
-                    }
-                    Text("Ask anything")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: Self.readingColumnWidth)
-                .padding(.horizontal, horizontalMargin)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 84)
-            }
-            .scrollDismissesKeyboard(.interactively)
+            Spacer(minLength: 0)
         }
     }
 
@@ -404,14 +334,7 @@ private struct OrbitMobileAskContent: View {
                     .padding(.trailing, 4)
                     .padding(.bottom, 4)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.fill.tertiary)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color(uiColor: .separator), lineWidth: 0.5)
-                    )
-            )
+            .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 20))
         }
         .frame(maxWidth: Self.readingColumnWidth)
         .padding(.horizontal, horizontalMargin)

@@ -110,7 +110,7 @@ struct OrbitMobileShellView: View {
             }
             .sheet(item: compactPaletteBinding, onDismiss: handleCompactPaletteDismiss) { request in
                 commandPaletteView(for: request)
-                    .presentationDetents([.medium, .large])
+                    .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
                     .interactiveDismissDisabled(shouldBlockPaletteSheetDismiss)
             }
@@ -142,7 +142,7 @@ struct OrbitMobileShellView: View {
                 MobileBrowserRootLifecycleModifier(
                     model: model,
                     presentation: presentation,
-                    openNewTab: { openPalette(.newTab) },
+                    openNewTab: model.openNewTab,
                     holdsStartup: holdsStartup,
                     isAddressEditing: $isAddressEditing,
                     storedSidebarWidth: $storedSidebarWidth
@@ -353,7 +353,7 @@ struct OrbitMobileShellView: View {
             usesPageToolbars: false,
             togglePrivateBrowsing: togglePrivateBrowsing,
             openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
-            openNewTab: { openPalette(.newTab) },
+            openNewTab: model.openNewTab,
             openLocation: {
                 guard !model.selectedSpaceIsLocked else { return }
                 let address = pages.activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""

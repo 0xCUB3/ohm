@@ -1,9 +1,5 @@
 import SwiftUI
 
-/// Orbit's signature frosted Empty State (zero-tab or fresh Start Page):
-/// inherits the active Space's diagonal atmospheric gradient around a single
-/// centered monochrome Ohm emblem, with tactile rounded favorite tiles only
-/// when the Space has pinned tabs.
 struct OrbitMobileEmptyView: View {
     // MARK: - Variables
 
@@ -11,15 +7,11 @@ struct OrbitMobileEmptyView: View {
     let spaceAccess: BrowserSpaceAccessController
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
-    let emblemSize: CGFloat
     let onTap: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(OhmKernel.self) private var core: OhmKernel?
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.mobileBrowserCommandContext) private var commandContext
-
     private var shape: UnevenRoundedRectangle {
         let bottomRadius = bottomCornerRadius ?? cornerRadius
         return UnevenRoundedRectangle(
@@ -31,63 +23,29 @@ struct OrbitMobileEmptyView: View {
         )
     }
 
-    private var isSpaceLocked: Bool {
-        guard let space else { return false }
-        return spaceAccess.isLocked(space)
-    }
-
-    private var favoriteTabs: [TabStateModel] {
-        guard let space, !isSpaceLocked else { return [] }
-        return space.pinnedTabs.filter(OrbitMobileTokens.isVisibleMobileTab)
-    }
-
-    private var spaceTintKey: String? {
-        OrbitAtmosphericBackdrop.spaceTintKey(for: isSpaceLocked ? nil : space)
-    }
-
     // MARK: - Body
 
     var body: some View {
-        let favorites = favoriteTabs
-
-        ZStack {
-            backdrop
-                .contentShape(shape)
-                .onTapGesture(perform: onTap)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Empty page"))
-                .accessibilityHint(Text("Tap to open the command palette"))
-                .accessibilityAddTraits(.isButton)
-
-            VStack(spacing: 28) {
-                OrbitOhmEmblem(size: emblemSize)
-                    .foregroundStyle(.primary.opacity(0.20))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-
-                if !favorites.isEmpty {
-                    favoritesGrid(favorites)
-                }
-            }
-            .padding(.horizontal, 24)
-        }
-        .clipShape(shape)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: spaceTintKey)
-    }
-
-    // MARK: - Subviews
-
-    @ViewBuilder
-    private var backdrop: some View {
-        OrbitAtmosphericBackdrop(space: isSpaceLocked ? nil : space, ignoresSafeArea: false)
+        Color(uiColor: .systemGroupedBackground)
+            .onTapGesture(perform: onTap)
             .overlay {
-                if !reduceTransparency {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .opacity(colorScheme == .dark ? 0.58 : 0.64)
+                if let space, let commandContext, !commandContext.isPrivateBrowsing, !spaceAccess.isLocked(space) {
+                    BrowserStartPage(
+                        space: space, access: spaceAccess,
+                        spaceForTab: { core?.state.spaceID(forTab: $0) },
+                        reopen: { commandContext.reopenArchivedTab($0) },
+                        openAsk: { commandContext.openAsk() }
+                    ) {
+                        let pins = Array(space.shownPins.prefix(8))
+                        if !pins.isEmpty { favoritesGrid(pins) }
+                    }
+                    .id(space.id)
                 }
             }
+            .clipShape(shape)
     }
+
+    // MARK: - Actions - Subviews
 
     private func favoritesGrid(_ favorites: [TabStateModel]) -> some View {
         let maxColumns = min(favorites.count, 4)
@@ -98,8 +56,8 @@ struct OrbitMobileEmptyView: View {
                 OrbitStartFavoriteTileView(
                     title: tab.displayTitle,
                     cornerRadius: OrbitMobileTokens.ipadFavoriteTileRadius,
-                    fill: Color(uiColor: .tertiarySystemFill),
-                    borderColor: Color(uiColor: .separator),
+                    fill: Color(uiColor: .secondarySystemGroupedBackground),
+                    borderColor: Color(uiColor: .separator).opacity(0.45),
                     titleColor: .secondary,
                     action: { commandContext?.selectTab(tab.id) }
                 ) {

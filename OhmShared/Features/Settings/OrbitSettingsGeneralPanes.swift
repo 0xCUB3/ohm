@@ -1,67 +1,7 @@
 import OhmCore
 import SwiftUI
 
-// MARK: - General & Appearance & Engine
-
-#if os(macOS)
-    private struct OrbitAppIconPicker: View {
-        // MARK: - Variables
-
-        private let dock = BrowserMacDockTile.shared
-        @State private var selected =
-            BrowserMacDockTile.shared.defaults.string(forKey: BrowserMacAppIconAssets.preferenceKey) ?? ""
-        @State private var custom = BrowserMacCustomAppIcon.stored(in: BrowserMacDockTile.shared.defaults) ?? .standard
-
-        var body: some View {
-            HStack {
-                OrbitSettingsPlatform.appIconPreview(named: selected, custom: custom, defaults: dock.defaults)
-                    .resizable()
-                    .frame(width: 52, height: 52)
-                    .accessibilityHidden(true)
-                Picker("App icon", selection: Binding(get: { selected }, set: select)) {
-                    Text("Ohm").tag("")
-                    ForEach(SpaceHouse.all, id: \.self) { house in
-                        if let name = house.appIconName {
-                            Text(house.title).tag(name)
-                        }
-                    }
-                    Text("Custom").tag(BrowserMacCustomAppIcon.name)
-                }
-            }
-            if selected == BrowserMacCustomAppIcon.name {
-                HStack {
-                    ForEach(Array([\BrowserMacCustomAppIcon.Face.top, \.middle, \.bottom].enumerated()), id: \.offset) {
-                        index, key in
-                        ColorPicker("Color \(index + 1)", selection: color(key), supportsOpacity: false)
-                    }
-                }
-            }
-        }
-
-        // MARK: - Actions - Selection
-
-        private func select(_ name: String) {
-            if name == BrowserMacCustomAppIcon.name ? dock.wear(custom) : dock.select(name) {
-                selected = name
-            }
-        }
-
-        private func color(_ key: WritableKeyPath<BrowserMacCustomAppIcon.Face, BrowserMacCustomAppIcon.Swatch>)
-            -> Binding<Color>
-        {
-            Binding {
-                let swatch = custom.picked[keyPath: key]
-                return Color(.sRGB, red: swatch.red, green: swatch.green, blue: swatch.blue)
-            } set: { value in
-                guard let rgb = OrbitSettingsPlatform.srgbComponents(of: value) else { return }
-                var face = custom.picked
-                face[keyPath: key] = .init(red: rgb.red, green: rgb.green, blue: rgb.blue)
-                let replacement = BrowserMacCustomAppIcon(colors: face)
-                if dock.wear(replacement) { custom = replacement }
-            }
-        }
-    }
-#endif
+// MARK: - General
 
 struct OrbitGeneralSettingsPane: View {
     // MARK: - Types
@@ -72,7 +12,7 @@ struct OrbitGeneralSettingsPane: View {
 
     // MARK: - Static Variables
 
-    private static let workingShelfKey = "ohm.ask.workingShelfEnabled"
+    static let workingShelfKey = "ohm.ask.workingShelfEnabled"
     private static let legacyRowLayoutKey = "ohm.ask.sidebarRowLayout.v1"
 
     // MARK: - Variables
@@ -80,7 +20,11 @@ struct OrbitGeneralSettingsPane: View {
     let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
     @State private var appearance = BrowserDeviceAppearanceStore.shared
-    @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
+    #if !os(macOS)
+        @AppStorage(Self.workingShelfKey) private var workingShelfEnabled = true
+    #endif
+
+    // MARK: - Actions - Migration
 
     /// Migrates the legacy `workingShelfEnabled` preference from the removed row-layout JSON once.
     @discardableResult
@@ -97,62 +41,23 @@ struct OrbitGeneralSettingsPane: View {
         defaults.set(legacyValue, forKey: workingShelfKey)
         return legacyValue
     }
-    #if os(macOS)
-        @State private var engineFailure: String?
-        @State private var newRuleDomain = ""
-        @State private var newRuleEngine: EngineKind?
-        @AppStorage("ohm.emptyPage.showsFavorites") private var showsFavoritesOnBlankPage = false
 
-        private var defaultEngine: EngineKind {
-            browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
-                ?? BrowserEngineRegistration.current.kind
-        }
-
-        private var availableEngines: [EngineKind] {
-            browser.core.state.engines?.engines.map(\.kind) ?? [BrowserEngineRegistration.current.kind]
-        }
-
-        private var engineRules: [SiteEngineRule] {
-            browser.core.state.enginePreferences.rules.sorted { $0.origin.displayName < $1.origin.displayName }
-        }
-    #endif
+    // MARK: - Body
 
     var body: some View {
-        Form {
-            Section("Appearance") {
-                Picker("Theme", selection: $appearance.mode) {
+        #if os(macOS)
+            Form {
+                Picker("Appearance", selection: $appearance.mode) {
                     ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
-                #if os(macOS)
-                    OrbitAppIconPicker()
-                    Toggle("Sidebar on right", isOn: $appearance.sidebarOnRight)
-                    Toggle("Show favorites on blank page", isOn: $showsFavoritesOnBlankPage)
-                #endif
-                Toggle(isOn: $workingShelfEnabled) {
-                    Text("Working section")
-                    #if os(macOS)
-                        Text("Group background running threads into a collapsible Working shelf at the bottom.")
-                    #else
-                        Text("Group background running threads into a collapsible Working section.")
-                    #endif
-                }
-            }
+                .frame(maxWidth: 260, alignment: .leading)
 
-            Section("Search") {
-                #if os(macOS)
-                    Picker("Default Command Bar Mode", selection: $appearance.defaultCommandBarMode) {
-                        ForEach(OrbitCommandBarMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                #endif
                 if !searchCatalog.defaultChoices.isEmpty {
                     Picker(
-                        "Search Engine",
+                        "Search engine",
                         selection: Binding(
                             get: {
                                 searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name ?? ""
@@ -168,21 +73,141 @@ struct OrbitGeneralSettingsPane: View {
                             Text(provider.title).tag(provider.name)
                         }
                     }
+                    .frame(maxWidth: 260, alignment: .leading)
                 }
+
                 Toggle(
-                    "Search Suggestions",
+                    "Show search suggestions",
                     isOn: Binding(
                         get: { searchCatalog.suggestionsEnabled },
                         set: { searchCatalog.setSuggestionsEnabled($0) }
                     )
                 )
-            }
 
-            #if os(macOS)
-                Section {
+                Picker("Command bar", selection: $appearance.defaultCommandBarMode) {
+                    ForEach(OrbitCommandBarMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260, alignment: .leading)
+            }
+            .formStyle(.columns)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        #else
+            Form {
+                Section("Appearance") {
+                    Picker("Theme", selection: $appearance.mode) {
+                        ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle(isOn: $workingShelfEnabled) {
+                        Text("Working section")
+                        Text("Group background running threads into a collapsible Working section.")
+                    }
+                }
+
+                Section("Search") {
+                    if !searchCatalog.defaultChoices.isEmpty {
+                        Picker(
+                            "Search Engine",
+                            selection: Binding(
+                                get: {
+                                    searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name
+                                        ?? ""
+                                },
+                                set: { name in
+                                    if let provider = searchCatalog.defaultChoices.first(where: { $0.name == name }) {
+                                        try? searchCatalog.setDefault(provider)
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(searchCatalog.defaultChoices, id: \.name) { provider in
+                                Text(provider.title).tag(provider.name)
+                            }
+                        }
+                    }
+                    Toggle(
+                        "Search Suggestions",
+                        isOn: Binding(
+                            get: { searchCatalog.suggestionsEnabled },
+                            set: { searchCatalog.setSuggestionsEnabled($0) }
+                        )
+                    )
+                }
+            }
+            .formStyle(.grouped)
+        #endif
+    }
+}
+
+// MARK: - Tabs (macOS)
+
+#if os(macOS)
+    struct OrbitTabsSettingsPane: View {
+        // MARK: - Variables
+
+        @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
+        @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
+
+        var body: some View {
+            Form {
+                Picker("Tab layout", selection: $layout) {
+                    ForEach(BrowserTabLayout.all) { option in
+                        Label(option.title, systemImage: option.symbol).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Toggle("Group background threads in Working", isOn: $workingShelfEnabled)
+            }
+            .formStyle(.columns)
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    struct OrbitEngineSettingsPane: View {
+        // MARK: - Variables
+
+        let browser: BrowserStore
+
+        @State private var engineFailure: String?
+        @State private var newRuleDomain = ""
+        @State private var newRuleEngine: EngineKind?
+
+        private var defaultEngine: EngineKind {
+            browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
+                ?? BrowserEngineRegistration.current.kind
+        }
+
+        private var availableEngines: [EngineKind] {
+            browser.core.state.engines?.engines.map(\.kind) ?? [BrowserEngineRegistration.current.kind]
+        }
+
+        private var engineRules: [SiteEngineRule] {
+            browser.core.state.enginePreferences.rules.sorted { $0.origin.displayName < $1.origin.displayName }
+        }
+
+        private var preferredNewRuleEngine: EngineKind {
+            if let newRuleEngine, availableEngines.contains(newRuleEngine) {
+                return newRuleEngine
+            }
+            return availableEngines.first { $0 != defaultEngine } ?? defaultEngine
+        }
+
+        // MARK: - Body
+
+        var body: some View {
+            OrbitMacSettingsScrollPane {
+                OrbitMacSettingsSection("Browser Engine", showsDivider: availableEngines.count > 1) {
                     if availableEngines.count > 1 {
                         Picker(
-                            "Default Engine",
+                            "Default engine",
                             selection: Binding(
                                 get: { defaultEngine },
                                 set: { selectDefaultEngine($0) }
@@ -193,8 +218,9 @@ struct OrbitGeneralSettingsPane: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .frame(maxWidth: 240, alignment: .leading)
                     } else {
-                        LabeledContent("Default Engine") {
+                        LabeledContent("Default engine") {
                             Text(defaultEngine.title)
                                 .foregroundStyle(.secondary)
                         }
@@ -204,9 +230,22 @@ struct OrbitGeneralSettingsPane: View {
                         Button("Use Recommended Engine") { selectDefaultEngine(nil) }
                     }
 
-                    if availableEngines.count > 1 {
+                    if let engineFailure {
+                        Text(engineFailure)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text(
+                        "Choose WebKit or Chromium as your default engine for new pages. Open pages keep their current engine."
+                    )
+                }
+
+                if availableEngines.count > 1 {
+                    OrbitMacSettingsSection("Site Rules", showsDivider: false) {
                         HStack(spacing: 8) {
                             TextField("example.com", text: $newRuleDomain)
+                                .textFieldStyle(.roundedBorder)
                                 .onSubmit(addEngineRule)
                             Picker(
                                 "Engine",
@@ -224,64 +263,48 @@ struct OrbitGeneralSettingsPane: View {
                             Button("Add Rule", action: addEngineRule)
                                 .disabled(newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
-                    }
 
-                    if !engineRules.isEmpty {
-                        ForEach(engineRules, id: \.origin) { rule in
-                            HStack(spacing: 8) {
-                                Text(rule.origin.displayName)
-                                Spacer()
-                                if availableEngines.count > 1 {
-                                    Picker(
-                                        "Engine",
-                                        selection: Binding(
-                                            get: { rule.engine },
-                                            set: { updateEngineRule(rule, to: $0) }
-                                        )
-                                    ) {
-                                        ForEach(availableEngines, id: \.self) { engine in
-                                            Text(engine.title).tag(engine)
+                        if engineRules.isEmpty {
+                            Text("No site rules")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(Array(engineRules.enumerated()), id: \.element.origin) { index, rule in
+                                    HStack(spacing: 8) {
+                                        Text(rule.origin.displayName)
+                                        Spacer()
+                                        Picker(
+                                            "Engine",
+                                            selection: Binding(
+                                                get: { rule.engine },
+                                                set: { updateEngineRule(rule, to: $0) }
+                                            )
+                                        ) {
+                                            ForEach(availableEngines, id: \.self) { engine in
+                                                Text(engine.title).tag(engine)
+                                            }
                                         }
+                                        .labelsHidden()
+                                        .frame(width: 116)
+                                        Button("Remove", systemImage: "minus.circle") {
+                                            forgetEngineRule(rule.origin)
+                                        }
+                                        .labelStyle(.iconOnly)
+                                        .buttonStyle(.borderless)
                                     }
-                                    .labelsHidden()
-                                    .frame(width: 116)
-                                } else {
-                                    Text(rule.engine.title)
-                                        .foregroundStyle(.secondary)
+                                    .padding(.vertical, 6)
+                                    if index < engineRules.count - 1 {
+                                        Divider()
+                                    }
                                 }
-                                Button("Remove", systemImage: "minus.circle") {
-                                    forgetEngineRule(rule.origin)
-                                }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
                             }
                         }
                     }
-
-                    if let engineFailure {
-                        Text(engineFailure)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                } header: {
-                    Text("Browser Engine")
-                } footer: {
-                    Text(
-                        "Choose WebKit or Chromium as your default engine for new pages. Open pages keep their current engine."
-                    )
                 }
-            #endif
-        }
-        .formStyle(.grouped)
-    }
-
-    #if os(macOS)
-        private var preferredNewRuleEngine: EngineKind {
-            if let newRuleEngine, availableEngines.contains(newRuleEngine) {
-                return newRuleEngine
             }
-            return availableEngines.first { $0 != defaultEngine } ?? defaultEngine
         }
+
+        // MARK: - Actions - Rules
 
         private func selectDefaultEngine(_ engine: EngineKind?) {
             do {
@@ -312,7 +335,8 @@ struct OrbitGeneralSettingsPane: View {
         private func updateEngineRule(_ rule: SiteEngineRule, to engine: EngineKind) {
             guard rule.engine != engine else { return }
             do {
-                try browser.core.send(EditEngineRule(previousOrigin: rule.origin, origin: rule.origin, engine: engine))
+                try browser.core.send(
+                    EditEngineRule(previousOrigin: rule.origin, origin: rule.origin, engine: engine))
                 engineFailure = nil
             } catch {
                 engineFailure = error.localizedDescription
@@ -327,8 +351,8 @@ struct OrbitGeneralSettingsPane: View {
                 engineFailure = error.localizedDescription
             }
         }
-    #endif
-}
+    }
+#endif
 
 // MARK: - Ad Blocker
 

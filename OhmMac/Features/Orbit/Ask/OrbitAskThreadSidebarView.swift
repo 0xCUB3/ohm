@@ -10,12 +10,10 @@ struct OrbitAskThreadSidebar: View {
     let onSelect: (UUID) -> Void
     let onSettle: (UUID) -> Void
     let onUndoSettle: () -> Void
-    let onNewThread: (_ hostDeviceID: UUID?, _ workspacePath: String?) -> Void
     let onRequestDelete: (BrowserAskThread) -> Void
     let isSpaceLocked: (UUID) -> Bool
     var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFieldFocused: Bool
     @FocusState private var renamingFieldFocused: Bool
@@ -41,8 +39,6 @@ struct OrbitAskThreadSidebar: View {
             spaceIDForTab: spaceIDForTab
         )
         VStack(spacing: 0) {
-            sidebarHeader
-            Rectangle().fill(OrbitTokens.hairlineDivider(for: colorScheme)).frame(height: 0.5)
             searchField
 
             ZStack(alignment: .bottom) {
@@ -91,33 +87,7 @@ struct OrbitAskThreadSidebar: View {
         .background(.clear)
     }
 
-    // MARK: - Actions - Header & Search
-
-    private var sidebarHeader: some View {
-        HStack(spacing: 6) {
-            Text("Threads").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-
-            Button {
-                onNewThread(nil, nil)
-            } label: {
-                newThreadIcon
-            }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
-            .accessibilityLabel("New Thread")
-            .help("New Thread")
-        }
-        .padding(.leading, 12)
-        .padding(.trailing, 8)
-        .frame(height: OrbitTokens.topbarHeight)
-    }
-
-    private var newThreadIcon: some View {
-        Image(systemName: "square.and.pencil")
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: 24, height: 24)
-    }
+    // MARK: - Actions - Search
 
     private var searchField: some View {
         HStack(spacing: 4) {
@@ -220,10 +190,10 @@ struct OrbitAskThreadSidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     isSelected
-                        ? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.085)
+                        ? AnyShapeStyle(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
                         : isHovered
-                            ? Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
-                            : Color.clear,
+                            ? AnyShapeStyle(.quaternary)
+                            : AnyShapeStyle(.clear),
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -301,6 +271,11 @@ struct OrbitAskThreadSidebar: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
-        .orbitFloatCard(cornerRadius: 9, colorScheme: colorScheme)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        }
     }
 }

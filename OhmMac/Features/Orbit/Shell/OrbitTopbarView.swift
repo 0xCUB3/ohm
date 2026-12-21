@@ -2,31 +2,20 @@ import AppKit
 import QuickLook
 import SwiftUI
 
-/// Orbit's exact `40 pt` Topbar:
-/// `[traffic lights spacer 70pt] [sidebar.left] [SpacePicker ⌄] [←] [→] [↻]
-///  [compact 30×30 Favorites if any] [left-aligned horizontal tabs] [Spacer]
-///  [+] [Downloads button ONLY when non-empty]`
-///
-/// Strict restraint: ZERO permanent URL bar, ZERO extension icons, ZERO ad-block
-/// shield button, ZERO AI toolbar button.
+/// Compact tabs share the toolbar with the location field. Separate tabs fill the row below.
 struct OrbitTopbarView: View {
+    // MARK: - Variables
+
     let model: BrowserRootModel
-    let tabsNamespace: Namespace.ID
-    let isFullScreen: Bool
-    let onToggleSidebar: () -> Void
-    let onNewTab: () -> Void
-    let onToggleAskDrawer: () -> Void
-    let isAskDrawerVisible: Bool
-    let agentBeads: OrbitAgentBeadsController
-    var activeDrawerThreadID: UUID? = nil
+    let compact: Bool
+    var editor: OrbitCommandPaletteOverlay?
 
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @State private var fadesLeadingEdge = false
-    @State private var fadesTrailingEdge = false
+    var supportsInlineEditing: Bool {
+        horizontalEntries.contains { $0.tabs.count == 1 && $0.id == selectedTabID }
+    }
 
-    private struct ScrollEdgeFade: Equatable {
-        let leading: Bool
-        let trailing: Bool
+    var needsStrip: Bool {
+        !pinnedTabs.isEmpty || horizontalEntries.count > 1 || (horizontalEntries.first?.tabs.count ?? 0) > 1
     }
 
     private var activeSpace: SpaceModel? {
@@ -59,20 +48,19 @@ struct OrbitTopbarView: View {
     }
 
     /// Left-aligned horizontal tabs and paired split groups for the active Space
-    /// (preserving Sidebar order, split grouping, and matched-geometry identity).
+    /// preserving sidebar order and split groups.
     private var horizontalEntries: [TopbarEntry] {
         guard let space = activeSpace, !isActiveSpaceLocked else { return [] }
         var ordered: [TopbarEntry] = []
         var seen: Set<UUID> = []
 
-        let showStartTabs = !model.browser.isPrivateBrowsing && !isActiveSpaceLocked && ohm != nil
         func appendRows(_ rows: [SidebarRow]) {
             for row in rows {
                 if row.kind == .folder {
                     appendRows(space.sidebar.inside(row.id).rows)
                 } else if row.kind == .split {
                     let members = row.members.compactMap { memberID -> TabStateModel? in
-                        guard let tab = space.shownTab(memberID), showStartTabs || !tab.isStartPage,
+                        guard let tab = space.shownTab(memberID),
                             seen.insert(tab.id).inserted
                         else { return nil }
                         return tab
@@ -82,7 +70,7 @@ struct OrbitTopbarView: View {
                     } else if let tab = members.first {
                         ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
                     }
-                } else if let tab = space.shownTab(row.id), showStartTabs || !tab.isStartPage,
+                } else if let tab = space.shownTab(row.id),
                     seen.insert(tab.id).inserted
                 {
                     ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
@@ -93,7 +81,7 @@ struct OrbitTopbarView: View {
         appendRows(space.sidebar.section(.current).rows)
         // Include any active saved tabs (keeping active split members grouped) so they remain visible in Topbar mode too.
         let missingShown = model.browser.shownCards.filter {
-            (showStartTabs || !$0.isStartPage) && seen.insert($0.id).inserted
+            $0.placement != .pinned && seen.insert($0.id).inserted
         }
         if missingShown.count > 1,
             let groupID = missingShown.first?.splitGroupID,
@@ -109,154 +97,76 @@ struct OrbitTopbarView: View {
     }
 
     var body: some View {
-        let locked = isActiveSpaceLocked
-        let showsAskControls = !model.browser.isPrivateBrowsing && !locked && ohm != nil
-        let isOnAskSurface = model.isShowingAskSurface
-
-        return ZStack {
-            // Empty regions of the Topbar smoothly drag the borderless window.
-            OrbitWindowDragArea()
-
-            HStack(spacing: 4) {
-                // 1. Reserve exact space for the real macOS traffic lights at x = 14, y = 20.
-                Color.clear
-                    .frame(
-                        width: isFullScreen ? 8 : OrbitTokens.trafficLightsSpacerWidth,
-                        height: OrbitTokens.controlHeight
-                    )
-                    .allowsHitTesting(false)
-
-                // 2. Layout Toggle (`Topbar <-> Sidebar`).
-                OrbitButton(
-                    systemImage: "sidebar.left",
-                    accessibilityLabel: "Toggle Sidebar",
-                    action: onToggleSidebar
-                )
-
-                // 3. Space Picker (`Space Name ⌄`).
-                OrbitSpacePickerView(model: model, style: .topbarPill)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                // 4. Navigation Controls (`←`, `→`, `↻`).
-                OrbitNavigationControls(model: model, isLocked: locked)
-                    .padding(.leading, 2)
-
-                if !locked, !pinnedTabs.isEmpty {
-                    OrbitFavoritesMenuButton(
-                        pinnedTabs: pinnedTabs,
-                        selectedTabID: selectedTabID,
-                        model: model
-                    )
-                }
-
-                // 5. Left-aligned horizontal tabs (and paired split pills) with matched-geometry morph to Sidebar.
-                if let space = activeSpace, !locked, !horizontalEntries.isEmpty {
+        if let space = activeSpace, !isActiveSpaceLocked {
+            let entries = horizontalEntries
+            GeometryReader { proxy in
+                let available = proxy.size.width - CGFloat(pinnedTabs.count) * 37
+                let extra: CGFloat = compact ? 96 : 0
+                let width = max(compact ? 78 : 108, floor((available - 11 - extra) / CGFloat(max(1, entries.count))))
+                ScrollViewReader { scroll in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 4) {
-                            ForEach(horizontalEntries) { entry in
-                                if entry.tabs.count > 1 {
-                                    OrbitInlineSplitTabRowView(
-                                        members: entry.tabs,
-                                        space: space,
-                                        model: model,
-                                        layoutMode: .topbar,
-                                        tabsNamespace: tabsNamespace,
-                                        selectedTabID: selectedTabID,
-                                        isMorphSource: true
-                                    )
-                                } else if let tab = entry.tabs.first {
-                                    OrbitTabRowView(
-                                        tab: tab,
-                                        space: space,
-                                        model: model,
-                                        layoutMode: .topbar,
-                                        isActive: tab.id == selectedTabID,
-                                        isPartOfActiveSplit: activeSplitTabIDs.count > 1
-                                            && activeSplitTabIDs.contains(tab.id),
-                                        tabsNamespace: tabsNamespace,
-                                        isMorphSource: true
-                                    )
+                        HStack(spacing: 1) {
+                            ForEach(pinnedTabs) { pin in
+                                Button {
+                                    model.browser.selectTab(pin.id)
+                                    model.pages.select()
+                                } label: {
+                                    OrbitTabFaviconView(
+                                        tab: pin, favicons: model.browser.core.state.favicons,
+                                        size: 16, cornerRadius: 4
+                                    ).frame(width: 36, height: 30)
                                 }
+                                .buttonStyle(.plain)
+                                .help(pin.shownTitle(in: model.browser.core.state))
+                                .accessibilityLabel(pin.shownTitle(in: model.browser.core.state))
+                            }
+                            ForEach(entries) { entry in
+                                Group {
+                                    if entry.tabs.count > 1 {
+                                        OrbitInlineSplitTabRowView(
+                                            members: entry.tabs, space: space, model: model,
+                                            layoutMode: .topbar, selectedTabID: selectedTabID)
+                                    } else if let tab = entry.tabs.first {
+                                        if compact && tab.id == selectedTabID {
+                                            if let editor {
+                                                editor
+                                            } else {
+                                                BrowserLocationButton(model: model, compact: true)
+                                                    .background(.background, in: Capsule())
+                                            }
+                                        } else {
+                                            OrbitTabRowView(
+                                                tab: tab, space: space, model: model, layoutMode: .topbar,
+                                                isActive: tab.id == selectedTabID)
+                                        }
+                                    }
+                                }
+                                .frame(width: width - 1 + (entry.id == selectedTabID ? extra : 0))
+                                .overlay(alignment: .trailing) {
+                                    if entry.id != entries.last?.id && entry.id != selectedTabID {
+                                        Rectangle().fill(.separator).frame(width: 1, height: 16)
+                                    }
+                                }
+                                .id(entry.id)
                             }
                             OrbitTabTrailingDropZone(
-                                axis: .horizontal,
-                                placement: .current,
-                                folderID: nil,
-                                space: space,
-                                model: model,
-                                length: 24
-                            )
+                                axis: .horizontal, placement: .current, folderID: nil,
+                                space: space, model: model, length: 6)
                         }
                         .padding(.horizontal, 2)
+                        .frame(height: 36)
                     }
                     .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .onScrollGeometryChange(for: ScrollEdgeFade.self) { geometry in
-                        ScrollEdgeFade(
-                            leading: geometry.contentOffset.x + geometry.contentInsets.leading > 1,
-                            trailing: geometry.contentSize.width + geometry.contentInsets.trailing
-                                - geometry.containerSize.width - geometry.contentOffset.x > 1
-                        )
-                    } action: { _, newValue in
-                        if fadesLeadingEdge != newValue.leading { fadesLeadingEdge = newValue.leading }
-                        if fadesTrailingEdge != newValue.trailing { fadesTrailingEdge = newValue.trailing }
+                    .onChange(of: selectedTabID, initial: true) { _, selected in
+                        guard let selected else { return }
+                        scroll.scrollTo(entries.first { $0.tabs.contains { $0.id == selected } }?.id ?? selected)
                     }
-                    .mask {
-                        HStack(spacing: 0) {
-                            if fadesLeadingEdge {
-                                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 12)
-                            }
-                            Color.black
-                            if fadesTrailingEdge {
-                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 12)
-                            }
-                        }
-                    }
-                    .frame(height: OrbitTokens.controlHeight)
-                    .layoutPriority(1)
-                }
-
-                // 7. Draggable open spacer keeping tabs strictly left-aligned.
-                Spacer(minLength: 12)
-
-                // 8. Trailing adaptive Agent status pill, right Ask sidebar toggle, `+`, and optional Downloads.
-                HStack(spacing: 6) {
-                    if showsAskControls {
-                        OrbitAgentBeadsButton(
-                            ohm: ohm,
-                            controller: agentBeads,
-                            activeDrawerThreadID: activeDrawerThreadID,
-                            currentSpaceID: activeSpace?.id,
-                            isOnAskTab: isOnAskSurface
-                        )
-
-                        if !isOnAskSurface {
-                            OrbitButton(
-                                systemImage: "sidebar.right",
-                                accessibilityLabel: "Toggle Ask Sidebar",
-                                isActive: isAskDrawerVisible,
-                                action: onToggleAskDrawer
-                            )
-                            .help("Toggle Ask Sidebar (⌥⌘A)")
-                        }
-                    }
-
-                    if !locked {
-                        OrbitButton(
-                            systemImage: "plus",
-                            accessibilityLabel: "New Tab",
-                            action: onNewTab
-                        )
-                    }
-
-                    OrbitDownloadsButton(model: model, arrowEdge: .bottom)
                 }
             }
-            .padding(.horizontal, OrbitTokens.bezel)
+            .frame(height: 36)
+            .background(
+                .quaternary.opacity(compact ? 0.45 : 0.22), in: RoundedRectangle(cornerRadius: compact ? 18 : 0))
         }
-        .frame(height: OrbitTokens.topbarHeight)
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -361,39 +271,6 @@ struct OrbitDownloadsButton: View {
         .onChange(of: model.browser.shownSpace?.profileID) { _, _ in
             previewURL = nil
         }
-    }
-}
-
-// MARK: - Favorites Menu Button (30 pt, matching `OrbitButton`)
-
-private struct OrbitFavoritesMenuButton: View {
-    let pinnedTabs: [TabStateModel]
-    let selectedTabID: UUID?
-    let model: BrowserRootModel
-
-    var body: some View {
-        Menu {
-            ForEach(pinnedTabs) { tab in
-                Button {
-                    model.browser.selectTab(tab.id)
-                    model.pages.select()
-                } label: {
-                    let title = tab.shownTitle(in: model.browser.core.state)
-                    Label(title, systemImage: tab.id == selectedTabID ? "checkmark" : "star")
-                }
-                .labelStyle(.titleAndIcon)
-            }
-        } label: {
-            Image(systemName: "star")
-                .font(.system(size: 13.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: OrbitTokens.controlHeight, height: OrbitTokens.controlHeight)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Favorites")
-        .help("Favorites")
     }
 }
 

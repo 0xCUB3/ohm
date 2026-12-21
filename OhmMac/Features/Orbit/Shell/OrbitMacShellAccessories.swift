@@ -14,63 +14,7 @@ extension BrowserRootModel {
     }
 }
 
-// MARK: - Shared Navigation Controls
-
-/// Shared Back / Forward / Reload-or-Stop cluster used by both Topbar and Sidebar headers.
-struct OrbitNavigationControls: View {
-    let model: BrowserRootModel
-    let isLocked: Bool
-    var size: CGFloat = OrbitTokens.controlHeight
-    var iconSize: CGFloat = 13.5
-    var spacing: CGFloat = 2
-
-    var body: some View {
-        let activePage = isLocked ? nil : model.pages.activePage
-        let isLoading = activePage?.live.isLoading == true
-
-        HStack(spacing: spacing) {
-            OrbitButton(
-                systemImage: "arrow.left",
-                accessibilityLabel: "Back",
-                isEnabled: !isLocked && model.pages.canGoBack,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !isLocked else { return }
-                    model.pages.goBack()
-                }
-            )
-            OrbitButton(
-                systemImage: "arrow.right",
-                accessibilityLabel: "Forward",
-                isEnabled: !isLocked && model.pages.canGoForward,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !isLocked else { return }
-                    model.pages.goForward()
-                }
-            )
-            OrbitButton(
-                systemImage: isLoading ? "xmark" : "arrow.clockwise",
-                accessibilityLabel: isLoading ? "Stop Loading" : "Reload",
-                isEnabled: activePage != nil,
-                size: size,
-                iconSize: iconSize,
-                action: {
-                    guard !isLocked else { return }
-                    if isLoading {
-                        activePage?.stopLoading()
-                    } else {
-                        model.pages.reloadOrStop()
-                    }
-                }
-            )
-        }
-    }
-}
-
-// MARK: - Notice Toast & Ask Drawer Card
+// MARK: - Notices
 
 struct OrbitNoticeToastView: View {
     let notice: BrowserNotice
@@ -88,41 +32,6 @@ struct OrbitNoticeToastView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .orbitFloatingSurface(in: Capsule(), prominence: .pill)
-    }
-}
-
-struct OrbitAskDrawerCard: View {
-    let width: CGFloat
-    @Binding var boundThreadID: UUID?
-    let isPresented: Bool
-    let onOpenSettings: (BrowserSettingsDestination?) -> Void
-    let onExpandToFullTab: () -> Void
-    let onCloseDrawer: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        OrbitAskTabView(
-            boundThreadID: $boundThreadID,
-            isDrawerPresented: isPresented,
-            onOpenSettings: onOpenSettings,
-            onExpandToFullTab: onExpandToFullTab,
-            onCloseDrawer: onCloseDrawer
-        )
-        .frame(width: width)
-        .frame(maxHeight: .infinity)
-        .background {
-            if colorScheme == .dark {
-                OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .withinWindow, state: .active)
-            } else {
-                Color(nsColor: .controlBackgroundColor)
-            }
-        }
-        // Concentric with the adjacent web card so the two read as one native surface family without shadow bleed.
-        .clipShape(RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous))
-        .orbitHairlineRim(cornerRadius: OrbitTokens.webViewCornerRadius)
-        .shadow(color: OrbitTokens.webCardShadow(for: colorScheme), radius: 4, y: 1)
-        .accessibilityIdentifier("orbit-ask-drawer")
     }
 }
 

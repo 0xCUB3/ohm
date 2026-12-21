@@ -219,10 +219,8 @@ struct OrbitPeekOverlayView: View {
                             .strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 0.5)
                     }
                     .background {
-                        OrbitCardShadow(shape: peekCard, reach: 140) {
-                            peekCard.fill(Color(nsColor: .windowBackgroundColor))
-                                .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
-                        }
+                        peekCard.fill(Color(nsColor: .windowBackgroundColor))
+                            .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
                     }
 
                     // 3 floating circular glass buttons flanking outside top-right: ×, ⤢, ▯
@@ -347,63 +345,5 @@ struct OrbitLockedSpaceCard: View {
         .background {
             Color(nsColor: .controlBackgroundColor).opacity(0.45)
         }
-    }
-}
-
-// MARK: - Concentric 9 pt Card Styling (Zero Heavy Border)
-
-extension View {
-    func orbitWebCardStyle(showsFocusRim: Bool = false) -> some View {
-        let card = RoundedRectangle(cornerRadius: OrbitTokens.webViewCornerRadius, style: .continuous)
-        return clipShape(card)
-            .overlay {
-                if showsFocusRim {
-                    card
-                        .strokeBorder(Color.primary.opacity(0.22), lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-            }
-            .background {
-                OrbitCardShadow(shape: card, reach: 12) {
-                    card.fill(Color(nsColor: .windowBackgroundColor))
-                        .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
-                }
-            }
-    }
-}
-
-/// The shadow a card holding a live page casts, drawn from a still copy of the
-/// card's shape behind it. A `.shadow` on the card itself traces the page's own
-/// pixels, so Core Animation renders the whole page again offscreen on every
-/// frame the page draws. The copy draws once, and only its shadow outside the
-/// card shows, so a page that leaves its overscroll clear still shows what lies
-/// behind the card. The caster takes the window's background, which its sliver
-/// under the card's anti-aliased rim then blends like what lay there before.
-private struct OrbitCardShadow<CardShape: Shape, Caster: View>: View {
-    let shape: CardShape
-    /// How far past the card the shadow reaches: its radius and offset, with room to spare.
-    let reach: CGFloat
-    @ViewBuilder let caster: Caster
-
-    var body: some View {
-        caster
-            .mask {
-                OrbitCardSurround(shape: shape, reach: reach)
-                    .fill(style: FillStyle(eoFill: true))
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-}
-
-/// Everything within `reach` of a card except the card itself.
-private struct OrbitCardSurround<CardShape: Shape>: Shape {
-    let shape: CardShape
-    let reach: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path(rect.insetBy(dx: -reach, dy: -reach))
-        path.addPath(shape.path(in: rect))
-        return path
     }
 }

@@ -37,7 +37,6 @@ final class BrowserChromeState {
     }
     @ObservationIgnored private var commandPaletteModeStorage: BrowserCommandPaletteMode?
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
-    private(set) var startPageFocusRequest = 0
     var isDownloadsPresented = false
     var isAskDrawerPresented = false
     private(set) var askDrawerToggleRequest = 0
@@ -108,17 +107,12 @@ final class BrowserChromeState {
         commandPaletteMode = mode
     }
 
-    func openNewTab(isStartPageSelected: Bool) {
-        if isCommandPalettePresented, !isStartPageSelected {
-            dismissCommandPalette()
-            return
-        }
-        guard isStartPageSelected else {
-            presentCommandPalette()
-            return
-        }
-        commandPaletteMode = nil
-        startPageFocusRequest &+= 1
+    func openNewTab(in browser: BrowserStore, pages: BrowserPagePool, spaceAccess: BrowserSpaceAccessController) {
+        guard let space = browser.shownSpace, !spaceAccess.isLocked(space),
+            browser.openNewTab() != nil
+        else { return }
+        pages.select()
+        openLocation()
     }
 
     func dismissCommandPalette() {

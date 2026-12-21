@@ -34,30 +34,4 @@ enum OrbitSettingsPlatform {
             configuration: NSWorkspace.OpenConfiguration()
         )
     }
-
-    // MARK: - Actions - Appearance
-
-    static func srgbComponents(of color: Color) -> (red: Double, green: Double, blue: Double)? {
-        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
-        return (rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
-    }
-
-    @MainActor
-    static func appIconPreview(
-        named name: String,
-        custom: BrowserMacCustomAppIcon,
-        defaults: UserDefaults
-    ) -> Image {
-        let image: NSImage
-        if name == BrowserMacCustomAppIcon.name, !BrowserMacAppIconAssets.usesSystemAppearance {
-            let mode = defaults.string(forKey: BrowserMacAppIconAssets.appearancePreferenceKey)
-            let scheme = BrowserMacAppIconAssets.colorScheme(for: BrowserMacAppIconAssets.appearance(named: mode))
-            image = custom.image(for: scheme, side: 52)
-        } else {
-            image =
-                BrowserMacAppIconAssets.image(named: name, in: .main, defaults: defaults)
-                ?? BrowserMacAppIconAssets.defaultIcon(in: .main)
-        }
-        return Image(nsImage: image)
-    }
 }

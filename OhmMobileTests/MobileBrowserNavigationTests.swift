@@ -52,6 +52,11 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertFalse(pages.containsResidentPage(for: tab.id))
         XCTAssertNil(firstWebHostView(in: window))
 
+        model.openAskTab()
+        model.openNewTab()
+        XCTAssertEqual(browser.shownTab?.id, tab.id)
+        XCTAssertNil(pages.activePage)
+
         // The same mounted shell must still restore an authorized tab once
         // the person authenticates, and drop its web host view again on re-lock.
         browser.unlockForTesting(locked)

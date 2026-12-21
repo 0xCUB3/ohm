@@ -136,17 +136,9 @@ struct BrowserMacWindowKind: Hashable {
         window.collectionBehavior.formUnion(collectionBehavior)
         if let minimumContentSize { window.contentMinSize = minimumContentSize }
         if hidesTitle {
-            // Set before the first layout, so the content never lays itself
-            // out under an opaque title bar.
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-        }
-        if hasPageRow {
-            // Transparent behind-window backing so Orbit's desktop frosted glass
-            // vibrancy shines cleanly through from the very first frame.
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.titlebarSeparatorStyle = .none
+            window.toolbarStyle = .unified
         }
         if hidesTitleBarSeparator { window.titlebarSeparatorStyle = .none }
         return window

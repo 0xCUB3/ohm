@@ -1,18 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Orbit's self-contained Web Content Surface:
-/// - Hosts 1, 2, or 3 side-by-side Split Panes directly from `BrowserPagePool`
-///   and `BrowserPlatformWebView` (both WebKit & Chromium) inside concentric `9 pt`
-///   (`windowCornerRadius - bezel`) continuous rounded cards separated by `5 pt`
-///   frosted glass gaps.
-/// - ZERO legacy Ohm address bar / page card bar chrome stacked above pages.
-/// - Renders `OrbitEmptyWebView` for empty/Start Page states and `OrbitAskTabView`
-///   for native Ask tabs.
-/// - Hosts `OrbitSelectionDotOverlay` per pane card so coordinates match the pane.
-/// - Hosts Orbit's **Peek Overlay** (calm `72% × 78%` floating card at
-///   `floatCornerRadius`, no dimming scrim, with 3 floating circular glass buttons
-///   `×`, `⤢` (`⌘↩`), `▯` on the outside top-right).
+/// Hosts web pages, Start Page and Ask in the same window, including split panes and Peek.
 struct OrbitWebContentSurface: View {
     let model: BrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
@@ -38,10 +27,6 @@ struct OrbitWebContentSurface: View {
     @State private var activeDragStartFractions: [CGFloat]?
     @State private var activeSplitDropEdge: HorizontalEdge?
     @State private var activeSplitDropContext: OrbitSplitDropTargetContext?
-
-    private var usesUnifiedNewTabHome: Bool {
-        !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked && ohm != nil
-    }
 
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
@@ -150,18 +135,7 @@ struct OrbitWebContentSurface: View {
             ) {
                 model.synchronizeAfterLockChange()
             }
-            .orbitWebCardStyle()
-        } else if shownCards.isEmpty || (shownCards.count == 1 && shownCards[0].isStartPage) {
-            if usesUnifiedNewTabHome {
-                OrbitAskTabView(
-                    onOpenSettings: onOpenSettings,
-                    onDockToSidebar: onDockAskToSidebar
-                )
-                .orbitWebCardStyle()
-            } else {
-                OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
-            }
-        } else if let space = activeSpace {
+        } else if let space = activeSpace, !shownCards.isEmpty {
             if shownCards.count == 1 {
                 paneCard(tab: shownCards[0], space: space, isFocused: true, isSplit: false)
             } else {
@@ -515,7 +489,7 @@ struct OrbitWebContentSurface: View {
             isOverlayActive: isOverlayActive || activePeekRequest != nil
         ) {
             ZStack {
-                if tab.nativeView == .ask || (tab.isStartPage && usesUnifiedNewTabHome) {
+                if tab.nativeView == .ask {
                     OrbitAskTabView(
                         onOpenSettings: onOpenSettings,
                         onDockToSidebar: onDockAskToSidebar
@@ -591,7 +565,11 @@ private struct OrbitSplitPaneCard<Content: View>: View {
                     .accessibilityHidden(true)
                 }
             }
-            .orbitWebCardStyle(showsFocusRim: isSplit && isFocused)
+            .overlay {
+                if isSplit && isFocused {
+                    Rectangle().strokeBorder(.tint).allowsHitTesting(false)
+                }
+            }
             .accessibilityActions {
                 if isSplit {
                     if canMoveLeft {

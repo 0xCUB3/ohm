@@ -51,7 +51,7 @@ extension OrbitPaletteNavigationAction {
             }
 
         case .commitPick(let commit, let fallbackInput):
-            let effectiveCommit =
+            let effective =
                 openInNewTab
                 ? CommitPalettePick(
                     origin: commit.origin,
@@ -61,15 +61,12 @@ extension OrbitPaletteNavigationAction {
                     remember: commit.remember
                 )
                 : commit
-            if openInNewTab || model.browser.shownTab != nil {
-                do {
-                    _ = try model.browser.core.send(effectiveCommit)
-                    model.pages.select()
-                    model.paletteDidCommit()
-                    return true
-                } catch {
-                    return Self.navigateDirect(fallbackInput, in: model, openInNewTab: openInNewTab)
-                }
+            if openInNewTab || model.browser.shownTab != nil,
+                (try? model.browser.core.send(effective)) != nil
+            {
+                model.pages.select()
+                model.paletteDidCommit()
+                return true
             }
             return Self.navigateDirect(fallbackInput, in: model, openInNewTab: openInNewTab)
 
@@ -100,60 +97,25 @@ extension OrbitPaletteNavigationAction {
             } else {
                 return false
             }
+        } else if model.browser.shownTab?.surface.showsPage == false {
+            if !model.browser.navigateSelectedTab(to: trimmed) {
+                guard let url = resolvedURL else { return false }
+                _ = model.browser.openNewTab(url: url)
+            }
+        } else {
             model.pages.select()
+            _ = model.pages.navigate(to: trimmed)
             model.paletteDidCommit()
             return true
         }
-
-        if model.browser.shownTab?.surface.showsPage == false {
-            if model.browser.navigateSelectedTab(to: trimmed) {
-                model.pages.select()
-                model.paletteDidCommit()
-                return true
-            }
-            if let url = resolvedURL {
-                _ = model.browser.openNewTab(url: url)
-                model.pages.select()
-                model.paletteDidCommit()
-                return true
-            }
-            return false
-        }
-
         model.pages.select()
-        _ = model.pages.navigate(to: trimmed)
         model.paletteDidCommit()
         return true
     }
 }
 
-// MARK: - Shared Omnibox Mode Picker, Row & Suggestion List
+// MARK: - Composer suggestions
 
-/// Native segmented `Search | Ask` picker shared by the Command Bar and the New Tab composer.
-struct OrbitOmniboxModePicker: View {
-    // MARK: - Variables
-
-    @Binding var mode: OrbitCommandBarMode
-
-    // MARK: - Body
-
-    var body: some View {
-        Picker("", selection: $mode) {
-            ForEach(OrbitCommandBarMode.allCases) { candidate in
-                Text(candidate.title)
-                    .tag(candidate)
-                    .accessibilityIdentifier("orbit-palette-mode-\(candidate.rawValue)")
-            }
-        }
-        .pickerStyle(.segmented)
-        .controlSize(.small)
-        .labelsHidden()
-        .fixedSize()
-        .accessibilityIdentifier("orbit-omnibox-mode-picker")
-    }
-}
-
-/// Unified suggestion row model shared by the Command Palette and the New Tab omnibox dropdown.
 struct OrbitOmniboxRow: Identifiable {
     // MARK: - Static Variables
 
@@ -230,7 +192,7 @@ struct OrbitOmniboxRow: Identifiable {
     }
 
     init(navigation item: OrbitPaletteNavigationItem, usesActionLabels: Bool = false) {
-        let resolvedSubtitle: String? =
+        let subtitle: String? =
             if usesActionLabels {
                 switch item.kind {
                 case .openAddress: String(localized: "Open")
@@ -243,7 +205,7 @@ struct OrbitOmniboxRow: Identifiable {
         self.init(
             id: item.id,
             title: item.title,
-            subtitle: resolvedSubtitle,
+            subtitle: subtitle,
             symbol: item.symbol,
             faviconData: item.faviconData,
             kind: item.kind,
@@ -263,14 +225,11 @@ struct OrbitOmniboxRow: Identifiable {
         )
     }
 
-    // MARK: - Actions - Selection & Layout
+    // MARK: - Actions
 
     static func resolvedSelectedID(_ selectedID: String?, in rows: [OrbitOmniboxRow]) -> String? {
         guard !rows.isEmpty else { return nil }
-        if let selectedID, rows.contains(where: { $0.id == selectedID }) {
-            return selectedID
-        }
-        return rows.first?.id
+        return selectedID.flatMap { id in rows.contains { $0.id == id } ? id : nil } ?? rows.first?.id
     }
 
     static func moveSelection(_ selectedID: String?, by delta: Int, in rows: [OrbitOmniboxRow]) -> String? {
@@ -286,10 +245,8 @@ struct OrbitOmniboxRow: Identifiable {
     }
 }
 
-/// Spotlight-style single-highlight suggestion list shared by the Command Palette and the New Tab omnibox.
+/// Suggestion list shared with the New Tab omnibox composer.
 struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
-    // MARK: - Variables
-
     let rows: [OrbitOmniboxRow]
     @Binding var selectedID: String?
     var rowHeight: CGFloat = 34
@@ -302,15 +259,12 @@ struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
 
     @State private var lastHoverPoint: CGPoint?
 
-    // MARK: - Body
-
-    @ViewBuilder
     var body: some View {
         let rawHeight = OrbitOmniboxRow.listHeight(rowCount: rows.count, rowHeight: rowHeight)
         let needsScroll = rawHeight > maxHeight
         let activeID = OrbitOmniboxRow.resolvedSelectedID(selectedID, in: rows)
 
-        let scrollView = ScrollViewReader { scrollProxy in
+        let list = ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: needsScroll) {
                 VStack(spacing: OrbitOmniboxRow.spacing) {
                     ForEach(rows) { row in
@@ -323,14 +277,10 @@ struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
                             showsReturnGlyph: showsReturnGlyph,
                             onSelect: { onSelect(row) },
                             onHoverLocation: { point in
-                                guard let lastHoverPoint else {
-                                    self.lastHoverPoint = point
+                                if let last = lastHoverPoint, hypot(point.x - last.x, point.y - last.y) <= 1.5 {
                                     return
                                 }
-                                guard hypot(point.x - lastHoverPoint.x, point.y - lastHoverPoint.y) > 1.5 else {
-                                    return
-                                }
-                                self.lastHoverPoint = point
+                                lastHoverPoint = point
                                 selectedID = row.id
                             },
                             askIcon: askIcon
@@ -344,22 +294,18 @@ struct OrbitOmniboxSuggestionList<AskIcon: View>: View {
             .frame(height: min(rawHeight, maxHeight))
             .coordinateSpace(name: "orbit-omnibox-list")
             .onChange(of: activeID) { _, id in
-                guard needsScroll, let id else { return }
-                scrollProxy.scrollTo(id)
+                if needsScroll, let id { proxy.scrollTo(id) }
             }
         }
-
         if needsScroll {
-            scrollView.orbitScrollEdgeFade(top: 6, bottom: 8)
+            list.orbitScrollEdgeFade(top: 6, bottom: 8)
         } else {
-            scrollView
+            list
         }
     }
 }
 
 private struct OrbitOmniboxRowView<AskIcon: View>: View {
-    // MARK: - Variables
-
     let row: OrbitOmniboxRow
     let isSelected: Bool
     let height: CGFloat
@@ -369,8 +315,6 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
     let onSelect: () -> Void
     let onHoverLocation: (CGPoint) -> Void
     @ViewBuilder let askIcon: () -> AskIcon
-
-    // MARK: - Body
 
     var body: some View {
         Button(action: onSelect) {
@@ -400,19 +344,16 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
                         .truncationMode(.middle)
                         .frame(maxWidth: 160, alignment: .trailing)
                 }
-
                 if row.isChecked {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
-
                 if let shortcut = row.shortcut, !shortcut.isEmpty {
                     Text(verbatim: shortcut)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.tertiary)
                 }
-
                 if showsReturnGlyph && isSelected {
                     Text("↵")
                         .font(.system(size: 11, weight: .medium))
@@ -423,17 +364,14 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
             .frame(height: height)
             .background {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(.quaternary)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(.quaternary)
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .onContinuousHover(coordinateSpace: .named("orbit-omnibox-list")) { phase in
-            if case .active(let location) = phase {
-                onHoverLocation(location)
-            }
+            if case .active(let location) = phase { onHoverLocation(location) }
         }
     }
 }
@@ -442,13 +380,19 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
 struct OrbitPaletteItemIcon: View {
     let symbol: String
     let faviconData: Data?
+    var isSelected: Bool = false
 
     var body: some View {
         if let faviconData, let nsImage = OrbitFaviconCache.shared.image(for: faviconData) {
-            Image(nsImage: nsImage).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+            Image(nsImage: nsImage)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
         } else {
-            Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(isSelected ? AnyShapeStyle(Color.white.opacity(0.92)) : AnyShapeStyle(.secondary))
         }
     }
 }
@@ -456,8 +400,6 @@ struct OrbitPaletteItemIcon: View {
 // MARK: - Inline URL Autocompletion Helper
 
 enum OrbitPaletteCompletionHelper {
-    /// Resolves the active inline URL completion independently of which suggestion row is highlighted
-    /// so arrowing down never removes row 0 or reshuffles the list underneath the user.
     static func activeCompletion(
         query: String,
         isSpaceLocked: Bool,
@@ -479,13 +421,8 @@ enum OrbitPaletteCompletionHelper {
         }
         return inlineCompletion(for: query, historyURLs: historyURLs, tabURLs: tabURLs)
     }
-    /// Matches a typed prefix (e.g. `red` or `github.com/0x`) against open tabs and recent history
-    /// so freshly visited sites auto-populate inline right away.
-    static func inlineCompletion(
-        for query: String,
-        historyURLs: [String],
-        tabURLs: [String]
-    ) -> AddressCompletion? {
+
+    static func inlineCompletion(for query: String, historyURLs: [String], tabURLs: [String]) -> AddressCompletion? {
         guard query.count >= 2, !query.contains(where: \.isWhitespace) else { return nil }
         let lower = query.lowercased()
         let wantsPath = lower.contains("/")
@@ -503,12 +440,18 @@ enum OrbitPaletteCompletionHelper {
                 guard !path.isEmpty, path != "/" else { continue }
                 let display = host + path
                 if display.lowercased().hasPrefix(lower), display.count > query.count {
-                    let suffix = String(display.dropFirst(query.count))
-                    return AddressCompletion(typed: query, suffix: suffix, accepted: url.absoluteString)
+                    return AddressCompletion(
+                        typed: query,
+                        suffix: String(display.dropFirst(query.count)),
+                        accepted: url.absoluteString
+                    )
                 }
             } else if host.lowercased().hasPrefix(lower), host.count > query.count {
-                let suffix = String(host.dropFirst(query.count))
-                return AddressCompletion(typed: query, suffix: suffix, accepted: "\(scheme)://\(rawHost)")
+                return AddressCompletion(
+                    typed: query,
+                    suffix: String(host.dropFirst(query.count)),
+                    accepted: "\(scheme)://\(rawHost)"
+                )
             }
         }
         return nil
@@ -528,8 +471,12 @@ enum OrbitPaletteCompletionHelper {
 
 extension OrbitPaletteSearchEngine {
     func queryLocation(
-        text: String, model: BrowserRootModel, spaceID: UUID, pageID: UUID?,
-        allowsCompletion: Bool, allowsRemoteSuggestions: Bool = true
+        text: String,
+        model: BrowserRootModel,
+        spaceID: UUID,
+        pageID: UUID?,
+        allowsCompletion: Bool,
+        allowsRemoteSuggestions: Bool = true
     ) {
         queryLocation(
             text: text,
