@@ -13,6 +13,7 @@ struct OrbitMacShellView: View {
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
@@ -622,6 +623,15 @@ struct OrbitMacShellView: View {
             .environment(\.browserPagePresentationWindowID, model.pages.windowID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
+        }
+        .overlay {
+            if layout.showsSidebar && paletteController.isPresented && !model.selectedSpaceIsLocked {
+                if reduceTransparency {
+                    Color.black.opacity(0.22)
+                } else {
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+            }
         }
         .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
         .allowsHitTesting(!paletteController.isPresented)

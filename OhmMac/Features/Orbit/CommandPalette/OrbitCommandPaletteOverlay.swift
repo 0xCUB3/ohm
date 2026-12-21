@@ -140,7 +140,7 @@ struct OrbitCommandPaletteOverlay: View {
                     let maxH = max(120, min(Self.maxDropdownHeight, proxy.size.height - drop.minY - Self.margin))
 
                     ZStack(alignment: .topLeading) {
-                        Color.black.opacity(floating && model.browser.shownTab?.surface.showsPage == true ? 0.12 : 0)
+                        Color.clear
                             .ignoresSafeArea().contentShape(Rectangle())
                             .onTapGesture { controller.dismiss() }
                             .accessibilityHidden(true)
@@ -246,24 +246,31 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func floatingMatches(_ sections: [DropdownSection], selected: String?, available: CGFloat) -> some View {
-        ScrollViewReader { reader in
+        let rowHeight: CGFloat = 36
+        let headingHeight: CGFloat = 30
+        let contentHeight = sections.reduce(CGFloat.zero) { total, section in
+            total + CGFloat(section.rows.count) * rowHeight + (section.title == nil ? 0 : headingHeight)
+        }
+        return ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(sections) { section in
                         if let title = section.title {
                             Text(verbatim: title)
-                                .font(.subheadline.weight(.medium))
+                                .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                                .padding(.horizontal, 14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10)
+                                .frame(height: headingHeight)
+                                .accessibilityAddTraits(.isHeader)
                         }
                         ForEach(section.rows) { row in
                             Button {
                                 execute(row, openInNewTab: shouldOpenSearchInNewTab)
                             } label: {
-                                rowLabel(row, highlighted: false)
-                                    .frame(height: 36)
-                                    .padding(.horizontal, 12)
+                                rowLabel(row, highlighted: false, showReturn: selected == row.id)
+                                    .frame(height: rowHeight)
+                                    .padding(.horizontal, 10)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -277,13 +284,7 @@ struct OrbitCommandPaletteOverlay: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(
-                height: min(
-                    available,
-                    sections.reduce(CGFloat.zero) { total, section in
-                        total + CGFloat(section.rows.count) * 36 + (section.title == nil ? 0 : 26)
-                    })
-            )
+            .frame(height: min(available, contentHeight))
             .onChange(of: selected, initial: true) { _, id in if let id { reader.scrollTo(id) } }
         }
         .padding([.horizontal, .bottom], 10)
@@ -420,8 +421,8 @@ struct OrbitCommandPaletteOverlay: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
-    private func rowLabel(_ row: DropdownRow, highlighted isSelected: Bool) -> some View {
-        HStack(spacing: floating ? 14 : 8) {
+    private func rowLabel(_ row: DropdownRow, highlighted isSelected: Bool, showReturn: Bool = false) -> some View {
+        HStack(spacing: floating ? 16 : 8) {
             OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData, isSelected: isSelected)
                 .frame(width: 16, height: 16)
             Text(verbatim: row.title).font(.system(size: floating ? 14 : 13))
@@ -440,6 +441,9 @@ struct OrbitCommandPaletteOverlay: View {
             if let shortcut = row.shortcut, !shortcut.isEmpty {
                 Text(verbatim: shortcut).font(.system(size: 11))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
+            } else if showReturn {
+                Image(systemName: "return").font(.system(size: 12)).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             } else if let trailing = row.trailingSymbol {
                 Image(systemName: trailing).font(.system(size: 10.5))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
@@ -807,7 +811,7 @@ struct OrbitCommandPaletteOverlay: View {
             if !rows.isEmpty { sections.append(DropdownSection(id: id, title: title, rows: rows)) }
         }
         add("top", nil, top)
-        add("sug", String(localized: "Search Suggestions"), suggestions)
+        add("sug", floating ? nil : String(localized: "Search Suggestions"), suggestions)
         add("tabs", String(localized: "Open Tabs"), tabs)
         add("hist", String(localized: "Bookmarks and History"), history)
         add("chats", String(localized: "Recent Chats"), chats)
