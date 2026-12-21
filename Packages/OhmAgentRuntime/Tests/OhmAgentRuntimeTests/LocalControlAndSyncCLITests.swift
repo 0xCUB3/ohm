@@ -48,9 +48,15 @@ struct LocalControlAndSyncCLITests {
         #expect(reply["echoAction"] as? String == "host")
         #expect(reply["enabled"] as? Bool == true)
 
+        // Auto-discovers `run/mcp.key` alongside `ohm-app.sock` when no explicit nonce is passed.
+        let keyURL = service.appControlSocketURL.deletingLastPathComponent().appendingPathComponent("mcp.key")
+        try Data((secret + "\n").utf8).write(to: keyURL, options: .atomic)
+        let autoReply = try service.callAppControl(["action": "status"], timeoutSeconds: 5)
+        #expect(autoReply["ok"] as? Bool == true)
+        #expect(autoReply["echoAction"] as? String == "status")
+
         let fallbackReply = try service.callAppOrDaemonControl(
             ["action": "status"],
-            nonce: secret,
             timeoutSeconds: 5
         )
         #expect(fallbackReply["ok"] as? Bool == true)

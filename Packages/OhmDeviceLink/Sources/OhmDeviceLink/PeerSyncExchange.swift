@@ -284,6 +284,12 @@ public actor PeerSyncEngine {
             pinned: channelAuth.pinned
         )
         guard channelAuth.authenticated && channelAuth.pinned else {
+            if await client.isPeerRevoked {
+                throw DeviceLinkError.peerRevoked
+            }
+            if !(await client.isSessionOpen) {
+                throw DeviceLinkError.transportClosed
+            }
             throw PeerSyncError.peerNotAuthorizedForSync
         }
 

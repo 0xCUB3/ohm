@@ -284,6 +284,16 @@ struct TailscaleAndPeerSyncTests {
         #expect(keptOnA?.clock == 12)
 
         await clientSession.close()
+        // Closed transport must surface `DeviceLinkError.transportClosed` rather than a misleading
+        // `PeerSyncError.peerNotAuthorizedForSync`, so callers drop and redial cleanly.
+        await #expect(throws: DeviceLinkError.transportClosed) {
+            _ = try await engineB.syncWithPeer(
+                peerID: idA.deviceID,
+                peerName: idA.name,
+                routeKind: .tailscaleTCP,
+                client: client
+            )
+        }
         await serverSession.close()
     }
 }
