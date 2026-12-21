@@ -1001,6 +1001,14 @@ public struct DeviceLinkClient: Sendable {
 
     // MARK: - Peer Browser-State Sync
 
+    public var isSessionOpen: Bool {
+        get async { await session.isOpen }
+    }
+
+    public var isPeerRevoked: Bool {
+        get async { await session.isPeerRevoked }
+    }
+
     public func channelAuthState() async -> (authenticated: Bool, pinned: Bool) {
         let isOpen = await session.isOpen
         let isRevoked = await session.isPeerRevoked

@@ -52,7 +52,7 @@ final class OhmDeviceLinkBridge {
     private var reachable: Set<UUID> = []
     private var unreachable: Set<UUID> = []
     private var links: [UUID: Link] = [:]
-    private var dials: [UUID: Task<Link, Error>] = [:]
+    private var dials: [UUID: (id: UUID, task: Task<Link, Error>)] = [:]
     private var dialGenerations: [UUID: UInt64] = [:]
     private var closeEpoch: UInt64 = 0
     private var lanTransport: LANLinkTransport?
@@ -129,7 +129,7 @@ final class OhmDeviceLinkBridge {
         }
         onChange?()
         let pending = dials.removeValue(forKey: id)
-        pending?.cancel()
+        pending?.task.cancel()
         guard let link = links.removeValue(forKey: id) else { return nil }
         return Task { await link.session.close() }
     }
@@ -328,21 +328,45 @@ final class OhmDeviceLinkBridge {
         )
     }
 
-    /// Runs one bidirectional peer sync exchange with paired device `id`.
+    /// Runs one bidirectional peer sync exchange with paired device `id`,
+    /// dropping and redialing once when a previously kept link closed.
     func syncBrowserState(with id: UUID) async throws -> PeerSyncRunSummary {
         guard let engine = peerSyncEngine else { throw PeerSyncError.syncDisabled }
+        let startEpoch = closeEpoch
+        let startGeneration = dialGenerations[id, default: 0]
         reloadDevices()
         guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
+        let wasKept = links[id] != nil
         let link = try await connect(device)
-        let client = DeviceLinkClient(session: link.session)
-        let summary = try await engine.syncWithPeer(
-            peerID: device.id,
-            peerName: device.name,
-            routeKind: link.route,
-            client: client
-        )
-        seen(id)
-        return summary
+        do {
+            let summary = try await engine.syncWithPeer(
+                peerID: device.id,
+                peerName: device.name,
+                routeKind: link.route,
+                client: DeviceLinkClient(session: link.session)
+            )
+            seen(id)
+            return summary
+        } catch {
+            guard Self.isTransportFailure(error) else { throw error }
+            await drop(id, link)
+            guard wasKept else { throw error }
+            try Task.checkCancellation()
+            guard isCurrentDial(id, epoch: startEpoch, generation: startGeneration),
+                let current = devices.first(where: { $0.id == id })
+            else {
+                throw CancellationError()
+            }
+            let fresh = try await connect(current)
+            let summary = try await engine.syncWithPeer(
+                peerID: current.id,
+                peerName: current.name,
+                routeKind: fresh.route,
+                client: DeviceLinkClient(session: fresh.session)
+            )
+            seen(id)
+            return summary
+        }
     }
 
     /// Subscribes to remote `sync.changed` push notifications from paired device `id`.
@@ -421,18 +445,30 @@ final class OhmDeviceLinkBridge {
             id: peer.deviceID, name: peer.name, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
             publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope,
             syncGranted: device.syncGranted, routes: device.routes)
-        remember(paired)
+        // Reauthorize and install the freshly paired link before `remember(paired)` notifies
+        // observers so sync subscribers reuse this live session instead of starting a competing
+        // dial that displaces it on the host.
         await peerSyncEngine?.reauthorizePeer(paired.id, syncGranted: paired.syncGranted)
-        if let lastError {
+        guard closeEpoch == epoch else {
             await link.session.close()
-            throw lastError
+            throw CancellationError()
         }
         dialGenerations[paired.id, default: 0] &+= 1
-        links[paired.id] = link
+        dials.removeValue(forKey: paired.id)?.task.cancel()
+        let displaced = links.updateValue(link, forKey: paired.id)
         reachable.insert(paired.id)
-        if unreachable.remove(paired.id) != nil {
-            onChange?()
+        unreachable.remove(paired.id)
+        remember(paired)
+        if let lastError {
+            if links[paired.id]?.session === link.session {
+                links[paired.id] = nil
+            }
+            reachable.remove(paired.id)
+            await link.session.close()
+            await displaced?.session.close()
+            throw lastError
         }
+        await displaced?.session.close()
         guard let shown = pairedDevices.first(where: { $0.id == paired.id }) else { throw Failure.unknownDevice }
         return shown
     }
@@ -528,7 +564,7 @@ final class OhmDeviceLinkBridge {
         let open = links
         links.removeAll()
         reachable.removeAll()
-        for dial in pending.values { dial.cancel() }
+        for dial in pending.values { dial.task.cancel() }
         for link in open.values { await link.session.close() }
     }
 
@@ -565,16 +601,24 @@ final class OhmDeviceLinkBridge {
             reachable.remove(device.id)
         }
         if let pending = dials[device.id] {
-            let link = try await pending.value
+            let link = try await pending.task.value
             guard isCurrentDial(device.id, epoch: epoch, generation: generation) else {
                 throw CancellationError()
             }
-            return link
+            if await link.session.isOpen {
+                return link
+            }
+            if dials[device.id]?.id == pending.id {
+                dials[device.id] = nil
+            }
+            try Task.checkCancellation()
+            return try await connect(device)
         }
+        let dialID = UUID()
         let dial = Task { try await self.dial(device, preSharedSecret: nil) }
-        dials[device.id] = dial
+        dials[device.id] = (id: dialID, task: dial)
         defer {
-            if closeEpoch == epoch, dialGenerations[device.id, default: 0] == generation {
+            if dials[device.id]?.id == dialID {
                 dials[device.id] = nil
             }
         }
@@ -762,7 +806,7 @@ final class OhmDeviceLinkBridge {
     /// Dead or unreachable links are worth one redial; errors the peer
     /// reported are not.
     private static func isTransportFailure(_ error: Error) -> Bool {
-        if error is DecodingError || error is CancellationError { return false }
+        if error is DecodingError || error is CancellationError || error is PeerSyncError { return false }
         guard let linkError = error as? DeviceLinkError else { return true }
         switch linkError {
         case .transportClosed, .peerRevoked, .timeout, .invalidFrame: return true
