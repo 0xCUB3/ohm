@@ -74,6 +74,7 @@ struct OrbitDevicesSettingsPane: View {
     @State private var pairingCode = ""
     @State private var pendingRemoveDevice: BrowserLinkedDevice?
     @State private var pendingCloudSyncAction: CloudSyncConfirmation?
+    @State private var inviteAccess: BrowserDeviceLinkAccess = .askAndTabs
 
     private var sanitizedPairingCode: String {
         pairingCode.filter(\.isNumber)
@@ -107,6 +108,7 @@ struct OrbitDevicesSettingsPane: View {
                             }
                             if let invite = deviceLink.invite {
                                 LabeledContent("Pairing Code", value: invite.code)
+                                LabeledContent("Access", value: invite.access.title)
                                 LabeledContent("Expires") {
                                     Text(invite.expiresAt, style: .timer)
                                         .font(.caption.monospacedDigit())
@@ -126,8 +128,13 @@ struct OrbitDevicesSettingsPane: View {
                                     }
                                 }
                             } else {
+                                Picker("Invite Access", selection: $inviteAccess) {
+                                    ForEach(BrowserDeviceLinkAccess.allCases) { access in
+                                        Label(access.title, systemImage: access.symbol).tag(access)
+                                    }
+                                }
                                 Button("Show Pairing Invite") {
-                                    Task { await deviceLink.beginPairing() }
+                                    Task { await deviceLink.beginPairing(access: inviteAccess) }
                                 }
                             }
                         }
@@ -287,6 +294,7 @@ struct OrbitDevicesSettingsPane: View {
                                     .labelsHidden()
                                     .pickerStyle(.menu)
                                     .fixedSize()
+                                    .help("What \(device.name) can do on this Mac")
                                 }
                                 Button("Remove", role: .destructive) {
                                     pendingRemoveDevice = device

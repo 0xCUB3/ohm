@@ -556,6 +556,9 @@ final class OhmMacExternalAgentHost {
                 ]
             }
             let grantsPeerSync = params["enableSync"] as? Bool == true
+            let access: BrowserDeviceLinkAccess =
+                (params["access"] as? String) == BrowserDeviceLinkAccess.tabsOnly.rawValue
+                ? .tabsOnly : .askAndTabs
             let summary =
                 grantsPeerSync
                 ? String(localized: "Create a pairing invite that grants Direct Sync")
@@ -576,7 +579,7 @@ final class OhmMacExternalAgentHost {
             if grantsPeerSync && !deviceLink.isPeerSyncEnabled {
                 await deviceLink.setPeerSyncEnabled(true)
             }
-            await deviceLink.beginPairing(grantsPeerSync: grantsPeerSync)
+            await deviceLink.beginPairing(grantsPeerSync: grantsPeerSync, access: access)
             guard let invite = deviceLink.invite else {
                 return ["ok": false, "error": "Could not create a pairing invite."]
             }
@@ -588,6 +591,7 @@ final class OhmMacExternalAgentHost {
                 "expiresAt": iso.string(from: invite.expiresAt),
                 "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
                 "grantsPeerSync": grantsPeerSync,
+                "access": access.rawValue,
             ]
             if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
             if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }

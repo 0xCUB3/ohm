@@ -11,6 +11,12 @@
       "category": "fixed",
       "platforms": ["mac"],
       "message": "Fixed two-line thread rows in the Ask sidebar clipping the second line."
+    },
+    {
+      "id": "device-link-ask-access-requests-and-invite-access",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Let pairing invites grant Run Ask & Tabs access by default (configurable in Devices Settings) and let linked devices request Run Ask & Tabs access or copy the host CLI command directly from Ask."
     }
   ]
 }

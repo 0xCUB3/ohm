@@ -240,7 +240,7 @@ final class OhmDeviceLinkBridge {
             let device = LinkedDevice(
                 id: invite.hostID, name: invite.hostName, kind: invite.hostKind,
                 publicKeyFingerprint: invite.fingerprint,
-                publicKeyData: Data(base64Encoded: invite.publicKeyBase64) ?? Data(), grantedScope: .tabsOnly,
+                publicKeyData: Data(base64Encoded: invite.publicKeyBase64) ?? Data(), grantedScope: .approve,
                 syncGranted: grantSync,
                 routes: invite.allRoutes)
             return try await pair(device, preSharedSecret: invite.preSharedSecretData)
@@ -408,7 +408,7 @@ final class OhmDeviceLinkBridge {
     func link(nearby id: String, code: String) async throws -> BrowserLinkedDevice {
         guard let candidate = candidates[id] else { throw Failure.unknownDevice }
         let device = LinkedDevice(
-            name: candidate.name, kind: candidate.kind, publicKeyFingerprint: "", grantedScope: .tabsOnly,
+            name: candidate.name, kind: candidate.kind, publicKeyFingerprint: "", grantedScope: .approve,
             routes: [candidate.route])
         return try await pair(device, preSharedSecret: DeviceInvitePayload.codeOnlyPSK(code))
     }
@@ -496,6 +496,10 @@ final class OhmDeviceLinkBridge {
         -> RemoteProviderSettingsSnapshot
     {
         try await call(id) { try await $0.updateProviderSettings(patch) }
+    }
+
+    func requestAskAccess(on id: UUID) async throws -> RemoteAccessUpgradeResponse {
+        try await call(id, retryOnTransportError: true) { try await $0.requestAskAccess() }
     }
 
     /// Runs `body` against device `id`'s link, dialing it first when needed.

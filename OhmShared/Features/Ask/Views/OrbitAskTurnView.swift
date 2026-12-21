@@ -26,11 +26,17 @@ struct OrbitAskTurnView: View {
     var onRevealMemoryPath: ((String) -> Void)? = nil
     var onForgetMemory: ((String) -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
+    var remoteHostName: String? = nil
+    var isRequestingRemoteAccess: Bool = false
+    var hostAccessCommand: String? = nil
+    var onRequestRemoteAccess: (() async -> (approved: Bool, message: String?))? = nil
     var showsShareButton: Bool = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
     @State private var isActionCopied = false
+    @State private var isHostCommandCopied = false
+    @State private var accessRequestNote: String?
 
     private var isSteered: Bool { turn.isSteered || isSteeredTurn }
     private var showsTimeline: Bool { turn.state.isRunning || turn.hasWorkLog }
@@ -44,6 +50,14 @@ struct OrbitAskTurnView: View {
     }
 
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
+
+    private func isRemoteAccessPermissionError(_ message: String) -> Bool {
+        guard isRemoteHost else { return false }
+        return message.contains("Run Ask & Tabs")
+            || message.contains("Tabs Only")
+            || message.contains("Tabs & Read Ask")
+            || (message.hasPrefix("Requires ") && message.contains(" access"))
+    }
 
     // MARK: - Body
 
@@ -270,6 +284,7 @@ struct OrbitAskTurnView: View {
         case .running, .done:
             EmptyView()
         case .failed(let message):
+            let isRemoteAccessError = isRemoteAccessPermissionError(message)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
@@ -281,15 +296,63 @@ struct OrbitAskTurnView: View {
                         .lineLimit(3)
                         .textSelection(.enabled)
                 }
+                if let accessRequestNote, !accessRequestNote.isEmpty {
+                    Text(verbatim: accessRequestNote)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
                 HStack(spacing: 8) {
+                    if isRemoteAccessError, let onRequestRemoteAccess {
+                        Button {
+                            accessRequestNote = nil
+                            Task {
+                                let outcome = await onRequestRemoteAccess()
+                                if outcome.approved, outcome.message == nil {
+                                    retry?()
+                                } else {
+                                    accessRequestNote = outcome.message
+                                }
+                            }
+                        } label: {
+                            if isRequestingRemoteAccess {
+                                HStack(spacing: 5) {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                                    Text("Waiting for \(remoteHostName ?? "host Mac")…")
+                                }
+                            } else {
+                                Text("Request Access")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(isRequestingRemoteAccess)
+                    }
                     if let retry {
                         Button("Retry", action: retry)
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                            .disabled(retryBlocker != nil)
+                            .disabled(retryBlocker != nil || isRequestingRemoteAccess)
                             .help(retryBlocker ?? "")
                     }
-                    if let onOpenSettings {
+                    if isRemoteAccessError, let hostAccessCommand {
+                        Button {
+                            OrbitAskMarkdownView.copyString(hostAccessCommand)
+                            isHostCommandCopied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(2))
+                                isHostCommandCopied = false
+                            }
+                        } label: {
+                            Label(
+                                isHostCommandCopied ? "Copied Command" : "Copy Host Command",
+                                systemImage: isHostCommandCopied ? "checkmark" : "terminal"
+                            )
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(hostAccessCommand)
+                    } else if let onOpenSettings {
                         Button("Open Settings", action: onOpenSettings)
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -624,6 +687,8 @@ extension OrbitAskTurnView {
         let isRemoteTurn = isRemoteHost || turn.remoteMessageID != nil
         let threadID = thread.id
         let turnID = turn.id
+        let remoteHostID = thread.hostDeviceID
+        let remoteHostName = remoteHostID.flatMap { id in ask.hosts.first { $0.id == id }?.name }
         self.init(
             turn: turn,
             isSteeredTurn: turn.isSteered,
@@ -647,6 +712,12 @@ extension OrbitAskTurnView {
             onRevealMemoryPath: isRemoteTurn ? nil : onRevealMemoryPath,
             onForgetMemory: turn.remoteMessageID == nil ? onForgetMemory : nil,
             onOpenSettings: onOpenSettings,
+            remoteHostName: remoteHostName,
+            isRequestingRemoteAccess: remoteHostID.map { ask.requestingAccessHostIDs.contains($0) } ?? false,
+            hostAccessCommand: isRemoteHost ? ask.hostAccessGrantCommand : nil,
+            onRequestRemoteAccess: remoteHostID.map { hostID in
+                { await ask.requestRemoteAskAccess(for: hostID) }
+            },
             showsShareButton: showsShareButton
         )
     }

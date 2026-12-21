@@ -66,6 +66,7 @@ final class AskSessionStore {
     private(set) var remoteProvidersByHost: [UUID: [BrowserAskProvider]] = [:]
     private(set) var remoteDefaultsByHost: [UUID: (providerID: String?, modelID: String?, effortID: String?)] = [:]
     private(set) var refreshingRemoteHosts: Set<UUID> = []
+    private(set) var requestingAccessHostIDs: Set<UUID> = []
     private(set) var isRefreshingProviders = false
     /// Whether this Mac has looked for its agents since Ask opened.
     private(set) var hasFoundProviders = false
@@ -89,13 +90,28 @@ final class AskSessionStore {
     /// Whether this device runs Ask itself, which only a Mac does.
     var runsLocally: Bool { local != nil }
 
+    /// Local device display name used in host menus and host-side CLI commands.
+    var localHostDisplayName: String {
+        #if os(macOS)
+            let rawName = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (rawName?.isEmpty == false ? rawName : nil) ?? String(localized: "This Mac")
+        #else
+            return String(localized: "This Device")
+        #endif
+    }
+
+    /// Shell-safe command to grant this device `Run Ask & Tabs` access on a host Mac.
+    var hostAccessGrantCommand: String {
+        let escaped = localHostDisplayName.replacingOccurrences(of: "'", with: "'\\''")
+        return "ohm devices access '\(escaped)' ask"
+    }
+
     /// This Mac, when it runs Ask, then the paired Macs.
     var hosts: [BrowserAskHost] {
         let localName: String
         let localSymbol: String
         #if os(macOS)
-            let rawName = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            localName = (rawName?.isEmpty == false ? rawName : nil) ?? String(localized: "This Mac")
+            localName = localHostDisplayName
             localSymbol = localName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
         #else
             localName = String(localized: "This Mac")
@@ -351,6 +367,21 @@ final class AskSessionStore {
         guard let snapshot = try? await deviceLink.bridge.providerSettings(on: hostID, forceRefresh: forceRefresh)
         else { return }
         cacheRemoteProviders(from: snapshot, for: hostID)
+    }
+
+    /// Sends a live `Run Ask & Tabs` access request to paired Mac `hostID`, which asks that Mac's owner to approve.
+    func requestRemoteAskAccess(for hostID: UUID) async -> (approved: Bool, message: String?) {
+        guard !requestingAccessHostIDs.contains(hostID) else {
+            return (false, String(localized: "Already waiting for approval on the host Mac."))
+        }
+        requestingAccessHostIDs.insert(hostID)
+        defer { requestingAccessHostIDs.remove(hostID) }
+        do {
+            let response = try await deviceLink.bridge.requestAskAccess(on: hostID)
+            return (response.approved, response.message)
+        } catch {
+            return (false, error.localizedDescription)
+        }
     }
 
     private func cacheRemoteProviders(from snapshot: RemoteProviderSettingsSnapshot, for hostID: UUID) {

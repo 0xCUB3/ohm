@@ -709,6 +709,18 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
     }
 }
 
+public struct RemoteAccessUpgradeResponse: Codable, Sendable, Equatable {
+    public let approved: Bool
+    public let grantedScope: DeviceLinkScope
+    public let message: String?
+
+    public init(approved: Bool, grantedScope: DeviceLinkScope, message: String? = nil) {
+        self.approved = approved
+        self.grantedScope = grantedScope
+        self.message = message
+    }
+}
+
 public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID
     public let turnID: String?
@@ -984,6 +996,15 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "agents", method: "stop", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.stop failed") }
         return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true
+    }
+
+    public func requestAskAccess(timeoutSeconds: Double = 65.0) async throws -> RemoteAccessUpgradeResponse {
+        let reply = try await session.invoke(
+            capability: "agents", method: "requestAccess", timeoutSeconds: timeoutSeconds)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.requestAccess failed")
+        }
+        return try JSONDecoder().decode(RemoteAccessUpgradeResponse.self, from: reply.payload)
     }
 
     public func fetchProviderSettings(forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {

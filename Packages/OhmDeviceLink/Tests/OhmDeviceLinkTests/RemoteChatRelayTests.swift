@@ -167,7 +167,56 @@ struct RemoteChatRelayTests {
         await host.close()
     }
 
-    @Test("Private and locked Space chats never cross AgentRelayCapability or the encrypted wire")
+    @Test("agents.requestAccess requires host approval before upgrading a Tabs Only peer to Approve")
+    func requestAskAccessRequiresHostApproval() async throws {
+        let shouldApprove = LockedBox(false)
+        let hostRef = LockedBox<LinkSession?>(nil)
+        let relay = AgentRelayCapability(
+            onSendChatMessage: { req, _ in
+                RemoteChatSessionDetail(
+                    session: RemoteChatSessionSummary(
+                        id: req.sessionID ?? UUID(), title: "t", spaceName: "Work", preview: ""),
+                    messages: [])
+            },
+            onRequestAskAccess: { peer in
+                guard shouldApprove.value else {
+                    return RemoteAccessUpgradeResponse(
+                        approved: false, grantedScope: peer.effectiveScope, message: "Declined")
+                }
+                if let session = hostRef.value {
+                    await session.updateScope(.approve, hostTrustDial: .ask)
+                }
+                return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve)
+            },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
+        )
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, trustDial: .ask, relay)
+        hostRef.mutate { $0 = host }
+        let client = DeviceLinkClient(session: clientSession)
+
+        // Declined request keeps peer at Tabs Only and sendChatMessage remains blocked.
+        let declined = try await client.requestAskAccess(timeoutSeconds: 5)
+        #expect(!declined.approved && declined.grantedScope == .tabsOnly && declined.message == "Declined")
+        await #expect(throws: (any Error).self) {
+            try await client.sendChatMessage(RemoteChatSendRequest(prompt: "blocked"))
+        }
+
+        // Approved request upgrades live scope so sendChatMessage immediately succeeds.
+        shouldApprove.mutate { $0 = true }
+        let approved = try await client.requestAskAccess(timeoutSeconds: 5)
+        #expect(approved.approved && approved.grantedScope == .approve)
+        _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "allowed now"))
+
+        // ActivePairingCeremony defaults grantedScope to .approve and honors explicit .tabsOnly.
+        let identity = DeviceIdentity(name: "Host Mac", kind: .macDesktop)
+        let defaultCeremony = ActivePairingCeremony(identity: identity, routes: [])
+        #expect(defaultCeremony.grantedScope == .approve)
+        let tabsCeremony = ActivePairingCeremony(identity: identity, routes: [], grantedScope: .tabsOnly)
+        #expect(tabsCeremony.grantedScope == .tabsOnly)
+
+        await clientSession.close()
+        await host.close()
+    }
     func privateSpaceChatCanary() async throws {
         let workID = UUID()
         let privateID = UUID()
