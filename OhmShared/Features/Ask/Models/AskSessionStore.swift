@@ -62,6 +62,11 @@ final class AskSessionStore {
     private(set) var queuedFollowUpsByThreadID: [UUID: [QueuedAskFollowUp]] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
+    /// Cached agents/models discovered on each paired Mac over Device Link.
+    private(set) var remoteProvidersByHost: [UUID: [BrowserAskProvider]] = [:]
+    private(set) var remoteDefaultsByHost: [UUID: (providerID: String?, modelID: String?, effortID: String?)] = [:]
+    private(set) var refreshingRemoteHosts: Set<UUID> = []
+    private(set) var requestingAccessHostIDs: Set<UUID> = []
     private(set) var isRefreshingProviders = false
     /// Whether this Mac has looked for its agents since Ask opened.
     private(set) var hasFoundProviders = false
@@ -85,10 +90,35 @@ final class AskSessionStore {
     /// Whether this device runs Ask itself, which only a Mac does.
     var runsLocally: Bool { local != nil }
 
+    /// Local device display name used in host menus and host-side CLI commands.
+    var localHostDisplayName: String {
+        #if os(macOS)
+            let rawName = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (rawName?.isEmpty == false ? rawName : nil) ?? String(localized: "This Mac")
+        #else
+            return String(localized: "This Device")
+        #endif
+    }
+
+    /// Shell-safe command to grant this device `Run Ask & Tabs` access on a host Mac.
+    var hostAccessGrantCommand: String {
+        let escaped = localHostDisplayName.replacingOccurrences(of: "'", with: "'\\''")
+        return "ohm devices access '\(escaped)' ask"
+    }
+
     /// This Mac, when it runs Ask, then the paired Macs.
     var hosts: [BrowserAskHost] {
+        let localName: String
+        let localSymbol: String
+        #if os(macOS)
+            localName = localHostDisplayName
+            localSymbol = localName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
+        #else
+            localName = String(localized: "This Mac")
+            localSymbol = "desktopcomputer"
+        #endif
         let thisMac = BrowserAskHost(
-            id: nil, name: String(localized: "This Mac"), symbol: "desktopcomputer", isReachable: true)
+            id: nil, name: localName, symbol: localSymbol, isReachable: true)
         let local = runsLocally ? [thisMac] : []
         return local
             + deviceLink.pairedMacs.map {
@@ -242,6 +272,7 @@ final class AskSessionStore {
             let name = deviceLink.pairedMacs.first(where: { $0.id == macID })?.name ?? "Linked Mac"
             do {
                 let snapshot = try await deviceLink.bridge.providerSettings(on: macID, forceRefresh: forceRefresh)
+                cacheRemoteProviders(from: snapshot, for: macID)
                 return (snapshot, nil)
             } catch {
                 return (nil, "\(name) is offline or unreachable.")
@@ -304,6 +335,116 @@ final class AskSessionStore {
 
     func provider(_ id: String?) -> BrowserAskProvider? {
         id.flatMap { id in providers.first { $0.id == id } }
+    }
+
+    func providers(for hostDeviceID: UUID?) -> [BrowserAskProvider] {
+        guard let hostDeviceID else { return providers }
+        return remoteProvidersByHost[hostDeviceID] ?? []
+    }
+
+    func provider(_ id: String?, for hostDeviceID: UUID?) -> BrowserAskProvider? {
+        let list = providers(for: hostDeviceID)
+        return id.flatMap { target in list.first { $0.id == target } }
+    }
+
+    func defaultSelection(for hostDeviceID: UUID?) -> (providerID: String?, modelID: String?, effortID: String?) {
+        guard let hostDeviceID else {
+            return (defaultProviderID, defaultModelID, defaultEffortID)
+        }
+        if let cached = remoteDefaultsByHost[hostDeviceID] {
+            return cached
+        }
+        let list = providers(for: hostDeviceID)
+        let chosen = list.first(where: \.isReady) ?? list.first
+        return (chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID)
+    }
+
+    /// Loads the installed agents, models, and effort levels offered by paired Mac `hostID`.
+    func refreshRemoteProviders(for hostID: UUID, forceRefresh: Bool = false) async {
+        guard !refreshingRemoteHosts.contains(hostID) || forceRefresh else { return }
+        refreshingRemoteHosts.insert(hostID)
+        defer { refreshingRemoteHosts.remove(hostID) }
+        guard let snapshot = try? await deviceLink.bridge.providerSettings(on: hostID, forceRefresh: forceRefresh)
+        else { return }
+        cacheRemoteProviders(from: snapshot, for: hostID)
+    }
+
+    /// Sends a live `Run Ask & Tabs` access request to paired Mac `hostID`, which asks that Mac's owner to approve.
+    func requestRemoteAskAccess(for hostID: UUID) async -> (approved: Bool, message: String?) {
+        guard !requestingAccessHostIDs.contains(hostID) else {
+            return (false, String(localized: "Already waiting for approval on the host Mac."))
+        }
+        requestingAccessHostIDs.insert(hostID)
+        defer { requestingAccessHostIDs.remove(hostID) }
+        do {
+            let response = try await deviceLink.bridge.requestAskAccess(on: hostID)
+            return (response.approved, response.message)
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    private func cacheRemoteProviders(from snapshot: RemoteProviderSettingsSnapshot, for hostID: UUID) {
+        let mapped = Self.browserProviders(from: snapshot)
+        remoteProvidersByHost[hostID] = mapped
+        let chosen =
+            snapshot.defaultProviderID.flatMap { id in mapped.first { $0.id == id } }
+            ?? mapped.first(where: \.isReady)
+            ?? mapped.first
+        let status = chosen.flatMap { provider in snapshot.providers.first { $0.id == provider.id } }
+        let chosenModel =
+            chosen?.models.first { $0.id == status?.defaultModelID } ?? chosen?.defaultModel
+        let chosenEffort = status?.defaultEffortID ?? chosenModel?.defaultEffortID
+        let existing = remoteDefaultsByHost[hostID]
+        let keepsExisting =
+            existing?.providerID != nil && mapped.contains(where: { $0.id == existing?.providerID })
+        let effectiveDefaults: (providerID: String?, modelID: String?, effortID: String?) =
+            keepsExisting
+            ? (existing?.providerID, existing?.modelID, existing?.effortID)
+            : (chosen?.id, chosenModel?.id, chosenEffort)
+        remoteDefaultsByHost[hostID] = effectiveDefaults
+
+        for index in threads.indices where threads[index].hostDeviceID == hostID && !threads[index].isRunning {
+            let currentProviderID = threads[index].providerID
+            let validOnHost = currentProviderID != nil && mapped.contains(where: { $0.id == currentProviderID })
+            if !validOnHost {
+                threads[index].providerID = effectiveDefaults.providerID
+                threads[index].modelID = effectiveDefaults.modelID
+                threads[index].effortID = effectiveDefaults.effortID
+            }
+        }
+    }
+
+    static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
+        snapshot.providers.compactMap { status in
+            guard status.isInstalled, status.isEnabled else { return nil }
+            let models = status.models.map { model in
+                let isDefault =
+                    status.defaultModelID != nil
+                    ? (model.id == status.defaultModelID)
+                    : model.isDefault
+                let effortID = (isDefault ? status.defaultEffortID : nil) ?? model.defaultEffortID
+                return BrowserAskModel(
+                    id: model.id,
+                    title: model.title,
+                    efforts: model.efforts.map { BrowserAskEffort(id: $0.id, title: $0.title) },
+                    defaultEffortID: effortID,
+                    isDefault: isDefault
+                )
+            }
+            let title =
+                status.displayNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? (status.displayNameOverride ?? status.title)
+                : status.title
+            return BrowserAskProvider(
+                id: status.id,
+                title: title,
+                symbol: status.symbol,
+                models: models,
+                isReady: status.isReadyToRun,
+                status: status.isReadyToRun ? nil : status.compactStatusLine
+            )
+        }
     }
 
     /// Whether this Mac's agent `providerID` can answer, or any of its agents
@@ -410,12 +551,17 @@ final class AskSessionStore {
         } else {
             threadID = UUID()
         }
+        let resolvedHostID = runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id
+        let defaults = defaultSelection(for: resolvedHostID)
         let thread = BrowserAskThread(
             id: threadID, title: String(localized: "New Thread"),
-            hostDeviceID: runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id,
-            workspacePath: workspacePath, providerID: defaultProviderID, modelID: defaultModelID,
-            effortID: defaultEffortID)
+            hostDeviceID: resolvedHostID,
+            workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
+            effortID: defaults.effortID)
         threads.insert(thread, at: 0)
+        if let resolvedHostID, remoteProvidersByHost[resolvedHostID] == nil {
+            Task { [weak self] in await self?.refreshRemoteProviders(for: resolvedHostID) }
+        }
         if shouldAdopt {
             if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
             if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
@@ -783,27 +929,39 @@ final class AskSessionStore {
         guard thread(id)?.isRunning == false else { return }
         let changedHost = thread(id)?.hostDeviceID != hostDeviceID
         if changedHost { clearedWorkspaces.remove(id) }
+        let defaults = defaultSelection(for: hostDeviceID)
         update(id) {
             if $0.hostDeviceID != nil, $0.hostDeviceID != hostDeviceID {
                 $0 = $0.archived
             }
             if $0.hostDeviceID != hostDeviceID {
                 $0.workspacePath = nil
+                $0.providerID = defaults.providerID
+                $0.modelID = defaults.modelID
+                $0.effortID = defaults.effortID
             }
             $0.hostDeviceID = hostDeviceID
             $0.remoteSessionID = nil
         }
+        if let hostDeviceID, remoteProvidersByHost[hostDeviceID] == nil {
+            Task { [weak self] in await self?.refreshRemoteProviders(for: hostDeviceID) }
+        }
     }
 
     func setModel(providerID: String?, modelID: String?, effortID: String?, for id: UUID) {
+        let targetHostID = thread(id)?.hostDeviceID
         update(id) {
             $0.providerID = providerID
             $0.modelID = modelID
             $0.effortID = effortID
         }
-        defaultProviderID = providerID
-        defaultModelID = modelID
-        defaultEffortID = effortID
+        if let targetHostID {
+            remoteDefaultsByHost[targetHostID] = (providerID, modelID, effortID)
+        } else {
+            defaultProviderID = providerID
+            defaultModelID = modelID
+            defaultEffortID = effortID
+        }
     }
 
     // MARK: - Actions - Turns
@@ -839,9 +997,12 @@ final class AskSessionStore {
             }
         }
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
-        let turnProviderID = thread.providerID ?? defaultProviderID
-        let turnModelID = thread.modelID ?? defaultModelID
-        let turnModelTitle = initialModelTitle(providerID: turnProviderID, modelID: turnModelID)
+        let hostDefaults = defaultSelection(for: thread.hostDeviceID)
+        let turnProviderID = thread.providerID ?? hostDefaults.providerID
+        let turnModelID = thread.modelID ?? hostDefaults.modelID
+        let turnEffortID = thread.effortID ?? hostDefaults.effortID
+        let turnModelTitle = initialModelTitle(
+            providerID: turnProviderID, modelID: turnModelID, hostDeviceID: thread.hostDeviceID)
         let turn = BrowserAskTurn(
             id: turnID ?? UUID(), prompt: prompt, providerID: turnProviderID, modelID: turnModelID,
             modelTitle: turnModelTitle, attachedPage: page, isSteered: replaced != nil, attachments: attachments)
@@ -858,8 +1019,8 @@ final class AskSessionStore {
         beginLease(id)
         let request = BrowserAskTurnRequest(
             threadID: id, turnID: turn.id, prompt: page?.modelPrompt(for: prompt) ?? prompt,
-            steer: replaced != nil, providerID: thread.providerID,
-            modelID: thread.modelID, effortID: thread.effortID, workspacePath: thread.workspacePath,
+            steer: replaced != nil, providerID: turnProviderID,
+            modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
             clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
             remoteSessionID: thread.remoteSessionID, page: page, boundTabID: thread.boundTabID,
             spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns)
@@ -1487,7 +1648,8 @@ final class AskSessionStore {
     /// the device named isn't one.
     func hostTurn(
         sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
-        page: BrowserAskPageContext?, turnID: UUID? = nil
+        page: BrowserAskPageContext?, turnID: UUID? = nil,
+        providerID: String? = nil, modelID: String? = nil, effortID: String? = nil
     ) -> BrowserAskThread? {
         guard runsLocally else { return nil }
         if let workspacePath, !Self.isFolder(workspacePath) { return nil }
@@ -1497,10 +1659,19 @@ final class AskSessionStore {
                 return existing
             }
             id = sessionID
+            if providerID != nil || modelID != nil || effortID != nil {
+                update(id) {
+                    if let providerID { $0.providerID = providerID }
+                    if let modelID { $0.modelID = modelID }
+                    if let effortID { $0.effortID = effortID }
+                }
+            }
         } else {
             var thread = BrowserAskThread(
-                id: sessionID ?? UUID(), title: Self.title(for: prompt), providerID: defaultProviderID,
-                modelID: defaultModelID, effortID: defaultEffortID)
+                id: sessionID ?? UUID(), title: Self.title(for: prompt),
+                providerID: providerID ?? defaultProviderID,
+                modelID: modelID ?? defaultModelID,
+                effortID: effortID ?? defaultEffortID)
             thread.workspacePath = workspacePath
             threads.insert(thread, at: 0)
             id = thread.id
@@ -1789,8 +1960,8 @@ final class AskSessionStore {
         return line.count > 60 ? String(line.prefix(59)) + "…" : line
     }
 
-    private func initialModelTitle(providerID: String?, modelID: String?) -> String? {
-        let provider = provider(providerID)
+    private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {
+        let provider = provider(providerID, for: hostDeviceID)
         let model = provider?.models.first { $0.id == modelID } ?? provider?.defaultModel
         return model?.title
     }

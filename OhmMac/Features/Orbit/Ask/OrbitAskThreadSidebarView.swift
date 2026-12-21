@@ -20,6 +20,7 @@ struct OrbitAskThreadSidebar: View {
     @FocusState private var searchFieldFocused: Bool
     @FocusState private var renamingFieldFocused: Bool
     @State private var searchText = ""
+    @State private var hoveredThreadID: UUID?
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
@@ -29,14 +30,6 @@ struct OrbitAskThreadSidebar: View {
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
     private var showHost: Bool { ask.hosts.count > 1 }
-    private var selectionBinding: Binding<UUID?> {
-        Binding(
-            get: { selectedThreadID },
-            set: { newID in
-                if let newID { onSelect(newID) }
-            }
-        )
-    }
 
     // MARK: - Body
 
@@ -59,33 +52,32 @@ struct OrbitAskThreadSidebar: View {
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    List(selection: selectionBinding) {
-                        if !currentBuckets.pinned.isEmpty {
-                            Section("Pinned", isExpanded: $pinnedExpanded) {
-                                ForEach(currentBuckets.pinned) { threadRow($0) }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            if !currentBuckets.pinned.isEmpty {
+                                threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
+                            }
+                            if !currentBuckets.active.isEmpty {
+                                threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
+                            }
+                            if !currentBuckets.working.isEmpty {
+                                threadSection(
+                                    "Working (\(currentBuckets.working.count))",
+                                    isExpanded: $workingExpanded,
+                                    items: currentBuckets.working
+                                )
+                            }
+                            if !currentBuckets.settled.isEmpty {
+                                threadSection(
+                                    "Done (\(currentBuckets.settled.count))",
+                                    isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true),
+                                    items: currentBuckets.settled
+                                )
                             }
                         }
-                        if !currentBuckets.active.isEmpty {
-                            Section("Active", isExpanded: $activeExpanded) {
-                                ForEach(currentBuckets.active) { threadRow($0) }
-                            }
-                        }
-                        if !currentBuckets.working.isEmpty {
-                            Section("Working (\(currentBuckets.working.count))", isExpanded: $workingExpanded) {
-                                ForEach(currentBuckets.working) { threadRow($0) }
-                            }
-                        }
-                        if !currentBuckets.settled.isEmpty {
-                            Section(
-                                "Done (\(currentBuckets.settled.count))",
-                                isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true)
-                            ) {
-                                ForEach(currentBuckets.settled) { threadRow($0) }
-                            }
-                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
                     }
-                    .listStyle(.sidebar)
-                    .scrollContentBackground(.hidden)
                 }
 
                 if recentlySettledID != nil {
@@ -106,38 +98,14 @@ struct OrbitAskThreadSidebar: View {
             Text("Threads").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
             Spacer(minLength: 0)
 
-            if showHost {
-                Menu {
-                    ForEach(ask.hosts, id: \.id) { host in
-                        Button {
-                            onNewThread(host.id, nil)
-                        } label: {
-                            Label(
-                                host.isReachable ? host.name : "\(host.name) (Offline)",
-                                systemImage: host.symbol
-                            )
-                        }
-                        .disabled(!host.isReachable && !host.isLocal)
-                    }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    newThreadIcon
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("New Thread")
-                .help("New Thread")
-            } else {
-                Button {
-                    onNewThread(nil, nil)
-                } label: {
-                    newThreadIcon
-                }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
-                .accessibilityLabel("New Thread")
-                .help("New Thread")
+            Button {
+                onNewThread(nil, nil)
+            } label: {
+                newThreadIcon
             }
+            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.94, showsHoverFill: true))
+            .accessibilityLabel("New Thread")
+            .help("New Thread")
         }
         .padding(.leading, 12)
         .padding(.trailing, 8)
@@ -189,6 +157,35 @@ struct OrbitAskThreadSidebar: View {
     }
 
     @ViewBuilder
+    private func threadSection(_ title: String, isExpanded: Binding<Bool>, items: [BrowserAskThread]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                    isExpanded.wrappedValue.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(verbatim: title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded.wrappedValue {
+                ForEach(items) { threadRow($0) }
+            }
+        }
+    }
+
+    @ViewBuilder
     private func threadRow(_ item: BrowserAskThread) -> some View {
         if renamingThreadID == item.id {
             HStack(spacing: 6) {
@@ -204,15 +201,41 @@ struct OrbitAskThreadSidebar: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
             }
-            .tag(item.id)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
         } else {
-            OrbitAskSidebarRowContent(
-                snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
-                showHost: showHost,
-                isSelected: item.id == selectedThreadID
-            )
-            .padding(.vertical, 2)
-            .tag(item.id)
+            let isSelected = item.id == selectedThreadID
+            let isHovered = item.id == hoveredThreadID
+            Button {
+                onSelect(item.id)
+            } label: {
+                OrbitAskSidebarRowContent(
+                    snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
+                    showHost: showHost,
+                    isSelected: isSelected,
+                    isHovered: isHovered
+                )
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    isSelected
+                        ? Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.085)
+                        : isHovered
+                            ? Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
+                            : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                if hovering {
+                    hoveredThreadID = item.id
+                } else if hoveredThreadID == item.id {
+                    hoveredThreadID = nil
+                }
+            }
             .contextMenu {
                 Group {
                     if item.canSettle || item.isSettled {

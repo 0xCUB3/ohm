@@ -188,9 +188,8 @@ private struct OrbitAskTabContent: View {
             : nil
     }
     private var host: BrowserAskHost? { ask.host(of: thread) }
-    private var hasOnlineLinkedMac: Bool { ask.hosts.contains { !$0.isLocal && $0.isReachable } }
     private var trimmedPrompt: String { ask.draft(for: thread?.id).trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isUniversalNewTab: Bool { !isDrawer && (thread?.turns.isEmpty ?? true) }
+    private var isUniversalNewTab: Bool { !isDrawer && (thread?.turns.isEmpty ?? true) && (host?.isLocal ?? true) }
     private var favoriteTabs: [TabStateModel] {
         guard isUniversalNewTab, trimmedPrompt.isEmpty, let model, !model.selectedSpaceIsLocked else { return [] }
         return Array((model.browser.shownSpace?.shownPins ?? []).prefix(6))
@@ -296,10 +295,6 @@ private struct OrbitAskTabContent: View {
                                 Label(contextLabel, systemImage: "folder")
                                     .font(.system(size: 12))
                                     .foregroundStyle(.secondary)
-                            } else if let host, !host.isLocal {
-                                Label(host.name, systemImage: host.symbol)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.secondary)
                             }
                             composerBar(dropdownMaxHeight: availableDropdownHeight)
                                 .frame(width: width)
@@ -399,6 +394,10 @@ private struct OrbitAskTabContent: View {
                 if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
             }
         }
+        .task(id: host?.id) {
+            guard let hostID = host?.id, ask.remoteProvidersByHost[hostID] == nil else { return }
+            await ask.refreshRemoteProviders(for: hostID)
+        }
         .task(id: isDrawer ? isDrawerPresented : true) {
             guard !isDrawer || isDrawerPresented else {
                 isComposerFocused = false
@@ -489,17 +488,6 @@ private struct OrbitAskTabContent: View {
             }
 
             Spacer(minLength: 8)
-
-            if hasOnlineLinkedMac {
-                OrbitAskHostMenu(
-                    ask: ask,
-                    selectedHostID: thread?.hostDeviceID,
-                    isDisabled: thread?.isRunning == true
-                ) { hostID in
-                    ask.setHost(hostID, for: ensureActiveThread().id)
-                }
-                .padding(.trailing, 4)
-            }
 
             OrbitButton(
                 systemImage: "square.and.pencil",

@@ -21,6 +21,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private unowned let application: BrowserMacApplication
     private let bridge: OhmDeviceLinkBridge
     private let ask: @MainActor () -> AskSessionStore?
+    private let accessApprovals = BrowserAgentApprovals()
+    private var pendingAccessRequests: Set<String> = []
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
@@ -63,20 +65,28 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     func stop() async {
         isHosting = false
         listeningPort = nil
+        accessApprovals.dismissAll()
+        pendingAccessRequests.removeAll()
         removeTrustDialObserver()
         stopEventBroadcaster()
         await server?.stopHosting()
     }
 
-    func beginPairing(grantsPeerSync: Bool = false) async -> BrowserDeviceInvite? {
+    func beginPairing(grantsPeerSync: Bool = false, access: BrowserDeviceLinkAccess = .askAndTabs) async
+        -> BrowserDeviceInvite?
+    {
         guard let server else { return nil }
         let identity = await bridge.identity()
         let port = await server.waitUntilListeningPortReady(timeout: .seconds(2)) ?? listeningPort
         listeningPort = port
         let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
-        let invite = await server.startPairingCeremony(routes: routes, grantsPeerSync: grantsPeerSync)
+        let invite = await server.startPairingCeremony(
+            routes: routes,
+            grantsPeerSync: grantsPeerSync,
+            grantedScope: OhmDeviceLinkBridge.scope(for: access)
+        )
         guard let url = invite.toUniversalURL() else { return nil }
-        return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt)
+        return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt, access: access)
     }
 
     func broadcastSyncChanged() async {
@@ -221,6 +231,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         }
                     }
                     return updated.redactedForRemote()
+                },
+                onRequestAskAccess: { [weak self] peer in
+                    guard let self else {
+                        return RemoteAccessUpgradeResponse(
+                            approved: false, grantedScope: peer.effectiveScope, message: "Host is unavailable.")
+                    }
+                    return await self.requestAskAccess(from: peer)
                 },
                 onRunRemoteAsk: { [weak self] request, _ in
                     await self?.run(request)
@@ -408,7 +425,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page(request.activeTabURL, title: request.activeTabTitle),
-                turnID: requestedTurnID)
+                turnID: requestedTurnID,
+                providerID: request.providerID, modelID: request.modelID, effortID: request.effortID)
         else { return nil }
         return detail(thread)
     }
@@ -525,6 +543,69 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             id: receipt.id, title: receipt.title, filePath: receipt.filePath, scopeLabel: receipt.scopeLabel,
             matchReason: receipt.matchReason, score: receipt.score, excerpt: receipt.excerpt ?? "",
             tokenCost: receipt.tokenCost)
+    }
+
+    /// Prompts the host Mac's owner before upgrading a paired `Tabs & Read Ask` peer to
+    /// `Run Ask & Tabs`. Never auto-approves, even in Hands-Free mode, and never elevates an
+    /// unpaired or revoked device.
+    private func requestAskAccess(from peer: PeerContext) async -> RemoteAccessUpgradeResponse {
+        final class RequestToken: Sendable {}
+
+        guard let existing = bridge.device(fingerprint: peer.publicKeyFingerprint) else {
+            return RemoteAccessUpgradeResponse(
+                approved: false, grantedScope: .tabsOnly, message: String(localized: "Device is not paired."))
+        }
+        if existing.grantedScope >= .approve {
+            return RemoteAccessUpgradeResponse(approved: true, grantedScope: existing.grantedScope)
+        }
+        guard !pendingAccessRequests.contains(existing.publicKeyFingerprint) else {
+            return RemoteAccessUpgradeResponse(
+                approved: false,
+                grantedScope: existing.grantedScope,
+                message: String(localized: "An access request is already waiting on the host Mac.")
+            )
+        }
+        pendingAccessRequests.insert(existing.publicKeyFingerprint)
+        defer { pendingAccessRequests.remove(existing.publicKeyFingerprint) }
+
+        NSApp.requestUserAttention(.informationalRequest)
+        let action = BrowserAgentAction(
+            agentName: existing.name,
+            summary: String(localized: "Allow “\(existing.name)” to run Ask and approve actions on this Mac"),
+            site: "Device Link",
+            isUndoable: true
+        )
+        let token = RequestToken()
+        let allowed = await withTaskCancellationHandler {
+            await accessApprovals.allows(action, for: ObjectIdentifier(token))
+        } onCancel: {
+            Task { @MainActor [accessApprovals] in accessApprovals.withdraw(ObjectIdentifier(token)) }
+        }
+
+        guard allowed, let current = bridge.device(fingerprint: existing.publicKeyFingerprint) else {
+            return RemoteAccessUpgradeResponse(
+                approved: false,
+                grantedScope: existing.grantedScope,
+                message: String(localized: "Request declined on this Mac.")
+            )
+        }
+        guard bridge.setAccess(.askAndTabs, for: current.id) else {
+            return RemoteAccessUpgradeResponse(
+                approved: false,
+                grantedScope: current.grantedScope,
+                message: bridge.lastError?.localizedDescription ?? String(localized: "Could not save access change.")
+            )
+        }
+        let dial = Self.currentTrustDial()
+        await server?.updatePeerScope(id: current.id, scope: .approve, trustDial: dial)
+        let note: String? =
+            dial == .look
+            ? String(
+                localized:
+                    "Access granted, but the host Mac’s Trust Dial is set to Look Only. Switch to Ask or Hands-Free in Settings → AI & Memory to run remote Ask."
+            )
+            : nil
+        return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve, message: note)
     }
 
     /// The ID of turn `id`'s prompt message, which differs from the reply's.

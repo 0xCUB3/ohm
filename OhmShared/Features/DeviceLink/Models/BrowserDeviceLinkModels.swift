@@ -53,6 +53,7 @@ struct BrowserDeviceInvite: Hashable, Sendable {
     let url: URL
     let code: String
     let expiresAt: Date
+    var access: BrowserDeviceLinkAccess = .askAndTabs
 }
 
 /// A tab a paired device shares.
@@ -82,7 +83,7 @@ protocol BrowserDeviceLinkHosting: AnyObject {
     /// Stops listening and closes every device's link.
     func stop() async
     /// Starts a two-minute pairing ceremony and answers its invite.
-    func beginPairing(grantsPeerSync: Bool) async -> BrowserDeviceInvite?
+    func beginPairing(grantsPeerSync: Bool, access: BrowserDeviceLinkAccess) async -> BrowserDeviceInvite?
     func cancelPairing() async
     /// Ends device `id`'s link at once.
     func revoke(_ id: UUID) async

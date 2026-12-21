@@ -1736,6 +1736,103 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testRemoteProvidersMappingModelIsolationAndHostTurnSelection() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let snapshot = RemoteProviderSettingsSnapshot(
+            defaultProviderID: "codex",
+            providers: [
+                RemoteProviderStatus(
+                    id: "codex",
+                    title: "Codex",
+                    displayNameOverride: "Mini Codex",
+                    symbol: "terminal",
+                    isInstalled: true,
+                    isEnabled: true,
+                    authStatus: "authenticated",
+                    defaultModelID: "gpt-5.4",
+                    defaultEffortID: "high",
+                    models: [
+                        RemoteProviderModel(
+                            id: "gpt-5.3",
+                            title: "GPT-5.3",
+                            efforts: [RemoteProviderEffort(id: "low", title: "Low")],
+                            defaultEffortID: "low",
+                            isDefault: true
+                        ),
+                        RemoteProviderModel(
+                            id: "gpt-5.4",
+                            title: "GPT-5.4",
+                            efforts: [
+                                RemoteProviderEffort(id: "medium", title: "Medium"),
+                                RemoteProviderEffort(id: "high", title: "High"),
+                            ],
+                            defaultEffortID: "medium",
+                            isDefault: false
+                        ),
+                    ]
+                ),
+                RemoteProviderStatus(
+                    id: "claude",
+                    title: "Claude",
+                    symbol: "sparkles",
+                    isInstalled: true,
+                    isEnabled: false,
+                    authStatus: "authenticated"
+                ),
+            ]
+        )
+
+        let mapped = AskSessionStore.browserProviders(from: snapshot)
+        XCTAssertEqual(mapped.map(\.id), ["codex"])
+        XCTAssertEqual(mapped.first?.title, "Mini Codex")
+        XCTAssertEqual(mapped.first?.defaultModel?.id, "gpt-5.4")
+        XCTAssertEqual(mapped.first?.defaultModel?.defaultEffortID, "high")
+        XCTAssertEqual(mapped.first?.models.first(where: { $0.id == "gpt-5.3" })?.isDefault, false)
+
+        let localBackend = StubEventStreamBackend(providersList: [
+            BrowserAskProvider(
+                id: "antigravity",
+                title: "Antigravity",
+                symbol: "sparkles",
+                models: [
+                    BrowserAskModel(
+                        id: "gemini-4", title: "Gemini 4", efforts: [], defaultEffortID: nil, isDefault: true)
+                ],
+                isReady: true
+            )
+        ])
+        let store = AskSessionStore(
+            local: localBackend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+        await store.refreshProviders()
+        XCTAssertEqual(store.defaultProviderID, "antigravity")
+
+        let remoteHostID = UUID()
+        let remoteThread = store.startThread(on: remoteHostID)
+        store.setModel(providerID: "codex", modelID: "gpt-5.4", effortID: "high", for: remoteThread.id)
+        XCTAssertEqual(store.defaultProviderID, "antigravity")
+        XCTAssertEqual(store.defaultSelection(for: remoteHostID).providerID, "codex")
+        XCTAssertEqual(store.defaultSelection(for: remoteHostID).modelID, "gpt-5.4")
+        XCTAssertEqual(store.defaultSelection(for: remoteHostID).effortID, "high")
+
+        let hosted = try XCTUnwrap(
+            store.hostTurn(
+                sessionID: nil, prompt: "Check build", steer: false, workspacePath: nil, clearWorkspace: false,
+                page: nil, providerID: "codex", modelID: "gpt-5.4", effortID: "high")
+        )
+        XCTAssertEqual(hosted.providerID, "codex")
+        XCTAssertEqual(hosted.modelID, "gpt-5.4")
+        XCTAssertEqual(hosted.effortID, "high")
+        await localBackend.waitForRun()
+        localBackend.finishStream()
+    }
+
+    @MainActor
     private func makeDeviceLinkFixture() -> DeviceLinkHostFixture {
         let core = OhmKernel.hostingPages()
         let openWebTab = TabState.Seed(

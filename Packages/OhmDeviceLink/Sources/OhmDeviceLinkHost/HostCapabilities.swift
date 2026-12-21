@@ -54,6 +54,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
         @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot?
+    private let onRequestAskAccess: @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse
 
     public init(
         onListChatSessions: @escaping @Sendable () async -> [RemoteChatSessionSummary] = { [] },
@@ -66,6 +67,14 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             @escaping @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot? = {
                 _, _ in nil
             },
+        onRequestAskAccess: @escaping @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse = { peer in
+            RemoteAccessUpgradeResponse(
+                approved: peer.effectiveScope >= .approve,
+                grantedScope: peer.effectiveScope,
+                message: peer.effectiveScope >= .approve
+                    ? nil : "Ask access requests aren’t supported on this host."
+            )
+        },
         onRunRemoteAsk: @escaping @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     ) {
         self.onRunRemoteAsk = onRunRemoteAsk
@@ -75,11 +84,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onStopChatSession = onStopChatSession
         self.onFetchProviderSettings = onFetchProviderSettings
         self.onUpdateProviderSettings = onUpdateProviderSettings
+        self.onRequestAskAccess = onRequestAskAccess
     }
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
-        case "list", "sessions", "session", "settings": return .tabsOnly
+        case "list", "sessions", "session", "settings", "requestAccess": return .tabsOnly
         case "send", "stop", "updateSettings": return .approve
         default: return .fullControl
         }
@@ -128,6 +138,13 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
             }
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot.redactedForRemote()))
+        case "requestAccess":
+            if peer.effectiveScope >= .approve {
+                let response = RemoteAccessUpgradeResponse(approved: true, grantedScope: peer.effectiveScope)
+                return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            }
+            let response = await onRequestAskAccess(peer)
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
         default:
             return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
         }
@@ -405,8 +422,13 @@ public actor DeviceLinkHostServer {
         capabilities.append(capability)
     }
 
-    public func startPairingCeremony(routes: [LinkRoute], grantsPeerSync: Bool = false) -> DeviceInvitePayload {
-        let ceremony = ActivePairingCeremony(identity: identity, routes: routes, grantsPeerSync: grantsPeerSync)
+    public func startPairingCeremony(
+        routes: [LinkRoute],
+        grantsPeerSync: Bool = false,
+        grantedScope: DeviceLinkScope = .approve
+    ) -> DeviceInvitePayload {
+        let ceremony = ActivePairingCeremony(
+            identity: identity, routes: routes, grantsPeerSync: grantsPeerSync, grantedScope: grantedScope)
         activePairing = ceremony
         activePairingID = UUID()
         return ceremony.invite
@@ -673,10 +695,9 @@ public actor DeviceLinkHostServer {
             {
                 // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
                 let grantsSync = activePairing?.grantsPeerSync ?? false
+                let defaultScope = activePairing?.grantedScope ?? .approve
                 activePairing = nil
                 activePairingID = nil
-                // Default pairing scope: iPhone gets Approve, Mac-to-Mac gets symmetric Tabs Only!
-                let defaultScope: DeviceLinkScope = peer.kind.isMac ? .tabsOnly : .approve
                 let linked = LinkedDevice(
                     id: peer.deviceID,
                     name: peer.name,

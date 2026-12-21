@@ -74,14 +74,33 @@ struct OrbitAskComposerView: View {
     private typealias ModelSelection = (
         providerID: String?, provider: BrowserAskProvider?, model: BrowserAskModel?, symbol: String, modelLabel: String
     )
+    private var targetHostID: UUID? { host?.id }
+    private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
     private var resolvedModelSelection: ModelSelection {
-        let pid = thread?.providerID ?? ask.defaultProviderID
-        let mid = thread?.modelID ?? ask.defaultModelID
-        let provider = ask.provider(pid)
+        let defaults = ask.defaultSelection(for: targetHostID)
+        let pid = thread?.providerID ?? defaults.providerID
+        let mid = thread?.modelID ?? defaults.modelID
+        let provider =
+            ask.provider(pid, for: targetHostID) ?? hostProviders.first(where: \.isReady) ?? hostProviders.first
         let model = provider?.models.first { $0.id == mid } ?? provider?.defaultModel
         return (
             provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask"
         )
+    }
+    private var composerPlaceholder: String {
+        if isUniversalNewTab {
+            return String(localized: "Search, enter URL, or ask…")
+        }
+        if !(thread?.turns.isEmpty ?? true) {
+            return String(localized: "Follow up…")
+        }
+        if let host, !host.isLocal {
+            return String(localized: "Ask \(host.name)…")
+        }
+        return String(localized: "Ask anything…")
+    }
+    private var isCenteredEmptyCard: Bool {
+        isUniversalNewTab || (isFullTab && (thread?.turns.isEmpty ?? true))
     }
     private var openAttachablePages: [(id: UUID, title: String, context: BrowserAskPageContext)] {
         guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
@@ -139,10 +158,7 @@ struct OrbitAskComposerView: View {
                 mergedContextChipRow
                 OrbitAskComposerTextView(
                     text: draftBinding,
-                    placeholder: isUniversalNewTab
-                        ? String(localized: "Search, enter URL, or ask…")
-                        : ((thread?.turns.isEmpty ?? true)
-                            ? String(localized: "Ask anything…") : String(localized: "Follow up…")),
+                    placeholder: composerPlaceholder,
                     fontSize: OrbitTokens.prose,
                     focusRequest: focusRequest,
                     isFocused: $isComposerFocused,
@@ -172,7 +188,7 @@ struct OrbitAskComposerView: View {
                             .transition(.opacity)
                     }
                     Spacer(minLength: 4)
-                    if host?.isLocal != false { modelControls }
+                    modelControls
                     submitButton(activeRow: activeRow, sendEnabled: sendEnabled)
                 }
             }
@@ -183,10 +199,10 @@ struct OrbitAskComposerView: View {
             .background(
                 colorScheme == .dark
                     ? AnyShapeStyle(.background.secondary) : AnyShapeStyle(Color(nsColor: .textBackgroundColor)),
-                in: RoundedRectangle(cornerRadius: isUniversalNewTab ? 18 : 16, style: .continuous)
+                in: RoundedRectangle(cornerRadius: isCenteredEmptyCard ? 18 : 16, style: .continuous)
             )
             .overlay {
-                RoundedRectangle(cornerRadius: isUniversalNewTab ? 18 : 16, style: .continuous)
+                RoundedRectangle(cornerRadius: isCenteredEmptyCard ? 18 : 16, style: .continuous)
                     .strokeBorder(
                         isDropTargeted
                             ? Color.accentColor.opacity(0.75)
@@ -200,9 +216,9 @@ struct OrbitAskComposerView: View {
             .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted, perform: handleDrop)
             .shadow(
                 color: OrbitTokens.webCardShadow(for: colorScheme),
-                radius: isUniversalNewTab ? 14 : 8,
+                radius: isCenteredEmptyCard ? 14 : 8,
                 x: 0,
-                y: isUniversalNewTab ? 4 : 2
+                y: isCenteredEmptyCard ? 4 : 2
             )
             .onGeometryChange(for: CGFloat.self) {
                 $0.size.height
@@ -228,6 +244,23 @@ struct OrbitAskComposerView: View {
                     .offset(y: composerCardHeight + 6)
                     .transition(.opacity)
                 }
+            }
+            .zIndex(1)
+
+            if ask.hosts.count > 1 {
+                HStack(spacing: 8) {
+                    OrbitAskHostMenu(
+                        ask: ask,
+                        selectedHostID: thread?.hostDeviceID,
+                        isDisabled: thread?.isRunning == true,
+                        style: .pill
+                    ) { hostID in
+                        ask.setHost(hostID, for: ensureActiveThread().id)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+                .frame(maxWidth: readingWidth)
             }
         }
         .padding(.horizontal, 12)
@@ -857,112 +890,144 @@ struct OrbitAskComposerView: View {
 
     @ViewBuilder
     private var modelControls: some View {
+        let providers = hostProviders
+        let defaults = ask.defaultSelection(for: targetHostID)
         let selection = resolvedModelSelection
         let providerID = selection.providerID
         let provider = selection.provider
         let model = selection.model
-        let effortID = thread?.effortID ?? ask.defaultEffortID ?? model?.defaultEffortID
+        let effortID = thread?.effortID ?? defaults.effortID ?? model?.defaultEffortID
         let resolved = thread?.turns.last?.modelTitle
         let actual = model?.id == "default" ? provider?.models.first { $0.id == resolved } : nil
         let label = actual?.title ?? model?.title ?? provider?.title ?? "Model"
 
-        HStack(spacing: 5) {
-            Menu {
-                Group {
-                    ForEach(ask.providers) { p in
-                        Section(p.title) {
-                            if !p.isReady {
-                                if let onOpenSettings {
-                                    Button {
-                                        OrbitSettingsWindowController.shared.focusProvider(p.id)
-                                        onOpenSettings(.ask)
-                                    } label: {
-                                        Label("\(p.readiness.title) — Sign In…", systemImage: "exclamationmark.circle")
+        if let remoteHostID = targetHostID, providers.isEmpty {
+            if ask.refreshingRemoteHosts.contains(remoteHostID) {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini).scaleEffect(0.65)
+                    Text("Loading models…")
+                }
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+            } else {
+                Button {
+                    Task { await ask.refreshRemoteProviders(for: remoteHostID, forceRefresh: true) }
+                } label: {
+                    Label("Refresh models", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        } else {
+            HStack(spacing: 5) {
+                Menu {
+                    Group {
+                        ForEach(providers) { p in
+                            Section(p.title) {
+                                if !p.isReady {
+                                    if let onOpenSettings, targetHostID == nil {
+                                        Button {
+                                            OrbitSettingsWindowController.shared.focusProvider(p.id)
+                                            onOpenSettings(.ask)
+                                        } label: {
+                                            Label(
+                                                "\(p.readiness.title) — Sign In…", systemImage: "exclamationmark.circle"
+                                            )
+                                        }
+                                    } else {
+                                        Label(p.readiness.title, systemImage: "exclamationmark.circle")
+                                    }
+                                } else if p.id == "pi", p.models.count > 8 {
+                                    modelChoices(p.models.filter(\.isDefault), provider: p, selected: model?.id)
+                                    let groups = Dictionary(grouping: p.models.filter { !$0.isDefault }) {
+                                        String($0.id.prefix { $0 != "/" })
+                                    }
+                                    ForEach(groups.keys.sorted(), id: \.self) { group in
+                                        Menu {
+                                            modelChoices(groups[group] ?? [], provider: p, selected: model?.id)
+                                                .labelStyle(.titleAndIcon)
+                                        } label: {
+                                            Label(group, systemImage: "folder")
+                                        }
                                     }
                                 } else {
-                                    Label(p.readiness.title, systemImage: "exclamationmark.circle")
+                                    modelChoices(p.models, provider: p, selected: model?.id)
                                 }
-                            } else if p.id == "pi", p.models.count > 8 {
-                                modelChoices(p.models.filter(\.isDefault), provider: p, selected: model?.id)
-                                let groups = Dictionary(grouping: p.models.filter { !$0.isDefault }) {
-                                    String($0.id.prefix { $0 != "/" })
-                                }
-                                ForEach(groups.keys.sorted(), id: \.self) { group in
-                                    Menu {
-                                        modelChoices(groups[group] ?? [], provider: p, selected: model?.id)
-                                            .labelStyle(.titleAndIcon)
-                                    } label: {
-                                        Label(group, systemImage: "folder")
-                                    }
-                                }
-                            } else {
-                                modelChoices(p.models, provider: p, selected: model?.id)
                             }
                         }
-                    }
-                    Divider()
-                    Button {
-                        Task { await ask.refreshProviders() }
-                    } label: {
-                        Label("Refresh Agents", systemImage: "arrow.clockwise")
-                    }
-                    if let onOpenSettings {
+                        Divider()
                         Button {
-                            onOpenSettings(.ask)
+                            Task {
+                                if let remoteHostID = targetHostID {
+                                    await ask.refreshRemoteProviders(for: remoteHostID, forceRefresh: true)
+                                } else {
+                                    await ask.refreshProviders()
+                                }
+                            }
                         } label: {
-                            Label("Providers Settings…", systemImage: "gearshape")
+                            Label("Refresh Agents", systemImage: "arrow.clockwise")
                         }
-                    }
-                }
-                .labelStyle(.titleAndIcon)
-            } label: {
-                HStack(spacing: 5) {
-                    OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol, size: 14)
-                    Text(verbatim: label).foregroundStyle(.primary.opacity(0.86))
-                }
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.visible)
-            .fixedSize()
-            .help("Change model")
-            .accessibilityLabel("Model: \(label)")
-
-            if let provider, provider.isReady, let model, model.efforts.count > 1,
-                let effort = model.efforts.first(where: { $0.id == effortID })
-            {
-                Menu {
-                    ForEach(model.efforts) { level in
-                        Button {
-                            ask.setModel(
-                                providerID: provider.id, modelID: model.id, effortID: level.id,
-                                for: ensureActiveThread().id)
-                        } label: {
-                            Label(
-                                level.title,
-                                systemImage: level.id == effort.id ? "checkmark" : "gauge.with.dots.needle.50percent")
+                        if let onOpenSettings {
+                            Button {
+                                onOpenSettings(.ask)
+                            } label: {
+                                Label("Providers Settings…", systemImage: "gearshape")
+                            }
                         }
                     }
                     .labelStyle(.titleAndIcon)
                 } label: {
-                    Text(verbatim: effort.title)
+                    HStack(spacing: 5) {
+                        OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol, size: 14)
+                        Text(verbatim: label).foregroundStyle(.primary.opacity(0.86))
+                    }
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.visible)
-                .foregroundStyle(.secondary)
                 .fixedSize()
-                .help("Change reasoning effort")
-                .accessibilityLabel("Reasoning effort: \(effort.title)")
+                .help("Change model")
+                .accessibilityLabel("Model: \(label)")
+
+                if let provider, provider.isReady, let model, model.efforts.count > 1,
+                    let effort = model.efforts.first(where: { $0.id == effortID }) ?? model.efforts.first
+                {
+                    Menu {
+                        ForEach(model.efforts) { level in
+                            Button {
+                                ask.setModel(
+                                    providerID: provider.id, modelID: model.id, effortID: level.id,
+                                    for: ensureActiveThread().id)
+                            } label: {
+                                Label(
+                                    level.title,
+                                    systemImage: level.id == effort.id
+                                        ? "checkmark" : "gauge.with.dots.needle.50percent")
+                            }
+                        }
+                        .labelStyle(.titleAndIcon)
+                    } label: {
+                        Text(verbatim: effort.title)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.visible)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .help("Change reasoning effort")
+                    .accessibilityLabel("Reasoning effort: \(effort.title)")
+                }
             }
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
+            .disabled(thread?.isRunning == true)
         }
-        .font(.system(size: 12, weight: .medium))
-        .lineLimit(1)
-        .disabled(thread?.isRunning == true)
     }
 
     private func modelChoices(_ models: [BrowserAskModel], provider: BrowserAskProvider, selected: String?) -> some View
     {
-        ForEach(models) { model in
-            let isChosen = provider.id == (thread?.providerID ?? ask.defaultProviderID) && model.id == selected
+        let defaults = ask.defaultSelection(for: targetHostID)
+        return ForEach(models) { model in
+            let isChosen = provider.id == (thread?.providerID ?? defaults.providerID) && model.id == selected
             Button {
                 let active = ensureActiveThread()
                 let effort = active.effortID.flatMap { id in model.efforts.first { $0.id == id } }

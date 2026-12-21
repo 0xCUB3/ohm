@@ -709,6 +709,18 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
     }
 }
 
+public struct RemoteAccessUpgradeResponse: Codable, Sendable, Equatable {
+    public let approved: Bool
+    public let grantedScope: DeviceLinkScope
+    public let message: String?
+
+    public init(approved: Bool, grantedScope: DeviceLinkScope, message: String? = nil) {
+        self.approved = approved
+        self.grantedScope = grantedScope
+        self.message = message
+    }
+}
+
 public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID
     public let turnID: String?
@@ -729,6 +741,10 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let clearWorkspace: Bool
     /// Optional client-assigned turn identifier echoed on live streaming frames.
     public let turnID: String?
+    /// Optional provider, model, and reasoning effort chosen by the remote client for this turn.
+    public let providerID: String?
+    public let modelID: String?
+    public let effortID: String?
 
     public init(
         sessionID: UUID? = nil,
@@ -738,7 +754,10 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         activeTabTitle: String? = nil,
         workspacePath: String? = nil,
         clearWorkspace: Bool = false,
-        turnID: String? = nil
+        turnID: String? = nil,
+        providerID: String? = nil,
+        modelID: String? = nil,
+        effortID: String? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -748,6 +767,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.workspacePath = workspacePath
         self.clearWorkspace = clearWorkspace
         self.turnID = turnID
+        self.providerID = providerID
+        self.modelID = modelID
+        self.effortID = effortID
     }
 
     public init(from decoder: Decoder) throws {
@@ -760,6 +782,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         workspacePath = try c.decodeIfPresent(String.self, forKey: .workspacePath)
         clearWorkspace = try c.decodeIfPresent(Bool.self, forKey: .clearWorkspace) ?? false
         turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
+        providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
+        modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
+        effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
     }
 }
 
@@ -971,6 +996,15 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "agents", method: "stop", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.stop failed") }
         return (try? JSONDecoder().decode(Bool.self, from: reply.payload)) ?? true
+    }
+
+    public func requestAskAccess(timeoutSeconds: Double = 65.0) async throws -> RemoteAccessUpgradeResponse {
+        let reply = try await session.invoke(
+            capability: "agents", method: "requestAccess", timeoutSeconds: timeoutSeconds)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.requestAccess failed")
+        }
+        return try JSONDecoder().decode(RemoteAccessUpgradeResponse.self, from: reply.payload)
     }
 
     public func fetchProviderSettings(forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {

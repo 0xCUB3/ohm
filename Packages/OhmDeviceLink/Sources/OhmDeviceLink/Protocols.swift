@@ -23,11 +23,11 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         switch self {
         case .handshakeFailed(let msg):
             if msg.hasPrefix("Requires ") && msg.contains(" access") {
-                if msg.contains("Ohm Settings") {
+                if msg.contains("Ohm Settings") || msg.contains("Request Access") {
                     return msg
                 }
                 return
-                    "\(msg). In Ohm Settings → Devices on the host Mac, set this device’s access to Run Ask & Tabs."
+                    "\(msg). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
             }
             if msg.hasPrefix("This device ") {
                 return msg
@@ -35,7 +35,7 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
             return "Could not verify device identity: \(msg)"
         case .unauthorizedScope(let req, let granted):
             return
-                "Requires \(req.title) access (currently \(granted.title)). In Ohm Settings → Devices on the host Mac, set this device’s access to Run Ask & Tabs."
+                "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
         case .peerRevoked:
             return "This device link was revoked on the host Mac. Pair the device again in Ohm Settings → Devices."
         case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
@@ -50,6 +50,14 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         case .frameTooLarge(let size, let max): return "Frame size \(size) bytes exceeds limit of \(max) bytes"
         case .timeout:
             return "The linked Mac didn’t respond in time. Check that it’s awake and Ohm is running."
+        }
+    }
+
+    private static func accessLabel(for scope: DeviceLinkScope) -> String {
+        switch scope {
+        case .tabsOnly: return "Tabs & Read Ask"
+        case .approve: return "Run Ask & Tabs"
+        case .fullControl: return "Full Control"
         }
     }
 }

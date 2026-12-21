@@ -354,9 +354,9 @@ final class DeviceLinkSessionStore {
 
     /// Shows a fresh invite for two minutes while this Mac hosts. Pairing
     /// never turns hosting on: the person allows linked devices first.
-    func beginPairing(grantsPeerSync: Bool = false) async {
+    func beginPairing(grantsPeerSync: Bool = false, access: BrowserDeviceLinkAccess = .askAndTabs) async {
         guard let hosting, hosting.isHosting else { return }
-        invite = await hosting.beginPairing(grantsPeerSync: grantsPeerSync)
+        invite = await hosting.beginPairing(grantsPeerSync: grantsPeerSync, access: access)
     }
 
     func cancelPairing() async {
