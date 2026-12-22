@@ -12,12 +12,7 @@ extension BrowserPageAutofill {
         guard let browser = page.linkDestinationHost.browser ?? page.host?.browser, !page.isSpaceLockedForVault,
             browser.offersToSaveCredentials(for: submitted.origin, in: page.spaceID)
         else { return }
-        if let made = strongPassword, made.password == submitted.password,
-            made.login.origins.contains(submitted.origin)
-        {
-            strongPassword = nil
-            return await name(made.login, as: submitted.username, in: browser)
-        }
+        if await keepsStrongPassword(submitted, in: browser) { return }
         var candidate = submitted
         if candidate.needsAccount {
             guard let account = try? await browser.accountHoldingCurrentPassword(of: candidate, in: page.spaceID)
@@ -55,15 +50,5 @@ extension BrowserPageAutofill {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "Couldn’t save the password."), systemImage: "key.fill"))
         }
-    }
-
-    /// Gives a password Ohm made the username its form was sent with, which
-    /// the form may not have held when the password was made.
-    private func name(_ login: CredentialDescriptor, as username: String, in browser: BrowserStore) async {
-        guard let page, !username.isEmpty, login.username != username else { return }
-        _ = try? await browser.editCredential(
-            id: login.id, in: page.spaceID,
-            edit: BrowserCredentialEdit(
-                title: login.displayName ?? "", username: username, sites: login.sites, password: nil, extras: nil))
     }
 }

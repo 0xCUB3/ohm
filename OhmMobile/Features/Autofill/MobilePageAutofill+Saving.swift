@@ -28,12 +28,7 @@ extension MobilePageAutofill {
         guard let page else { return }
         defer { if page.credentialSaveCandidate?.id == submitted.id { page.dismissCredentialSaveCandidate() } }
         guard let browser = store(saving: submitted) else { return }
-        if let made = strongPassword, made.password == submitted.password,
-            made.login.origins.contains(submitted.origin)
-        {
-            strongPassword = nil
-            return await name(made.login, as: submitted.username, in: browser)
-        }
+        if await keepsStrongPassword(submitted, in: browser) { return }
         var candidate = submitted
         if candidate.needsAccount {
             guard let account = try? await browser.accountHoldingCurrentPassword(of: candidate, in: page.spaceID)
@@ -45,16 +40,6 @@ extension MobilePageAutofill {
         else { return }
         let asked = candidate
         askToSave(question) { [weak self] answer in Task { await self?.finish(asked, with: answer) } }
-    }
-
-    /// Gives a password Ohm made the username its form was sent with, which
-    /// the form may not have held when the password was made.
-    private func name(_ login: CredentialDescriptor, as username: String, in browser: BrowserStore) async {
-        guard let page, !username.isEmpty, login.username != username else { return }
-        _ = try? await browser.editCredential(
-            id: login.id, in: page.spaceID,
-            edit: BrowserCredentialEdit(
-                title: login.displayName ?? "", username: username, sites: login.sites, password: nil, extras: nil))
     }
 
     /// The store that may keep `candidate` now, or nil when none may: another

@@ -17,10 +17,12 @@
             showing spaceID: UUID? = nil,
             tabs: [UUID: UUID] = [:],
             workspaceKind: WorkspaceKind = .persistent,
+            credentialVault: any CredentialVault = InMemoryCredentialVault(),
             core: OhmKernel = .hostingPages()
         ) -> BrowserStore {
             BrowserStore(
-                seed: seed, images: images, showing: spaceID, tabs: tabs, workspaceKind: workspaceKind, core: core)
+                seed: seed, images: images, showing: spaceID, tabs: tabs, credentialVault: credentialVault,
+                workspaceKind: workspaceKind, core: core)
         }
 
         /// Tab `tabID` of Space `spaceID` as its page takes it, for a test that

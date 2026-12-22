@@ -26,6 +26,33 @@ final class BrowserPageAutofillTests: XCTestCase {
         }
     }
 
+    /// Keeps passwords in memory, after doing what happens while one is kept.
+    private actor Keychain: CredentialKeychainStoring {
+        private let items = InMemoryCredentialKeychainStore()
+        private var meanwhile: @MainActor () -> Void = {}
+
+        func whileSaving(_ change: @escaping @MainActor () -> Void) { meanwhile = change }
+
+        func upsert(_ item: CredentialKeychainItem, in service: String) async {
+            await meanwhile()
+            await items.upsert(item, in: service)
+        }
+
+        func descriptorItems(in service: String) async -> [CredentialKeychainDescriptorItem] {
+            await items.descriptorItems(in: service)
+        }
+
+        func items(in service: String) async -> [CredentialKeychainItem] { await items.items(in: service) }
+
+        func item(account: String, in service: String) async -> CredentialKeychainItem? {
+            await items.item(account: account, in: service)
+        }
+
+        func delete(account: String, in service: String) async { await items.delete(account: account, in: service) }
+
+        func deleteAll(in service: String) async { await items.deleteAll(in: service) }
+    }
+
     // MARK: - Static Variables
 
     private static let signInDocument = """
@@ -42,6 +69,7 @@ final class BrowserPageAutofillTests: XCTestCase {
     // MARK: - Variables
 
     private let asker = Asker()
+    private let keychain = Keychain()
     private var browser: BrowserStore!
     private var pool: BrowserPagePool!
     private var page: BrowserPage!
@@ -65,7 +93,9 @@ final class BrowserPageAutofillTests: XCTestCase {
         let space = SpaceState.Seed(name: "Work", tabs: [tab], accessPolicy: .deviceOwnerAuthentication)
         let other = SpaceState.Seed(name: "Home", tabs: [.startPage()])
         otherSpaceID = other.id
-        browser = .hostingPages(SessionState.Seed(spaces: [space, other]))
+        browser = .hostingPages(
+            SessionState.Seed(spaces: [space, other]),
+            credentialVault: KeychainCredentialVault(store: keychain, servicePrefix: "tests"))
         lockedSpace = space
         browser.attachSpaceAccess(spaceAccess)
         unlock()
@@ -240,6 +270,37 @@ final class BrowserPageAutofillTests: XCTestCase {
         XCTAssertEqual(saved.map(\.username), ["newcomer"])
         let credential = try await browser.credential(id: made.login.id, in: page.spaceID)
         XCTAssertEqual(credential?.password, made.password)
+    }
+
+    /// The rules held when the save began. The password it kept is the one
+    /// the next try replaces, so none is left over.
+    func testAStrongPasswordFillsNothingOnceTheSpaceLocksWhileItIsSaved() async throws {
+        try await load(Self.site)
+        _ = try await page.webView.evaluateJavaScript(
+            "document.querySelector('#password').autocomplete = 'new-password'")
+        try await focus("#password")
+        try await waitUntil { self.autofill.choices.contains { $0.id == "strong" } }
+        let choice = try XCTUnwrap(autofill.choices.first { $0.id == "strong" })
+        await keychain.whileSaving { self.spaceAccess.lock(self.page.spaceID) }
+
+        await autofill.take(choice)
+
+        var values = try await fieldValues()
+        XCTAssertEqual(values, ["", ""])
+        let kept = try XCTUnwrap(autofill.strongPassword)
+
+        await keychain.whileSaving {}
+        unlock()
+        try await focus("#password")
+        try await waitUntil { self.page.credentialFillRequest != nil }
+        await autofill.take(choice)
+
+        values = try await fieldValues()
+        let made = try XCTUnwrap(autofill.strongPassword)
+        XCTAssertEqual(values, ["", made.password])
+        XCTAssertNotEqual(made.password, kept.password)
+        let saved = try await browser.credentialSuggestions(for: Self.site, in: page.spaceID)
+        XCTAssertEqual(saved.map(\.id), [kept.login.id])
     }
 
     // MARK: - Actions - Passkeys

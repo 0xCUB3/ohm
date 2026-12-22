@@ -124,22 +124,4 @@ extension BrowserPageAutofill {
         guard let browser = store(offering: live) else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
         return (live, browser)
     }
-
-    /// Makes a password to the site's rules, saves it, then fills it into the
-    /// form's new password fields. It is saved first, so no form ever holds a
-    /// password the person can't find again. Asking twice for one form
-    /// replaces the first.
-    private func fillStrongPassword(for request: BrowserCredentialFillRequest) async throws {
-        guard let page, let browser = store(offering: request), let url = URL(string: request.origin.description)
-        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
-        let recipe = try browser.core.query(StrongPassword(requirements: request.requirements, style: .grouped))
-        guard let password = recipe.drawPassword() else { throw BrowserCredentialFillError.formChanged }
-        let earlier = strongPassword.flatMap { $0.login.origins.contains(request.origin) ? $0.login : nil }
-        let username = await page.credentialFormUsername(for: request.id) ?? ""
-        let login = try await browser.saveCredential(
-            username: username, password: password, for: url, in: page.spaceID, replacing: earlier)
-        strongPassword = AutofillStrongPassword(login: login, password: password)
-        keepFromAgents(password)
-        try await page.fillGeneratedPassword(password, for: request.id)
-    }
 }

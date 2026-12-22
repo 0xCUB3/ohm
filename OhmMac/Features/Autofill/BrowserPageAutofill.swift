@@ -15,13 +15,6 @@ struct AutofillField: Equatable {
     let holdsButton: Bool
 }
 
-/// A password Ohm made for a form the person has not sent yet, with the login
-/// it is already saved as.
-struct AutofillStrongPassword {
-    let login: CredentialDescriptor
-    let password: String
-}
-
 /// Shows a page's password suggestions as Safari does: a key button in the
 /// focused sign-in field, a list under it of what the page's Space keeps for
 /// the site, and the question whether to save a password the page signed in
@@ -31,7 +24,7 @@ struct AutofillStrongPassword {
 /// Ohm's own views, and nothing is filled until the person takes a row of the
 /// list, when every rule is checked again.
 @MainActor
-final class BrowserPageAutofill {
+final class BrowserPageAutofill: PageAutofilling {
     // MARK: - Static Variables
 
     /// Opens Ohm's Passwords window on a page's Space.
@@ -113,7 +106,6 @@ final class BrowserPageAutofill {
     var passkeyRequest: PasskeyChoiceRequest? {
         didSet { if passkeyRequest?.id != oldValue?.id { refreshChoices() } }
     }
-    /// The strong password the page's form holds until it is sent.
     var strongPassword: AutofillStrongPassword?
     /// The passwords and codes filled before the page had a tab an agent
     /// could name.

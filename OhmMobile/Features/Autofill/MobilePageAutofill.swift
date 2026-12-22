@@ -10,7 +10,7 @@ import UIKit
 /// The page reports its fields and nothing more, and every rule is checked
 /// again when a login fills.
 @MainActor
-final class MobilePageAutofill {
+final class MobilePageAutofill: PageAutofilling {
     // MARK: - Static Variables
 
     private static let margin: CGFloat = 8
@@ -45,9 +45,7 @@ final class MobilePageAutofill {
     private(set) var accounts: [AutofillAccount] = []
     /// Whether the focused field takes a new password, which Ohm offers to make.
     private(set) var suggestsPassword = false
-    /// The strong password the page's form holds until it is sent, with the
-    /// login it is already saved as.
-    var strongPassword: (login: CredentialDescriptor, password: String)?
+    var strongPassword: AutofillStrongPassword?
     private var requestID: UUID?
     private var candidateID: UUID?
     private var bar: UIView?
@@ -158,10 +156,7 @@ final class MobilePageAutofill {
         }
     }
 
-    /// Makes a password to the site's rules, saves it, then fills it into the
-    /// form's new password fields. It is saved first, so no form ever holds a
-    /// password the person can't find again. Asking twice for one form
-    /// replaces the first.
+    /// Fills a password Ohm makes and saves for the form.
     func takeStrongPassword() async {
         guard !isFilling, let request = page?.credentialState.fillRequest, request.passwordKind == .new else { return }
         isFilling = true
@@ -173,20 +168,6 @@ final class MobilePageAutofill {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
         }
-    }
-
-    private func fillStrongPassword(for request: BrowserCredentialFillRequest) async throws {
-        guard let page, let browser = store(offering: request), let url = URL(string: request.origin.description)
-        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
-        let recipe = try browser.core.query(StrongPassword(requirements: request.requirements, style: .grouped))
-        guard let password = recipe.drawPassword() else { throw BrowserCredentialFillError.formChanged }
-        let earlier = strongPassword.flatMap { $0.login.origins.contains(request.origin) ? $0.login : nil }
-        let username = await page.credentialFormUsername(for: request.id) ?? ""
-        guard store(offering: request) === browser else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
-        let login = try await browser.saveCredential(
-            username: username, password: password, for: url, in: page.spaceID, replacing: earlier)
-        strongPassword = (login, password)
-        try await page.fillGeneratedPassword(password, for: request.id)
     }
 
     /// The vault is asked again for the site and the Space, so a login that
@@ -223,6 +204,9 @@ final class MobilePageAutofill {
         } while ContinuousClock.now < deadline
         return nil
     }
+
+    /// No agent reads a page on iPhone or iPad.
+    func keepFromAgents(_ secret: String) {}
 
     // MARK: - Actions - Bar
 
