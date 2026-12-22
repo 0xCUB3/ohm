@@ -51,6 +51,7 @@ public sealed partial class ShortcutCommand {
     public static readonly ShortcutCommand CloseTabOrWindow = new(Kinds.CloseTabOrWindow, name: "closeTabOrWindow",
         ShortcutSection.Everyday, title: "Close Current Tab or Window", symbol: "xmark.square",
         shortcuts: Everywhere(Character("w", Command)), searchTerms: "close archive current tab window",
+        menuTitle: "Close Tab",
         reservedFromPages: true, managesPalette: true, runsWithoutWindow: true,
         perform: CloseShownTabOrWindow);
 

@@ -4,6 +4,36 @@
     "" : {
 
     },
+    "Do you want to allow downloads on “%@”?" : {
+
+    },
+    "Do you want to allow pop-ups on “%@”?" : {
+
+    },
+    "Do you want to allow “%@” to open another app?" : {
+
+    },
+    "Do you want to float video automatically on “%@”?" : {
+
+    },
+    "The website “%@” would like to send you notifications in Notification Center." : {
+
+    },
+    "“%@” would like to record this computer’s screen." : {
+
+    },
+    "“%@” would like to use your current location." : {
+
+    },
+    "“%@” would like to access the camera and microphone." : {
+
+    },
+    "“%@” would like to access the microphone." : {
+
+    },
+    "“%@” would like to access the camera." : {
+
+    },
     "%@ can’t be reached right now." : {
 
     },
@@ -305,10 +335,19 @@
     "Groups" : {
 
     },
-    "Hidden Items" : {
+    "Hidden Elements" : {
+
+    },
+    "Hide Ask" : {
 
     },
     "Hide Elements" : {
+
+    },
+    "Hide Translation Toolbar" : {
+
+    },
+    "In a page from %@" : {
 
     },
     "Inspected page" : {
@@ -348,6 +387,9 @@
 
     },
     "Locating project" : {
+
+    },
+    "Look for Nearby Macs" : {
 
     },
     "looked through tabs" : {
@@ -522,6 +564,9 @@
     "Reconnecting…" : {
 
     },
+    "Remember my decision" : {
+
+    },
     "Remove from Group" : {
 
     },
@@ -600,7 +645,10 @@
     "Show %@" : {
 
     },
-    "Show All Hidden Items" : {
+    "Show All Hidden Elements" : {
+
+    },
+    "Show Ask" : {
 
     },
     "Show everything hidden just now again" : {
@@ -610,6 +658,9 @@
 
     },
     "Show group tab counts" : {
+
+    },
+    "Show Sidebar" : {
 
     },
     "Showed place" : {
@@ -8071,7 +8122,7 @@
     "One rule per line, as filter lists write them." : {
 
     },
-    "One rule per line, as filter lists write them. Block Element adds its rules here." : {
+    "One rule per line, as filter lists write them. Hide Elements adds its rules here." : {
 
     },
     "One-time code" : {
@@ -11118,7 +11169,7 @@
         }
       }
     },
-    "Show Blocked Elements" : {
+    "Show Hidden Elements" : {
 
     },
     "Show border" : {

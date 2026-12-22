@@ -5,6 +5,9 @@ struct MobileBrowserCommandContext {
     let canGoBack: Bool
     let canGoForward: Bool
     let hasSelectedTab: Bool
+    let isSelectedTabPinned: Bool
+    let isSelectedTabSaved: Bool
+    let isSidebarShown: Bool
     let hasActivePage: Bool
     /// The active page shows a site, whose data the site commands clear.
     let showsSite: Bool

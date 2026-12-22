@@ -121,7 +121,7 @@ struct BrowserPageContextMenuAction {
     /// Starts the element picker on what the person right-clicked, to block
     /// it on the page's site from now on.
     static let blockElement = BrowserPageContextMenuAction(
-        kind: .blockElement, placement: .trailing, title: String(localized: "Block Element"), symbolName: "eye.slash",
+        kind: .blockElement, placement: .trailing, title: String(localized: "Hide Elements"), symbolName: "eye.slash",
         linkURL: nil,
         selectionText: nil
     ) { page, _, _ in

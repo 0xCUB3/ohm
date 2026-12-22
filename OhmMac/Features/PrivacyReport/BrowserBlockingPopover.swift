@@ -166,7 +166,7 @@ struct BrowserBlockingPopover: View {
     private func hiddenItems(_ hidden: BrowserBlockedElements) -> some View {
         let selectors = hidden.selectors
         if !selectors.isEmpty {
-            BrowserBlockingGroup(title: "Hidden Items", count: selectors.count, isExpanded: $showsHidden) {
+            BrowserBlockingGroup(title: "Hidden Elements", count: selectors.count, isExpanded: $showsHidden) {
                 ForEach(selectors, id: \.self) { selector in
                     let item = descriptions[selector]
                     let title = item?.title ?? String(localized: "Not on this page")
@@ -186,7 +186,7 @@ struct BrowserBlockingPopover: View {
                     }
                 }
                 if selectors.count > 1 {
-                    Button("Show All Hidden Items") { show(nil, of: hidden) }
+                    Button("Show All Hidden Elements") { show(nil, of: hidden) }
                         .buttonStyle(.link)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -220,7 +220,7 @@ struct BrowserBlockingPopover: View {
             }
             HStack {
                 if !model.browser.isPrivateBrowsing, page.cosmeticFilters != nil {
-                    Button("Hide Element…", action: pick).disabled(!blocks)
+                    Button("Hide Elements", action: pick).disabled(!blocks)
                 }
                 Spacer()
                 Button("Settings…") {

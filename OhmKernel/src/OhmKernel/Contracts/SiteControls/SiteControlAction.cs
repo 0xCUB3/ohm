@@ -74,9 +74,9 @@ public sealed class SiteControlAction {
     public static readonly SiteControlAction ShowHistory = new(name: "showHistory", SiteControlActionGroup.Browser,
         title: "Show History", shortTitle: "History", symbol: "clock", command: ShortcutCommand.ShowHistory);
     public static readonly SiteControlAction BlockElement = new(name: "blockElement", SiteControlActionGroup.Privacy,
-        title: "Block Element", shortTitle: "Block", symbol: "eye.slash", command: ShortcutCommand.BlockElement);
+        title: "Hide Elements", shortTitle: "Hide", symbol: "eye.slash", command: ShortcutCommand.BlockElement);
     public static readonly SiteControlAction ShowBlockedElements = new(name: "showBlockedElements",
-        SiteControlActionGroup.Privacy, title: "Show Blocked Elements", shortTitle: "Blocked", symbol: "eye",
+        SiteControlActionGroup.Privacy, title: "Show Hidden Elements", shortTitle: "Hidden", symbol: "eye",
         command: ShortcutCommand.ShowBlockedElements, keepsSiteControlsOpen: true);
     public static readonly SiteControlAction ClearCookies = new(name: "clearCookies", SiteControlActionGroup.Privacy,
         title: "Clear Cookies", shortTitle: "Cookies", symbol: "person.crop.circle.badge.xmark",

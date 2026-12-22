@@ -27196,7 +27196,7 @@ struct MenuLabel: Hashable, Sendable {
         name: "searchWith",
         text: LocalizedStringResource("Search with %@", comment: "Searches for the selected text with the search engine the argument names.")
     )
-    static let blockElement = MenuLabel(tag: 131, name: "blockElement", text: LocalizedStringResource("Block Element"))
+    static let blockElement = MenuLabel(tag: 131, name: "blockElement", text: LocalizedStringResource("Hide Elements"))
     static let edit = MenuLabel(tag: 132, name: "edit", text: LocalizedStringResource("Edit"))
     static let undo = MenuLabel(tag: 133, name: "undo", text: LocalizedStringResource("Undo"))
     static let redo = MenuLabel(tag: 134, name: "redo", text: LocalizedStringResource("Redo"))
@@ -36067,7 +36067,7 @@ struct SettingsFootnote: Hashable, Sendable {
     static let customFiltersWithBlockElement = SettingsFootnote(
         tag: 15,
         name: "customFiltersWithBlockElement",
-        text: LocalizedStringResource("One rule per line, as filter lists write them. Block Element adds its rules here.")
+        text: LocalizedStringResource("One rule per line, as filter lists write them. Hide Elements adds its rules here.")
     )
     static let customFiltersPlain = SettingsFootnote(
         tag: 16,
@@ -39840,7 +39840,7 @@ struct ShortcutCommand: Hashable, Sendable {
         section: ShortcutSection.everyday,
         title: LocalizedStringResource("Close Current Tab or Window"),
         searchTerms: LocalizedStringResource("close archive current tab window"),
-        menuTitle: nil,
+        menuTitle: LocalizedStringResource("Close Tab"),
         symbol: "xmark.square",
         requiredCapability: nil,
         selects: nil,
@@ -40168,7 +40168,7 @@ struct ShortcutCommand: Hashable, Sendable {
         section: ShortcutSection.tabs,
         title: LocalizedStringResource("Pin or Unpin Current Tab"),
         searchTerms: LocalizedStringResource("favorite bookmark pin unpin"),
-        menuTitle: LocalizedStringResource("Pin or Unpin Tab"),
+        menuTitle: LocalizedStringResource("Pin Tab"),
         symbol: "pin",
         requiredCapability: nil,
         selects: nil,
@@ -41300,7 +41300,7 @@ struct ShortcutCommand: Hashable, Sendable {
         section: ShortcutSection.page,
         title: LocalizedStringResource("Show or Hide Reader"),
         searchTerms: LocalizedStringResource("reader reading mode"),
-        menuTitle: nil,
+        menuTitle: LocalizedStringResource("Show Reader"),
         symbol: "doc.plaintext",
         requiredCapability: EngineCapability.reader,
         selects: nil,
@@ -41348,8 +41348,8 @@ struct ShortcutCommand: Hashable, Sendable {
         kind: .blockElement,
         name: "blockElement",
         section: ShortcutSection.page,
-        title: LocalizedStringResource("Block Element"),
-        searchTerms: LocalizedStringResource("hide remove ads annoyance picker filter"),
+        title: LocalizedStringResource("Hide Elements"),
+        searchTerms: LocalizedStringResource("block element zapper remove ads annoyance picker filter"),
         menuTitle: nil,
         symbol: "eye.slash",
         requiredCapability: EngineCapability.contentBlocking,
@@ -41373,7 +41373,7 @@ struct ShortcutCommand: Hashable, Sendable {
         kind: .showBlockedElements,
         name: "showBlockedElements",
         section: ShortcutSection.page,
-        title: LocalizedStringResource("Show Blocked Elements"),
+        title: LocalizedStringResource("Show Hidden Elements"),
         searchTerms: LocalizedStringResource("unhide restore undo picker filter"),
         menuTitle: nil,
         symbol: "eye",
@@ -41757,7 +41757,7 @@ struct ShortcutCommand: Hashable, Sendable {
         section: ShortcutSection.view,
         title: LocalizedStringResource("Show or Hide Sidebar"),
         searchTerms: nil,
-        menuTitle: LocalizedStringResource("Toggle Sidebar"),
+        menuTitle: LocalizedStringResource("Show Sidebar"),
         symbol: "sidebar.leading",
         requiredCapability: nil,
         selects: nil,
@@ -42502,7 +42502,7 @@ struct ShortcutCommand: Hashable, Sendable {
         section: ShortcutSection.tabs,
         title: LocalizedStringResource("Save or Unsave Current Tab"),
         searchTerms: LocalizedStringResource("saved tabs keep bookmark unsave current"),
-        menuTitle: LocalizedStringResource("Save or Unsave Tab"),
+        menuTitle: LocalizedStringResource("Save Tab"),
         symbol: "bookmark",
         requiredCapability: nil,
         selects: nil,
@@ -42729,7 +42729,7 @@ struct ShortcutCommand: Hashable, Sendable {
         section: ShortcutSection.view,
         title: LocalizedStringResource("Show or Hide Ask"),
         searchTerms: LocalizedStringResource("Ask AI assistant chat panel Claude Codex"),
-        menuTitle: LocalizedStringResource("Toggle Ask"),
+        menuTitle: LocalizedStringResource("Show Ask"),
         symbol: "bubble.left.and.text.bubble.right",
         requiredCapability: nil,
         selects: nil,
@@ -45105,8 +45105,8 @@ struct SiteControlAction: Hashable, Sendable {
         tag: 22,
         name: "blockElement",
         group: SiteControlActionGroup.privacy,
-        title: LocalizedStringResource("Block Element"),
-        shortTitle: LocalizedStringResource("Block"),
+        title: LocalizedStringResource("Hide Elements"),
+        shortTitle: LocalizedStringResource("Hide"),
         onTitle: nil,
         onShortTitle: nil,
         symbol: "eye.slash",
@@ -45122,8 +45122,8 @@ struct SiteControlAction: Hashable, Sendable {
         tag: 23,
         name: "showBlockedElements",
         group: SiteControlActionGroup.privacy,
-        title: LocalizedStringResource("Show Blocked Elements"),
-        shortTitle: LocalizedStringResource("Blocked"),
+        title: LocalizedStringResource("Show Hidden Elements"),
+        shortTitle: LocalizedStringResource("Hidden"),
         onTitle: nil,
         onShortTitle: nil,
         symbol: "eye",

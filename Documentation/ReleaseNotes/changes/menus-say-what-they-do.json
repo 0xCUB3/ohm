@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "id": "menus-say-what-they-do",
+      "category": "improved",
+      "message": "Menu items say what they will do now, such as Hide Sidebar, Unpin Tab and Close Tab.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "one-name-for-hide-elements",
+      "category": "improved",
+      "message": "Block Element is now called Hide Elements everywhere."
+    }
+  ]
+}

@@ -11,7 +11,7 @@ public sealed partial class ShortcutCommand {
     public static readonly ShortcutCommand ToggleAskPanel = new(Kinds.ToggleAskPanel, name: "toggleAskPanel",
         ShortcutSection.View, title: "Show or Hide Ask", symbol: "bubble.left.and.text.bubble.right",
         shortcuts: [new(DevicePlatform.Desktop, Character("a", Command | Option), YieldsToOverrides: true)],
-        menuTitle: "Toggle Ask", searchTerms: "Ask AI assistant chat panel Claude Codex",
+        menuTitle: "Show Ask", searchTerms: "Ask AI assistant chat panel Claude Codex",
         supportedOn: platform => platform.OffersAsk, availableWhen: ShowingSpace,
         perform: run => run.Request(new ToggleAskPanel()));
 

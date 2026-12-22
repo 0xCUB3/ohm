@@ -287,9 +287,8 @@ against it, and with Safari's on iPhone and iPad.
 
 ## Hiding an element
 
-Block Element, in the page menu, the page's context menu on the Mac and the
-page actions on iPhone and iPad, and Hide Element in the Mac's Ad Blocker
-popover start the bridge's element picker in the page's top document. It lays a
+Hide Elements, in the page menu, the page's context menu and the Ad Blocker
+popover on the Mac, and in the address field on iPhone and iPad, starts the bridge's element picker in the page's top document. It lays a
 pane over the page that takes the person's input, so nothing in the page, a
 frame included, selects text, drags or follows a link meanwhile.
 
@@ -328,5 +327,5 @@ Items does (`BrowserBlockedElements`). The bridge names each by the words it
 shows or the kind of thing it is, read from the open document and kept nowhere.
 What was hidden since the document loaded shows at once. What the document
 loaded already hidden shows once the core's rules without it are in force and
-the page loads again. Show Blocked Elements, offered where the page's host has
+the page loads again. Show Hidden Elements, offered where the page's host has
 such rules (`PageBlocksElements`), does the same for all of them.

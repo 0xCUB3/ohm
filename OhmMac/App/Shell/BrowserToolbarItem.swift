@@ -18,7 +18,7 @@ struct BrowserToolbarItem {
     // MARK: - Static Variables
 
     static let sidebar = BrowserToolbarItem(
-        "sidebar", String(localized: "Toggle Sidebar"), symbol: "sidebar.left",
+        "sidebar", String(localized: "Sidebar"), symbol: "sidebar.left",
         view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.actions?.toggleSidebar() })
     static let spaces = BrowserToolbarItem(
         "spaces", String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,

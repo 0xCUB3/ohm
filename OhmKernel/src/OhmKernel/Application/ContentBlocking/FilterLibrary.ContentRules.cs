@@ -169,7 +169,7 @@ internal sealed partial class FilterLibrary {
         // engine: the generic rules as elements appear, and the sites' own
         // from its first answer. In the lists, a site's hiding rule matches
         // every address and is weighed on every load the page makes. The
-        // person's own hiding, which Block Element writes, stays here: few
+        // person's own hiding, which Hide Elements writes, stays here: few
         // rules, which WebKit applies before a page first renders and in a
         // sheet the page can neither reach nor outrank.
         // Own filters that only block hide nothing, and are not converted twice.

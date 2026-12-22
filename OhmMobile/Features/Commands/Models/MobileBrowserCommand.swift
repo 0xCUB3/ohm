@@ -21,9 +21,11 @@ struct MobileBrowserCommand {
     static let reloadFromOrigin = MobileBrowserCommand(
         .reloadFromOrigin, isEnabled: { $0.hasActivePage }, run: { $0.reloadFromOrigin() })
     static let toggleSelectedTabPinned = MobileBrowserCommand(
-        .toggleSelectedTabPinned, isEnabled: { $0.hasSelectedTab }, run: { $0.toggleSelectedTabPinned() })
+        .toggleSelectedTabPinned, menuTitle: { $0?.isSelectedTabPinned == true ? "Unpin Tab" : "Pin Tab" },
+        isEnabled: { $0.hasSelectedTab }, run: { $0.toggleSelectedTabPinned() })
     static let toggleSelectedTabSaved = MobileBrowserCommand(
-        .toggleSelectedTabSaved, isEnabled: { $0.canSaveSelectedTab }, run: { $0.toggleSelectedTabSaved() })
+        .toggleSelectedTabSaved, menuTitle: { $0?.isSelectedTabSaved == true ? "Unsave Tab" : "Save Tab" },
+        isEnabled: { $0.canSaveSelectedTab }, run: { $0.toggleSelectedTabSaved() })
     static let duplicateTab = MobileBrowserCommand(
         .duplicateTab, isEnabled: { $0.canDuplicateSelectedTab }, run: { $0.duplicateSelectedTab() })
     static let reopenClosedTab = MobileBrowserCommand(
@@ -92,7 +94,9 @@ struct MobileBrowserCommand {
         .clearSiteCookies, isEnabled: { $0.showsSite }, run: { $0.beginClearingSiteData(.siteData) })
     static let clearSiteCache = MobileBrowserCommand(
         .clearSiteCache, isEnabled: { $0.showsSite }, run: { $0.beginClearingSiteData(.cache) })
-    static let toggleSidebar = MobileBrowserCommand(.toggleSidebar) { $0.toggleSidebar() }
+    static let toggleSidebar = MobileBrowserCommand(
+        .toggleSidebar, menuTitle: { $0?.isSidebarShown == true ? "Hide Sidebar" : "Show Sidebar" },
+        run: { $0.toggleSidebar() })
     static let collapseAllFolders = MobileBrowserCommand(
         .collapseAllFolders, isEnabled: { $0.canCollapseAllFolders }, run: { $0.collapseAllFolders() })
     static let toggleTranslationToolbar = MobileBrowserCommand(

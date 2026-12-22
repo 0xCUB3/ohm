@@ -7,7 +7,7 @@ public sealed partial class ShortcutCommand {
 
     public static readonly ShortcutCommand ToggleSidebar = new(Kinds.ToggleSidebar, name: "toggleSidebar",
         ShortcutSection.View, title: "Show or Hide Sidebar", symbol: "sidebar.leading",
-        shortcuts: Everywhere(Character("s", Command)), menuTitle: "Toggle Sidebar", paletteRest: 5,
+        shortcuts: Everywhere(Character("s", Command)), menuTitle: "Show Sidebar", paletteRest: 5,
         whenPageUsesKeys: ShortcutPreference.UseBoth,
         perform: run => run.Request(new ToggleSidebar()));
 

@@ -204,7 +204,7 @@ public sealed class MenuLabel {
         name: "searchWith",
         text: "Search with %@",
         textComment: "Searches for the selected text with the search engine the argument names.");
-    public static readonly MenuLabel BlockElement = new(name: "blockElement", text: "Block Element");
+    public static readonly MenuLabel BlockElement = new(name: "blockElement", text: "Hide Elements");
     public static readonly MenuLabel Spelling = new(name: "spelling", text: "Spelling");
     public static readonly MenuLabel CheckSpellingWhileTyping = new(name: "checkSpellingWhileTyping",
         text: "Check Spelling While Typing");

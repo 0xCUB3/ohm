@@ -169,13 +169,15 @@ struct BrowserToolbarSidebarButton: View {
     let state: BrowserToolbarState
 
     var body: some View {
-        Button("Toggle Sidebar", systemImage: "sidebar.left") { state.actions?.toggleSidebar() }
-            .labelStyle(.iconOnly)
-            .contextMenu {
-                BrowserLayoutPicker(layout: Binding(get: { state.layout }, set: { state.actions?.setLayout($0) }))
-                Divider()
-                BrowserCustomizeToolbarButton()
-            }
+        Button(state.showsSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
+            state.actions?.toggleSidebar()
+        }
+        .labelStyle(.iconOnly)
+        .contextMenu {
+            BrowserLayoutPicker(layout: Binding(get: { state.layout }, set: { state.actions?.setLayout($0) }))
+            Divider()
+            BrowserCustomizeToolbarButton()
+        }
     }
 }
 

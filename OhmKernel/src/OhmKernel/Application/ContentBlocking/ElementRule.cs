@@ -3,7 +3,7 @@ using OhmKernel.Contracts;
 namespace OhmKernel.Application;
 
 /// A rule of the person's own filters that hides what a selector matches on
-/// one host, as Block Element writes it: `host##selector`, the lists' syntax
+/// one host, as Hide Elements writes it: `host##selector`, the lists' syntax
 /// for a site's hiding rule.
 internal sealed record ElementRule(string Host, string Selector) {
     #region Variables

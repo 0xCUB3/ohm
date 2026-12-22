@@ -46,8 +46,12 @@ struct BrowserMacCommand {
         .stopLoading, actsOnPage: true, isAvailable: { $0.commandPage?.live.isLoading == true },
         run: { $0.commandPage?.stopLoading() })
     static let reloadFromOrigin = BrowserMacCommand(.reloadFromOrigin, actsOnPage: true) { $0.reload(.fromOrigin) }
-    static let toggleSelectedTabPinned = BrowserMacCommand(.toggleSelectedTabPinned) { $0.toggleSelectedTabPinned() }
-    static let toggleSelectedTabSaved = BrowserMacCommand(.toggleSelectedTabSaved) { $0.toggleSelectedTabSaved() }
+    static let toggleSelectedTabPinned = BrowserMacCommand(
+        .toggleSelectedTabPinned, title: { $0.browser.shownTab?.placement == .pinned ? "Unpin Tab" : "Pin Tab" },
+        run: { $0.toggleSelectedTabPinned() })
+    static let toggleSelectedTabSaved = BrowserMacCommand(
+        .toggleSelectedTabSaved, title: { $0.browser.shownTab?.placement == .saved ? "Unsave Tab" : "Save Tab" },
+        run: { $0.toggleSelectedTabSaved() })
     static let returnToSavedAddress = BrowserMacCommand(
         .returnToSavedAddress, isAvailable: { $0.browser.shownTab?.isAwayFromSavedAddress == true },
         run: { $0.returnSelectedTabToSavedAddress() })
@@ -147,7 +151,9 @@ struct BrowserMacCommand {
     static let clearSiteCache = BrowserMacCommand(
         .clearSiteCache, actsOnPage: true, isAvailable: { $0.commandPageShowsSite },
         run: { $0.clearCommandPageSiteData(.cache) })
-    static let toggleSidebar = BrowserMacCommand(.toggleSidebar) { $0.toggleSidebar() }
+    static let toggleSidebar = BrowserMacCommand(
+        .toggleSidebar, title: { $0.chrome.columnVisibility == .detailOnly ? "Show Sidebar" : "Hide Sidebar" },
+        run: { $0.toggleSidebar() })
     static let toggleReaderFocus = BrowserMacCommand(.toggleReaderFocus) {
         NotificationCenter.default.post(name: .orbitToggleReaderFocus, object: $0.browser.windowID)
     }
@@ -173,14 +179,18 @@ struct BrowserMacCommand {
     static let toggleTranslationToolbar = BrowserMacCommand(
         .toggleTranslationToolbar, actsOnPage: true,
         isAvailable: { $0.supportsPageCapability(.translation) && $0.shownPage?.readerModeState.isActive != true },
-        isOn: { $0.shownPage?.translation.showsToolbar == true },
+        title: {
+            $0.shownPage?.translation.showsToolbar == true ? "Hide Translation Toolbar" : "Show Translation Toolbar"
+        },
         run: { actions in
             guard let page = actions.shownPage, !page.readerModeState.isActive else { return }
             page.translation.toggleToolbarVisibility()
         })
     static let toggleDeveloperToolbar = BrowserMacCommand(
         .toggleDeveloperToolbar, isAvailable: { $0.pages.hasActivePage },
-        isOn: { $0.pages.activePage?.isDeveloperModeEnabled == true },
+        title: {
+            $0.pages.activePage?.isDeveloperModeEnabled == true ? "Hide Developer Toolbar" : "Show Developer Toolbar"
+        },
         run: { actions in
             guard let page = actions.pages.activePage else { return }
             page.setDeveloperToolbarVisible(!page.isDeveloperModeEnabled)
@@ -197,7 +207,7 @@ struct BrowserMacCommand {
                 && $0.browser.shownTab?.nativeView != .ask
                 && !$0.chrome.isCommandPalettePresented
         },
-        isOn: { $0.chrome.isAskDrawerPresented },
+        title: { $0.chrome.isAskDrawerPresented ? "Hide Ask" : "Show Ask" },
         run: { $0.chrome.requestToggleAskDrawer() }
     )
     static let openAsk = BrowserMacCommand(

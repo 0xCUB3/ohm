@@ -9,7 +9,7 @@ namespace OhmKernel.Contracts;
 /// Peek, Open Link in Split View, the other Spaces under Open Link in, and
 /// Search with the Space's engine, or, on a page without a tab, Open Link in
 /// New Quick Window. After them: spelling in an editable field the engine
-/// identifies with `CanCheckSpelling`, then Block Element. The engine's row that opens
+/// identifies with `CanCheckSpelling`, then Hide Elements. The engine's row that opens
 /// the link in a new tab leads the menu wherever the engine put it, on a page
 /// with a tab. A page the core doesn't host gets no rows.
 public sealed record PageContentMenu(Guid? WindowId, Guid PageId, string? LinkUrl, string? SelectionText, bool IsMainFrame,
