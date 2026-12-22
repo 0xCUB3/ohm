@@ -256,46 +256,46 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
     )
 
     private static let exactTools: [String: ToolMeta] = [
-        "browser_focus": ToolMeta(category: .browser, done: "Focused tab", active: "Focusing tab"),
-        "focus": ToolMeta(category: .browser, done: "Focused tab", active: "Focusing tab"),
-        "browser_tabs": ToolMeta(category: .browser, done: "Listed tabs", active: "Listing tabs"),
-        "tabs": ToolMeta(category: .browser, done: "Listed tabs", active: "Listing tabs"),
-        "browser_close": ToolMeta(category: .browser, done: "Closed tab", active: "Closing tab"),
-        "close": ToolMeta(category: .browser, done: "Closed tab", active: "Closing tab"),
-        "browser_navigate": ToolMeta(category: .browser, done: "Navigated", active: "Navigating"),
-        "navigate": ToolMeta(category: .browser, done: "Navigated", active: "Navigating"),
-        "browser_console": ToolMeta(category: .browser, done: "Checked console", active: "Checking console"),
-        "console": ToolMeta(category: .browser, done: "Checked console", active: "Checking console"),
-        "browser_network": ToolMeta(category: .browser, done: "Checked network", active: "Checking network"),
-        "network": ToolMeta(category: .browser, done: "Checked network", active: "Checking network"),
-        "browser_spaces": ToolMeta(category: .browser, done: "Checked spaces", active: "Checking spaces"),
-        "spaces": ToolMeta(category: .browser, done: "Checked spaces", active: "Checking spaces"),
-        "browser_fetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
-        "fetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
-        "webfetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
-        "web_fetch": ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page"),
-        "browser_open": ToolMeta(category: .browser, done: "Opened tab", active: "Opening tab"),
-        "open": ToolMeta(category: .browser, done: "Opened tab", active: "Opening tab"),
+        "browser_focus": ToolMeta(category: .tabs, done: "Focused tab", active: "Focusing tab"),
+        "focus": ToolMeta(category: .tabs, done: "Focused tab", active: "Focusing tab"),
+        "browser_tabs": ToolMeta(category: .tabs, done: "Listed tabs", active: "Listing tabs"),
+        "tabs": ToolMeta(category: .tabs, done: "Listed tabs", active: "Listing tabs"),
+        "browser_close": ToolMeta(category: .tabs, done: "Closed tab", active: "Closing tab"),
+        "close": ToolMeta(category: .tabs, done: "Closed tab", active: "Closing tab"),
+        "browser_navigate": ToolMeta(category: .site, done: "Navigated", active: "Navigating"),
+        "navigate": ToolMeta(category: .site, done: "Navigated", active: "Navigating"),
+        "browser_console": ToolMeta(category: .site, done: "Checked console", active: "Checking console"),
+        "console": ToolMeta(category: .site, done: "Checked console", active: "Checking console"),
+        "browser_network": ToolMeta(category: .site, done: "Checked network", active: "Checking network"),
+        "network": ToolMeta(category: .site, done: "Checked network", active: "Checking network"),
+        "browser_spaces": ToolMeta(category: .tabs, done: "Checked spaces", active: "Checking spaces"),
+        "spaces": ToolMeta(category: .tabs, done: "Checked spaces", active: "Checking spaces"),
+        "browser_fetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
+        "fetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
+        "webfetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
+        "web_fetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
+        "browser_open": ToolMeta(category: .site, done: "Opened tab", active: "Opening tab"),
+        "open": ToolMeta(category: .site, done: "Opened tab", active: "Opening tab"),
         "browser_search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "websearch": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "web_search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
-        "browser_snapshot": ToolMeta(category: .browser, done: "Inspected page", active: "Inspecting page"),
-        "snapshot": ToolMeta(category: .browser, done: "Inspected page", active: "Inspecting page"),
-        "browser_read": ToolMeta(category: .browser, done: "Read page", active: "Reading page"),
-        "browser_transcript": ToolMeta(category: .browser, done: "Read captions", active: "Reading captions"),
-        "browser_copy": ToolMeta(category: .browser, done: "Opened hidden copy", active: "Opening hidden copy"),
-        "browser_show": ToolMeta(category: .browser, done: "Showed place", active: "Showing place"),
-        "browser_act": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
-        "act": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
-        "browser_batch": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
-        "batch": ToolMeta(category: .browser, done: "Interacted with page", active: "Interacting with page"),
-        "browser_repl": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
-        "repl": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
-        "browser_evaluate": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
-        "evaluate": ToolMeta(category: .browser, done: "Ran page script", active: "Running page script"),
-        "browser_screenshot": ToolMeta(category: .browser, done: "Captured screenshot", active: "Capturing screenshot"),
-        "screenshot": ToolMeta(category: .browser, done: "Captured screenshot", active: "Capturing screenshot"),
+        "browser_snapshot": ToolMeta(category: .site, done: "Inspected page", active: "Inspecting page"),
+        "snapshot": ToolMeta(category: .site, done: "Inspected page", active: "Inspecting page"),
+        "browser_read": ToolMeta(category: .site, done: "Read page", active: "Reading page"),
+        "browser_transcript": ToolMeta(category: .site, done: "Read captions", active: "Reading captions"),
+        "browser_copy": ToolMeta(category: .site, done: "Opened hidden copy", active: "Opening hidden copy"),
+        "browser_show": ToolMeta(category: .site, done: "Showed place", active: "Showing place"),
+        "browser_act": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
+        "act": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
+        "browser_batch": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
+        "batch": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
+        "browser_repl": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
+        "repl": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
+        "browser_evaluate": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
+        "evaluate": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
+        "browser_screenshot": ToolMeta(category: .site, done: "Captured screenshot", active: "Capturing screenshot"),
+        "screenshot": ToolMeta(category: .site, done: "Captured screenshot", active: "Capturing screenshot"),
         "read": ToolMeta(category: .read, done: "Read file", active: "Reading"),
         "read_file": ToolMeta(category: .read, done: "Read file", active: "Reading"),
         "workspace_read": ToolMeta(category: .read, done: "Read file", active: "Reading"),
@@ -313,18 +313,18 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "workspace_run": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "skills_list": ToolMeta(category: .read, done: "Listed skills", active: "Listing skills"),
         "skills_show": ToolMeta(category: .read, done: "Read skill", active: "Reading skill"),
-        "vault_list": ToolMeta(category: .memory, done: "Checked saved logins", active: "Checking saved logins"),
-        "vault_search": ToolMeta(category: .memory, done: "Searched vault", active: "Searching vault"),
-        "vault_fill": ToolMeta(category: .memory, done: "Filled login", active: "Filling login"),
-        "vault_totp": ToolMeta(category: .memory, done: "Used verification code", active: "Using verification code"),
-        "vault_passkey": ToolMeta(category: .memory, done: "Used passkey", active: "Using passkey"),
+        "vault_list": ToolMeta(category: .login, done: "Checked saved logins", active: "Checking saved logins"),
+        "vault_search": ToolMeta(category: .login, done: "Searched vault", active: "Searching vault"),
+        "vault_fill": ToolMeta(category: .login, done: "Filled login", active: "Filling login"),
+        "vault_totp": ToolMeta(category: .login, done: "Used verification code", active: "Using verification code"),
+        "vault_passkey": ToolMeta(category: .login, done: "Used passkey", active: "Using passkey"),
         "memory_recall": ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory"),
         "memory_search": ToolMeta(category: .memory, done: "Searched memory", active: "Searching memory"),
         "memory_read": ToolMeta(category: .memory, done: "Read memory", active: "Reading memory"),
         "memory_remember": ToolMeta(category: .memory, done: "Saved memory", active: "Saving memory"),
         "memory_forget": ToolMeta(category: .memory, done: "Forgot memory", active: "Forgetting memory"),
-        "grep": ToolMeta(category: .search, done: "Searched code", active: "Searching code"),
-        "glob": ToolMeta(category: .search, done: "Searched files", active: "Searching files"),
+        "grep": ToolMeta(category: .fileSearch, done: "Searched code", active: "Searching code"),
+        "glob": ToolMeta(category: .fileSearch, done: "Searched files", active: "Searching files"),
         "curl": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "bash": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "shell": ToolMeta(category: .command, done: "Ran command", active: "Running"),
@@ -337,71 +337,78 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 
     // MARK: - Types
 
+    /// What a step was for, in the order equally common ones are told.
     enum Category: Int, CaseIterable, Sendable {
-        case command = 0
-        case edit = 1
-        case read = 2
-        case search = 3
-        case browser = 4
-        case memory = 5
-        case other = 6
-        case reasoning = 7
+        case act
+        case site
+        case search
+        case login
+        case edit
+        case command
+        case read
+        case fileSearch
+        case memory
+        case reasoning
+        case tabs
+        case other
 
         var symbol: String {
             switch self {
             case .command: "terminal"
             case .edit: "square.and.pencil"
             case .read: "eye"
-            case .search: "magnifyingglass"
-            case .browser: "globe"
+            case .search, .fileSearch: "magnifyingglass"
+            case .site: "globe"
+            case .act: "cursorarrow.click"
+            case .login: "key"
+            case .tabs: "square.on.square"
             case .memory: "brain.head.profile"
             case .other: "wrench.and.screwdriver"
             case .reasoning: "checklist"
             }
         }
 
-        func clause(count: Int) -> String {
+        /// Whether the step only prepared others, which go without saying beside them.
+        var isUpkeep: Bool { self == .tabs || self == .reasoning || self == .other }
+
+        /// What `steps` of this kind came to together.
+        func clause(for steps: [BrowserAskStep]) -> String {
             switch self {
             case .command:
-                count == 1
+                return steps.count == 1
                     ? String(localized: "ran 1 command")
-                    : String(localized: "ran \(count) commands")
+                    : String(localized: "ran \(steps.count) commands")
             case .edit:
-                count == 1
-                    ? String(localized: "edited 1 file")
-                    : String(localized: "edited \(count) files")
+                let count = Set(steps.map { $0.detail ?? $0.id }).count
+                return count == 1 ? String(localized: "edited 1 file") : String(localized: "edited \(count) files")
             case .read:
-                count == 1
-                    ? String(localized: "read 1 file")
-                    : String(localized: "read \(count) files")
-            case .search:
-                count == 1
-                    ? String(localized: "searched the web")
-                    : String(localized: "ran \(count) web searches")
-            case .browser:
-                count == 1
-                    ? String(localized: "used browser once")
-                    : String(localized: "used browser \(count) times")
-            case .memory:
-                count == 1
-                    ? String(localized: "checked memory")
-                    : String(localized: "checked memory \(count) times")
+                let count = Set(steps.map { $0.detail ?? $0.id }).count
+                return count == 1 ? String(localized: "read 1 file") : String(localized: "read \(count) files")
+            case .search: return String(localized: "searched the web")
+            case .fileSearch: return String(localized: "searched files")
+            case .site:
+                let sites = Set(steps.compactMap(OrbitAskWorkSummary.site(of:)))
+                if let only = sites.first, sites.count == 1 { return String(localized: "read \(only)") }
+                return sites.isEmpty
+                    ? String(localized: "read the page") : String(localized: "read \(sites.count) sites")
+            case .act:
+                return steps.contains { $0.intent?.localizedCaseInsensitiveContains("fill") == true }
+                    ? String(localized: "filled a form") : String(localized: "worked on the page")
+            case .login: return String(localized: "used a saved login")
+            case .tabs: return String(localized: "looked through tabs")
+            case .memory: return String(localized: "checked memory")
+            case .reasoning: return String(localized: "updated the plan")
             case .other:
-                count == 1
-                    ? String(localized: "performed 1 other action")
-                    : String(localized: "performed \(count) other actions")
-            case .reasoning:
-                count == 1
-                    ? String(localized: "updated plan")
-                    : String(localized: "updated plan \(count) times")
+                return steps.count == 1
+                    ? String(localized: "took 1 step") : String(localized: "took \(steps.count) steps")
             }
         }
     }
 
     private struct ToolMeta: Sendable {
         let category: Category
-        let done: String
-        let active: String
+        let done: LocalizedStringResource
+        let active: LocalizedStringResource
     }
 
     // MARK: - Variables
@@ -426,11 +433,11 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
     }
 
     static func actionLabel(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
-        resolveMeta(for: toolName, kind: kind).done
+        String(localized: resolveMeta(for: toolName, kind: kind).done)
     }
 
     static func activeActionLabel(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
-        resolveMeta(for: toolName, kind: kind).active
+        String(localized: resolveMeta(for: toolName, kind: kind).active)
     }
 
     static func symbol(for toolName: String, kind: BrowserAskStepKind? = nil) -> String {
@@ -441,7 +448,22 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         return resolveMeta(for: toolName, kind: kind).category.symbol
     }
 
+    /// What the agent says a step is for, on one line, or nil when it didn't say.
+    static func intent(of step: BrowserAskStep) -> String? {
+        let line = step.intent?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line?.isEmpty == false ? line : nil
+    }
+
+    /// The website a step's target names, without its `www`.
+    fileprivate static func site(of step: BrowserAskStep) -> String? {
+        guard let detail = scrubbedDetail(for: step), !detail.contains(where: \.isWhitespace),
+            let host = URL(string: detail.contains("://") ? detail : "https://\(detail)")?.host(), host.contains(".")
+        else { return nil }
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+
     static func liveStepSummary(for step: BrowserAskStep) -> String {
+        if let intent = intent(of: step) { return intent }
         let label = activeActionLabel(for: step.toolName, kind: step.kind)
         guard let detail = scrubbedDetail(for: step) else { return "\(label)…" }
         let singleLine = detail.split(whereSeparator: \.isNewline).first.map(String.init) ?? detail
@@ -473,125 +495,34 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         return raw
     }
 
-    /// Summarizes tool steps while keeping failed and interrupted steps strictly separate
-    /// from completed work counts.
+    /// Says what the steps came to, such as "Read 4 sites and filled a form", while keeping failed and interrupted
+    /// ones apart from what was done.
     static func describe(steps: [BrowserAskStep]) -> OrbitAskWorkSummary? {
         guard !steps.isEmpty else { return nil }
-        var counts: [Category: Int] = [:]
-        var failedCount = 0
-        var interruptedCount = 0
+        let interrupted = steps.filter { $0.wasInterrupted == true }
+        let failed = steps.filter { $0.isError && $0.wasInterrupted != true }
+        let done = steps.filter { !$0.isError && $0.wasInterrupted != true }
+        var troubles: [String] = []
+        if !failed.isEmpty { troubles.append(String(localized: "\(failed.count) failed")) }
+        if !interrupted.isEmpty { troubles.append(String(localized: "\(interrupted.count) interrupted")) }
 
-        for step in steps {
-            if step.wasInterrupted == true {
-                interruptedCount += 1
-            } else if step.isError {
-                failedCount += 1
-            } else {
-                counts[category(for: step.toolName, kind: step.kind), default: 0] += 1
-            }
+        let groups = Dictionary(grouping: done) { category(for: $0.toolName, kind: $0.kind) }
+        let main = groups.keys.contains { !$0.isUpkeep } ? groups.filter { !$0.key.isUpkeep } : groups
+        let ranked = main.sorted {
+            $0.value.count != $1.value.count ? $0.value.count > $1.value.count : $0.key.rawValue < $1.key.rawValue
         }
+        var clauses = ranked.prefix(2).map { $0.key.clause(for: $0.value) }
+        if steps.count == 1, let intent = intent(of: steps[0]) { clauses = [intent] }
+        if ranked.count > 2 { clauses.append(String(localized: "more")) }
 
-        let explicitOther = counts[.other] ?? 0
-        let sortedPrimary = Category.allCases
-            .filter { $0 != .other && (counts[$0] ?? 0) > 0 }
-            .sorted { lhs, rhs in
-                let lc = counts[lhs] ?? 0
-                let rc = counts[rhs] ?? 0
-                return lc != rc ? lc > rc : lhs.rawValue < rhs.rawValue
-            }
-
-        let leading = Array(sortedPrimary.prefix(2))
-        let overflowCount = sortedPrimary.dropFirst(2).reduce(0) { $0 + (counts[$1] ?? 0) }
-        let otherCount = explicitOther + overflowCount
-
-        if leading.isEmpty && otherCount == 0 {
-            if failedCount == 0 && interruptedCount > 0 {
-                let text =
-                    interruptedCount == 1
-                    ? String(localized: "1 interrupted action")
-                    : String(localized: "\(interruptedCount) interrupted actions")
-                return OrbitAskWorkSummary(
-                    text: text,
-                    symbol: "stop.circle",
-                    failedCount: 0,
-                    interruptedCount: interruptedCount
-                )
-            }
-            if failedCount > 0 && interruptedCount > 0 {
-                let failedClause =
-                    failedCount == 1
-                    ? String(localized: "1 failed action")
-                    : String(localized: "\(failedCount) failed actions")
-                let interruptedClause =
-                    interruptedCount == 1
-                    ? String(localized: "1 interrupted")
-                    : String(localized: "\(interruptedCount) interrupted")
-                return OrbitAskWorkSummary(
-                    text: String(localized: "\(failedClause) and \(interruptedClause)"),
-                    symbol: "exclamationmark.triangle",
-                    failedCount: failedCount,
-                    interruptedCount: interruptedCount
-                )
-            }
-            let text =
-                failedCount == 1
-                ? String(localized: "1 failed action")
-                : String(localized: "\(failedCount) failed actions")
-            return OrbitAskWorkSummary(text: text, symbol: "exclamationmark.triangle", failedCount: failedCount)
-        }
-
-        var clauses: [String] = []
-        if leading.isEmpty {
-            clauses.append(
-                otherCount == 1
-                    ? String(localized: "performed 1 action")
-                    : String(localized: "performed \(otherCount) actions")
-            )
-        } else {
-            clauses.append(contentsOf: leading.map { $0.clause(count: counts[$0] ?? 0) })
-            if otherCount > 0 {
-                clauses.append(Category.other.clause(count: otherCount))
-            }
-        }
-
-        if failedCount > 0 {
-            clauses.append(
-                failedCount == 1
-                    ? String(localized: "1 failed")
-                    : String(localized: "\(failedCount) failed")
-            )
-        }
-
-        if interruptedCount > 0 {
-            clauses.append(
-                interruptedCount == 1
-                    ? String(localized: "1 interrupted")
-                    : String(localized: "\(interruptedCount) interrupted")
-            )
-        }
-
-        let joined: String
-        switch clauses.count {
-        case 1: joined = clauses[0]
-        case 2: joined = String(localized: "\(clauses[0]) and \(clauses[1])")
-        default:
-            let head = clauses.dropLast().joined(separator: ", ")
-            joined = String(localized: "\(head), and \(clauses[clauses.count - 1])")
-        }
-
-        let summarySymbol: String
-        if leading.count > 1 || otherCount > 0 {
-            summarySymbol = "wrench.and.screwdriver"
-        } else {
-            summarySymbol = leading.first?.symbol ?? "wrench.and.screwdriver"
-        }
-        let capitalized = joined.prefix(1).uppercased() + joined.dropFirst()
+        let text = (clauses + troubles).formatted(.list(type: .and, width: .standard))
+        let symbol =
+            ranked.isEmpty
+            ? (failed.isEmpty ? "stop.circle" : "exclamationmark.triangle")
+            : ranked.count == 1 ? ranked[0].key.symbol : Category.other.symbol
         return OrbitAskWorkSummary(
-            text: capitalized,
-            symbol: summarySymbol,
-            failedCount: failedCount,
-            interruptedCount: interruptedCount
-        )
+            text: text.prefix(1).uppercased() + text.dropFirst(), symbol: symbol,
+            failedCount: failed.count, interruptedCount: interrupted.count)
     }
 
     static func thoughtBlocks(from reasoning: String) -> [String] {
@@ -627,10 +558,10 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         }
         if let kind {
             switch kind {
-            case .browser: return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
+            case .browser: return ToolMeta(category: .site, done: "Used browser", active: "Using browser")
             case .webSearch: return ToolMeta(category: .search, done: "Searched web", active: "Searching web")
-            case .codeSearch: return ToolMeta(category: .search, done: "Searched code", active: "Searching code")
-            case .fetch: return ToolMeta(category: .browser, done: "Fetched page", active: "Fetching page")
+            case .codeSearch: return ToolMeta(category: .fileSearch, done: "Searched code", active: "Searching code")
+            case .fetch: return ToolMeta(category: .site, done: "Fetched page", active: "Fetching page")
             case .memory: return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
             case .read: return ToolMeta(category: .read, done: "Read file", active: "Reading")
             case .edit: return ToolMeta(category: .edit, done: "Edited file", active: "Editing")
@@ -639,9 +570,12 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
             }
         }
         if name.hasPrefix("browser_") {
-            return ToolMeta(category: .browser, done: "Used browser", active: "Using browser")
+            return ToolMeta(category: .site, done: "Used browser", active: "Using browser")
         }
-        if name.hasPrefix("vault_") || name.hasPrefix("memory_") {
+        if name.hasPrefix("vault_") {
+            return ToolMeta(category: .login, done: "Checked saved logins", active: "Checking saved logins")
+        }
+        if name.hasPrefix("memory_") {
             return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
         }
         if name.hasPrefix("skills_") || name.hasPrefix("workspace_") {
@@ -649,7 +583,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         }
         let humanized = name.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)
         let label = humanized.first.map { $0.uppercased() + humanized.dropFirst() } ?? toolName
-        return ToolMeta(category: .other, done: label, active: label)
+        let title = LocalizedStringResource(stringLiteral: label)
+        return ToolMeta(category: .other, done: title, active: title)
     }
 }
 
@@ -1070,14 +1005,16 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     }
 
     private func stepRow(_ step: BrowserAskStep) -> some View {
-        let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)
+        let intent = OrbitAskWorkSummary.intent(of: step)
+        let detail = intent == nil ? OrbitAskWorkSummary.scrubbedDetail(for: step) : nil
         let isInterrupted = step.wasInterrupted == true
         let isRealFailure = step.isError && !isInterrupted
         let isActive = Self.isActiveStep(step)
         let label =
-            isActive
-            ? OrbitAskWorkSummary.activeActionLabel(for: step.toolName, kind: step.kind)
-            : OrbitAskWorkSummary.actionLabel(for: step.toolName, kind: step.kind)
+            intent
+            ?? (isActive
+                ? OrbitAskWorkSummary.activeActionLabel(for: step.toolName, kind: step.kind)
+                : OrbitAskWorkSummary.actionLabel(for: step.toolName, kind: step.kind))
 
         return HStack(spacing: 6) {
             Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind))
@@ -1142,6 +1079,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
             }
         }
         .frame(minHeight: 24)
+        .help(intent == nil ? "" : OrbitAskWorkSummary.scrubbedDetail(for: step) ?? "")
     }
 }
 

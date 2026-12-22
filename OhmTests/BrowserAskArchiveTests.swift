@@ -1278,6 +1278,22 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(mixedWithFailure?.failedCount, 1)
         XCTAssertFalse(mixedWithFailure?.text.lowercased().contains("edited") == true)
 
+        // Folded steps say what they came to: sites count once, and looking through tabs goes without saying.
+        let visits = ["https://a.example/1", "https://www.a.example/2", "https://b.example/"]
+        let browsing =
+            visits.enumerated().map {
+                BrowserAskStep(id: "v\($0.offset)", toolName: "browser_read", detail: $0.element, isFinished: true)
+            } + [BrowserAskStep(id: "t", toolName: "browser_tabs", isFinished: true)]
+        XCTAssertEqual(OrbitAskWorkSummary.describe(steps: browsing)?.text, "Read 2 sites")
+
+        // A step says what it is for once its agent does, and what tool it used until then.
+        var named = BrowserAskStep(id: "n", toolName: "browser_act", isFinished: true)
+        XCTAssertNotNil(OrbitAskWorkSummary.describe(steps: [named])?.text)
+        XCTAssertNil(OrbitAskWorkSummary.intent(of: named))
+        named.intent = " Filling in\nthe address "
+        XCTAssertEqual(OrbitAskWorkSummary.describe(steps: [named])?.text, "Filling in the address")
+        XCTAssertEqual(OrbitAskWorkSummary.liveStepSummary(for: named), "Filling in the address")
+
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "thread"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "extract"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "truncate"), .other)

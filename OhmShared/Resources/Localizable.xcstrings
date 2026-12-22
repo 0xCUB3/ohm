@@ -44,6 +44,12 @@
         }
       }
     },
+    "%lld failed" : {
+
+    },
+    "%lld interrupted" : {
+
+    },
     "%lld items hidden" : {
       "localizations" : {
         "en" : {
@@ -140,10 +146,55 @@
     "Blocking is off on this site" : {
 
     },
+    "Captured screenshot" : {
+
+    },
+    "Capturing screenshot" : {
+
+    },
+    "Checked console" : {
+
+    },
+    "Checked memory" : {
+
+    },
+    "checked memory" : {
+
+    },
+    "Checked network" : {
+
+    },
+    "Checked saved logins" : {
+
+    },
+    "Checked spaces" : {
+
+    },
+    "Checking console" : {
+
+    },
+    "Checking memory" : {
+
+    },
+    "Checking network" : {
+
+    },
+    "Checking saved logins" : {
+
+    },
+    "Checking spaces" : {
+
+    },
     "Choose Another Model" : {
 
     },
     "Click to hide. Drag to select more." : {
+
+    },
+    "Closed tab" : {
+
+    },
+    "Closing tab" : {
 
     },
     "Collapses this group" : {
@@ -161,10 +212,28 @@
     "Couldn’t hide that" : {
 
     },
+    "Created project" : {
+
+    },
+    "Creating project" : {
+
+    },
     "Detach Current Page" : {
 
     },
     "Edit follow-up" : {
+
+    },
+    "edited %lld files" : {
+
+    },
+    "edited 1 file" : {
+
+    },
+    "Edited file" : {
+
+    },
+    "Editing" : {
 
     },
     "Embedded Content" : {
@@ -173,7 +242,34 @@
     "Expands this group" : {
 
     },
+    "Fetched page" : {
+
+    },
+    "Fetching page" : {
+
+    },
+    "filled a form" : {
+
+    },
+    "Filled login" : {
+
+    },
+    "Filling login" : {
+
+    },
+    "Focused tab" : {
+
+    },
+    "Focusing tab" : {
+
+    },
     "Folder actions" : {
+
+    },
+    "Forgetting memory" : {
+
+    },
+    "Forgot memory" : {
 
     },
     "Group actions" : {
@@ -197,7 +293,55 @@
     "Hide Elements" : {
 
     },
+    "Inspected page" : {
+
+    },
+    "Inspecting page" : {
+
+    },
+    "Interacted with page" : {
+
+    },
+    "Interacting with page" : {
+
+    },
     "Interrupted when Ohm quit" : {
+
+    },
+    "Listed files" : {
+
+    },
+    "Listed skills" : {
+
+    },
+    "Listed tabs" : {
+
+    },
+    "Listing files" : {
+
+    },
+    "Listing skills" : {
+
+    },
+    "Listing tabs" : {
+
+    },
+    "Located project" : {
+
+    },
+    "Locating project" : {
+
+    },
+    "looked through tabs" : {
+
+    },
+    "more" : {
+
+    },
+    "Navigated" : {
+
+    },
+    "Navigating" : {
 
     },
     "Ohm blocked %lld trackers in the last 30 days." : {
@@ -252,6 +396,18 @@
     "Ohm prevents trackers from following you across websites." : {
 
     },
+    "Opened hidden copy" : {
+
+    },
+    "Opened tab" : {
+
+    },
+    "Opening hidden copy" : {
+
+    },
+    "Opening tab" : {
+
+    },
     "Pasted Text" : {
 
     },
@@ -267,6 +423,63 @@
     "Queued message actions" : {
 
     },
+    "ran %lld commands" : {
+
+    },
+    "ran 1 command" : {
+
+    },
+    "Ran command" : {
+
+    },
+    "Ran page script" : {
+
+    },
+    "read %@" : {
+
+    },
+    "read %lld files" : {
+
+    },
+    "read %lld sites" : {
+
+    },
+    "read 1 file" : {
+
+    },
+    "Read captions" : {
+
+    },
+    "Read file" : {
+
+    },
+    "Read memory" : {
+
+    },
+    "Read page" : {
+
+    },
+    "Read skill" : {
+
+    },
+    "read the page" : {
+
+    },
+    "Reading" : {
+
+    },
+    "Reading captions" : {
+
+    },
+    "Reading memory" : {
+
+    },
+    "Reading page" : {
+
+    },
+    "Reading skill" : {
+
+    },
     "Reconnecting…" : {
 
     },
@@ -280,6 +493,54 @@
 
     },
     "Resume" : {
+
+    },
+    "Running" : {
+
+    },
+    "Running page script" : {
+
+    },
+    "Saved memory" : {
+
+    },
+    "Saving memory" : {
+
+    },
+    "Searched code" : {
+
+    },
+    "Searched files" : {
+
+    },
+    "searched files" : {
+
+    },
+    "Searched memory" : {
+
+    },
+    "searched the web" : {
+
+    },
+    "Searched vault" : {
+
+    },
+    "Searched web" : {
+
+    },
+    "Searching code" : {
+
+    },
+    "Searching files" : {
+
+    },
+    "Searching memory" : {
+
+    },
+    "Searching vault" : {
+
+    },
+    "Searching web" : {
 
     },
     "Section" : {
@@ -309,6 +570,12 @@
     "Show group tab counts" : {
 
     },
+    "Showed place" : {
+
+    },
+    "Showing place" : {
+
+    },
     "Tap to hide. Hold and drag to select more." : {
 
     },
@@ -321,6 +588,12 @@
     "Tint Group Name" : {
 
     },
+    "took %lld steps" : {
+
+    },
+    "took 1 step" : {
+
+    },
     "Tracker" : {
 
     },
@@ -331,6 +604,36 @@
 
     },
     "Ungroup" : {
+
+    },
+    "Updated plan" : {
+
+    },
+    "updated the plan" : {
+
+    },
+    "Updating plan" : {
+
+    },
+    "used a saved login" : {
+
+    },
+    "Used browser" : {
+
+    },
+    "Used passkey" : {
+
+    },
+    "Used verification code" : {
+
+    },
+    "Using browser" : {
+
+    },
+    "Using passkey" : {
+
+    },
+    "Using verification code" : {
 
     },
     "Websites that contacted trackers" : {
@@ -16993,6 +17296,9 @@
       }
     },
     "Work in testing before it reaches Development." : {
+
+    },
+    "worked on the page" : {
 
     },
     "Working" : {
