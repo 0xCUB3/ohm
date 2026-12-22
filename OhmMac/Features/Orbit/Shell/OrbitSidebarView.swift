@@ -413,8 +413,8 @@ private struct OrbitSidebarFolderRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isRenaming = false
     @State private var renameDraft = ""
-    @State private var isConfirmingDeleteContents = false
-    @State private var pendingDeletionSnapshot: Set<UUID>?
+    /// The tabs the person is asked about deleting with their folder.
+    @State private var tabsToDelete: Set<UUID>?
     @State private var isHovered = false
     @FocusState private var isRenameFocused: Bool
 
@@ -493,43 +493,25 @@ private struct OrbitSidebarFolderRow: View {
         }
         .confirmationDialog(
             "Delete “\(folder.title)” and its tabs?",
-            isPresented: $isConfirmingDeleteContents,
+            isPresented: .isPresent($tabsToDelete),
             titleVisibility: .visible
         ) {
-            Button("Delete Folder and Tabs", role: .destructive) {
-                let snapshot = pendingDeletionSnapshot
-                pendingDeletionSnapshot = nil
-                guard !isSpaceLocked, !folder.isGroup, let snapshot else { return }
-                let currentTabs = descendantTabIDs(in: folder.id)
-                guard currentTabs == snapshot else {
-                    model.chrome.showNotice(
-                        BrowserNotice(
-                            message: String(localized: "Folder contents changed. Please try again."),
-                            systemImage: "info.circle"
-                        )
-                    )
-                    return
-                }
-                if model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) {
-                    model.pages.reconcile()
-                    model.pages.select()
-                }
+            if let tabsToDelete {
+                Button("Delete Folder and Tabs", role: .destructive) { deleteFolder(with: tabsToDelete) }
             }
-            Button("Cancel", role: .cancel) {
-                pendingDeletionSnapshot = nil
-            }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("Tabs inside this folder will be moved to your archive.")
         }
         .onChange(of: isSpaceLocked) { _, locked in
             if locked {
                 cancelRename()
-                clearPendingDeletion()
+                tabsToDelete = nil
             }
         }
         .onDisappear {
             cancelRename()
-            clearPendingDeletion()
+            tabsToDelete = nil
         }
     }
 
@@ -592,8 +574,7 @@ private struct OrbitSidebarFolderRow: View {
                         item("Delete Folder and Tabs", symbol: "trash", role: .destructive) {
                             let tabs = descendantTabIDs(in: folder.id)
                             guard !tabs.isEmpty, !folder.isGroup else { return }
-                            pendingDeletionSnapshot = tabs
-                            isConfirmingDeleteContents = true
+                            tabsToDelete = tabs
                         }
                     }
                 }
@@ -613,6 +594,23 @@ private struct OrbitSidebarFolderRow: View {
 
     private func deleteFolder() {
         _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
+    }
+
+    private func deleteFolder(with tabs: Set<UUID>) {
+        guard !isSpaceLocked, !folder.isGroup else { return }
+        guard descendantTabIDs(in: folder.id) == tabs else {
+            model.chrome.showNotice(
+                BrowserNotice(
+                    message: String(localized: "Folder contents changed. Please try again."),
+                    systemImage: "info.circle"
+                )
+            )
+            return
+        }
+        if model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) {
+            model.pages.reconcile()
+            model.pages.select()
+        }
     }
 
     private func descendantTabIDs(in folderID: UUID) -> Set<UUID> {
@@ -654,10 +652,5 @@ private struct OrbitSidebarFolderRow: View {
         isRenaming = false
         isRenameFocused = false
         renameDraft = folder.title
-    }
-
-    private func clearPendingDeletion() {
-        pendingDeletionSnapshot = nil
-        isConfirmingDeleteContents = false
     }
 }
