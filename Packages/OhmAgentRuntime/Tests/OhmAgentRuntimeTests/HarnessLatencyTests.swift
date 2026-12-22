@@ -146,45 +146,48 @@ struct ACPLatencyTests {
     }
 
     @Test("Full Access allows permission prompts once")
-    func fullAccessAllowsPermission() {
+    func fullAccessAllowsPermission() async {
         let request: [String: Any] = [
             "toolCall": ["kind": "execute"], "options": [["optionId": "go", "kind": "allow_once"]],
         ]
-        let reply = ACPHarness.reply(
-            toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess)
+        let reply = await ACPHarness.reply(
+            toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess
+        ).payload
         #expect(
             NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
                 .isEqual(to: ["outcome": ["outcome": "selected", "optionId": "go"]]))
-        let unknown = ACPHarness.reply(
-            toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess)
+        let unknown = await ACPHarness.reply(
+            toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess
+        ).payload
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
 
     @Test("Guard allows only read-only permission kinds and rejects unknown ones")
-    func guardRejectsUnknownPermissionKinds() {
-        func outcome(_ kind: String?, _ mode: HarnessPermissionMode) -> String? {
+    func guardRejectsUnknownPermissionKinds() async {
+        func outcome(_ kind: String?, _ mode: HarnessPermissionMode) async -> String? {
             var toolCall: [String: Any] = ["toolCallId": "t"]
             if let kind { toolCall["kind"] = kind }
             let params: [String: Any] = [
                 "toolCall": toolCall,
                 "options": [["optionId": "yes", "kind": "allow_once"], ["optionId": "no", "kind": "reject_once"]],
             ]
-            let reply = ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: mode)
+            let reply = await ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: mode
+            ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }
         for kind in ["read", "search", "fetch", "think", "Read"] {
-            #expect(outcome(kind, .guardMode) == "yes", "\(kind)")
+            #expect(await outcome(kind, .guardMode) == "yes", "\(kind)")
         }
         for kind in ["edit", "write", "delete", "move", "execute", "other", "switch_mode", "", nil] as [String?] {
-            #expect(outcome(kind, .guardMode) == "no", "\(kind ?? "nil")")
-            #expect(outcome(kind, .fullAccess) == "yes")
+            #expect(await outcome(kind, .guardMode) == "no", "\(kind ?? "nil")")
+            #expect(await outcome(kind, .fullAccess) == "yes")
         }
     }
 
     @Test("Guard allows Ohm MCP calls wrapped as execute (Antigravity) but rejects foreign MCP servers and shell")
-    func guardAllowsOnlyOhmMCPCalls() {
-        func decision(_ toolCall: [String: Any]) -> String? {
+    func guardAllowsOnlyOhmMCPCalls() async {
+        func decision(_ toolCall: [String: Any]) async -> String? {
             let params: [String: Any] = [
                 "toolCall": toolCall,
                 "options": [
@@ -192,8 +195,9 @@ struct ACPLatencyTests {
                     ["optionId": "deny", "kind": "reject_once"],
                 ],
             ]
-            let reply = ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: "1", params: params, permissionMode: .guardMode)
+            let reply = await ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: "1", params: params, permissionMode: .guardMode
+            ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }
 
@@ -207,7 +211,7 @@ struct ACPLatencyTests {
                 "Arguments": ["query": "Hamden CT weather"],
             ],
         ]
-        #expect(decision(agyOhmMCP) == "allow")
+        #expect(await decision(agyOhmMCP) == "allow")
 
         let foreignMCP: [String: Any] = [
             "name": "call_mcp_tool",
@@ -218,7 +222,7 @@ struct ACPLatencyTests {
                 "ToolName": "browser_search",
             ],
         ]
-        #expect(decision(foreignMCP) == "deny")
+        #expect(await decision(foreignMCP) == "deny")
 
         let shellCurl: [String: Any] = [
             "name": "run_command",
@@ -226,7 +230,7 @@ struct ACPLatencyTests {
             "kind": "execute",
             "rawInput": ["CommandLine": "curl https://www.reddit.com"],
         ]
-        #expect(decision(shellCurl) == "deny")
+        #expect(await decision(shellCurl) == "deny")
     }
 
     @Test("ACPHarness injects Ohm browser and rich visuals preamble when Ohm MCP is attached")

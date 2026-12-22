@@ -366,24 +366,16 @@ public enum SubprocessLifecycle {
         }
     }
 
-    static func writeJSONLine(_ obj: [String: Any], to fd: Int32) -> Bool {
+    static func jsonLine(_ obj: [String: Any]) -> Data? {
         guard var data = try? JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes]) else {
-            return false
+            return nil
         }
         data.append(0x0A)
-        return data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return true }
-            var sent = 0
-            while sent < data.count {
-                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
-                if n <= 0 {
-                    if n < 0, errno == EINTR { continue }
-                    return false
-                }
-                sent += n
-            }
-            return true
-        }
+        return data
+    }
+
+    static func writeJSONLine(_ obj: [String: Any], to fd: Int32) -> Bool {
+        jsonLine(obj).map { PrivateFile.writeAll($0, to: fd) } ?? false
     }
 
     static func closeAndReap(_ child: PersistentChild) {
@@ -610,16 +602,14 @@ final class ActivityClock: Sendable {
 
     private let state = Mutex(State())
 
-    var didTimeOut: Bool {
-        timeoutReason != nil
-    }
-
     var timeoutReason: TimeoutReason? {
         state.withLock { $0.timeoutReason }
     }
 
-    static func timeoutMessage(agentName: String, reason: TimeoutReason) -> String {
-        switch reason {
+    /// What to tell the person when this clock ended the turn.
+    func timeoutMessage(agentName: String) -> String? {
+        switch timeoutReason {
+        case nil: nil
         case .idle:
             "\(agentName) stopped responding, so Ohm ended the turn."
         case .maxBusyDuration:
@@ -644,6 +634,16 @@ final class ActivityClock: Sendable {
             }
         }
         return await body()
+    }
+
+    /// Watches a turn's process and ends its group once the agent stops responding.
+    func watchTurn(_ request: HarnessRequest, pid: pid_t, timeoutSeconds: TimeInterval) -> Task<Void, Never> {
+        startWatchdog(
+            timeoutSeconds: timeoutSeconds, isBusy: request.isToolCallBusy,
+            isWaitingForPerson: request.isWaitingForPerson
+        ) {
+            SubprocessLifecycle.terminateProcessGroup(pid: pid)
+        }
     }
 
     func startWatchdog(
@@ -1028,6 +1028,7 @@ public enum HarnessEvent: Sendable, Equatable {
     /// `failure` is what a failed call told the agent, as `failureText` cuts it.
     case toolCallFinished(name: String, callID: String, isError: Bool, failure: String? = nil)
     case approvalRequired(AgentApprovalRequest)
+    /// What the agent counts for its session so far, which `ohm exec --json` prints.
     case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)
     case completed(finalText: String)
     case failed(message: String)
@@ -1063,7 +1064,7 @@ public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIte
 
 public struct HarnessRequest: Sendable {
     public let sessionID: UUID
-    public let prompt: String
+    public private(set) var prompt: String
     /// Optional handoff-wrapped prompt used only when resuming a saved session fails and the harness
     /// falls back to a fresh session before producing any output.
     public let resumeFallbackPrompt: String?
@@ -1099,17 +1100,20 @@ public struct HarnessRequest: Sendable {
             ? .guardMode : permissionMode
     }
 
+    /// The saved session the request names, if any.
+    var explicitResumeID: String? { resumeSessionID?.isEmpty == false ? resumeSessionID : nil }
+
+    /// Whether the agent gets Ohm's tools.
+    var hasOhmMCP: Bool { mcpSocketPath?.isEmpty == false }
+
     /// Guard-mode browser turn (Ohm MCP attached, no workspace access): CLI harnesses swap their
     /// coding-agent system prompt and user-global context for `leanBrowserInstructions`.
     var isGuardBrowserTurn: Bool {
-        effectivePermissionMode != .fullAccess && !(mcpSocketPath ?? "").isEmpty
+        effectivePermissionMode != .fullAccess && hasOhmMCP
     }
 
     /// Whether the agent runs with Ohm's instructions in place of its own coding ones.
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
-
-    /// The neutral folder harnesses launch from when no workspace is bound: never the app's own cwd.
-    var neutralLaunchDirectory: URL { FileManager.default.temporaryDirectory }
 
     /// Resolves the working directory a CLI harness spawns in. Guard and Private turns always use
     /// the neutral temp directory so repo context never leaks or slows down startup.
@@ -1135,7 +1139,7 @@ public struct HarnessRequest: Sendable {
             workingDirectory: workingDirectory,
             permissionMode: effectivePermissionMode,
             isPrivateSpace: policyContext.isPrivateSpace,
-            hasMCPSocket: !(mcpSocketPath ?? "").isEmpty
+            hasMCPSocket: hasOhmMCP
         )
     }
 
@@ -1188,7 +1192,7 @@ public struct HarnessRequest: Sendable {
     /// Unified system instructions for cold or single-shot turns across Claude, Codex, and ACP.
     var resolvedSystemInstructions: String? {
         if isGuardBrowserTurn { return leanBrowserInstructions }
-        if effectivePermissionMode == .fullAccess, !(mcpSocketPath ?? "").isEmpty {
+        if effectivePermissionMode == .fullAccess, hasOhmMCP {
             return fullAccessBrowserInstructions
         }
         return combinedSystemPrompt
@@ -1197,7 +1201,7 @@ public struct HarnessRequest: Sendable {
     /// Unified static system instructions for persistent warm sessions across Claude, Codex, and ACP.
     var staticResolvedSystemInstructions: String? {
         if isGuardBrowserTurn { return staticLeanBrowserInstructions }
-        if effectivePermissionMode == .fullAccess, !(mcpSocketPath ?? "").isEmpty {
+        if effectivePermissionMode == .fullAccess, hasOhmMCP {
             return staticFullAccessBrowserInstructions
         }
         return systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -1217,28 +1221,9 @@ public struct HarnessRequest: Sendable {
     }
 
     func withPrompt(_ newPrompt: String) -> HarnessRequest {
-        HarnessRequest(
-            sessionID: sessionID,
-            prompt: newPrompt,
-            resumeFallbackPrompt: resumeFallbackPrompt,
-            systemPrompt: systemPrompt,
-            dynamicContextPrompt: dynamicContextPrompt,
-            model: model,
-            reasoningEffort: reasoningEffort,
-            fastMode: fastMode,
-            fastTierID: fastTierID,
-            workingDirectory: workingDirectory,
-            policyContext: policyContext,
-            permissionMode: permissionMode,
-            mcpSocketPath: mcpSocketPath,
-            mcpNonce: mcpNonce,
-            resumeSessionID: resumeSessionID,
-            persistSession: persistSession,
-            forbidsTools: forbidsTools,
-            pack: pack,
-            isToolCallBusy: isToolCallBusy,
-            isWaitingForPerson: isWaitingForPerson
-        )
+        var request = self
+        request.prompt = newPrompt
+        return request
     }
 
     public init(

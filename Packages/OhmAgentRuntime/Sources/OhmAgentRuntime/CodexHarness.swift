@@ -21,36 +21,13 @@ public struct CodexLeanProfile: Sendable, Equatable {
     }
 }
 
-/// Cumulative token usage of a Codex thread. `codex exec resume` reports `turn.completed` usage as the
-/// running total for the whole thread, so per-turn usage is the difference from the previous total.
-public struct CodexThreadUsage: Sendable, Equatable {
-    public var inputTokens: Int
-    public var outputTokens: Int
-
-    public init(inputTokens: Int, outputTokens: Int) {
-        self.inputTokens = inputTokens
-        self.outputTokens = outputTokens
-    }
-
-    public static func turnDelta(reported: CodexThreadUsage, baseline: CodexThreadUsage?) -> CodexThreadUsage {
-        guard let baseline,
-            reported.inputTokens >= baseline.inputTokens,
-            reported.outputTokens >= baseline.outputTokens
-        else { return reported }
-        return CodexThreadUsage(
-            inputTokens: reported.inputTokens - baseline.inputTokens,
-            outputTokens: reported.outputTokens - baseline.outputTokens
-        )
-    }
-}
-
 /// Transport B: Codex adapter supporting persistent `app-server` (`stdio://`) and `exec --json` fallback.
 /// Spawns `codex` in its own process group (`POSIX_SPAWN_SETPGROUP`), parses JSONL events,
 /// and supports `stop()` (`killpg` + reap) and warm-session idle hibernation.
-public actor CodexHarness: HarnessTransport {
+public actor CodexHarness: WarmSessionHarness {
     public nonisolated let kind: HarnessKind = .codex
 
-    private struct WarmKey: Equatable, Sendable {
+    struct WarmKey: Equatable, Sendable {
         let permissionMode: HarnessPermissionMode
         let approvalPolicy: String
         let workingDirPath: String
@@ -72,17 +49,15 @@ public actor CodexHarness: HarnessTransport {
         }
     }
 
-    private struct WarmAppServerSession: Sendable {
-        let child: SubprocessLifecycle.PersistentChild
-        var readBuffer: LineBuffer
-        let profileTempDir: URL?
-        let threadID: String
-        let approvalPolicy: String
-        let resolvedModel: String?
-        var nextRPCID: Int
-        var threadUsage: CodexThreadUsage?
+    struct WarmSession: WarmAgentSession {
         let key: WarmKey
-        var didFallbackFromResume: Bool = false
+        let child: SubprocessLifecycle.PersistentChild
+        let configDirectory: URL?
+        var readBuffer: LineBuffer
+        let threadID: String
+        let resolvedModel: String?
+        var nextRPCID = 3
+        var didFallbackFromResume = false
     }
 
     private struct CatalogCacheEntry: Sendable {
@@ -93,59 +68,10 @@ public actor CodexHarness: HarnessTransport {
     }
 
     private enum AppServerStartResult: Sendable {
-        case started(WarmAppServerSession)
+        case started(WarmSession)
         case resumeFailed(String)
         case unsupported(String)
         case failed(String)
-    }
-
-    private final class ActiveTurnBox: Sendable {
-        private struct State {
-            var inWriteFD: Int32
-            var threadID: String
-            var turnID: String?
-            var rpcID: Int
-            var interrupted = false
-            var settled = false
-        }
-
-        private let state: Mutex<State>
-
-        init(inWriteFD: Int32, threadID: String, interruptRPCID: Int) {
-            self.state = Mutex(State(inWriteFD: inWriteFD, threadID: threadID, rpcID: interruptRPCID))
-        }
-
-        func setTurnID(_ turnID: String) {
-            state.withLock { if $0.turnID == nil { $0.turnID = turnID } }
-        }
-
-        var threadID: String? {
-            state.withLock { $0.threadID.isEmpty ? nil : $0.threadID }
-        }
-
-        func prepareInterrupt() -> (fd: Int32, rpcID: Int, threadID: String, turnID: String)? {
-            state.withLock {
-                guard !$0.settled, $0.inWriteFD >= 0, !$0.threadID.isEmpty, let turnID = $0.turnID, !turnID.isEmpty
-                else { return nil }
-                $0.interrupted = true
-                return ($0.inWriteFD, $0.rpcID, $0.threadID, turnID)
-            }
-        }
-
-        func hasTurnIDOrSettled() -> Bool {
-            state.withLock { $0.settled || ($0.turnID?.isEmpty == false) }
-        }
-
-        func wasInterrupted() -> Bool {
-            state.withLock { $0.interrupted }
-        }
-
-        func markSettled() {
-            state.withLock {
-                $0.settled = true
-                $0.inWriteFD = -1
-            }
-        }
     }
 
     // MARK: - Static Variables
@@ -158,15 +84,14 @@ public actor CodexHarness: HarnessTransport {
     static let appServerFailureTTL: TimeInterval = 30.0
     static let unsupportedApprovalsMessage =
         "This version of Codex does not support interactive approvals via app-server. Update Codex CLI or switch Ask to Read only or Full Access."
-    private static let interruptSettleTimeout: Duration = .seconds(2)
     private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
     private static let supportedFeaturesCache = Mutex<[String: CachedFeatures]>([:])
 
-    /// Codex features and context blocks that only serve a local coding agent.
     /// How Codex's model catalog describes its small models.
     static let smallTier = HarnessSmallTier(
         signs: ["affordable", "low-cost", "cheap", "small", "easier", "simple"], agingSigns: ["legacy", "previous"])
+    /// Codex features and context blocks that only serve a local coding agent.
     static let leanDisabledFeatures = [
         "shell_tool", "apps", "browser_use", "skill_search", "multi_agent",
         "sleep_tool", "view_image", "image_generation", "plugins",
@@ -197,39 +122,15 @@ public actor CodexHarness: HarnessTransport {
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
     private let idleTimeoutSeconds: TimeInterval
-    private let warmIdleTimeoutSeconds: TimeInterval
-    private let spareWarmIdleTimeoutSeconds: TimeInterval
     private let extraEnvironment: [String: String]
-    private var activePID: pid_t?
-    private var activeTurnBox: ActiveTurnBox?
+    private let codexHome: URL
     private let liveHandshakePID = LivePIDBox()
-    private var profileTempDir: URL?
-    private var streamTask: Task<Void, Never>?
-    private var turnGeneration = 0
-    private var prewarmTask: Task<Void, Never>?
-    private var prewarmKey: WarmKey?
-    private var prewarmGeneration = 0
-    private var warmSession: WarmAppServerSession?
-    private var idleReapTask: Task<Void, Never>?
-    private var idleReapGeneration = 0
-    /// Persisted Codex thread IDs per Ohm session so `exec --json` fallback preserves multi-turn continuity too.
-    private var startedThreadIDs: [UUID: String] = [:]
-    public private(set) var warmSessionReuseCount: Int = 0
-    public private(set) var spawnCount: Int = 0
-    public private(set) var lastThreadID: String?
-    public private(set) var lastThreadUsage: CodexThreadUsage?
-    private let priorThreadUsage: CodexThreadUsage?
-
-    public var hasWarmSession: Bool {
-        guard let warm = warmSession else { return false }
-        return !warm.threadID.isEmpty && SubprocessLifecycle.isRunning(warm.child.pid)
-    }
-
+    var warm: WarmSessionState<WarmSession>
     /// The thread a later run can go on with: the running turn's, or the last one's.
-    public var lastSessionID: String? { activeTurnBox?.threadID ?? lastThreadID }
+    public private(set) var lastSessionID: String?
 
     public func canResumeSession(sessionID: UUID) async -> Bool {
-        activeTurnBox != nil || startedThreadIDs[sessionID] != nil
+        warm.turn != nil || warm.savedSessionIDs[sessionID] != nil
     }
 
     // MARK: - Initializers
@@ -242,7 +143,6 @@ public actor CodexHarness: HarnessTransport {
         idleTimeoutSeconds: TimeInterval = 180.0,
         warmIdleTimeoutSeconds: TimeInterval = 600.0,
         spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
-        priorThreadUsage: CodexThreadUsage? = nil,
         extraEnvironment: [String: String] = [:]
     ) {
         let native = Self.resolveNativeExecutable(executablePath)
@@ -252,480 +152,217 @@ public actor CodexHarness: HarnessTransport {
         self.ohmBinaryPath = ohmBinaryPath
         self.ohmMCPBaseArgs = ohmMCPBaseArgs
         self.idleTimeoutSeconds = max(1.0, idleTimeoutSeconds)
-        self.warmIdleTimeoutSeconds = max(1.0, warmIdleTimeoutSeconds)
-        self.spareWarmIdleTimeoutSeconds = max(1.0, spareWarmIdleTimeoutSeconds)
-        self.priorThreadUsage = priorThreadUsage
         self.extraEnvironment = extraEnvironment
+        codexHome = Self.codexHomeURL(extraEnvironment: extraEnvironment)
+        warm = WarmSessionState(idleTimeout: warmIdleTimeoutSeconds, spareIdleTimeout: spareWarmIdleTimeoutSeconds)
     }
 
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard mode == .appServer,
-            request.persistSession,
-            streamTask == nil,
+        guard mode == .appServer, request.persistSession, warm.streamTask == nil,
             !Self.isAppServerUnavailable(forExecutable: executablePath)
         else { return }
-        let requestedKey = WarmKey(request: request)
-        let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
-        let resumeMatchesWarm = explicitResume == nil || explicitResume == warmSession?.threadID
-        if let warm = warmSession,
-            warm.key == requestedKey,
-            resumeMatchesWarm,
-            SubprocessLifecycle.isRunning(warm.child.pid)
-        {
-            return
-        }
-        if let pending = prewarmTask {
-            if prewarmKey == requestedKey {
-                await pending.value
-                return
-            }
-            cancelPrewarm()
-        }
-        teardownWarmSession()
-        prewarmGeneration += 1
-        let generation = prewarmGeneration
-        let effectiveResumeID = explicitResume ?? startedThreadIDs[request.sessionID]
-        let execPath = executablePath
-        let packageRoot = nativePackageRoot
-        let ohmPath = ohmBinaryPath
-        let baseMCPArgs = ohmMCPBaseArgs
-        let idleTimeout = idleTimeoutSeconds
-        let extraEnv = extraEnvironment
-        let codexHome = Self.codexHomeURL(extraEnvironment: extraEnv)
-
-        prewarmKey = requestedKey
-        let task = Task.detached { [weak self] in
-            guard let self else { return }
-            guard !Task.isCancelled else {
-                await self.finishPrewarm(generation: generation, session: nil)
-                return
-            }
-            var result = Self.spawnAndStartAppServer(
-                executablePath: execPath,
-                packageRoot: packageRoot,
-                extraEnvironment: extraEnv,
-                codexHome: codexHome,
-                ohmBinaryPath: ohmPath,
-                ohmMCPBaseArgs: baseMCPArgs,
-                request: request,
-                key: requestedKey,
-                resumeThreadID: effectiveResumeID,
-                timeoutSeconds: min(idleTimeout, 20.0),
-                initialUsage: nil,
-                handshakePIDBox: self.liveHandshakePID
-            )
-            if case .resumeFailed = result, !Task.isCancelled {
-                await self.clearThreadID(for: request.sessionID)
-                result = Self.spawnAndStartAppServer(
-                    executablePath: execPath,
-                    packageRoot: packageRoot,
-                    extraEnvironment: extraEnv,
-                    codexHome: codexHome,
-                    ohmBinaryPath: ohmPath,
-                    ohmMCPBaseArgs: baseMCPArgs,
-                    request: request,
-                    key: requestedKey,
-                    resumeThreadID: nil,
-                    timeoutSeconds: min(idleTimeout, 20.0),
-                    initialUsage: nil,
-                    handshakePIDBox: self.liveHandshakePID
-                )
-                if case .started(var fresh) = result {
-                    fresh.didFallbackFromResume = effectiveResumeID != nil
-                    result = .started(fresh)
-                }
-            }
-            if case .started(let session) = result {
-                await self.incrementSpawnCount()
-                await self.finishPrewarm(generation: generation, session: session)
-            } else {
-                if case .unsupported = result, !Task.isCancelled {
-                    Self.markAppServerUnavailable(forExecutable: execPath)
-                }
-                await self.finishPrewarm(generation: generation, session: nil)
-            }
-        }
-        prewarmTask = task
-        await task.value
+        let key = WarmKey(request: request)
+        let resumeID = resumeID(for: request)
+        let explicitResume = request.explicitResumeID
+        await prewarm(
+            key: key, where: { explicitResume == nil || explicitResume == $0.threadID },
+            start: { harness in
+                guard
+                    case .started(let session) = await harness.startServer(
+                        for: request, key: key, resumeID: resumeID)
+                else { return nil }
+                return session
+            })
     }
 
-    public func interrupt() async -> Bool {
-        guard let stream = streamTask, let box = activeTurnBox else { return false }
-        let clock = ContinuousClock()
-        let turnIDDeadline = clock.now.advanced(by: .milliseconds(300))
-        while !box.hasTurnIDOrSettled() && clock.now < turnIDDeadline {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        guard let info = box.prepareInterrupt() else { return false }
-        let payload: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": info.rpcID,
-            "method": "turn/interrupt",
-            "params": ["threadId": info.threadID, "turnId": info.turnID],
-        ]
-        guard SubprocessLifecycle.writeJSONLine(payload, to: info.fd) else { return false }
-        let settleDeadline = clock.now.advanced(by: Self.interruptSettleTimeout)
-        while streamTask != nil && clock.now < settleDeadline {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        if streamTask != nil { return false }
-        await stream.value
-        return hasWarmSession
-    }
+    func endHandshake() { liveHandshakePID.takeAndTerminate() }
 
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
-        cancelIdleReap()
-        if streamTask != nil {
-            await stop()
-        }
-        turnGeneration &+= 1
-        let generation = turnGeneration
-
-        let requestedKey = WarmKey(request: request)
-        if let pending = prewarmTask {
-            if prewarmKey == requestedKey {
-                await pending.value
-                guard generation == turnGeneration, !Task.isCancelled else {
-                    return AsyncStream { $0.finish() }
-                }
-            } else {
-                cancelPrewarm()
-            }
-        }
-        cancelIdleReap()
-
-        let explicitResume = (request.resumeSessionID ?? "").isEmpty ? nil : request.resumeSessionID
-        let effectiveResumeID = explicitResume ?? (request.persistSession ? startedThreadIDs[request.sessionID] : nil)
-        let usageBaseline = explicitResume == nil ? lastThreadUsage : priorThreadUsage
-        lastThreadID = nil
-        lastThreadUsage = nil
-
-        let execPath = executablePath
-        let packageRoot = nativePackageRoot
-        let ohmPath = ohmBinaryPath
-        let baseMCPArgs = ohmMCPBaseArgs
-        let idleTimeout = idleTimeoutSeconds
-        let transportMode = mode
-        let extraEnv = extraEnvironment
-        let codexHome = Self.codexHomeURL(extraEnvironment: extraEnv)
-
-        let resumeMatchesWarm = explicitResume == nil || explicitResume == warmSession?.threadID
-        var reusableWarm: WarmAppServerSession?
-        if let candidate = warmSession,
-            candidate.key == requestedKey,
-            resumeMatchesWarm,
-            SubprocessLifecycle.isRunning(candidate.child.pid)
-        {
-            warmSession = nil
-            reusableWarm = candidate
-            warmSessionReuseCount += 1
-        } else if warmSession != nil {
-            teardownWarmSession()
-        }
-
-        let resumed = reusableWarm
+        let key = WarmKey(request: request)
+        guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
+        let resumeID = resumeID(for: request)
+        let explicitResume = request.explicitResumeID
+        lastSessionID = nil
+        let resumed = takeWarmSession(key: key) { explicitResume == nil || explicitResume == $0.threadID }
 
         return AsyncStream { continuation in
             let task = Task.detached { [weak self] in
                 guard let self else {
-                    if let resumed { Self.cleanupWarm(resumed) }
+                    resumed?.end()
                     continuation.finish()
                     return
                 }
-
-                // 1. Reuse warm app-server (or cold-spawn app-server when mode == .appServer).
-                var activeWarm = resumed
-                var attemptResumeID = effectiveResumeID
-                var activeRequest =
-                    (resumed?.didFallbackFromResume == true) ? request.withPrompt(request.fallbackPrompt) : request
-                let approvalsRequired = Self.desiredApprovalPolicy(for: activeRequest) == "on-request"
-                if activeWarm == nil, transportMode == .appServer {
-                    if Self.isAppServerUnavailable(forExecutable: execPath) {
-                        if approvalsRequired {
-                            if !Task.isCancelled {
-                                continuation.yield(.failed(message: Self.unsupportedApprovalsMessage))
-                            }
-                            await self.clearProcessState(ifPID: nil)
-                            await self.clearStreamTask(generation: generation)
-                            continuation.finish()
-                            return
-                        }
-                    } else {
-                        var startResult = Self.spawnAndStartAppServer(
-                            executablePath: execPath,
-                            packageRoot: packageRoot,
-                            extraEnvironment: extraEnv,
-                            codexHome: codexHome,
-                            ohmBinaryPath: ohmPath,
-                            ohmMCPBaseArgs: baseMCPArgs,
-                            request: activeRequest,
-                            key: requestedKey,
-                            resumeThreadID: attemptResumeID,
-                            timeoutSeconds: min(idleTimeout, 20.0),
-                            initialUsage: usageBaseline,
-                            handshakePIDBox: self.liveHandshakePID
-                        )
-                        if case .resumeFailed = startResult, attemptResumeID != nil, !Task.isCancelled {
-                            attemptResumeID = nil
-                            activeRequest = request.withPrompt(request.fallbackPrompt)
-                            await self.clearThreadID(for: request.sessionID)
-                            startResult = Self.spawnAndStartAppServer(
-                                executablePath: execPath,
-                                packageRoot: packageRoot,
-                                extraEnvironment: extraEnv,
-                                codexHome: codexHome,
-                                ohmBinaryPath: ohmPath,
-                                ohmMCPBaseArgs: baseMCPArgs,
-                                request: activeRequest,
-                                key: requestedKey,
-                                resumeThreadID: nil,
-                                timeoutSeconds: min(idleTimeout, 20.0),
-                                initialUsage: nil,
-                                handshakePIDBox: self.liveHandshakePID
-                            )
-                        }
-                        switch startResult {
-                        case .started(let session):
-                            activeWarm = session
-                            await self.incrementSpawnCount()
-                        case .unsupported:
-                            if !Task.isCancelled {
-                                Self.markAppServerUnavailable(forExecutable: execPath)
-                            }
-                            if approvalsRequired {
-                                if !Task.isCancelled {
-                                    continuation.yield(.failed(message: Self.unsupportedApprovalsMessage))
-                                }
-                                await self.clearProcessState(ifPID: nil)
-                                await self.clearStreamTask(generation: generation)
-                                continuation.finish()
-                                return
-                            }
-                        case .failed(let message), .resumeFailed(let message):
-                            if !Task.isCancelled {
-                                continuation.yield(.failed(message: Self.formatAppServerFailureMessage(message)))
-                            }
-                            await self.clearProcessState(ifPID: nil)
-                            await self.clearStreamTask(generation: generation)
-                            continuation.finish()
-                            return
-                        }
-                    }
-                }
-
-                if var warm = activeWarm {
-                    warm.didFallbackFromResume = false
-                    let turnBox = ActiveTurnBox(
-                        inWriteFD: warm.child.inWriteFD, threadID: warm.threadID,
-                        interruptRPCID: warm.nextRPCID + 1)
-                    await self.setActiveTurn(pid: warm.child.pid, box: turnBox)
-                    let turnResult = await Self.runAppServerTurn(
-                        warm: &warm,
-                        request: activeRequest,
-                        idleTimeout: idleTimeout,
-                        turnBox: turnBox,
-                        continuation: continuation
-                    )
-                    let wasInterrupted = turnBox.wasInterrupted()
-                    turnBox.markSettled()
-                    await self.clearActiveTurnBox(turnBox)
-                    if turnResult.didDispatch {
-                        await self.recordThread(
-                            sessionID: request.sessionID, persist: request.persistSession,
-                            id: warm.threadID, usage: warm.threadUsage ?? usageBaseline)
-                        let canPark =
-                            (turnResult.succeeded || (wasInterrupted && turnResult.sawTurnCompleted))
-                            && !Task.isCancelled && request.persistSession
-                            && SubprocessLifecycle.isRunning(warm.child.pid)
-                        if canPark {
-                            if !(await self.parkWarmSession(warm)) { Self.cleanupWarm(warm) }
-                        } else {
-                            Self.cleanupWarm(warm)
-                            await self.clearProcessState(ifPID: warm.child.pid)
-                        }
-                        await self.clearStreamTask(generation: generation)
-                        continuation.finish()
-                        return
-                    }
-                    Self.cleanupWarm(warm)
-                    await self.clearProcessState(ifPID: warm.child.pid)
-                    if transportMode == .appServer {
-                        if !Task.isCancelled {
-                            let message = warm.child.stderr.annotate(
-                                "Codex app-server exited before starting the turn")
-                            continuation.yield(.failed(message: Self.formatAppServerFailureMessage(message)))
-                        }
-                        await self.clearStreamTask(generation: generation)
-                        continuation.finish()
-                        return
-                    }
-                }
-
-                // 2. One-shot `codex exec --json` path (also serves as seamless fallback).
-                if Task.isCancelled {
-                    continuation.finish()
-                    await self.clearProcessState(ifPID: nil)
-                    await self.clearStreamTask(generation: generation)
-                    return
-                }
-                var profile: CodexLeanProfile?
-                if request.usesLeanProfile,
-                    let (dir, written) = try? Self.writeLeanProfile(
-                        instructions: request.resolvedSystemInstructions ?? "",
-                        codexHome: codexHome
-                    )
-                {
-                    profile = written
-                    await self.setTempDir(dir)
-                }
-                let args = Self.buildArguments(
-                    executablePath: execPath,
-                    mode: .execJSON,
-                    ohmBinaryPath: ohmPath,
-                    ohmMCPBaseArgs: baseMCPArgs,
-                    request: activeRequest,
-                    leanProfile: profile,
-                    overrideResumeID: attemptResumeID ?? "",
-                    packageRoot: packageRoot,
-                    extraEnvironment: extraEnv,
-                    codexHome: codexHome
-                )
-
-                let childPID: pid_t
-                let outHandle: FileHandle
-                switch SubprocessLifecycle.spawnJSONLChild(
-                    arguments: args,
-                    environment: Self.childEnvironment(
-                        for: request, packageRoot: packageRoot, extraEnvironment: extraEnv),
-                    workingDirectory: request.spawnDirectory
-                ) {
-                case .success(let child):
-                    (childPID, outHandle) = child
-                case .failure(let error):
-                    continuation.yield(.failed(message: "posix_spawn failed for codex (\(error.status))"))
-                    continuation.finish()
-                    await self.clearProcessState(ifPID: nil)
-                    await self.clearStreamTask(generation: generation)
-                    return
-                }
-
-                await self.recordSpawn(pid: childPID)
-                var finalText = ""
-                var threadID: String?
-                var threadUsage: CodexThreadUsage?
-                var stderrOrRawTail = ""
-                var sawFailure = false
-                let lastActivity = ActivityClock()
-                let watchdog = lastActivity.startWatchdog(
-                    timeoutSeconds: idleTimeout,
-                    isBusy: request.isToolCallBusy,
-                    isWaitingForPerson: request.isWaitingForPerson
-                ) {
-                    SubprocessLifecycle.terminateProcessGroup(pid: childPID)
-                }
-                var overflowBytes: Int?
-                let sawTurnCompleted = SubprocessLifecycle.pumpLines(
-                    from: outHandle,
-                    clock: lastActivity,
-                    onOverflow: { overflowBytes = $0 }
-                ) { line in
-                    guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
-                        if let raw = String(data: line, encoding: .utf8)?.trimmingCharacters(
-                            in: .whitespacesAndNewlines),
-                            !raw.isEmpty, !raw.hasPrefix("{")
-                        {
-                            stderrOrRawTail = raw
-                        }
-                        return false
-                    }
-                    if let id = Self.threadID(from: obj) { threadID = id }
-                    for event in Self.events(from: obj, finalText: &finalText) {
-                        switch event {
-                        case .usage(let input, let output, let cost):
-                            let total = CodexThreadUsage(inputTokens: input, outputTokens: output)
-                            threadUsage = total
-                            let turn = CodexThreadUsage.turnDelta(reported: total, baseline: usageBaseline)
-                            continuation.yield(
-                                .usage(inputTokens: turn.inputTokens, outputTokens: turn.outputTokens, costMicros: cost)
-                            )
-                        default:
-                            if case .failed = event { sawFailure = true }
-                            continuation.yield(event)
-                        }
-                    }
-                    return (obj["type"] as? String) == "turn.completed"
-                }
-
-                if let overflowBytes, !Task.isCancelled, !sawFailure {
-                    sawFailure = true
-                    continuation.yield(.failed(message: "codex output line exceeded \(overflowBytes) bytes"))
-                }
-
-                if sawTurnCompleted && !Task.isCancelled && !sawFailure {
-                    watchdog.cancel()
-                    await self.recordThread(
-                        sessionID: request.sessionID, persist: request.persistSession,
-                        id: threadID ?? attemptResumeID, usage: threadUsage ?? usageBaseline)
-                    continuation.yield(.completed(finalText: finalText))
-                    continuation.finish()
-                    SubprocessLifecycle.reapAfterGrace(pid: childPID)
-                } else {
-                    if !Task.isCancelled, !sawFailure {
-                        var status: Int32 = 0
-                        var waitRes: pid_t
-                        repeat {
-                            waitRes = waitpid(childPID, &status, 0)
-                        } while waitRes < 0 && errno == EINTR
-                        let waitErrno = errno
-                        watchdog.cancel()
-                        if let timeoutReason = lastActivity.timeoutReason {
-                            continuation.yield(
-                                .failed(
-                                    message: ActivityClock.timeoutMessage(agentName: "Codex", reason: timeoutReason)))
-                        } else if let message = Self.exitFailureMessage(
-                            waitResult: waitRes, status: status, waitErrno: waitErrno, stderrTail: stderrOrRawTail)
-                        {
-                            continuation.yield(.failed(message: message))
-                        } else {
-                            continuation.yield(.completed(finalText: finalText))
-                        }
-                    } else {
-                        watchdog.cancel()
-                    }
-                    await self.recordThread(
-                        sessionID: request.sessionID, persist: request.persistSession,
-                        id: threadID ?? attemptResumeID, usage: threadUsage ?? usageBaseline)
-                    continuation.finish()
-                    SubprocessLifecycle.terminateProcessGroup(pid: childPID)
-                    SubprocessLifecycle.reap(pid: childPID)
-                }
-                await self.clearProcessState(ifPID: childPID)
-                await self.clearStreamTask(generation: generation)
+                await self.runTurn(
+                    request, key: key, resumed: resumed, resumeID: resumeID, generation: generation,
+                    continuation: continuation)
             }
-            self.streamTask = task
+            self.warm.streamTask = task
         }
     }
 
-    public func stop() async {
-        turnGeneration &+= 1
-        cancelPrewarm()
-        cancelIdleReap()
-        liveHandshakePID.takeAndTerminate()
-        let priorStream = streamTask
-        streamTask?.cancel()
-        streamTask = nil
-        activeTurnBox?.markSettled()
-        activeTurnBox = nil
-        teardownWarmSession()
-        if let pid = activePID {
+    /// Runs the turn in an app-server, `resumed` or a new one, or in `codex exec` when Codex has none.
+    private nonisolated func runTurn(
+        _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
+        generation: Int, continuation: AsyncStream<HarnessEvent>.Continuation
+    ) async {
+        var session = resumed
+        var resumeID = savedResumeID
+        if session == nil, mode == .appServer {
+            if !Self.isAppServerUnavailable(forExecutable: executablePath) {
+                switch await startServer(for: original, key: key, resumeID: resumeID) {
+                case .started(let started):
+                    session = started
+                case .unsupported(let lostResume):
+                    if lostResume { resumeID = nil }
+                case .failed(let message):
+                    let failure = Self.formatAppServerFailureMessage(message)
+                    await finishTurn(generation: generation, with: .failed(message: failure), on: continuation)
+                    return
+                }
+            }
+            if session == nil, key.approvalPolicy == "on-request" {
+                await finishTurn(
+                    generation: generation, with: .failed(message: Self.unsupportedApprovalsMessage), on: continuation)
+                return
+            }
+        }
+        let lostResume = session?.didFallbackFromResume ?? (resumeID != savedResumeID)
+        let request = lostResume ? original.withPrompt(original.fallbackPrompt) : original
+        if let session {
+            await runServerTurn(request, in: session, generation: generation, continuation: continuation)
+        } else {
+            await runExecTurn(request, resumeID: resumeID, generation: generation, continuation: continuation)
+        }
+    }
+
+    private nonisolated func runServerTurn(
+        _ request: HarnessRequest, in kept: WarmSession, generation: Int,
+        continuation: AsyncStream<HarnessEvent>.Continuation
+    ) async {
+        var session = kept
+        session.didFallbackFromResume = false
+        let pid = session.child.pid
+        let turn = InterruptibleTurn(child: session.child)
+        await setTurn(turn, pid: pid)
+        await setLastSessionID(session.threadID)
+        let result = await runAppServerTurn(in: &session, request: request, turn: turn, continuation: continuation)
+        turn.settle()
+        await clearTurn(turn)
+        guard result.didDispatch else {
+            let message = session.child.stderr.annotate("Codex app-server exited before starting the turn")
+            session.end()
+            await clearProcess(pid: pid)
+            await setLastSessionID(nil)
+            await finishTurn(
+                generation: generation, with: .failed(message: Self.formatAppServerFailureMessage(message)),
+                on: continuation)
+            return
+        }
+        await saveThread(session.threadID, for: request)
+        let canPark =
+            (result.succeeded || (turn.wasInterrupted && result.sawTurnCompleted))
+            && !Task.isCancelled && request.persistSession && session.isRunning
+        let isParked = if canPark { await park(session) } else { false }
+        if !isParked {
+            session.end()
+            await clearProcess(pid: pid)
+        }
+        await clearStreamTask(generation: generation)
+        continuation.finish()
+    }
+
+    /// Runs the turn in a `codex exec` process that ends with it.
+    private nonisolated func runExecTurn(
+        _ request: HarnessRequest, resumeID: String?, generation: Int,
+        continuation: AsyncStream<HarnessEvent>.Continuation
+    ) async {
+        if Task.isCancelled {
+            await finishTurn(generation: generation, with: nil, on: continuation)
+            return
+        }
+        var profile: CodexLeanProfile?
+        if request.usesLeanProfile,
+            let (directory, written) = try? Self.writeLeanProfile(
+                instructions: request.resolvedSystemInstructions ?? "", codexHome: codexHome)
+        {
+            profile = written
+            await setTurnConfigDirectory(directory)
+        }
+        let spawned = SubprocessLifecycle.spawnJSONLChild(
+            arguments: Self.buildArguments(
+                executablePath: executablePath, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
+                request: request, leanProfile: profile, overrideResumeID: resumeID ?? "",
+                packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment, codexHome: codexHome),
+            environment: Self.childEnvironment(
+                nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
+            workingDirectory: request.spawnDirectory)
+        guard case .success(let (pid, handle)) = spawned else {
+            if case .failure(let error) = spawned {
+                await finishTurn(
+                    generation: generation, with: .failed(message: "posix_spawn failed for codex (\(error.status))"),
+                    on: continuation)
+            }
+            return
+        }
+
+        await recordSpawn(pid: pid)
+        var finalText = ""
+        var threadID: String?
+        var rawTail = ""
+        var sawFailure = false
+        let clock = ActivityClock()
+        let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
+        let sawTurnCompleted = SubprocessLifecycle.pumpLines(
+            from: handle, clock: clock,
+            onOverflow: { limit in
+                defer { sawFailure = true }
+                if !Task.isCancelled, !sawFailure {
+                    continuation.yield(.failed(message: "codex output line exceeded \(limit) bytes"))
+                }
+            },
+            onLine: { line in
+                guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                    let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty, !raw.hasPrefix("{") { rawTail = raw }
+                    return false
+                }
+                if let id = Self.threadID(from: obj) { threadID = id }
+                for event in Self.events(from: obj, finalText: &finalText) {
+                    if case .failed = event { sawFailure = true }
+                    continuation.yield(event)
+                }
+                return (obj["type"] as? String) == "turn.completed"
+            })
+
+        await saveThread(threadID ?? resumeID, for: request)
+        let completed = sawTurnCompleted && !Task.isCancelled && !sawFailure
+        if completed {
+            continuation.yield(.completed(finalText: finalText))
+        } else if !Task.isCancelled, !sawFailure {
+            var status: Int32 = 0
+            var waitResult: pid_t
+            repeat {
+                waitResult = waitpid(pid, &status, 0)
+            } while waitResult < 0 && errno == EINTR
+            let waitErrno = errno
+            let failure =
+                clock.timeoutMessage(agentName: "Codex")
+                ?? Self.exitFailureMessage(
+                    waitResult: waitResult, status: status, waitErrno: waitErrno, stderrTail: rawTail)
+            continuation.yield(failure.map(HarnessEvent.failed) ?? .completed(finalText: finalText))
+        }
+        watchdog.cancel()
+        continuation.finish()
+        if completed {
+            SubprocessLifecycle.reapAfterGrace(pid: pid)
+        } else {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
             SubprocessLifecycle.reap(pid: pid)
-            activePID = nil
         }
-        await priorStream?.value
-        cleanupTempDir()
+        await clearProcess(pid: pid)
+        await clearStreamTask(generation: generation)
     }
 
     static func exitFailureMessage(
@@ -754,121 +391,12 @@ public actor CodexHarness: HarnessTransport {
 
     // MARK: - Mutators
 
-    private func setActiveTurn(pid: pid_t, box: ActiveTurnBox) {
-        activePID = pid
-        activeTurnBox = box
-    }
-    private func clearActiveTurnBox(_ box: ActiveTurnBox) {
-        if activeTurnBox === box { activeTurnBox = nil }
-    }
-    private func incrementSpawnCount() { spawnCount += 1 }
-    private func recordSpawn(pid: pid_t) {
-        activePID = pid
-        spawnCount += 1
-    }
+    private func setLastSessionID(_ id: String?) { lastSessionID = id }
 
-    private func clearThreadID(for sessionID: UUID) {
-        startedThreadIDs.removeValue(forKey: sessionID)
-    }
-
-    private func recordThread(sessionID: UUID, persist: Bool, id: String?, usage: CodexThreadUsage?) {
-        if let id {
-            lastThreadID = id
-            if persist { startedThreadIDs[sessionID] = id }
-        }
-        if let usage { lastThreadUsage = usage }
-    }
-
-    private func setTempDir(_ dir: URL) { profileTempDir = dir }
-    private func clearStreamTask(generation: Int) {
-        if generation == turnGeneration { streamTask = nil }
-    }
-
-    private func cancelPrewarm() {
-        prewarmGeneration += 1
-        prewarmKey = nil
-        prewarmTask?.cancel()
-        prewarmTask = nil
-    }
-
-    private func finishPrewarm(generation: Int, session: WarmAppServerSession?) {
-        guard generation == prewarmGeneration else {
-            if let session { Self.cleanupWarm(session) }
-            return
-        }
-        prewarmTask = nil
-        prewarmKey = nil
-        guard let session else { return }
-        guard streamTask == nil, SubprocessLifecycle.isRunning(session.child.pid) else {
-            Self.cleanupWarm(session)
-            return
-        }
-        if !parkWarmSession(session, timeoutSeconds: spareWarmIdleTimeoutSeconds) {
-            Self.cleanupWarm(session)
-        }
-    }
-
-    private func clearProcessState(ifPID pid: pid_t?) {
-        guard activePID == pid else { return }
-        activePID = nil
-        cleanupTempDir()
-    }
-
-    private func parkWarmSession(_ session: WarmAppServerSession, timeoutSeconds: TimeInterval? = nil) -> Bool {
-        guard !Task.isCancelled else { return false }
-        teardownWarmSession()
-        warmSession = session
-        activePID = session.child.pid
-        scheduleIdleReap(timeoutSeconds: timeoutSeconds ?? warmIdleTimeoutSeconds)
-        return true
-    }
-
-    private func cancelIdleReap() {
-        idleReapGeneration &+= 1
-        idleReapTask?.cancel()
-        idleReapTask = nil
-    }
-
-    private func reapWarmIfIdle(reapGeneration: Int, turnGeneration expectedTurnGeneration: Int) async {
-        guard reapGeneration == idleReapGeneration,
-            expectedTurnGeneration == turnGeneration,
-            streamTask == nil,
-            activeTurnBox == nil,
-            prewarmTask == nil
-        else { return }
-        await stop()
-    }
-
-    private func scheduleIdleReap(timeoutSeconds: TimeInterval) {
-        cancelIdleReap()
-        let reapGeneration = idleReapGeneration
-        let expectedTurnGeneration = turnGeneration
-        let timeoutNs = UInt64(max(1.0, timeoutSeconds) * 1_000_000_000)
-        idleReapTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: timeoutNs)
-            guard !Task.isCancelled else { return }
-            await self?.reapWarmIfIdle(reapGeneration: reapGeneration, turnGeneration: expectedTurnGeneration)
-        }
-    }
-
-    private func teardownWarmSession() {
-        if let warm = warmSession {
-            warmSession = nil
-            if activePID == warm.child.pid { activePID = nil }
-            Self.cleanupWarm(warm)
-        }
-    }
-
-    private static func cleanupWarm(_ warm: WarmAppServerSession) {
-        SubprocessLifecycle.closeAndReap(warm.child)
-        if let dir = warm.profileTempDir { SubprocessLifecycle.removePrivateTempDir(dir) }
-    }
-
-    private func cleanupTempDir() {
-        if let dir = profileTempDir {
-            SubprocessLifecycle.removePrivateTempDir(dir)
-            profileTempDir = nil
-        }
+    private func saveThread(_ id: String?, for request: HarnessRequest) {
+        guard let id else { return }
+        lastSessionID = id
+        if request.persistSession { warm.savedSessionIDs[request.sessionID] = id }
     }
 
     // MARK: - Actions - App-Server Failure Cache
@@ -941,16 +469,7 @@ public actor CodexHarness: HarnessTransport {
             case .unavailable: return nil
             }
         }
-        var env = SubprocessLifecycle.loginEnvironment(base: nil, nonce: nil)
-        for (key, value) in extraEnvironment {
-            env[key] = value
-        }
-        if let packageRoot {
-            env["CODEX_MANAGED_PACKAGE_ROOT"] = packageRoot
-            if !env.keys.contains(where: { $0.hasPrefix("CODEX_MANAGED_BY_") }) {
-                env["CODEX_MANAGED_BY_NPM"] = "1"
-            }
-        }
+        let env = childEnvironment(nonce: nil, packageRoot: packageRoot, extraEnvironment: extraEnvironment)
         let parsed: Set<String>? = {
             guard
                 case .success(let child) = SubprocessLifecycle.spawnChild(
@@ -989,22 +508,17 @@ public actor CodexHarness: HarnessTransport {
     // MARK: - Actions - App-Server Lifecycle & Turn Execution
 
     private static func childEnvironment(
-        for request: HarnessRequest,
-        packageRoot: String?,
-        extraEnvironment: [String: String] = [:],
-        base: [String: String]? = nil
+        nonce: String?, packageRoot: String?, extraEnvironment: [String: String]
     ) -> [String: String] {
-        var envPairs = SubprocessLifecycle.loginEnvironment(base: base, nonce: request.mcpNonce)
-        for (key, value) in extraEnvironment {
-            envPairs[key] = value
-        }
+        var environment = SubprocessLifecycle.loginEnvironment(nonce: nonce)
+        environment.merge(extraEnvironment) { $1 }
         if let packageRoot {
-            envPairs["CODEX_MANAGED_PACKAGE_ROOT"] = packageRoot
-            if !envPairs.keys.contains(where: { $0.hasPrefix("CODEX_MANAGED_BY_") }) {
-                envPairs["CODEX_MANAGED_BY_NPM"] = "1"
+            environment["CODEX_MANAGED_PACKAGE_ROOT"] = packageRoot
+            if !environment.keys.contains(where: { $0.hasPrefix("CODEX_MANAGED_BY_") }) {
+                environment["CODEX_MANAGED_BY_NPM"] = "1"
             }
         }
-        return envPairs
+        return environment
     }
 
     static func isUnsupportedAppServerError(_ message: String) -> Bool {
@@ -1055,170 +569,128 @@ public actor CodexHarness: HarnessTransport {
         return message
     }
 
-    private static func spawnAndStartAppServer(
-        executablePath: String,
-        packageRoot: String?,
-        extraEnvironment: [String: String] = [:],
-        codexHome: URL = codexHomeURL(),
-        ohmBinaryPath: String,
-        ohmMCPBaseArgs: [String],
-        request: HarnessRequest,
-        key: WarmKey,
-        resumeThreadID: String? = nil,
-        timeoutSeconds: TimeInterval,
-        initialUsage: CodexThreadUsage? = nil,
-        handshakePIDBox: LivePIDBox? = nil
+    private enum ServerStart: Sendable {
+        case started(WarmSession)
+        /// Codex has no app-server. `lostResume` says it also turned down the saved thread first.
+        case unsupported(lostResume: Bool)
+        case failed(String)
+    }
+
+    /// Starts an app-server on the thread named `resumeID`, or on a new one when Codex no longer has it.
+    private nonisolated func startServer(
+        for request: HarnessRequest, key: WarmKey, resumeID: String?
+    ) async -> ServerStart {
+        var result = spawnAppServer(for: request, key: key, resumeThreadID: resumeID)
+        var lostResume = false
+        if case .resumeFailed = result, !Task.isCancelled {
+            lostResume = true
+            await forgetSession(request.sessionID)
+            result = spawnAppServer(for: request, key: key, resumeThreadID: nil)
+        }
+        switch result {
+        case .started(var session):
+            session.didFallbackFromResume = lostResume
+            await countSpawn()
+            return .started(session)
+        case .unsupported:
+            if !Task.isCancelled { Self.markAppServerUnavailable(forExecutable: executablePath) }
+            return .unsupported(lostResume: lostResume)
+        case .failed(let message), .resumeFailed(let message):
+            return .failed(message)
+        }
+    }
+
+    private nonisolated func spawnAppServer(
+        for request: HarnessRequest, key: WarmKey, resumeThreadID: String?
     ) -> AppServerStartResult {
-        var profileDir: URL?
-        var catalogPath: String?
-        if request.usesLeanProfile,
-            let (dir, path) = writeLeanModelCatalog(codexHome: codexHome)
-        {
-            profileDir = dir
-            catalogPath = path
-        }
-        func cleanupProfileDir() {
-            if let profileDir { SubprocessLifecycle.removePrivateTempDir(profileDir) }
-        }
-        let args = appServerArguments(
-            executablePath: executablePath, ohmBinaryPath: ohmBinaryPath,
-            ohmMCPBaseArgs: ohmMCPBaseArgs, request: request, modelCatalogPath: catalogPath,
-            packageRoot: packageRoot, extraEnvironment: extraEnvironment, codexHome: codexHome)
+        let catalog = request.usesLeanProfile ? Self.writeLeanModelCatalog(codexHome: codexHome) : nil
         let child: SubprocessLifecycle.PersistentChild
         switch SubprocessLifecycle.spawnPersistentChild(
-            arguments: args,
-            environment: childEnvironment(for: request, packageRoot: packageRoot, extraEnvironment: extraEnvironment),
+            arguments: Self.appServerArguments(
+                executablePath: executablePath, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
+                request: request, modelCatalogPath: catalog?.1, packageRoot: nativePackageRoot,
+                extraEnvironment: extraEnvironment, codexHome: codexHome),
+            environment: Self.childEnvironment(
+                nonce: request.mcpNonce, packageRoot: nativePackageRoot, extraEnvironment: extraEnvironment),
             workingDirectory: request.spawnDirectory
         ) {
         case .success(let spawned):
             child = spawned
-            handshakePIDBox?.set(spawned.pid)
+            liveHandshakePID.set(spawned.pid)
         case .failure(let error):
-            cleanupProfileDir()
+            if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
             return .failed("posix_spawn failed for codex (\(error.status))")
         }
-        defer { handshakePIDBox?.clear(ifMatching: child.pid) }
-
-        func abortHandshake(_ result: AppServerStartResult) -> AppServerStartResult {
-            SubprocessLifecycle.closeAndReap(child)
-            cleanupProfileDir()
-            return result
-        }
-        func abortWithStderr(
-            _ fallback: String,
-            clock: ActivityClock,
-            classifyUnsupported: Bool = false
-        ) -> AppServerStartResult {
-            SubprocessLifecycle.closeAndReap(child)
-            cleanupProfileDir()
-            if let timeoutReason = clock.timeoutReason {
-                return .failed(ActivityClock.timeoutMessage(agentName: "Codex", reason: timeoutReason))
-            }
-            let message = child.stderr.annotate(fallback)
-            if classifyUnsupported && isUnsupportedAppServerError(message) {
-                return .unsupported(message)
-            }
-            return .failed(message)
-        }
-        if Task.isCancelled { return abortHandshake(.failed("Cancelled")) }
+        defer { liveHandshakePID.clear(ifMatching: child.pid) }
 
         var buffer = LineBuffer()
         let clock = ActivityClock()
-        let watchdog = clock.startWatchdog(timeoutSeconds: timeoutSeconds) {
+        let watchdog = clock.startWatchdog(timeoutSeconds: min(idleTimeoutSeconds, 20.0)) {
             SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
         }
         defer { watchdog.cancel() }
 
-        guard
-            SubprocessLifecycle.writeJSONLine(
-                [
-                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                    "params": [
-                        "clientInfo": ["name": "ohm", "title": "Ohm", "version": "1.0.0"],
-                        "capabilities": ["experimentalApi": true],
-                    ],
-                ], to: child.inWriteFD)
-        else {
-            return abortWithStderr(
-                "codex app-server exited before initialize response", clock: clock, classifyUnsupported: true)
+        func abort(_ message: String) -> AppServerStartResult {
+            SubprocessLifecycle.closeAndReap(child)
+            if let directory = catalog?.0 { SubprocessLifecycle.removePrivateTempDir(directory) }
+            return .failed(clock.timeoutMessage(agentName: "Codex") ?? child.stderr.annotate(message))
+        }
+        /// Sends one request and reads until its answer.
+        func call(
+            _ method: String, id: Int, _ params: [String: Any], failure: String? = nil
+        ) -> (result: [String: Any]?, error: String?) {
+            let message: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
+            guard SubprocessLifecycle.writeJSONLine(message, to: child.inWriteFD) else { return (nil, nil) }
+            while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
+                guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                    obj["id"] as? Int == id
+                else { continue }
+                if let error = obj["error"] {
+                    return (nil, (error as? [String: Any])?["message"] as? String ?? failure ?? "\(method) failed")
+                }
+                return (obj["result"] as? [String: Any] ?? [:], nil)
+            }
+            return (nil, nil)
         }
 
-        var initialized = false
-        while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
-            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-            if let id = obj["id"] as? Int, id == 1 {
-                if let err = obj["error"] as? [String: Any] {
-                    let message = (err["message"] as? String) ?? "codex app-server initialize failed"
-                    return abortWithStderr(message, clock: clock, classifyUnsupported: true)
-                }
-                if obj["error"] != nil {
-                    return abortWithStderr(
-                        "codex app-server initialize failed", clock: clock, classifyUnsupported: true)
-                }
-                initialized = true
-                break
+        if Task.isCancelled { return abort("Cancelled") }
+        let greeting = call(
+            "initialize", id: 1,
+            [
+                "clientInfo": ["name": "ohm", "title": "Ohm", "version": "1.0.0"],
+                "capabilities": ["experimentalApi": true],
+            ], failure: "codex app-server initialize failed")
+        guard greeting.result != nil else {
+            let failure = abort(greeting.error ?? "codex app-server exited before initialize response")
+            if case .failed(let message) = failure, Self.isUnsupportedAppServerError(message) {
+                return .unsupported(message)
             }
-        }
-        guard initialized else {
-            return abortWithStderr(
-                "codex app-server exited before initialize response", clock: clock, classifyUnsupported: true)
+            return failure
         }
         guard
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "method": "initialized", "params": [:]], to: child.inWriteFD)
         else {
-            return abortWithStderr("codex app-server exited after initialize", clock: clock)
+            return abort("codex app-server exited after initialize")
         }
 
-        let (threadMethod, threadParams) = appServerThreadParams(
-            request: request,
-            baseInstructions: key.baseInstructions,
-            resumeThreadID: resumeThreadID
-        )
-
-        guard
-            SubprocessLifecycle.writeJSONLine(
-                ["jsonrpc": "2.0", "id": 2, "method": threadMethod, "params": threadParams], to: child.inWriteFD)
-        else {
-            return abortWithStderr("codex app-server exited before \(threadMethod) response", clock: clock)
+        let (method, params) = Self.appServerThreadParams(
+            request: request, baseInstructions: key.baseInstructions, resumeThreadID: resumeThreadID)
+        let opened = call(method, id: 2, params)
+        if let error = opened.error, method == "thread/resume" {
+            _ = abort(error)
+            return .resumeFailed(error)
         }
-
-        var threadID = ""
-        var resolvedModel: String?
-        while !Task.isCancelled, let line = buffer.next(from: child.outReadFD, clock: clock) {
-            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-            if let id = obj["id"] as? Int, id == 2 {
-                if let err = obj["error"] as? [String: Any] {
-                    let message = (err["message"] as? String) ?? "\(threadMethod) failed"
-                    if threadMethod == "thread/resume" {
-                        return abortHandshake(.resumeFailed(message))
-                    }
-                    return abortWithStderr(message, clock: clock)
-                }
-                let result = obj["result"] as? [String: Any]
-                let thread = result?["thread"] as? [String: Any]
-                threadID = (thread?["id"] as? String) ?? ""
-                resolvedModel = ((result?["model"] as? String) ?? (thread?["model"] as? String))?.trimmingCharacters(
-                    in: .whitespacesAndNewlines)
-                break
-            }
+        let thread = opened.result?["thread"] as? [String: Any]
+        guard let threadID = thread?["id"] as? String, !threadID.isEmpty else {
+            return abort(opened.error ?? "codex app-server exited before \(method) response")
         }
-        guard !threadID.isEmpty else {
-            return abortWithStderr("codex app-server exited before \(threadMethod) response", clock: clock)
-        }
-
+        let model = ((opened.result?["model"] as? String) ?? (thread?["model"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return .started(
-            WarmAppServerSession(
-                child: child,
-                readBuffer: buffer,
-                profileTempDir: profileDir,
-                threadID: threadID,
-                approvalPolicy: key.approvalPolicy,
-                resolvedModel: resolvedModel?.isEmpty == true ? nil : resolvedModel,
-                nextRPCID: 3,
-                threadUsage: initialUsage,
-                key: key
-            ))
+            WarmSession(
+                key: key, child: child, configDirectory: catalog?.0, readBuffer: buffer, threadID: threadID,
+                resolvedModel: model?.isEmpty == true ? nil : model))
     }
 
     static let supportedApprovalMethods: Set<String> = [
@@ -1383,17 +855,16 @@ public actor CodexHarness: HarnessTransport {
     }
 
     /// Runs one `app-server` turn off the actor so `stop()` / Kill Switch never blocks behind `read()`.
-    private nonisolated static func runAppServerTurn(
-        warm: inout WarmAppServerSession,
+    private nonisolated func runAppServerTurn(
+        in warm: inout WarmSession,
         request: HarnessRequest,
-        idleTimeout: TimeInterval,
-        turnBox: ActiveTurnBox,
+        turn: InterruptibleTurn,
         continuation: AsyncStream<HarnessEvent>.Continuation
     ) async -> (didDispatch: Bool, succeeded: Bool, sawTurnCompleted: Bool) {
         let rpcID = warm.nextRPCID
         // Reserve rpcID + 1 for a potential turn/interrupt request.
         warm.nextRPCID += 2
-        let turnParams = appServerTurnStartParams(threadID: warm.threadID, request: request)
+        let turnParams = Self.appServerTurnStartParams(threadID: warm.threadID, request: request)
         guard !Task.isCancelled,
             SubprocessLifecycle.writeJSONLine(
                 ["jsonrpc": "2.0", "id": rpcID, "method": "turn/start", "params": turnParams], to: warm.child.inWriteFD)
@@ -1402,24 +873,24 @@ public actor CodexHarness: HarnessTransport {
         var emittedModel = (request.model?.isEmpty == false ? request.model : nil) ?? warm.resolvedModel
         if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
 
-        let warmPID = warm.child.pid
-        var turnBaseline = warm.threadUsage
-        var latestLastUsage: CodexThreadUsage?
-        var latestTotalUsage: CodexThreadUsage?
         var turnState = AppServerTurnState()
+        var usage: HarnessEvent?
         var sawFailure = false
         var sawTurnCompleted = false
         var turnErrorMessage: String?
 
         let clock = ActivityClock()
-        let watchdog = clock.startWatchdog(
-            timeoutSeconds: idleTimeout,
-            isBusy: request.isToolCallBusy,
-            isWaitingForPerson: request.isWaitingForPerson
-        ) {
-            SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
-        }
+        let watchdog = clock.watchTurn(request, pid: warm.child.pid, timeoutSeconds: idleTimeoutSeconds)
         defer { watchdog.cancel() }
+
+        let threadID = warm.threadID
+        func noteTurnID(_ raw: String?) {
+            guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return }
+            turn.allowInterrupt([
+                "jsonrpc": "2.0", "id": rpcID + 1, "method": "turn/interrupt",
+                "params": ["threadId": threadID, "turnId": id],
+            ])
+        }
 
         while !Task.isCancelled, let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
             guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
@@ -1432,7 +903,7 @@ public actor CodexHarness: HarnessTransport {
                     if request.effectivePermissionMode == .fullAccess {
                         accept = true
                     } else if !Self.supportedApprovalMethods.contains(reqMethod) {
-                        accept = reqMethod.lowercased().contains("mcp") && isOhmMCPApproval(reqParams)
+                        accept = reqMethod.lowercased().contains("mcp") && Self.isOhmMCPApproval(reqParams)
                     } else if !request.policyContext.isPrivateSpace,
                         request.policyContext.trustDialMode != .look,
                         let handler = request.policyContext.approvalHandler,
@@ -1460,13 +931,7 @@ public actor CodexHarness: HarnessTransport {
                         .failed(message: (err["message"] as? String) ?? "codex app-server turn/start failed"))
                     return (true, false, false)
                 }
-                if let result = obj["result"] as? [String: Any],
-                    let turn = result["turn"] as? [String: Any],
-                    let turnID = (turn["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    !turnID.isEmpty
-                {
-                    turnBox.setTurnID(turnID)
-                }
+                noteTurnID(((obj["result"] as? [String: Any])?["turn"] as? [String: Any])?["id"] as? String)
                 continue
             }
 
@@ -1474,16 +939,12 @@ public actor CodexHarness: HarnessTransport {
             let params = obj["params"] as? [String: Any]
             switch method {
             case "turn/started", "model/rerouted":
-                let turn = params?["turn"] as? [String: Any]
-                if method == "turn/started",
-                    let turnID = ((turn?["id"] as? String) ?? (params?["turnId"] as? String))?.trimmingCharacters(
-                        in: .whitespacesAndNewlines),
-                    !turnID.isEmpty
-                {
-                    turnBox.setTurnID(turnID)
+                let reported = params?["turn"] as? [String: Any]
+                if method == "turn/started" {
+                    noteTurnID((reported?["id"] as? String) ?? (params?["turnId"] as? String))
                 }
                 let rawModel =
-                    (params?["toModel"] as? String) ?? (turn?["model"] as? String) ?? (params?["model"] as? String)
+                    (params?["toModel"] as? String) ?? (reported?["model"] as? String) ?? (params?["model"] as? String)
                 if let model = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines),
                     !model.isEmpty, model != emittedModel
                 {
@@ -1496,25 +957,11 @@ public actor CodexHarness: HarnessTransport {
                     continuation.yield(event)
                 }
             case "thread/tokenUsage/updated":
-                if let tokenUsage = params?["tokenUsage"] as? [String: Any] {
-                    var stepLast: CodexThreadUsage?
-                    if let last = tokenUsage["last"] as? [String: Any] {
-                        stepLast = CodexThreadUsage(
-                            inputTokens: (last["inputTokens"] as? Int) ?? 0,
-                            outputTokens: (last["outputTokens"] as? Int) ?? 0)
-                        latestLastUsage = stepLast
-                    }
-                    if let total = tokenUsage["total"] as? [String: Any] {
-                        let totalUsage = CodexThreadUsage(
-                            inputTokens: (total["inputTokens"] as? Int) ?? 0,
-                            outputTokens: (total["outputTokens"] as? Int) ?? 0)
-                        latestTotalUsage = totalUsage
-                        if turnBaseline == nil, let stepLast {
-                            turnBaseline = CodexThreadUsage(
-                                inputTokens: max(0, totalUsage.inputTokens - stepLast.inputTokens),
-                                outputTokens: max(0, totalUsage.outputTokens - stepLast.outputTokens))
-                        }
-                    }
+                let tokenUsage = params?["tokenUsage"] as? [String: Any]
+                if let counted = (tokenUsage?["total"] ?? tokenUsage?["last"]) as? [String: Any] {
+                    usage = .usage(
+                        inputTokens: (counted["inputTokens"] as? Int) ?? 0,
+                        outputTokens: (counted["outputTokens"] as? Int) ?? 0, costMicros: 0)
                 }
             case "turn/completed":
                 sawTurnCompleted = true
@@ -1536,18 +983,7 @@ public actor CodexHarness: HarnessTransport {
             if sawTurnCompleted { break }
         }
 
-        if let latestTotalUsage {
-            warm.threadUsage = latestTotalUsage
-            let turnDelta = CodexThreadUsage.turnDelta(reported: latestTotalUsage, baseline: turnBaseline)
-            continuation.yield(
-                .usage(inputTokens: turnDelta.inputTokens, outputTokens: turnDelta.outputTokens, costMicros: 0))
-        } else if let latestLastUsage {
-            continuation.yield(
-                .usage(
-                    inputTokens: latestLastUsage.inputTokens, outputTokens: latestLastUsage.outputTokens, costMicros: 0)
-            )
-        }
-
+        if let usage { continuation.yield(usage) }
         if Task.isCancelled { return (true, false, sawTurnCompleted) }
         if sawFailure {
             continuation.yield(.failed(message: turnErrorMessage ?? "codex turn failed"))
@@ -1555,11 +991,8 @@ public actor CodexHarness: HarnessTransport {
         }
         guard sawTurnCompleted else {
             let message =
-                if let timeoutReason = clock.timeoutReason {
-                    ActivityClock.timeoutMessage(agentName: "Codex", reason: timeoutReason)
-                } else {
-                    warm.child.stderr.annotate("codex app-server exited before turn.completed")
-                }
+                clock.timeoutMessage(agentName: "Codex")
+                ?? warm.child.stderr.annotate("codex app-server exited before turn.completed")
             continuation.yield(.failed(message: message))
             return (true, false, false)
         }
@@ -1834,7 +1267,6 @@ public actor CodexHarness: HarnessTransport {
 
     public static func buildArguments(
         executablePath: String,
-        mode: CodexTransportMode = .execJSON,
         ohmBinaryPath: String = "ohm",
         ohmMCPBaseArgs: [String] = ["mcp"],
         request: HarnessRequest,
@@ -1845,12 +1277,6 @@ public actor CodexHarness: HarnessTransport {
         codexHome: URL? = nil
     ) -> [String] {
         let resolvedCodexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
-        if mode == .appServer {
-            return appServerArguments(
-                executablePath: executablePath, ohmBinaryPath: ohmBinaryPath,
-                ohmMCPBaseArgs: ohmMCPBaseArgs, request: request, modelCatalogPath: leanProfile?.modelCatalogPath,
-                packageRoot: packageRoot, extraEnvironment: extraEnvironment, codexHome: resolvedCodexHome)
-        }
         let resumeID = overrideResumeID ?? request.resumeSessionID
         let isResuming = !(resumeID ?? "").isEmpty
         var args = [executablePath, "exec"]
@@ -2115,13 +1541,6 @@ public actor CodexHarness: HarnessTransport {
 
     // MARK: - Actions - Stream Parsing
 
-    public static func parseJSONLEvents(_ data: Data, finalText: inout String) -> [HarnessEvent] {
-        guard !data.isEmpty, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return []
-        }
-        return events(from: obj, finalText: &finalText)
-    }
-
     static func threadID(from obj: [String: Any]) -> String? {
         guard (obj["type"] as? String) == "thread.started", let id = obj["thread_id"] as? String, !id.isEmpty else {
             return nil
@@ -2198,8 +1617,7 @@ public actor CodexHarness: HarnessTransport {
             return [
                 .usage(
                     inputTokens: (usage["input_tokens"] as? Int) ?? 0,
-                    outputTokens: (usage["output_tokens"] as? Int) ?? 0,
-                    costMicros: 0)
+                    outputTokens: (usage["output_tokens"] as? Int) ?? 0, costMicros: 0)
             ]
         }
         if type == "error" || type == "turn.failed",
@@ -2291,13 +1709,8 @@ public actor CodexHarness: HarnessTransport {
             let arguments: [String: Any]? =
                 if let dict = item["arguments"] as? [String: Any] {
                     dict
-                } else if let raw = item["arguments"] as? String,
-                    let data = raw.data(using: .utf8),
-                    let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                {
-                    dict
                 } else {
-                    nil
+                    (item["arguments"] as? String).flatMap(OhmJSON.parseObject)
                 }
             let extracted = HarnessToolKind.extractTarget(
                 from: arguments,

@@ -171,7 +171,7 @@ struct AgentRuntimeHardeningTests {
     // MARK: - ACP Provenance
 
     @Test("ACP requires verified Ohm MCP server provenance and rejects spoofed names or titles")
-    func acpRequiresVerifiedServerProvenance() {
+    func acpRequiresVerifiedServerProvenance() async {
         let spoofedCases: [[String: Any]] = [
             ["title": "ohm", "name": "browser_search", "kind": "execute"],
             ["title": "MCP Tool browser_open", "toolName": "mcp__ohm__browser_open", "kind": "execute"],
@@ -226,8 +226,9 @@ struct AgentRuntimeHardeningTests {
                     ["optionId": "deny", "kind": "reject_once"],
                 ],
             ]
-            let reply = ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: .guardMode)
+            let reply = await ACPHarness.reply(
+                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: .guardMode
+            ).payload
             let optionID = ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
             #expect(optionID == "deny", "Guard mode must deny spoofed tool call \(toolCall)")
         }
@@ -807,10 +808,9 @@ struct AgentRuntimeHardeningTests {
         let fired = Mutex(false)
         let watchdog = clock.startWatchdog(
             timeoutSeconds: 0.6,
-            isBusy: { busy.withLock { $0 } }
-        ) {
-            fired.withLock { $0 = true }
-        }
+            isBusy: { busy.withLock { $0 } },
+            onTimeout: { fired.withLock { $0 = true } }
+        )
         defer { watchdog.cancel() }
 
         try? await Task.sleep(for: .milliseconds(900))
@@ -834,10 +834,9 @@ struct AgentRuntimeHardeningTests {
         let watchdog = clock.startWatchdog(
             timeoutSeconds: 0.05,
             maxBusyPauseSeconds: 0.15,
-            isBusy: { true }
-        ) {
-            fired.withLock { $0 = true }
-        }
+            isBusy: { true },
+            onTimeout: { fired.withLock { $0 = true } }
+        )
         defer { watchdog.cancel() }
 
         let deadline = ContinuousClock().now.advanced(by: .seconds(5))

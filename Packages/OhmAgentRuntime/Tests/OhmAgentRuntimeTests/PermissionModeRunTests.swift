@@ -426,7 +426,7 @@ struct PermissionModeRunTests {
             context: context)
         while !dispatcher.personWait.isWaiting { try? await Task.sleep(for: .milliseconds(5)) }
         try? await Task.sleep(for: .milliseconds(300))
-        #expect(!clock.didTimeOut)
+        #expect(clock.timeoutReason == nil)
         answered.continuation.yield()
         #expect(await !result.isError)
         watchdog.cancel()

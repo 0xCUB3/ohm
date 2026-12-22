@@ -175,9 +175,10 @@ struct ChatTitleTests {
         #expect(claude.firstIndex(of: "--system-prompt").map { claude[$0 + 1] } == "Name it.")
         #expect(ClaudeCodeHarness.environment(for: turn, base: [:])["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1")
 
-        for mode in [CodexTransportMode.appServer, .execJSON] {
-            let codex = CodexHarness.buildArguments(
-                executablePath: "/missing/codex", mode: mode, request: turn, codexHome: home)
+        for codex in [
+            CodexHarness.appServerArguments(executablePath: "/missing/codex", request: turn, codexHome: home),
+            CodexHarness.buildArguments(executablePath: "/missing/codex", request: turn, codexHome: home),
+        ] {
             #expect(codex.contains("shell_tool") && codex.contains("web_search=\"disabled\""))
             #expect(codex.contains("mcp_servers.mail.enabled=false"))
         }

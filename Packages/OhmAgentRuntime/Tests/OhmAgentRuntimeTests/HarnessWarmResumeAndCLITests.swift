@@ -90,7 +90,11 @@ struct ACPWarmModelSelectionTests {
         #expect(finals.count == 3)
         #expect(finals.last?.contains("Turn three") == true)
         #expect(await harness.warmSessionReuseCount == 2)
-        await harness.stop()
+        // As the app holds it, where a protocol default would say otherwise.
+        let held: any HarnessTransport = harness
+        #expect(await held.hasWarmSession)
+        await held.stop()
+        #expect(await held.hasWarmSession == false)
     }
 }
 
@@ -1709,7 +1713,7 @@ struct HarnessPrewarmAndSteerTests {
             if case .completed(let text) = event { codexFinal = text }
         }
         #expect(codexFinal == "fresh codex")
-        #expect(await codex.lastThreadID == "thr-fresh")
+        #expect(await codex.lastSessionID == "thr-fresh")
         #expect(await codex.spawnCount == 1)
         await codex.stop()
     }

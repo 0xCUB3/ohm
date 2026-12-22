@@ -666,9 +666,9 @@ struct OhmWorkspaceServiceTests {
             !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: unbound, mcpConfigPath: "/tmp/m.json")
                 .contains("bypassPermissions"))
         #expect(
-            !CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: unbound).contains(
+            !CodexHarness.buildArguments(executablePath: "codex", request: unbound).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
-        let codexArgs = CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: unbound)
+        let codexArgs = CodexHarness.buildArguments(executablePath: "codex", request: unbound)
         #expect(codexArgs.contains(#"mcp_servers.ohm.tools.workspace_write.approval_mode="approve""#))
         let bound = HarnessRequest(
             prompt: "Go", workingDirectory: repo, permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
@@ -685,7 +685,7 @@ struct OhmWorkspaceServiceTests {
             !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: readOnly, mcpConfigPath: "/tmp/m.json")
                 .contains("bypassPermissions"))
         #expect(
-            !CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: readOnly).contains(
+            !CodexHarness.buildArguments(executablePath: "codex", request: readOnly).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
 
         // Full Access without a bound folder is Guard even with no MCP attached: no unscoped bypass flags.
@@ -695,7 +695,7 @@ struct OhmWorkspaceServiceTests {
             !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: unboundNoMCP, mcpConfigPath: nil)
                 .contains("bypassPermissions"))
         #expect(
-            !CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: unboundNoMCP).contains(
+            !CodexHarness.buildArguments(executablePath: "codex", request: unboundNoMCP).contains(
                 "--dangerously-bypass-approvals-and-sandbox"))
 
         // A child given a folder that doesn't exist fails to spawn instead of running in Ohm's own folder.
