@@ -14,6 +14,12 @@ public struct HarnessListedModel: Codable, Sendable, Equatable {
     /// The release its full name carries, such as 5 and 5.
     public let version: [Int]
 
+    /// The name with its release, which some lists leave out of it.
+    var releaseName: String {
+        name.contains(where: \.isNumber) || version.isEmpty
+            ? name : "\(name) \(version.map(String.init).joined(separator: "."))"
+    }
+
     /// What one small request, mostly read, costs next to another model's.
     var titleCost: Double? {
         guard let inputPrice, let outputPrice else { return nil }

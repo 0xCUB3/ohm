@@ -210,7 +210,6 @@ private struct OrbitAskTabContent: View {
             ? ask.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
             : nil
     }
-    private var host: BrowserAskHost? { ask.host(of: thread) }
 
     private var visualTabs: OrbitAskVisualTabs {
         OrbitAskVisualTabs(open: model.map { model in { model.openAskVisual($0) } })
@@ -312,10 +311,6 @@ private struct OrbitAskTabContent: View {
                 try? await Task.sleep(for: .milliseconds(60))
                 if !Task.isCancelled && (!isDrawer || isDrawerPresented) { requestComposerFocus() }
             }
-        }
-        .task(id: host?.id) {
-            guard let hostID = host?.id, ask.remoteProvidersByHost[hostID] == nil else { return }
-            await ask.refreshRemoteProviders(for: hostID)
         }
         .task(id: isDrawer ? isDrawerPresented : true) {
             guard !isDrawer || isDrawerPresented else {

@@ -1954,7 +1954,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 hasAPIKey: hasAPIKey,
                 extraEnvironment: extraEnv,
                 strippedEnvironmentKeys: strippedKeys,
-                profileDirectoryPath: profileDir?.path
+                profileDirectoryPath: profileDir?.path,
+                listedModels: base.listedModels
             )
         }
 
@@ -2033,7 +2034,10 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
 
             let models: [RemoteProviderModel]
             if let descriptor {
-                models = catalog.models(for: descriptor.harnessKind, agentName: descriptor.id).map { model in
+                models = catalog.models(
+                    for: descriptor.harnessKind, agentName: descriptor.id,
+                    listed: (byID[id] ?? byID[baseKindID])?.listedModels ?? []
+                ).map { model in
                     RemoteProviderModel(
                         id: model.id,
                         title: model.name,

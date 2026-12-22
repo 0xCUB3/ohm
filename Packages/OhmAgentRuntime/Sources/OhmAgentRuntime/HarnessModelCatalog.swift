@@ -5,18 +5,15 @@ public struct HarnessModelCatalog: Sendable, Equatable {
     /// What Codex lists, empty until it has.
     public var codexModels: [HarnessModel]
     public var acpModelsByAgent: [String: [HarnessModel]]
-    public var claudeResolvedNames: [String: String]
     public var providerConfigs: [String: HarnessProviderConfig]
 
     public init(
         codexModels: [HarnessModel] = [],
         acpModelsByAgent: [String: [HarnessModel]] = [:],
-        claudeResolvedNames: [String: String] = [:],
         providerConfigs: [String: HarnessProviderConfig] = [:]
     ) {
         self.codexModels = codexModels
         self.acpModelsByAgent = acpModelsByAgent
-        self.claudeResolvedNames = claudeResolvedNames
         self.providerConfigs = providerConfigs
     }
 
@@ -42,25 +39,18 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         return "\(family) \(versionParts.map { $0.capitalized }.joined(separator: " "))"
     }
 
+    /// The models `engine` offers. `listed` is its own live list, whose names win over the ones Ohm knows: an alias
+    /// such as "sonnet" moves on to a new release by itself.
     public func models(
         for engine: HarnessKind,
         agentName: String? = nil,
-        providerConfig: HarnessProviderConfig? = nil
+        providerConfig: HarnessProviderConfig? = nil,
+        listed: [HarnessListedModel] = []
     ) -> [HarnessModel] {
-        let base: [HarnessModel]
+        var base: [HarnessModel]
         switch engine {
         case .claudeCode:
-            base = AskPack.current.models.claude.map { model in
-                guard let resolved = claudeResolvedNames[model.id] else { return model }
-                return HarnessModel(
-                    id: model.id,
-                    name: resolved,
-                    efforts: model.efforts,
-                    defaultEffort: model.defaultEffort,
-                    supportsFast: model.supportsFast,
-                    isDefault: model.isDefault
-                )
-            }
+            base = AskPack.current.models.claude
         case .codex:
             base = codexModels.isEmpty ? AskPack.current.models.codex : codexModels
         case .acp:
@@ -76,6 +66,13 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             }
         case .foundationModels, .swiftLite:
             base = []
+        }
+        let names = Dictionary(listed.map { ($0.id, $0.releaseName) }, uniquingKeysWith: { first, _ in first })
+        base = base.map { model in
+            guard let name = names[model.id] else { return model }
+            return HarnessModel(
+                id: model.id, name: name, efforts: model.efforts, defaultEffort: model.defaultEffort,
+                supportsFast: model.supportsFast, isDefault: model.isDefault)
         }
         let resolvedConfig: HarnessProviderConfig? = {
             if let providerConfig { return providerConfig }

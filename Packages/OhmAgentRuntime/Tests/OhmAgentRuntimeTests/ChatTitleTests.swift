@@ -101,6 +101,14 @@ struct ChatTitleTests {
         #expect(claude.map(\.id) == ["small"])
         #expect(claude.first?.name == "Small 7.1" && claude.first?.version == [7, 1])
 
+        // An alias takes the name of the release it stands for now, here and wherever its models are chosen.
+        let alias = HarnessListedModel(id: "sonnet", name: "Sonnet", summary: "", fullName: "claude-sonnet-9-1")
+        let known = HarnessModelCatalog().models(for: .claudeCode)
+        let named = HarnessModelCatalog().models(for: .claudeCode, listed: [alias])
+        #expect(named.first { $0.id == "sonnet" }?.name == "Sonnet 9.1")
+        #expect(named.map(\.id) == known.map(\.id))
+        #expect(named.first { $0.id == "opus" } == known.first { $0.id == "opus" })
+
         let home = FileManager.default.temporaryDirectory.appending(path: "ohm-codex-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }

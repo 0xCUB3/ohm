@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-live-model-names",
+      "category": "fixed",
+      "message": "Ask's model menu names the release Claude uses now, instead of the one Ohm shipped with.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

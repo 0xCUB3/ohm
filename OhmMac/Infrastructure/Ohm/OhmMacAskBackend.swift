@@ -195,7 +195,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 let models: [BrowserAskModel]
                 if let descriptor {
-                    models = catalog.models(for: descriptor.harnessKind, agentName: descriptor.id).map { model in
+                    models = catalog.models(
+                        for: descriptor.harnessKind, agentName: descriptor.id, listed: harness.listedModels
+                    ).map { model in
                         let isDefault =
                             userConfig?.defaultModelID != nil
                             ? (model.id == userConfig?.defaultModelID)
