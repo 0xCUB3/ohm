@@ -17,38 +17,6 @@ extension BrowserRootModel {
         let title = page.live.title.isEmpty ? url.host() ?? url.absoluteString : String(page.live.title.prefix(160))
         return .init(id: id, address: url.absoluteString, title: title, spaceID: page.spaceID)
     }
-
-    /// Only resident pages in this window's unlocked Space, never a fallback tab.
-    func readSources(_ picks: [BrowserAskPageContext.Source]) async -> [BrowserAskPageContext.Source]? {
-        guard (1...6).contains(picks.count), let space = browser.shownSpace?.id else { return nil }
-        var result: [BrowserAskPageContext.Source] = []
-        for var source in picks {
-            guard !Task.isCancelled, space == browser.shownSpace?.id,
-                askSource(source.id)?.address == source.address, let page = askPage(source.id),
-                let raw = await page.enginePage.evaluate(
-                    """
-                    const root = document.querySelector('main,article') || document.body;
-                    const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-                    let text = '', node;
-                    while (text.length < 4500 && (node = nodes.nextNode())) {
-                      const el = node.parentElement, value = node.data.trim();
-                      if (value && el && !el.isContentEditable && !el.closest('textarea,select,script,style,[hidden],[aria-hidden=true]') &&
-                          el.checkVisibility({visibilityProperty:true, opacityProperty:true})) text += value + '\\n';
-                    }
-                    return text.trim().slice(0,4500);
-                    """,
-                    in: .agent, timeout: .milliseconds(900))?.json,
-                let text = try? JSONDecoder().decode(String.self, from: Data(raw.utf8)), !text.isEmpty,
-                page === askPage(source.id)
-            else { return nil }
-            source.excerpt = text
-            result.append(source)
-        }
-        guard !Task.isCancelled, space == browser.shownSpace?.id,
-            picks.allSatisfy({ askSource($0.id)?.address == $0.address })
-        else { return nil }
-        return result
-    }
 }
 
 /// Resolve each preview in this window on display and again on activation.
@@ -145,6 +113,8 @@ struct OrbitAskTabView: View {
     /// with the full Ask tab's `ask.selectedThreadID`).
     var boundThreadID: Binding<UUID?>? = nil
     var isDrawerPresented: Bool = true
+    /// Focuses the composer each time it changes.
+    var focusRequest = 0
     var usesWindowToolbar = false
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
@@ -163,6 +133,7 @@ struct OrbitAskTabView: View {
                     ohm: ohm,
                     boundThreadID: boundThreadID,
                     isDrawerPresented: isDrawerPresented,
+                    externalFocusRequest: focusRequest,
                     usesWindowToolbar: usesWindowToolbar,
                     onOpenSettings: onOpenSettings,
                     onExpandToFullTab: onExpandToFullTab,
@@ -208,6 +179,7 @@ private struct OrbitAskTabContent: View {
     let ohm: OhmIntelligenceHost?
     let boundThreadID: Binding<UUID?>?
     let isDrawerPresented: Bool
+    let externalFocusRequest: Int
     let usesWindowToolbar: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onExpandToFullTab: (() -> Void)?
@@ -295,6 +267,10 @@ private struct OrbitAskTabContent: View {
         }
         .onChange(of: isDrawerPresented) { _, presented in if !presented { showsThreadList = false } }
         .onChange(of: activeThreadID) { _, _ in showsThreadList = false }
+        .onChange(of: externalFocusRequest) { _, _ in
+            showsThreadList = false
+            requestComposerFocus()
+        }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
             ask.setViewedThread(viewedID, forSurface: surfaceID)
         }

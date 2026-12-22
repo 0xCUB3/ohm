@@ -28,7 +28,8 @@ struct OrbitMacShellView: View {
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
     @State private var paletteController = OrbitCommandPaletteController()
     @State private var editingTabID: UUID?
-    @State private var selectionDot = OrbitSelectionDotController()
+    /// Counts the passages handed to Ask Side, each of which focuses its field.
+    @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
     @State private var isReaderFocusMode = false
     @State private var deferredDownloadsTask: Task<Void, Never>?
@@ -160,14 +161,12 @@ struct OrbitMacShellView: View {
             .onChange(of: paletteController.isPresented) { _, isPresented in
                 if isPresented {
                     quickSwitcher.cancel()
-                    selectionDot.hideDotIfCollapsed()
                     agentBeads.isCardPresented = false
                 } else if model.chrome.isCommandPalettePresented {
                     model.chrome.dismissCommandPalette()
                 }
             }
             .onChange(of: model.browser.shownTab?.id) { _, id in
-                _ = selectionDot.promote()
                 if paletteController.isPresented, editingTabID != id {
                     paletteController.dismiss(restoreFocus: false)
                 }
@@ -176,8 +175,6 @@ struct OrbitMacShellView: View {
                 if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 quickSwitcher.cancel()
             }
-            .onChange(of: activePageBaseURL) { _, _ in _ = selectionDot.promote() }
-            .onChange(of: canShowAskDrawer) { _, allowed in if !allowed { _ = selectionDot.promote() } }
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
@@ -298,7 +295,6 @@ struct OrbitMacShellView: View {
 
     private var hasEscapeDismissTarget: Bool {
         paletteController.isPresented
-            || selectionDot.isExpanded
             || activePicker != nil
             || activeFindPage != nil
             || activePeekRequest != nil
@@ -307,15 +303,12 @@ struct OrbitMacShellView: View {
     }
 
     /// Single ordered Escape stack when no text view owns focus:
-    /// palette -> selection dot -> peek -> Ask drawer -> reader focus -> find.
+    /// palette -> peek -> Ask drawer -> reader focus -> find.
     private func canHandleOrderedEscape() -> Bool {
         if isContentFullscreen || NSApp.keyWindow?.firstResponder is NSTextView {
             return false
         }
-        if paletteController.isPresented
-            || selectionDot.isExpanded
-            || activePeekRequest != nil
-        {
+        if paletteController.isPresented || activePeekRequest != nil {
             return true
         }
         if activePicker != nil || canDismissAskDrawerOnEscape() {
@@ -327,8 +320,6 @@ struct OrbitMacShellView: View {
     private func handleOrderedEscape() {
         if paletteController.isPresented {
             paletteController.dismiss()
-        } else if selectionDot.isExpanded {
-            selectionDot.dismiss()
         } else if activePeekRequest != nil {
             dismissActivePeek()
         } else if let activePicker {
@@ -566,20 +557,6 @@ struct OrbitMacShellView: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-
-            // On-demand mouse-up selection probe (zero idle polling, zero AI on highlight).
-            if !model.browser.isPrivateBrowsing && !model.selectedSpaceIsLocked {
-                OrbitSelectionDotMonitor(
-                    isPalettePresented: paletteController.isPresented,
-                    isDotExpanded: selectionDot.isExpanded,
-                    onMouseUpInWebContent: { probeSelectionForDot() },
-                    onEscape: { selectionDot.dismiss() }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-
         }
     }
 
@@ -657,11 +634,9 @@ struct OrbitMacShellView: View {
             OrbitWebContentSurface(
                 model: model,
                 transientBrowsing: transientBrowsing,
-                isOverlayActive: paletteController.isPresented || selectionDot.isExpanded
-                    || activePeekRequest != nil,
+                isOverlayActive: paletteController.isPresented || activePeekRequest != nil,
                 isCommandPalettePresented: paletteController.isPresented,
-                selectionDot: selectionDot,
-                onOpenAskInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
+                onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                 onOpenCommandPalette: { model.chrome.openLocation() },
                 onOpenSettings: { destination in openSettingsDestination(destination) },
                 onDockAskToSidebar: eligibleDockWebTab != nil
@@ -694,6 +669,7 @@ struct OrbitMacShellView: View {
                 OrbitAskTabView(
                     boundThreadID: $drawerSelectedThreadID,
                     isDrawerPresented: isAskDrawerVisible,
+                    focusRequest: askFocusRequest,
                     usesWindowToolbar: usesToolbar,
                     onOpenSettings: openSettingsDestination,
                     onExpandToFullTab: promoteDrawerToFullTab,
@@ -728,44 +704,13 @@ struct OrbitMacShellView: View {
 
     // MARK: - Actions - Page selection
 
-    private var activePageBaseURL: String? {
-        guard let url = model.pages.activePage?.live.documentURL else { return nil }
-        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        comps?.fragment = nil
-        return comps?.string
-    }
-
-    private func probeSelectionForDot() {
-        guard canShowAskDrawer, !selectionDot.isExpanded,
-            !paletteController.isPresented,
-            activePeekRequest == nil,
-            let tab = model.browser.shownTab,
-            let page = model.pages.activePage
-        else { return }
-
-        let tabID = tab.id
-        let copiedLink = page.linkToCopy
-        let pageTitle = page.live.title
-        Task { @MainActor in
-            let hit = await OrbitSelectionProbe.probe(in: page)
-            guard canShowAskDrawer, model.browser.shownTab?.id == tabID, page === model.pages.activePage,
-                copiedLink == page.linkToCopy, !paletteController.isPresented, activePeekRequest == nil
-            else { return }
-            if let hit {
-                selectionDot.showDot(
-                    anchor: OrbitSelectionDotController.Anchor(
-                        exact: hit.exact,
-                        tabID: tabID,
-                        copiedLink: copiedLink,
-                        pageTitle: pageTitle,
-                        dotNormalizedX: hit.dotNormalizedX,
-                        dotNormalizedY: hit.dotNormalizedY,
-                        columnRightNormalized: hit.columnRightNormalized
-                    ))
-            } else {
-                selectionDot.hideDotIfCollapsed()
-            }
-        }
+    /// Opens Ask beside the page with the passage attached and its field
+    /// focused. Nothing is sent until the person asks.
+    private func askAboutSelection(_ passage: BrowserAskPageContext) {
+        guard canShowAskDrawer, let ask = ohm?.activate().ask else { return }
+        if !isAskDrawerVisible { toggleAskDrawer() }
+        ask.setAttachedPage(passage, for: drawerSelectedThreadID)
+        askFocusRequest &+= 1
     }
 
     private func setReaderFocusMode(_ isOn: Bool) {
@@ -875,7 +820,6 @@ struct OrbitMacShellView: View {
         else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
         _ = ohm?.activate()
-        if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         model.chrome.dismissCommandPalette()
         drawerSelectedThreadID = threadID
         showsAskDrawer = true
@@ -968,7 +912,6 @@ struct OrbitMacShellView: View {
             ) != nil
         else { return }
         if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-        if selectionDot.activeThreadID == threadID { _ = selectionDot.promote() }
         ohm?.activate().ask.selectThread(
             threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
         if !model.isShowingAskSurface {

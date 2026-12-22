@@ -7,45 +7,27 @@ import XCTest
 /// its threads, so a note forgotten there never lingers on this device.
 final class BrowserAskArchiveTests: XCTestCase {
     @MainActor
-    func testSelectionDismissPreservesSubmittedAnswerAndLeavesEmptyDismissalClean() async throws {
+    func testAnAttachedPassageGoesWithTheNextPromptOnlyAndIsKept() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = AskSessionStore(
             local: nil, remote: StubRemoteAskBackend(receipts: [:]),
             deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
             archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json")))
-        let dot = OrbitSelectionDotController()
-        let anchor = OrbitSelectionDotController.Anchor(
-            exact: "Five rides", tabID: UUID(), copiedLink: nil, pageTitle: nil,
-            dotNormalizedX: 0.5, dotNormalizedY: 0.5, columnRightNormalized: 0.8)
-        dot.showDot(anchor: anchor)
-        dot.expandFromDot()
-        dot.dismiss()
-        XCTAssertNil(dot.anchor)
+        let passage = BrowserAskPageContext(selection: "Five rides", link: nil, title: "Fares")
+        store.setAttachedPage(passage, for: nil)
         XCTAssertTrue(store.threads.isEmpty)
 
-        dot.showDot(anchor: anchor)
-        dot.expandFromDot()
-        dot.submit(ask: store, spaceID: nil)
-        let kept = try XCTUnwrap(dot.promote())
-        dot.dismiss()
-        XCTAssertEqual(store.thread(kept)?.title, "Five rides")
-        let turn = try XCTUnwrap(store.thread(kept)?.turns.first)
-        XCTAssertEqual(turn.prompt, "Is this accurate?")
+        let thread = store.startThread(select: false, adoptsUnsavedComposer: true)
+        store.send("Is this accurate?", in: thread.id, page: store.attachedPage(for: thread.id))
+
+        XCTAssertNil(store.attachedPage(for: thread.id))
+        let turn = try XCTUnwrap(store.thread(thread.id)?.turns.first)
         let page = try XCTUnwrap(turn.attachedPage)
-        XCTAssertEqual(page.selection, anchor.exact)
-        XCTAssertTrue(page.modelPrompt(for: turn.prompt).contains(anchor.exact))
+        XCTAssertEqual(page.selection, "Five rides")
+        XCTAssertTrue(page.modelPrompt(for: turn.prompt).contains("Five rides"))
         let restored = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(turn))
         XCTAssertEqual(restored.attachedPage, page)
-        XCTAssertFalse(dot.isExpanded)
-
-        dot.showDot(anchor: anchor)
-        dot.expandFromDot()
-        dot.submit(ask: store, spaceID: nil)
-        let submitted = try XCTUnwrap(dot.activeThreadID)
-        dot.dismiss()
-        XCTAssertNotNil(store.thread(submitted))
-        XCTAssertNotNil(store.thread(kept))
     }
 
     func testLegacyPageDoesNotChangeTheQuestion() throws {

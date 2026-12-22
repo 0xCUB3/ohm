@@ -7,8 +7,8 @@ struct OrbitWebContentSurface: View {
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     var isOverlayActive: Bool = false
     var isCommandPalettePresented: Bool = false
-    let selectionDot: OrbitSelectionDotController
-    let onOpenAskInDrawer: (UUID) -> Void
+    /// Hands selected text to Ask, or nil where Ask can't open beside the page.
+    let onAskAboutSelection: ((BrowserAskPageContext) -> Void)?
     let onOpenCommandPalette: () -> Void
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var onDockAskToSidebar: ((UUID) -> Void)? = nil
@@ -22,7 +22,6 @@ struct OrbitWebContentSurface: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @State private var liveSplitFractions: [CGFloat]?
     @State private var activeDragStartFractions: [CGFloat]?
     @State private var activeSplitDropEdge: HorizontalEdge?
@@ -98,7 +97,6 @@ struct OrbitWebContentSurface: View {
                     coordinator: transientBrowsing,
                     allowsExpandShortcut: !isCommandPalettePresented
                         && !model.chrome.isCommandPalettePresented
-                        && !selectionDot.isExpanded
                 )
                 .id(peekRequest.id)
                 .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .center))
@@ -473,10 +471,6 @@ struct OrbitWebContentSurface: View {
             tab.nativeView == .ask || tab.isStartPage || !tab.surface.showsPage
             ? nil
             : model.pages.surfacePage(for: tab.id, in: space, accessController: model.spaceAccess)
-        let showsSelectionDot =
-            !model.browser.isPrivateBrowsing
-            && !isSpaceLocked
-            && selectionDot.anchor?.tabID == tab.id
 
         OrbitSplitPaneCard(
             tab: tab,
@@ -506,23 +500,19 @@ struct OrbitWebContentSurface: View {
                             pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
                         )
                     )
-                    .background {
-                        OrbitSelectionDotPaneAnchor(nativeView: page.nativeView)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+                    .overlay {
+                        OrbitSelectionActionsOverlay(
+                            page: page,
+                            // The system's translation may send the passage to Apple, so a
+                            // private window, which has no Ask either, offers nothing.
+                            isAvailable: !isOverlayActive && !isSpaceLocked && activePeekRequest == nil
+                                && !page.showsFailure && !model.browser.isPrivateBrowsing,
+                            onAsk: onAskAboutSelection
+                        )
+                        .id(ObjectIdentifier(page))
                     }
                 } else {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
-                }
-
-                if showsSelectionDot {
-                    OrbitSelectionDotOverlay(
-                        controller: selectionDot,
-                        ohm: ohm,
-                        spaceID: space.id,
-                        onOpenInDrawer: onOpenAskInDrawer
-                    )
-                    .zIndex(20)
                 }
             }
         }

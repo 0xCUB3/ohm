@@ -530,11 +530,14 @@ struct OrbitAskComposerView: View {
                     }
                     if let attachedPage {
                         contextChip(
-                            title: attachedPage.displayTitle,
+                            title: attachedPage.selection.map {
+                                $0.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                            } ?? attachedPage.displayTitle,
                             weight: .regular,
                             maxWidth: 180,
+                            truncation: attachedPage.selection == nil ? .middle : .tail,
                             leading: {
-                                Image(systemName: "doc.text")
+                                Image(systemName: attachedPage.selection == nil ? "doc.text" : "text.quote")
                                     .font(.system(size: 10.5, weight: .medium))
                                     .foregroundStyle(Color.accentColor)
                             },
@@ -560,6 +563,7 @@ struct OrbitAskComposerView: View {
         title: String,
         weight: Font.Weight = .regular,
         maxWidth: CGFloat,
+        truncation: Text.TruncationMode = .middle,
         @ViewBuilder leading: () -> Leading,
         onRemove: (() -> Void)?
     ) -> some View {
@@ -568,7 +572,7 @@ struct OrbitAskComposerView: View {
             Text(verbatim: title)
                 .font(.system(size: 11.5, weight: weight))
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(truncation)
                 .frame(maxWidth: maxWidth)
             if let onRemove {
                 Button(action: onRemove) {
