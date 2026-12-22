@@ -189,7 +189,7 @@ struct OrbitTopbarView: View {
                 .transition(.opacity)
             }
             if pins.count > visibleCount { overflowMenu(of: pins.dropFirst(visibleCount), in: space) }
-            tabs(entries, in: space, available: available)
+            tabs(entries, in: space, available: available, total: total)
             if !agents.isEmpty {
                 OrbitAgentTabsButton(groups: agents, space: space, model: model).transition(.opacity)
             }
@@ -230,17 +230,20 @@ struct OrbitTopbarView: View {
         .frame(width: 37)
     }
 
-    private func tabs(_ entries: [TopbarEntry], in space: SpaceModel, available: CGFloat) -> some View {
+    private func tabs(
+        _ entries: [TopbarEntry], in space: SpaceModel, available: CGFloat, total: CGFloat
+    ) -> some View {
         let count = CGFloat(max(1, entries.count, heldCount ?? 0))
         let extra: CGFloat = compact && available / count < 260 ? 80 : 0
-        let width = max(compact ? 78 : 108, floor((available - 4 - extra) / count))
+        // The tabs fill the strip but for the same margin at either end.
+        let width = max(compact ? 78 : 108, (available - 3 - extra) / count)
         let beforeSelection = entries.prefix { $0.id != selectedTabID }.last?.id
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 1) {
                     ForEach(entries) { entry in
                         let isSelected = entry.id == selectedTabID
-                        content(of: entry, in: space)
+                        content(of: entry, in: space, isAlone: entries.count == 1 && available == total)
                             .modifier(OrbitTabWidth(width: width - 1 + (isSelected ? extra : 0)))
                             .overlay(alignment: .trailing) {
                                 if entry.id != entries.last?.id && !isSelected && entry.id != beforeSelection {
@@ -255,10 +258,10 @@ struct OrbitTopbarView: View {
                     OrbitTabTrailingDropZone(
                         axis: .horizontal, placement: .current, folderID: nil, space: space, model: model, length: 4)
                 }
-                .padding(.horizontal, 2)
                 .frame(height: 36)
             }
-            .frame(width: max(0, available))
+            .frame(width: max(0, available - 4))
+            .padding(.horizontal, 2)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .onChange(of: selectedTabID, initial: true) { _, selected in
                 guard let selected, let entry = entries.first(where: { $0.tabs.contains { $0.id == selected } })
@@ -281,7 +284,7 @@ struct OrbitTopbarView: View {
     }
 
     @ViewBuilder
-    private func content(of entry: TopbarEntry, in space: SpaceModel) -> some View {
+    private func content(of entry: TopbarEntry, in space: SpaceModel, isAlone: Bool) -> some View {
         if entry.tabs.count > 1 {
             OrbitInlineSplitTabRowView(
                 members: entry.tabs, space: space, model: model, layoutMode: .topbar, selectedTabID: selectedTabID)
@@ -292,10 +295,8 @@ struct OrbitTopbarView: View {
                 insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
             ZStack {
                 if compact && tab.id == selectedTabID {
-                    Capsule().fill(.regularMaterial)
-                        .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
-                        .frame(height: 32)
-                        .transition(.opacity)
+                    // A tab by itself is the whole field, as in Safari, so nothing sets it apart.
+                    if !isAlone { Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity) }
                     selectedTab(tab, in: space).transition(swap)
                 } else {
                     OrbitTabRowView(
