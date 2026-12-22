@@ -511,6 +511,26 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testAChatLeftBlankGoesAwayUnlessItHoldsSomething() {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AskSessionStore(
+            local: Self.makeReadyEventStreamBackend(), remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json")))
+        let drawer = UUID()
+        let blank = store.startThread()
+        let drafted = store.startThread()
+        store.setDraft("Unsent", for: drafted.id)
+        let shownElsewhere = store.startThread()
+        store.setViewedThread(shownElsewhere.id, forSurface: UUID())
+
+        for thread in [blank, drafted, shownElsewhere] { store.discardIfBlank(thread.id, leaving: drawer) }
+        XCTAssertEqual(Set(store.threads.map(\.id)), [drafted.id, shownElsewhere.id])
+        XCTAssertEqual(store.selectedThreadID, shownElsewhere.id)
+    }
+
+    @MainActor
     func testQueuedSteerPreservesOtherMessagesAndDraft() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

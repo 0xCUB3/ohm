@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "ask-blank-chats-go",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "A new chat you leave without writing anything no longer stays in the list."
+    },
+    {
+      "id": "mac-tab-close-button",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "A tab's close button fades in under the pointer without moving the title."
+    }
+  ]
+}

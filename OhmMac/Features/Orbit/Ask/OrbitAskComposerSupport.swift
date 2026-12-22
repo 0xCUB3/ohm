@@ -261,7 +261,7 @@ final class OrbitAskComposerNSTextView: NSTextView {
         guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font ?? NSFont.systemFont(ofSize: 13.5),
-            .foregroundColor: NSColor.placeholderTextColor,
+            .foregroundColor: NSColor.secondaryLabelColor,
         ]
         let origin = NSPoint(
             x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0),

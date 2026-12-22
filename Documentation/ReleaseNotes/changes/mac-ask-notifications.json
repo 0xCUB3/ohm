@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "mac-ask-notifications",
+      "category": "new",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Ask sends a notification when a chat finishes or needs you and you're in another tab or app."
+    },
+    {
+      "id": "mac-ask-composer-contrast",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Ask's message field is easier to see, and you can choose the model for your next message while a reply is still being written."
+    }
+  ]
+}

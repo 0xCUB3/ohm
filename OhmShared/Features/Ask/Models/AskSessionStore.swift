@@ -204,6 +204,10 @@ final class AskSessionStore {
             }
             return thread
         }.sorted { $0.updatedAt > $1.updatedAt }
+        // A chat nobody wrote in goes when it closes, and one still here comes from before that. Drafts aren't kept.
+        let count = threads.count
+        threads.removeAll(where: isBlank)
+        if threads.count != count { scrubbedLegacyExcerpts = true }
         // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
         selectedThreadID = nil
         if scrubbedLegacyExcerpts { save() }
@@ -817,7 +821,7 @@ final class AskSessionStore {
         }
     }
 
-    private func isViewedOnScreen(_ id: UUID) -> Bool {
+    func isViewedOnScreen(_ id: UUID) -> Bool {
         if !viewedThreadBySurface.isEmpty {
             return viewedThreadBySurface.values.contains(id)
         }
@@ -920,6 +924,24 @@ final class AskSessionStore {
         }
         if selectedThreadID == id { selectedThreadID = threads.first?.id }
         save()
+    }
+
+    /// Lets go of chat `id` when the person left it before putting anything in it. A chat another surface still
+    /// shows stays.
+    func discardIfBlank(_ id: UUID, leaving surfaceID: UUID) {
+        guard let thread = thread(id), isBlank(thread),
+            !viewedThreadBySurface.contains(where: { $0.key != surfaceID && $0.value == id })
+        else { return }
+        let wasSelected = selectedThreadID == id
+        deleteThread(id)
+        if wasSelected { selectedThreadID = nil }
+    }
+
+    private func isBlank(_ thread: BrowserAskThread) -> Bool {
+        thread.turns.isEmpty && !thread.isPinned && thread.workspacePath == nil
+            && draft(for: thread.id).allSatisfy(\.isWhitespace) && attachedPagesByThreadID[thread.id] == nil
+            && attachmentsByThreadID[thread.id]?.isEmpty != false
+            && queuedFollowUpsByThreadID[thread.id]?.isEmpty != false
     }
 
     /// Points thread `id` at the project folder `path`, or at none. The next

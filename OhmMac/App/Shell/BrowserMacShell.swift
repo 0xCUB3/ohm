@@ -42,6 +42,7 @@ final class BrowserMacShell {
     private var pendingSignIns: [PendingSignIn] = []
     private var pendingCredentialExchangeTokens: [UUID] = []
     private var keyMonitor: Any?
+    private var askNotifier: OhmAskNotifier?
     private let mouseButtons = BrowserMacMouseButtons()
     let pageKeptShortcut = BrowserMacPageKeptShortcut()
 
@@ -91,6 +92,7 @@ final class BrowserMacShell {
         recovery = nil
         guard application.presentsInstalledApplicationUI else { return }
         BrowserMacAppearance.shared.start()
+        askNotifier = OhmAskNotifier(application: application, windows: windows)
         BrowserMacDockTile.shared.start(following: application.browser.core)
         let background = application.launchesInBackground
         windows.openLaunchWindows(activation: background ? .background : .key)

@@ -43,6 +43,8 @@ enum OrbitTokens {
 
     // Movement belongs to the window; controls answer a little faster.
     static let morphSpring = Animation.spring(duration: 0.22, bounce: 0)
+    /// What the pointer brings up on a tab, such as its close button.
+    static let hoverFade = Animation.easeInOut(duration: 0.15)
     /// Tabs opening, closing and trading places, in every layout.
     static let tabMotion = Animation.smooth(duration: 0.28)
     static let microSpring = Animation.spring(duration: 0.13, bounce: 0)

@@ -182,12 +182,15 @@ struct OrbitAskComposerView: View {
             .padding(.top, 10)
             .padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
-            .background(Color(nsColor: .textBackgroundColor), in: cardShape)
+            .background {
+                cardShape.fill(Color(nsColor: .textBackgroundColor))
+                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+            }
             .overlay {
                 cardShape
                     .strokeBorder(
-                        isDropTargeted ? Color.accentColor : Color(nsColor: .separatorColor),
-                        lineWidth: isDropTargeted ? 2 : 0.5
+                        isDropTargeted ? Color.accentColor : Color.primary.opacity(0.16),
+                        lineWidth: isDropTargeted ? 2 : 1
                     )
                     .allowsHitTesting(false)
             }
@@ -727,7 +730,6 @@ struct OrbitAskComposerView: View {
             (provider?.isReady == true && (model?.efforts.count ?? 0) > 1)
             ? (model?.efforts.first(where: { $0.id == effortID }) ?? model?.efforts.first)
             : nil
-        let isModelLocked = thread?.isRunning == true
         let accessibilitySummary =
             if let activeEffort {
                 String(localized: "Model: \(label), effort: \(activeEffort.title)")
@@ -785,16 +787,15 @@ struct OrbitAskComposerView: View {
                 }
                 .labelStyle(.titleAndIcon)
             }
-            .disabled(isModelLocked)
-            .help(isModelLocked ? "Model locked while running" : "Change model or effort")
+            // A reply keeps the model it started with, so the choice is for the next message.
+            .help(thread?.isRunning == true ? "Change model for your next message" : "Change model or effort")
             .accessibilityLabel(accessibilitySummary)
             .accessibilityIdentifier("orbit-ask-model-picker")
         }
     }
 
     private var canChangeModel: Bool {
-        thread?.isRunning != true && model?.selectedSpaceIsLocked != true
-            && model?.browser.isPrivateBrowsing != true
+        model?.selectedSpaceIsLocked != true && model?.browser.isPrivateBrowsing != true
     }
 
     @ViewBuilder

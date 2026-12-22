@@ -577,9 +577,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         }
 
         let summarySymbol: String
-        if failedCount > 0 {
-            summarySymbol = "exclamationmark.triangle"
-        } else if leading.count > 1 || otherCount > 0 {
+        if leading.count > 1 || otherCount > 0 {
             summarySymbol = "wrench.and.screwdriver"
         } else {
             summarySymbol = leading.first?.symbol ?? "wrench.and.screwdriver"
@@ -657,7 +655,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 /// Ultra-simple shared Ask work timeline rendered identically on macOS and iOS.
 /// Collapsed finished turns show one borderless header row (`Worked for 5m 50s ›`
 /// or `Continued for 39s ›`, muted timestamp on the right, and a single `0.5pt` hairline).
-/// Expanding interleaves thought blocks chronologically with compact collapsible tool-burst rows.
+/// What the agent thinks and does between two messages is one row, as in T3 Code, which opens to show
+/// each thought and action in order. While it works, only its latest thought and action show below.
 struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     // MARK: - Static Variables
 
@@ -667,12 +666,48 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         private static var rowHitInset: CGFloat { 0 }
     #endif
 
+    /// Quieter than the reply, and still easy to read.
+    private static var quiet: Color { .primary.opacity(0.64) }
+
     // MARK: - Types
 
     private struct ToolBurst: Identifiable {
         let id: String
         let steps: [BrowserAskStep]
         let summary: OrbitAskWorkSummary
+    }
+
+    /// What happened between two messages.
+    private struct WorkGroup: Identifiable {
+        var entries: [TimelineEntry]
+
+        var id: String { "work-\(entries.first?.id ?? "")" }
+        var steps: [BrowserAskStep] {
+            entries.flatMap { entry -> [BrowserAskStep] in
+                if case .burst(let burst) = entry { burst.steps } else { [] }
+            }
+        }
+        var activeSteps: [BrowserAskStep] {
+            entries.compactMap { entry -> BrowserAskStep? in
+                if case .activeStep(let step) = entry { step } else { nil }
+            }
+        }
+        var latestThought: String? {
+            for case .thought(_, let text, _) in entries.reversed() { return text }
+            return nil
+        }
+    }
+
+    private enum Section: Identifiable {
+        case message(id: String, text: String)
+        case work(WorkGroup)
+
+        var id: String {
+            switch self {
+            case .message(let id, _): id
+            case .work(let group): group.id
+            }
+        }
     }
 
     private enum TimelineEntry: Identifiable {
@@ -698,7 +733,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     @ViewBuilder let detailAccessory: (String) -> DetailAccessory
 
     @State private var isExpanded = false
-    @State private var expandedBurstIDs: Set<String> = []
+    @State private var expandedGroupIDs: Set<String> = []
 
     private var hasDetails: Bool { turn.hasWorkLog }
 
@@ -830,6 +865,21 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         return entries
     }
 
+    private static func sections(of entries: [TimelineEntry]) -> [Section] {
+        var sections: [Section] = []
+        for entry in entries {
+            if case .thought(let id, let text, true) = entry {
+                sections.append(.message(id: id, text: text))
+            } else if case .work(var group)? = sections.last {
+                group.entries.append(entry)
+                sections[sections.count - 1] = .work(group)
+            } else {
+                sections.append(.work(WorkGroup(entries: [entry])))
+            }
+        }
+        return sections
+    }
+
     private static func thoughtEntries(
         from text: String,
         prefix: String
@@ -852,14 +902,14 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     // MARK: - Actions - Rendering
 
     private var liveTimeline: some View {
-        let entries = Self.chronologicalEntries(for: turn, splitActiveSteps: true)
+        let sections = Self.sections(of: Self.chronologicalEntries(for: turn, splitActiveSteps: true))
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(verbatim: Self.headerLabel(for: turn, isSteered: isSteered, now: context.date))
                         .font(.orbitAsk(14, iOS: .subheadline))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Self.quiet)
                         .monospacedDigit()
                         .lineLimit(1)
                 }
@@ -867,8 +917,8 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
             }
             .frame(minHeight: 24)
 
-            ForEach(entries) { entry in
-                entryView(entry)
+            ForEach(sections) { section in
+                sectionView(section, isLatest: section.id == sections.last?.id)
             }
 
             if showsThinkingIndicator {
@@ -883,7 +933,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     }
 
     private var finishedTimeline: some View {
-        let entries = Self.chronologicalEntries(for: turn)
+        let sections = Self.sections(of: Self.chronologicalEntries(for: turn))
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
@@ -895,7 +945,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
                 HStack(spacing: 6) {
                     Text(verbatim: Self.headerLabel(for: turn, isSteered: isSteered))
                         .font(.orbitAsk(14, iOS: .subheadline))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Self.quiet)
                         .monospacedDigit()
                         .lineLimit(1)
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
@@ -912,8 +962,9 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(entries) { entry in
-                        entryView(entry)
+                    ForEach(sections) { section in
+                        // A turn that only thought and acted has nothing else to open.
+                        sectionView(section, isLatest: false, isOpen: sections.count == 1)
                     }
                 }
                 .padding(.top, 2)
@@ -925,18 +976,35 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     }
 
     @ViewBuilder
-    private func entryView(_ entry: TimelineEntry) -> some View {
-        switch entry {
-        case .thought(_, let block, let isNarration):
-            if isNarration {
-                narrationRow(block)
-            } else {
-                thoughtRow(block)
+    private func sectionView(_ section: Section, isLatest: Bool, isOpen: Bool = false) -> some View {
+        switch section {
+        case .message(_, let text): narrationRow(text)
+        case .work(let group): workSection(group, isLatest: isLatest, isOpen: isOpen)
+        }
+    }
+
+    @ViewBuilder
+    private func workSection(_ group: WorkGroup, isLatest: Bool, isOpen: Bool) -> some View {
+        let isExpanded = isOpen || expandedGroupIDs.contains(group.id)
+        VStack(alignment: .leading, spacing: 8) {
+            if !isOpen, !group.steps.isEmpty || !isLatest { groupHeader(group, isExpanded: isExpanded) }
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(group.entries) { entry in
+                        switch entry {
+                        case .thought(_, let text, _): thoughtRow(text)
+                        case .burst(let burst): ForEach(burst.steps) { stepRow($0) }
+                        case .activeStep(let step): stepRow(step)
+                        }
+                    }
+                }
+                .padding(.leading, isOpen ? 0 : 18)
+            } else if isLatest {
+                if let thought = group.latestThought {
+                    thoughtRow(OrbitAskWorkSummary.liveThoughtLine(from: thought), lineLimit: 2)
+                }
+                ForEach(group.activeSteps) { stepRow($0) }
             }
-        case .burst(let burst):
-            toolBurstSection(burst)
-        case .activeStep(let step):
-            stepRow(step)
         }
     }
 
@@ -951,7 +1019,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     private func thoughtRow(_ text: String, lineLimit: Int? = nil) -> some View {
         Text(BrowserAskRichParagraph.inlineMarkdown(text))
             .font(.orbitAsk(14, iOS: .subheadline))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Self.quiet)
             .lineLimit(lineLimit)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -965,48 +1033,36 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
             .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
     }
 
-    private func toolBurstSection(_ burst: ToolBurst) -> some View {
-        let isBurstExpanded = expandedBurstIDs.contains(burst.id)
-        let hasFailure = burst.summary.failedCount > 0
-        return VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                    if isBurstExpanded {
-                        expandedBurstIDs.remove(burst.id)
-                    } else {
-                        expandedBurstIDs.insert(burst.id)
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: burst.summary.symbol)
-                        .font(.orbitAsk(16, iOS: .subheadline))
-                        .foregroundStyle(hasFailure ? OhmStatusTone.danger.color : Color.secondary)
-                        .frame(width: 20, alignment: .center)
-                    Text(verbatim: burst.summary.text)
-                        .font(.orbitAsk(14, iOS: .subheadline))
-                        .foregroundStyle(hasFailure ? OhmStatusTone.danger.color : Color.secondary)
-                        .lineLimit(1)
-                    Image(systemName: isBurstExpanded ? "chevron.down" : "chevron.right")
-                        .font(.orbitAsk(10, weight: .semibold, iOS: .caption2))
-                        .foregroundStyle(.tertiary)
-                    Spacer(minLength: 8)
-                }
-                .frame(minHeight: 24)
-                .contentShape(Rectangle().inset(by: Self.rowHitInset))
+    private func groupHeader(_ group: WorkGroup, isExpanded: Bool) -> some View {
+        let summary = OrbitAskWorkSummary.describe(steps: group.steps)
+        // One action that failed among others is the agent's to work around.
+        let isFailure = summary.map { $0.failedCount > 0 && $0.failedCount == group.steps.count } ?? false
+        let color = isFailure ? OhmStatusTone.danger.color : Self.quiet
+        return Button {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                if expandedGroupIDs.remove(group.id) == nil { expandedGroupIDs.insert(group.id) }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(Text(isBurstExpanded ? "Expanded" : "Collapsed"))
-
-            if isBurstExpanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(burst.steps) { step in
-                        stepRow(step)
-                    }
-                }
-                .padding(.leading, 18)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: summary?.symbol ?? "brain")
+                    .font(.orbitAsk(16, iOS: .subheadline))
+                    .foregroundStyle(color)
+                    .frame(width: 20, alignment: .center)
+                Text(verbatim: summary?.text ?? String(localized: "Thought"))
+                    .font(.orbitAsk(14, iOS: .subheadline))
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.orbitAsk(10, weight: .semibold, iOS: .caption2))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                Spacer(minLength: 8)
             }
+            .frame(minHeight: 24)
+            .contentShape(Rectangle().inset(by: Self.rowHitInset))
         }
+        .buttonStyle(.plain)
+        .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
     }
 
     private func stepRow(_ step: BrowserAskStep) -> some View {
@@ -1022,7 +1078,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         return HStack(spacing: 6) {
             Image(systemName: OrbitAskWorkSummary.symbol(for: step.toolName, kind: step.kind))
                 .font(.orbitAsk(16, iOS: .subheadline))
-                .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Color.secondary)
+                .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Self.quiet)
                 .frame(width: 20, alignment: .center)
 
             if isActive {
@@ -1048,7 +1104,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
             } else {
                 Text(verbatim: label)
                     .font(.orbitAsk(14, iOS: .subheadline))
-                    .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Color.secondary)
+                    .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Self.quiet)
                     .lineLimit(1)
                 if let detail {
                     Text(verbatim: detail)
@@ -1059,7 +1115,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
                                 iOS: .subheadline
                             )
                         )
-                        .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Color.secondary)
+                        .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Self.quiet)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     detailAccessory(detail)

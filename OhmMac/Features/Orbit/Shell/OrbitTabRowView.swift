@@ -154,8 +154,6 @@ private struct OrbitTabCellView: View {
     var maxWidth: CGFloat? = .infinity
     var maxHeight: CGFloat? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     private var assignment: BrowserTabRuntimeAssignment {
         BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
     }
@@ -204,9 +202,10 @@ private struct OrbitTabCellView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .modifier(FadesBeforeCloseButton(isUsed: !centered, isFaded: isHovered && audioSession == nil))
             }
             .padding(.leading, centered ? 20 : OrbitSidebarMetrics.rowInset)
-            .padding(.trailing, audioSession != nil ? 42 : (isHovered || centered ? 22 : OrbitSidebarMetrics.rowInset))
+            .padding(.trailing, audioSession != nil ? 42 : (centered ? 22 : OrbitSidebarMetrics.rowInset))
             .frame(
                 height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight) : nil
             )
@@ -238,9 +237,7 @@ private struct OrbitTabCellView: View {
             }
         }
         .overlay(alignment: centered ? .leading : .trailing) {
-            if isHovered {
-                BrowserTabCloseButton(tab: tab, space: space, model: model)
-            }
+            BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: isHovered)
         }
         .draggable(
             OrbitTabDragTracker.shared.beginDrag(
@@ -262,24 +259,66 @@ private struct OrbitTabCellView: View {
     }
 }
 
+/// Fades in where it always was, so nothing beside it moves, and shows a disc under the pointer.
 struct BrowserTabCloseButton: View {
     let tab: TabStateModel
     let space: SpaceModel
     let model: BrowserRootModel
+    let isShown: Bool
+
+    @State private var isHovered = false
 
     var body: some View {
         Button {
             OrbitTabActions.close(tab: tab, in: space, model: model)
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 9.5, weight: .semibold))
                 .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(Style(isHovered: isHovered))
+        .onHover { hovering in withAnimation(OrbitTokens.hoverFade) { isHovered = hovering } }
         .help("Close Tab")
         .accessibilityLabel("Close Tab")
         .padding(.horizontal, 5)
+        .opacity(isShown ? 1 : 0)
+        .allowsHitTesting(isShown)
+        .accessibilityHidden(!isShown)
+    }
+
+    private struct Style: ButtonStyle {
+        let isHovered: Bool
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(isHovered ? .primary : .secondary)
+                .background(.primary.opacity(configuration.isPressed ? 0.2 : isHovered ? 0.1 : 0), in: Circle())
+                .contentShape(Circle().inset(by: -3))
+        }
+    }
+}
+
+/// Fades the end of a title out where the close button shows, instead of cutting it off again.
+private struct FadesBeforeCloseButton: ViewModifier {
+    /// Not where the button is at the other end.
+    let isUsed: Bool
+    let isFaded: Bool
+
+    func body(content: Content) -> some View {
+        if isUsed {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .mask {
+                    HStack(spacing: 0) {
+                        Rectangle()
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: isFaded ? 16 : 0)
+                        Color.clear.frame(width: isFaded ? 14 : 0)
+                    }
+                }
+        } else {
+            content
+        }
     }
 }
 
@@ -380,7 +419,7 @@ struct OrbitTabRowView: View {
             rowSize = $0
         }
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
+            withAnimation(OrbitTokens.hoverFade) { isHovered = hovering }
         }
         .onDrop(
             of: [.json],
@@ -738,7 +777,6 @@ private struct OrbitSplitMemberCell: View {
     let layoutMode: OrbitTabRowView.LayoutMode
     let isActive: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
@@ -761,7 +799,7 @@ private struct OrbitSplitMemberCell: View {
             }
         }
         .onHover { hovering in
-            withAnimation(reduceMotion ? nil : OrbitTokens.microSpring) { isHovered = hovering }
+            withAnimation(OrbitTokens.hoverFade) { isHovered = hovering }
         }
     }
 }

@@ -19,6 +19,7 @@ struct OrbitAIMemorySettingsPane: View {
         @Binding var focusedProviderID: String?
         @State private var showsMemory = false
         @State private var showsTrustedSites = false
+        @AppStorage("ohm.ask.notifies") private var notifies = true
     #else
         let onOpenDevices: () -> Void
     #endif
@@ -89,6 +90,7 @@ struct OrbitAIMemorySettingsPane: View {
                 "Edit files and run commands in project folder",
                 isOn: Binding(get: { ask.grantsFullAccess }, set: { ask.grantsFullAccess = $0 })
             )
+            Toggle("Notify me when a chat finishes or needs me", isOn: $notifies)
             if !ask.trust.trustedSites.isEmpty {
                 OrbitSettingsRow("Trusted sites") {
                     Button("Manage Trusted Sites…") { showsTrustedSites = true }

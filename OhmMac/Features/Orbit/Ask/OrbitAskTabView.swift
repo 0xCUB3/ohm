@@ -279,8 +279,15 @@ private struct OrbitAskTabContent: View {
                 ToolbarItem(id: BrowserToolbarArrangement.askItems[2]) { overflowMenu.disabled(thread == nil) }
             }
         }
-        .onChange(of: isDrawerPresented) { _, presented in if !presented { showsThreadList = false } }
-        .onChange(of: activeThreadID) { _, _ in showsThreadList = false }
+        .onChange(of: isDrawerPresented) { _, presented in
+            guard !presented else { return }
+            showsThreadList = false
+            if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
+        }
+        .onChange(of: activeThreadID) { left, _ in
+            showsThreadList = false
+            if let left { ask.discardIfBlank(left, leaving: surfaceID) }
+        }
         .onChange(of: externalFocusRequest) { _, _ in
             showsThreadList = false
             requestComposerFocus()
@@ -317,7 +324,10 @@ private struct OrbitAskTabContent: View {
                 threadPendingDeletion = nil
             }
         }
-        .onDisappear { ask.setViewedThread(nil, forSurface: surfaceID) }
+        .onDisappear {
+            ask.setViewedThread(nil, forSurface: surfaceID)
+            if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
+        }
         .task(id: thread?.id) {
             if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) }
             if !isDrawer || isDrawerPresented {

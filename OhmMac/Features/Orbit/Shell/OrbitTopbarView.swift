@@ -240,15 +240,21 @@ struct OrbitTopbarView: View {
             OrbitInlineSplitTabRowView(
                 members: entry.tabs, space: space, model: model, layoutMode: .topbar, selectedTabID: selectedTabID)
         } else if let tab = entry.tabs.first {
-            // Both kinds share the place, so selecting a tab fades one into the other.
+            // Both kinds share the place. The one that leaves goes at once, since the address already shows the
+            // tab selected next, and the ground under it fades.
+            let swap = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
             ZStack {
                 if compact && tab.id == selectedTabID {
-                    selectedTab(tab, in: space).transition(.opacity)
+                    Capsule().fill(.regularMaterial)
+                        .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
+                        .frame(height: 32)
+                        .transition(.opacity)
+                    selectedTab(tab, in: space).transition(swap)
                 } else {
                     OrbitTabRowView(
                         tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedTabID
                     )
-                    .transition(.opacity)
+                    .transition(swap)
                 }
             }
         }
@@ -260,8 +266,6 @@ struct OrbitTopbarView: View {
             if let editor { editor } else { address(of: tab, in: space) }
         }
         .frame(height: 32)
-        .background(.regularMaterial, in: Capsule())
-        .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
         .animation(nil, value: editor != nil)
     }
 
@@ -269,9 +273,11 @@ struct OrbitTopbarView: View {
         let showsClose = tab.placement != .pinned && hoveredTabID == tab.id
         return BrowserLocationButton(model: model, compact: true, showsCloseButton: showsClose)
             .overlay(alignment: .leading) {
-                if showsClose { BrowserTabCloseButton(tab: tab, space: space, model: model) }
+                BrowserTabCloseButton(tab: tab, space: space, model: model, isShown: showsClose)
             }
-            .onHover { hoveredTabID = $0 ? tab.id : nil }
+            .onHover { hovering in
+                withAnimation(OrbitTokens.hoverFade) { hoveredTabID = hovering ? tab.id : nil }
+            }
             .draggable(
                 OrbitTabDragTracker.shared.beginDrag(
                     BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
