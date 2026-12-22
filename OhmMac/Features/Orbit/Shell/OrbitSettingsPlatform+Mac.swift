@@ -18,6 +18,26 @@ enum OrbitSettingsPlatform {
         NSPasteboard.general.setString(value, forType: .string)
     }
 
+    /// Copies a secret so clipboard managers leave it alone, and takes it back after two minutes unless
+    /// something else was copied.
+    static func copySecret(_ value: String) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(value, forType: .string)
+        board.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        let change = board.changeCount
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(120))
+            if board.changeCount == change { board.clearContents() }
+        }
+    }
+
+    /// Opens a website in Ohm, whatever the default browser is.
+    static func openInOhm(_ url: URL) {
+        NSWorkspace.shared.open(
+            [url], withApplicationAt: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration())
+    }
+
     static func openURL(_ url: URL) {
         NSWorkspace.shared.open(url)
     }

@@ -697,6 +697,7 @@ struct OrbitMacShellView: View {
                 )
             }
         }
+        .modifier(BrowserToolbarExtensions(model: model))
     }
 
     // MARK: - Actions - Page selection

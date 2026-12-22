@@ -58,17 +58,20 @@ struct OrbitAskThreadSidebar: View {
                 Text(searchText.isEmpty ? "No Threads" : "No Results")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !searchText.isEmpty {
+                threadList {
+                    threadSection("Pinned", isExpanded: .constant(true), items: currentBuckets.pinned)
+                    threadSection("Active", isExpanded: .constant(true), items: currentBuckets.active)
+                    threadSection("Working", isExpanded: .constant(true), items: currentBuckets.working)
+                    threadSection("Settled", isExpanded: .constant(true), items: currentBuckets.settled)
+                }
             } else {
-                List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
+                threadList {
                     threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
                     threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
                     threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
-                    threadSection(
-                        "Settled", isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true),
-                        items: currentBuckets.settled)
                 }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
+                settledShelf(currentBuckets.settled)
             }
 
             if recentlySettledID != nil {
@@ -84,6 +87,46 @@ struct OrbitAskThreadSidebar: View {
             }
         }
         .animation(reduceMotion ? nil : .default, value: recentlySettledID)
+        .animation(reduceMotion ? nil : .default, value: settledExpanded)
+    }
+
+    // MARK: - Actions - Lists
+
+    private func threadList(@ViewBuilder content: () -> some View) -> some View {
+        List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } }), content: content)
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+    }
+
+    /// The settled chats, behind a bar that stays at the bottom, says how many there are and opens upward.
+    @ViewBuilder
+    private func settledShelf(_ items: [BrowserAskThread]) -> some View {
+        if !items.isEmpty {
+            Divider()
+            Button {
+                settledExpanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Settled")
+                    Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                    Spacer()
+                    Image(systemName: "chevron.up")
+                        .font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(settledExpanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(settledExpanded ? Text("Expanded") : Text("Collapsed"))
+            if settledExpanded {
+                threadList { ForEach(items) { threadRow($0).tag($0.id) } }
+            }
+        }
     }
 
     // MARK: - Actions - Rows

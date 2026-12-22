@@ -1,9 +1,30 @@
 import AppKit
 import SwiftUI
 
-/// The icons of the shown Space's extensions, in the toolbar or the sidebar.
+/// The icons of the shown Space's extensions: one item each in the toolbar, a row in the sidebar.
 struct WebKitExtensionActions: View {
     // MARK: - Types
+
+    /// One extension as a toolbar lists it, showing or not.
+    struct Item: Identifiable, Equatable {
+        // MARK: - Static Variables
+
+        private static let prefix = "extension."
+
+        // MARK: - Variables
+
+        let extensionID: String
+        let isPinned: Bool
+        /// The toolbar item's identifier.
+        var id: String { Self.prefix + extensionID }
+
+        // MARK: - Actions
+
+        /// The extension a toolbar item stands for, or nil for any other item.
+        static func extensionID(of itemID: String) -> String? {
+            itemID.hasPrefix(prefix) ? String(itemID.dropFirst(prefix.count)) : nil
+        }
+    }
 
     @available(macOS 15.4, *)
     private struct Host {
@@ -11,19 +32,20 @@ struct WebKitExtensionActions: View {
         let store: WebKitExtensionStore
         let profile: WebKitExtensionProfile
 
-        @MainActor var shown: [WebKitExtensionRecord] {
-            profile.records.filter { $0.enabled && $0.pinned && profile.contexts[$0.id] != nil }
+        @MainActor var running: [WebKitExtensionRecord] {
+            profile.records.filter { $0.enabled && profile.contexts[$0.id] != nil }
         }
+        @MainActor var shown: [WebKitExtensionRecord] { running.filter(\.pinned) }
     }
 
     // MARK: - Variables
 
     let model: BrowserRootModel
 
-    /// How many icons show.
-    var count: Int {
-        guard #available(macOS 15.4, *), let host else { return 0 }
-        return host.shown.count
+    /// Every running extension, for the toolbar to show or to offer in its customization palette.
+    var items: [Item] {
+        guard #available(macOS 15.4, *), let host else { return [] }
+        return host.running.map { Item(extensionID: $0.id, isPinned: $0.pinned) }
     }
 
     @available(macOS 15.4, *)
@@ -39,14 +61,30 @@ struct WebKitExtensionActions: View {
 
     var body: some View {
         if #available(macOS 15.4, *), let host, !host.shown.isEmpty {
-            // With the toolbar's own insets, this gives each icon the 36 points the system's take.
-            HStack(spacing: 16) {
-                ForEach(host.shown) { record in
-                    WebKitExtensionActionButton(
-                        record: record, profile: host.profile, store: host.store, space: host.space, model: model)
-                }
-            }
+            HStack(spacing: 16) { ForEach(host.shown) { button(for: $0, in: host) } }
         }
+    }
+
+    // MARK: - Actions - Toolbar
+
+    /// The button of one toolbar item. With the toolbar's own insets it is as wide as the system's.
+    @ViewBuilder
+    func button(for item: Item) -> some View {
+        if #available(macOS 15.4, *), let host, let record = host.profile.record(item.extensionID) {
+            button(for: record, in: host)
+        }
+    }
+
+    /// Keeps which icons the person added to the toolbar or took out of it.
+    func setPinned(_ pinned: Bool, _ extensionIDs: [String]) {
+        guard #available(macOS 15.4, *), let host else { return }
+        for extensionID in extensionIDs { host.store.change(extensionID, pinned ? .pin : .unpin, in: host.space.id) }
+    }
+
+    @available(macOS 15.4, *)
+    private func button(for record: WebKitExtensionRecord, in host: Host) -> some View {
+        WebKitExtensionActionButton(
+            record: record, profile: host.profile, store: host.store, space: host.space, model: model)
     }
 }
 
@@ -67,19 +105,24 @@ private struct WebKitExtensionActionButton: View {
             model.chrome.dismissCommandPalette()
             store.perform(record.id, in: model.pages)
         } label: {
-            WebKitExtensionIcon(image: action?.icon, size: 16)
-                .frame(width: 20, height: 28)
-                .overlay(alignment: .bottomTrailing) {
-                    if let badge = action?.badge, !badge.isEmpty {
-                        Text(verbatim: badge)
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 3)
-                            .frame(minWidth: 12, minHeight: 11)
-                            .background(.red, in: Capsule())
-                    }
+            // The title names the item in the customization palette.
+            Label {
+                Text(verbatim: record.name)
+            } icon: {
+                WebKitExtensionIcon(image: action?.icon, size: 16).frame(width: 20, height: 28)
+            }
+            .labelStyle(.iconOnly)
+            .overlay(alignment: .bottomTrailing) {
+                if let badge = action?.badge, !badge.isEmpty {
+                    Text(verbatim: badge)
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3)
+                        .frame(minWidth: 12, minHeight: 11)
+                        .background(.red, in: Capsule())
                 }
-                .contentShape(Rectangle())
+            }
+            .contentShape(Rectangle())
         }
         .disabled(action?.isEnabled == false)
         .background { WebKitExtensionAnchor(extensionID: record.id) }

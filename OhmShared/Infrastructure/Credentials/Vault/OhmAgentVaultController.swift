@@ -66,6 +66,11 @@ final class OhmAgentVaultController {
         passkeyStore: passkeyStore, auditLog: auditLog, authenticator: deviceAuthenticator,
         isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
 
+    /// Shows and changes saved logins for the device owner. No agent bridge holds or names it.
+    @ObservationIgnored private(set) lazy var secrets = VaultSecrets(
+        passkeyStore: passkeyStore, authenticator: deviceAuthenticator,
+        isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
+
     // MARK: - Initializers
 
     init(

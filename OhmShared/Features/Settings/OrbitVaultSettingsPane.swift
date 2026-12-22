@@ -11,6 +11,7 @@ struct OrbitVaultSettingsPane: View {
         let spaceID: UUID?
         let isLocked: Bool
         let savedRevision: Int
+        let changes: Int
     }
 
     // MARK: - Variables
@@ -24,6 +25,8 @@ struct OrbitVaultSettingsPane: View {
     @State private var loadedSpaceID: UUID?
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var showsActivity = false
+    /// How many times this pane changed what is saved.
+    @State private var changes = 0
     /// Changes when a policy does, which `UserDefaults` keeps where no view sees it.
     @State private var policyRevision = 0
 
@@ -34,7 +37,7 @@ struct OrbitVaultSettingsPane: View {
     private var loadKey: LoadKey {
         LoadKey(
             spaceID: selectedSpace?.id, isLocked: selectedSpace.map { spaceAccess.isLocked($0) } ?? false,
-            savedRevision: vault?.imports.savedRevision ?? 0)
+            savedRevision: vault?.imports.savedRevision ?? 0, changes: changes)
     }
 
     private func visibleItems(of space: SpaceModel) -> [VaultListItem]? {
@@ -52,6 +55,7 @@ struct OrbitVaultSettingsPane: View {
                 vault?.exports.dismiss()
             }
             .task(id: loadKey) { await load() }
+            .onDisappear { vault?.secrets.forgetApprovals() }
     }
 
     // MARK: - Actions - Layout
@@ -59,46 +63,55 @@ struct OrbitVaultSettingsPane: View {
     #if os(macOS)
         private var content: some View {
             VStack(spacing: 0) {
-                OrbitSettingsForm {
-                    OrbitSettingsSpacePopUp(spaces: browser.spaceModels, selection: $selectedSpaceID)
-                    if let space = selectedSpace, let vault {
-                        if spaceAccess.isLocked(space) {
-                            lockedSection(space)
-                        } else {
+                if browser.spaceModels.count > 1 {
+                    OrbitSettingsForm {
+                        OrbitSettingsSpacePopUp(spaces: browser.spaceModels, selection: $selectedSpaceID)
+                    }
+                    .padding(.bottom, -OrbitSettingsMetrics.margin)
+                }
+                if let space = selectedSpace, let vault {
+                    if spaceAccess.isLocked(space) {
+                        OrbitSettingsForm { lockedSection(space) }
+                    } else {
+                        OrbitVaultItemBrowser(
+                            items: visibleItems(of: space),
+                            actions: actions(in: space, vault: vault),
+                            policy: { itemPolicy(of: $0, in: space, vault: vault) },
+                            defaultPolicy: spacePolicy(of: space, in: vault).wrappedValue,
+                            exportSelection: { ids in
+                                OrbitVaultExportButton(
+                                    title: "Export Selected…", space: space, ids: ids, browser: browser, vault: vault
+                                )
+                                .disabled(vault.imports.spaceID != nil)
+                            }
+                        )
+                        .id(space.id)
+                        OrbitSettingsForm {
                             OrbitSettingsRow("Import and export") {
                                 OrbitVaultTransferControls(space: space, browser: browser, vault: vault)
                             }
-                            OrbitSettingsPopUp("Agents can use passwords", selection: spacePolicy(of: space, in: vault))
-                            {
-                                policyChoices
+                            OrbitSettingsRow("Agents can use passwords") {
+                                HStack {
+                                    Picker("Agents can use passwords", selection: spacePolicy(of: space, in: vault)) {
+                                        policyChoices
+                                    }
+                                    .labelsHidden()
+                                    .orbitSettingsPopUpWidth(180)
+                                    Button("Agent Activity…") { showsActivity = true }
+                                }
                             }
                             .orbitSettingsGroup()
                             OrbitSettingsCaption(
                                 Text(verbatim: spacePolicy(of: space, in: vault).wrappedValue.summary))
                         }
-                    }
-                }
-                if let space = selectedSpace, let vault, !spaceAccess.isLocked(space) {
-                    OrbitVaultItemBrowser(
-                        items: visibleItems(of: space),
-                        policy: { itemPolicy(of: $0, in: space, vault: vault) },
-                        defaultPolicy: spacePolicy(of: space, in: vault).wrappedValue,
-                        exportSelection: { ids in
-                            OrbitVaultExportButton(
-                                title: "Export Selected…", space: space, ids: ids, browser: browser, vault: vault
-                            )
-                            .disabled(vault.imports.spaceID != nil)
-                        },
-                        footer: { Button("Agent Activity…") { showsActivity = true } }
-                    )
-                    .id(space.id)
-                    .padding(.top, -OrbitSettingsMetrics.margin)
-                    .sheet(isPresented: $showsActivity) {
-                        OrbitSettingsSheet {
-                            List { activityRows }
-                                .orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
+                        .padding(.top, -OrbitSettingsMetrics.margin)
+                        .sheet(isPresented: $showsActivity) {
+                            OrbitSettingsSheet {
+                                List { activityRows }
+                                    .orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
+                            }
+                            .task { await loadActivity(of: space, from: vault) }
                         }
-                        .task { await loadActivity(of: space, from: vault) }
                     }
                 }
             }
@@ -132,6 +145,7 @@ struct OrbitVaultSettingsPane: View {
                         }
                         OrbitVaultItemSection(
                             items: visibleItems(of: space),
+                            actions: actions(in: space, vault: vault),
                             policy: { itemPolicy(of: $0, in: space, vault: vault) },
                             defaultPolicy: spacePolicy(of: space, in: vault).wrappedValue
                         )
@@ -172,6 +186,25 @@ struct OrbitVaultSettingsPane: View {
                 .foregroundStyle(.secondary)
             }
         }
+    }
+
+    // MARK: - Actions - Passwords
+
+    private func actions(in space: SpaceModel, vault: OhmAgentVaultController) -> OrbitVaultItemActions {
+        OrbitVaultItemActions(
+            reveal: { try await vault.secrets.reveal($0, in: space.id, browser: browser) },
+            save: { secret, isNew in
+                try await vault.secrets.save(secret, isNew: isNew, in: space.id, browser: browser)
+                changes += 1
+            },
+            delete: { items in
+                // One that fails partway still deleted the ones before it.
+                defer { changes += 1 }
+                try await vault.secrets.delete(items, in: space.id, browser: browser)
+            },
+            makePassword: {
+                try? browser.core.query(StrongPassword(requirements: .none, style: .grouped)).drawPassword()
+            })
     }
 
     // MARK: - Actions - Policies

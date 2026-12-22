@@ -21,18 +21,19 @@ struct BrowserToolbar: CustomizableToolbarContent {
     @Environment(\.layoutDirection) private var layoutDirection
 
     private var locked: Bool { model.selectedSpaceIsLocked }
+    private var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
 
     // AppKit expands the principal item to its maximum before overflowing
     // trailing actions. Reserve matching gutters so the field stays centered.
     private var availableWidth: CGFloat {
         let leading: CGFloat = model.browser.spaceModels.count > 1 && !sidebar ? 345 : 290
         // Six buttons at most, then an icon for each extension.
-        let trailing = 24 + 37 * CGFloat(6 + WebKitExtensionActions(model: model).count)
+        let trailing = 24 + 37 * CGFloat(6 + extensions.items.count(where: \.isPinned))
         return max(160, detailWidth - 2 * max(leading, trailing))
     }
 
     var body: some CustomizableToolbarContent {
-        ToolbarItem(id: "sidebar", placement: .navigation) {
+        ToolbarItem(id: "sidebar", placement: leading) {
             Group {
                 Button("Toggle Sidebar", systemImage: "sidebar.left", action: onToggleSidebar)
                     .contextMenu {
@@ -44,7 +45,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             .environment(\.colorScheme, scheme)
         }
         .startsHidden(BrowserToolbarArrangement.hides("sidebar"))
-        ToolbarItem(id: "spaces", placement: .navigation) {
+        ToolbarItem(id: "spaces", placement: leading) {
             Group {
                 if model.browser.spaceModels.count > 1 && !sidebar {
                     OrbitSpacePickerView(model: model)
@@ -54,7 +55,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
         }
         .startsHidden(BrowserToolbarArrangement.hides("spaces"))
         navigationSpacer
-        ToolbarItem(id: "history", placement: .navigation) {
+        ToolbarItem(id: "history", placement: leading) {
             Group {
                 ControlGroup {
                     BrowserHistoryMenu(model: model, direction: .back)
@@ -69,14 +70,15 @@ struct BrowserToolbar: CustomizableToolbarContent {
         }
         .startsHidden(BrowserToolbarArrangement.hides("history"))
         navigationSpacer
-        ToolbarItem(id: "blocking", placement: .navigation) {
+        ToolbarItem(id: "blocking", placement: leading) {
             Group {
                 BrowserBlockingButton(model: model)
             }
             .environment(\.colorScheme, scheme)
         }
         .startsHidden(BrowserToolbarArrangement.hides("blocking"))
-        ToolbarItem(id: "location", placement: .principal) {
+        flexibleSpacer
+        ToolbarItem(id: "location", placement: center) {
             Group {
                 let tabs = OrbitTopbarView(model: model, compact: true, editor: editor)
                 if layout.inline && tabs.needsStrip && tabs.supportsInlineEditing {
@@ -94,13 +96,16 @@ struct BrowserToolbar: CustomizableToolbarContent {
             .environment(\.colorScheme, scheme)
         }
         .customizationBehavior(.disabled)
-        ToolbarItem(id: "extensions") {
-            Group {
-                WebKitExtensionActions(model: model)
+        flexibleSpacer
+        ForEach(extensions.items) { item in
+            ToolbarItem(id: item.id) {
+                Group {
+                    extensions.button(for: item)
+                }
+                .environment(\.colorScheme, scheme)
             }
-            .environment(\.colorScheme, scheme)
+            .startsHidden(!item.isPinned)
         }
-        .startsHidden(BrowserToolbarArrangement.hides("extensions"))
         ToolbarItem(id: "downloads") {
             Group {
                 OrbitDownloadsButton(model: model)
@@ -161,8 +166,23 @@ struct BrowserToolbar: CustomizableToolbarContent {
     }
 
     /// Each group sits in its own glass, as Safari's do, so pressing one leaves the others still.
+    /// Where the buttons before the address field start out. The system keeps navigation items at the
+    /// leading edge for good, so where spacers can hold them there instead, any button can go anywhere.
+    private var leading: ToolbarItemPlacement {
+        if #available(macOS 26, *) { .automatic } else { .navigation }
+    }
+
+    /// The window's arrangement centers the address field where it is an ordinary item.
+    private var center: ToolbarItemPlacement {
+        if #available(macOS 26, *) { .automatic } else { .principal }
+    }
+
     @ToolbarContentBuilder private var navigationSpacer: some CustomizableToolbarContent {
-        if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: .navigation) }
+        if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
+    }
+
+    @ToolbarContentBuilder private var flexibleSpacer: some CustomizableToolbarContent {
+        if #available(macOS 26, *) { ToolbarSpacer(.flexible) }
     }
 }
 
@@ -170,6 +190,32 @@ extension CustomizableToolbarContent {
     /// Leaves an item the person removed to the customization palette.
     fileprivate func startsHidden(_ hidden: Bool) -> some CustomizableToolbarContent {
         defaultCustomization(hidden ? .hidden : .automatic)
+    }
+}
+
+/// Keeps a window's extension icons and the extensions' records in step, whichever the person changed.
+struct BrowserToolbarExtensions: ViewModifier {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    private var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
+
+    // MARK: - Actions - Layout
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: extensions.items) { _, items in
+                guard let window = model.pages.presentationWindow else { return }
+                // The toolbar learns of a new item in the same update.
+                Task { BrowserToolbarArrangement.show(items, in: window) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: BrowserToolbarArrangement.extensionsChanged)) {
+                guard let window = $0.object as? NSWindow, window === model.pages.presentationWindow else { return }
+                let shown = BrowserToolbarArrangement.shownExtensions(in: window)
+                let changed = extensions.items.filter { $0.isPinned != shown.contains($0.extensionID) }
+                extensions.setPinned(true, changed.filter { !$0.isPinned }.map(\.extensionID))
+                extensions.setPinned(false, changed.filter(\.isPinned).map(\.extensionID))
+            }
     }
 }
 
