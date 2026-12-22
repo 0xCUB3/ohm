@@ -66,6 +66,8 @@ final class OhmAgentVaultController {
     /// cannot supply `BrowserSpaceAccessController` directly.
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
+    /// Changes as the person chooses a policy, so a view sees what `defaults` keeps.
+    private var policyChanges = 0
 
     /// Brings in what another app exports. Until a lock checker is set, every Space counts as locked.
     @ObservationIgnored private(set) lazy var imports = VaultImport(
@@ -150,11 +152,21 @@ final class OhmAgentVaultController {
 
     /// What the person chose for the Space, or nil while they never did.
     func spacePolicyChoice(for spaceID: UUID) -> VaultAgentPolicy? {
-        defaults?.string(forKey: Self.spacePolicyKey(for: spaceID)).flatMap(VaultAgentPolicy.init(rawValue:))
+        policy(at: Self.spacePolicyKey(for: spaceID))
     }
 
     func setSpaceDefaultPolicy(_ policy: VaultAgentPolicy?, for spaceID: UUID) {
-        defaults?.set(policy?.rawValue, forKey: Self.spacePolicyKey(for: spaceID))
+        setPolicy(policy, at: Self.spacePolicyKey(for: spaceID))
+    }
+
+    private func policy(at key: String) -> VaultAgentPolicy? {
+        _ = policyChanges
+        return defaults?.string(forKey: key).flatMap(VaultAgentPolicy.init(rawValue:))
+    }
+
+    private func setPolicy(_ policy: VaultAgentPolicy?, at key: String) {
+        defaults?.set(policy?.rawValue, forKey: key)
+        policyChanges += 1
     }
 
     /// What the person chose for a login or passkey, for it alone or through its Space, or nil while they
@@ -190,22 +202,11 @@ final class OhmAgentVaultController {
     }
 
     func credentialPolicyOverride(for credentialID: UUID, in spaceID: UUID) -> VaultAgentPolicy? {
-        guard
-            let scopedRaw = defaults?.string(
-                forKey: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID))
-        else {
-            return nil
-        }
-        return VaultAgentPolicy(rawValue: scopedRaw)
+        policy(at: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID))
     }
 
     func setCredentialPolicy(_ policy: VaultAgentPolicy?, for credentialID: UUID, in spaceID: UUID) {
-        let key = Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID)
-        if let policy {
-            defaults?.set(policy.rawValue, forKey: key)
-        } else {
-            defaults?.removeObject(forKey: key)
-        }
+        setPolicy(policy, at: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID))
     }
 
     func copySpaceVault(

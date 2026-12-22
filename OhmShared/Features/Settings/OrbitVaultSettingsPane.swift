@@ -17,8 +17,6 @@ struct OrbitVaultSettingsPane: View {
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var showsActivity = false
     @State private var showsExcluded = false
-    /// Changes when a policy does, which `UserDefaults` keeps where no view sees it.
-    @State private var policyRevision = 0
 
     private var selectedSpace: SpaceModel? {
         browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
@@ -199,13 +197,11 @@ struct OrbitVaultSettingsPane: View {
     // MARK: - Actions - Policies
 
     private func spacePolicy(of space: SpaceModel, in vault: OhmAgentVaultController) -> Binding<VaultAgentPolicy?> {
-        _ = policyRevision
-        return Binding(
+        Binding(
             get: { vault.spacePolicyChoice(for: space.id) },
             set: { policy in
                 guard !spaceAccess.isLocked(space) else { return }
                 vault.setSpaceDefaultPolicy(policy, for: space.id)
-                policyRevision += 1
             })
     }
 

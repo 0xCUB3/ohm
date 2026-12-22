@@ -28,6 +28,15 @@ struct OrbitPasswordDraft: Identifiable {
 final class OrbitPasswordsModel {
     // MARK: - Types
 
+    /// Whether the device owner opened the Space's passwords.
+    private enum Access {
+        /// A Space asks by itself once, as the person comes to it. After it locked again only the person
+        /// asks, who may be in another app by then.
+        case locked(asksItself: Bool)
+        case asking
+        case open(until: Date)
+    }
+
     /// What the list was loaded for. It loads again when any of it changes.
     struct LoadKey: Hashable {
         let spaceID: UUID?
@@ -55,19 +64,14 @@ final class OrbitPasswordsModel {
     }
     var deleting: [VaultListItem] = []
     var failure: String?
-    /// Until when the device owner's approval stands, while Passwords is open.
-    private(set) var unlockedUntil: Date?
-    private var isUnlocking = false
-    /// Whether opening the Space asks the device owner by itself. It does once: after it locked again, only
-    /// the person asks, who may be in another app by then.
-    private var asksItself = true
+    private var access = Access.locked(asksItself: true)
     /// How many times something saved changed here.
     private var changes = 0
-    /// Changes when a policy does, which `UserDefaults` keeps where no view sees it.
-    private var policyRevision = 0
 
     var space: SpaceModel? { spaceID.flatMap { browser.spaceModel($0) } }
     var isSpaceLocked: Bool { space.map { spaceAccess.isLocked($0) } ?? true }
+    /// Until when the device owner's approval stands, while Passwords is open.
+    var unlockedUntil: Date? { if case .open(let until) = access { until } else { nil } }
     var isUnlocked: Bool { unlockedUntil != nil && !isSpaceLocked }
     var selected: [VaultListItem] { (items ?? []).filter { selection.contains($0.id) } }
 
@@ -95,28 +99,31 @@ final class OrbitPasswordsModel {
         guard spaceID != self.spaceID else { return }
         close()
         self.spaceID = spaceID
-        asksItself = true
+        access = .locked(asksItself: true)
     }
 
     /// Asks the device owner as the person comes to a Space's passwords.
     func open() async {
-        guard asksItself, !isSpaceLocked else { return }
-        asksItself = false
-        await unlock()
+        if case .locked(asksItself: true) = access { await unlock() }
     }
 
     /// Asks the device owner once to open the Space's passwords.
     func unlock() async {
-        guard !isUnlocking, !isUnlocked, !isSpaceLocked, let spaceID else { return }
-        isUnlocking = true
-        defer { isUnlocking = false }
+        guard case .locked = access, !isSpaceLocked, let spaceID else { return }
+        access = .asking
         failure = nil
+        let answer: Access
+        var refusal: String?
         do {
-            let until = try await vault.secrets.unlock(spaceID, browser: browser)
-            if spaceID == self.spaceID { unlockedUntil = until }
+            answer = .open(until: try await vault.secrets.unlock(spaceID, browser: browser))
         } catch {
-            failure = Self.message(for: error)
+            answer = .locked(asksItself: false)
+            refusal = Self.message(for: error)
         }
+        // It may have locked, or shown another Space, while the owner was asked.
+        guard case .asking = access, spaceID == self.spaceID else { return }
+        access = answer
+        failure = refusal
     }
 
     /// Closes the list and forgets the approval, so the next look asks again.
@@ -141,7 +148,7 @@ final class OrbitPasswordsModel {
     }
 
     private func close() {
-        unlockedUntil = nil
+        access = .locked(asksItself: false)
         items = nil
         selection = []
         deleting = []
@@ -217,14 +224,12 @@ final class OrbitPasswordsModel {
     var spacePolicy: VaultAgentPolicy? { spaceID.flatMap { vault.spacePolicyChoice(for: $0) } }
 
     func policy(of item: VaultListItem) -> VaultAgentPolicy? {
-        _ = policyRevision
-        return spaceID.flatMap { vault.credentialPolicyOverride(for: item.id, in: $0) }
+        spaceID.flatMap { vault.credentialPolicyOverride(for: item.id, in: $0) }
     }
 
     func setPolicy(_ policy: VaultAgentPolicy?, of item: VaultListItem) {
         guard let spaceID, !isSpaceLocked else { return }
         vault.setCredentialPolicy(policy, for: item.id, in: spaceID)
-        policyRevision += 1
     }
 
     // MARK: - Actions - Failures
