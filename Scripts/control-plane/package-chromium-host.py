@@ -304,6 +304,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New absolute .app path outside /Applications")
     parser.add_argument("--distribution", action="store_true",
                         help="Sign for notarization: hardened runtime, secure timestamps and the engine's helper entitlements")
+    parser.add_argument("--without-updates", action="store_true",
+                        help="Allow a distribution package with no update feed, for a person's own Macs")
     parser.add_argument("--languages", metavar="CODE,...",
                         help="Keep the engine's text only in English and these languages (default: every language)")
     args = parser.parse_args()
@@ -510,7 +512,8 @@ def main():
         info["OhmDefaultUpdateChannel"] = default_update_channel(repo)
         # A local product may ship with updates off, as the WebKit app does; a
         # distributed one must be able to update.
-        if args.distribution and ("SUFeedURL" not in info or "SUPublicEDKey" not in info):
+        if args.distribution and not args.without_updates and (
+                "SUFeedURL" not in info or "SUPublicEDKey" not in info):
             parser.error("The Mac app's Info.plist must supply the Sparkle feed and public key for distribution")
     else:
         # This experiment must not register as the system HTTP/HTTPS handler.
