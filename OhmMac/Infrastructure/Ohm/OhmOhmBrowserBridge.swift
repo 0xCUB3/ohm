@@ -74,6 +74,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// works in the tab. A script's own tabs stay its own while it runs.
     private let opensForPerson: Bool
     var isRunningScript = false
+    /// The tabs still opening, which the agent hasn't been told of.
+    private var opening: Set<UUID> = []
     /// Whether its connection is over, after which a call still under way opens nothing, since nothing would close it.
     private var hasEnded = false
     /// Told each tab the agent works in, as it does.
@@ -131,10 +133,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         application.pages.reconcile()
     }
 
-    /// Gives the person the tabs a command's script opened and left open.
-    func keepOwnTabs() {
+    /// Gives the person the tabs the agent opened and left open, but not the `borrowed` ones a script still has.
+    func keepOwnTabs(except borrowed: Set<UUID> = []) {
+        let leaving = borrowed.union(opening)
         for space in spaces() {
-            for tab in space.tabs.models where tab.agentID == agentID { keep(tab.id, in: space) }
+            for tab in space.tabs.models where tab.agentID == agentID && !leaving.contains(tab.id) {
+                keep(tab.id, in: space)
+            }
         }
     }
 
@@ -188,6 +193,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let store = normalWindowModels(over: space).first?.browser ?? activeBrowser,
             let id = store.openAgentTab(url, for: agentID, in: space.id)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
+        opening.insert(id)
+        defer { opening.remove(id) }
         if !background { _ = await focusTab(id: id) }
         // No window loads a tab behind the one shown, so the agent's page does.
         if let page = try? page(id) {

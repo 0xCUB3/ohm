@@ -356,6 +356,11 @@ public final class OhmJSREPL: @unchecked Sendable {
     private let timeoutSeconds: TimeInterval
     private let artifactJail: ArtifactJail
     private var activeEvaluationToken: REPLEvaluationToken?
+    private let borrowed = Mutex<Set<UUID>>([])
+
+    /// Every tab a script here only borrowed, with `withTab` or after `closeTabsOnExit`, and so never leaves open for
+    /// anyone, however it ends.
+    public var borrowedTabs: Set<UUID> { borrowed.withLock { $0 } }
     private var activeTerminateFlag: TerminateFlag?
     private var executionLimitDepth = 0
 
@@ -747,7 +752,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                     throw OhmJSREPLError.bridgeFailed(result.contentJSON)
                 }
                 if toolName == "browser_open", token.ownsEveryTab {
-                    let unowned = Self.openedTabIDs(in: result.contentJSON).filter { !token.own($0) }
+                    let opened = Self.openedTabIDs(in: result.contentJSON)
+                    self.borrowed.withLock { $0.formUnion(opened) }
+                    let unowned = opened.filter { !token.own($0) }
                     await self.dispatcher.closeOwnedTabs(unowned)
                 }
                 return result.contentJSON
@@ -771,6 +778,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     guard !opened.isError, let id = Self.openedTabIDs(in: opened.contentJSON).first else {
                         return opened
                     }
+                    _ = self.borrowed.withLock { $0.insert(id) }
                     if token.own(id) {
                         await self.dispatcher.waitForTabReady(id)
                     } else {

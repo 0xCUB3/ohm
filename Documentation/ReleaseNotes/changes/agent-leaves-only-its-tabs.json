@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "agent-leaves-only-its-tabs",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "When an agent disconnects in the middle of a script, the tabs it opened for you stay, and only the ones the script was borrowing close."
+    }
+  ]
+}

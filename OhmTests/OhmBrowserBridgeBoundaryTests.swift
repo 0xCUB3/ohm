@@ -469,6 +469,36 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             space.tabs.model(own.id)?.placement.isPersons == true
         }
         XCTAssertEqual(Set(space.tabs.models.map(\.id)), left.union([own.id]))
+
+        // It hangs up while a script runs: the tab the script left open stays, the one it borrowed goes.
+        let before = Set(space.tabs.models.map(\.id))
+        let busy = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+        let address = server.url.absoluteString
+        let script =
+            "await openBackgroundTab('\(address)'); await withTab('\(address)', async () => { await openBackgroundTab('\(address)'); await sleep(20000) })"
+        for request: [String: Any] in [
+            ["id": 1, "method": "ohm_auth", "params": ["nonce": key, "clientName": "claude-code"]],
+            [
+                "id": 2, "method": "tools/call",
+                "params": ["name": "browser_repl", "arguments": ["code": script]],
+            ],
+        ] {
+            var line = try JSONSerialization.data(withJSONObject: request.merging(["jsonrpc": "2.0"]) { $1 })
+            line.append(0x0A)
+            XCTAssertTrue(OhmMCPStdioBridge.writeAll(fd: busy, data: line))
+        }
+        let scripts = { space.tabs.models.filter { !before.contains($0.id) } }
+        try await waitUntil("the script's three tabs") {
+            scripts().count == 3 && scripts().allSatisfy { $0.title != "" }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(scripts().filter(\.placement.isPersons).count, 0)
+        let borrowed = scripts()[1].id
+        Darwin.close(busy)
+        try await waitUntil("the borrowed tab to close and the others to be the person's") {
+            scripts().count == 2 && scripts().allSatisfy(\.placement.isPersons)
+        }
+        XCTAssertNil(space.tabs.model(borrowed))
     }
 
     // MARK: - Actions - Password suggestions

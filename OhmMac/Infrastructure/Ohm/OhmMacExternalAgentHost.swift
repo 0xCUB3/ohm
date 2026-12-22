@@ -23,7 +23,7 @@ final class OhmMacExternalAgentHost {
         let bridge: OhmOhmBrowserBridge
         let dispatcher: AgentToolDispatcher
         /// Made by the first script.
-        private(set) lazy var repl = OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
+        private var repl: OhmJSREPL?
         private let artifacts: URL
 
         init(bridge: OhmOhmBrowserBridge, memory: MemoryVault?, artifacts: URL) {
@@ -39,16 +39,18 @@ final class OhmMacExternalAgentHost {
         func run(_ code: String, _ policy: AgentPolicyContext, isOneCommand: Bool) async throws -> String {
             bridge.isRunningScript = true
             defer { bridge.isRunningScript = false }
+            let repl = repl ?? OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
+            self.repl = repl
             let result = try await repl.evaluate(code, context: policy)
             if isOneCommand { bridge.keepOwnTabs() }
             return (result.logs + [result.valueJSON]).joined(separator: "\n")
         }
 
         /// Lets go of every page as the connection ends. The tabs it opened are the person's to keep, as it was told
-        /// they would be; one a script only borrowed closes.
+        /// they would be; one a script still running only borrowed closes.
         func end() {
             bridge.release()
-            if !bridge.isRunningScript { bridge.keepOwnTabs() }
+            bridge.keepOwnTabs(except: repl?.borrowedTabs ?? [])
             bridge.closeOwnTabs()
         }
     }
