@@ -452,7 +452,8 @@ private struct OrbitAskTabContent: View {
             HStack(spacing: 0) {
                 historyButton
                 newThreadButton
-                overflowMenu.disabled(thread == nil)
+                // A menu draws its icon at its own size, whatever the style asks.
+                overflowMenu.disabled(thread == nil).frame(width: 36, height: 36)
             }
             .modifier(OrbitTabStripSurface(isShown: true))
             Spacer(minLength: 8)
@@ -575,7 +576,6 @@ private struct OrbitAskTabContent: View {
         Menu("More actions", systemImage: "ellipsis") {
             threadActions
         }
-        .menuStyle(.button)
         .menuIndicator(.hidden)
         .help("More actions")
         .accessibilityIdentifier("orbit-ask-overflow-menu")
