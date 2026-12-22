@@ -545,7 +545,7 @@
   },
   "chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc": {
     "before": "3310fef9c93945de16464d27e9c853508e58ad06d9b42bbb779e4972f1103294",
-    "after": "13d365358b75d896389391817c2dac02865e449e68fe552ef3468137eacb5402"
+    "after": "fbac1a36a093a0b2adc32c748489d4df61ec95454bf810fd6efa187ebc27855e"
   },
   "chrome/browser/safe_browsing/client_side_detection_service_factory.cc": {
     "before": "709d05bc6ae8386ed7ce615b3c838ee642fd51c4228d4c6154d4a06566ff9747",
