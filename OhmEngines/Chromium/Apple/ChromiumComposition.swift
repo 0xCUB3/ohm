@@ -208,13 +208,13 @@
         // MARK: - Actions - Translation
 
         /// Chromium's own translate bubble asks for whole-page translation,
-        /// which Ohm's translation toolbar answers, as Translate Page does.
+        /// which Ohm's own translation answers.
         static func translatePage() {
-            guard let shell, BrowserMacApplicationAction.translatePage.isEnabled(in: shell) else {
+            guard let actions = shell?.pageActions, actions.canPerform(.toggleTranslationToolbar) else {
                 showNativeNotice(String(localized: "This page can’t be translated."), icon: "globe")
                 return
             }
-            BrowserMacApplicationAction.translatePage.perform(in: shell)
+            actions.perform(.toggleTranslationToolbar)
         }
 
         static func translateText(_ text: String) {
