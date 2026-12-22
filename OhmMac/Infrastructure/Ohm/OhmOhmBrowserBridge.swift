@@ -30,6 +30,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static let patience: Duration = .seconds(8)
     /// How often the window says again that an agent is using its page.
     private static let noticeInterval: Duration = .seconds(6)
+    private static let customScriptMessage =
+        "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first."
     private static let untrustedNote =
         "The page's engine took the input as script events, which some pages ignore. If nothing changed, try another way."
     /// Process-wide snapshot generation state shared across all bridge instances
@@ -386,16 +388,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             originFilter: origin,
             isAsk: isAsk
         )
-        await application.vault.auditLog.record(
-            VaultAuditEntry(
-                spaceID: space.id,
-                origin: Self.sanitizedAuditOrigin(origin),
-                actor: agentClient ?? agentName,
-                action: .list,
-                outcome: .allowed,
-                detail: "count=\(items.count)"
-            )
-        )
+        await audit(
+            .list, .allowed, in: space.id, origin: Self.sanitizedAuditOrigin(origin), detail: "count=\(items.count)")
         return items
     }
 
@@ -414,7 +408,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return "*"
     }
 
-    private func committedVaultTarget(tabID: UUID) throws -> (SpaceModel, BrowserPage, URL, String) {
+    /// The page a vault call works on, as its tab showed it when the call began.
+    private struct VaultTarget {
+        let tabID: UUID
+        let space: SpaceModel
+        let page: BrowserPage
+        let url: URL
+        let origin: String
+    }
+
+    private func committedVaultTarget(tabID: UUID) throws -> VaultTarget {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
             throw BrowserBridgeError.tabNotFound(tabID)
@@ -427,94 +430,76 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         else {
             throw OhmVaultError.insecureOrigin("")
         }
-        return (space, page, committedURL, expectedOrigin)
+        return VaultTarget(tabID: tabID, space: space, page: page, url: committedURL, origin: expectedOrigin)
+    }
+
+    private func audit(
+        _ action: VaultAuditEntry.Action, _ outcome: VaultAuditEntry.Outcome, credentialID: UUID? = nil,
+        in spaceID: UUID, origin: String, detail: String? = nil
+    ) async {
+        await application.vault.auditLog.record(
+            VaultAuditEntry(
+                spaceID: spaceID, origin: origin, credentialID: credentialID, actor: agentClient ?? agentName,
+                action: action, outcome: outcome, detail: detail))
+    }
+
+    /// The refusal of a page whose document ran an agent's own script, which `action` is logged as denied for.
+    private func customScriptRefusal(
+        _ action: VaultAuditEntry.Action, credentialID: UUID, in spaceID: UUID, origin: String
+    ) async -> OhmVaultError {
+        await audit(
+            action, .denied, credentialID: credentialID, in: spaceID, origin: origin,
+            detail: "Custom script previously ran in document")
+        return .fillFailed(Self.customScriptMessage)
     }
 
     private func rejectIfCustomScriptRan(
-        tabID: UUID,
-        page: BrowserPage,
-        spaceID: UUID,
-        origin: String,
-        credentialID: UUID,
-        action: VaultAuditEntry.Action
+        on target: VaultTarget, origin: String, credentialID: UUID, action: VaultAuditEntry.Action
     ) async throws {
         // Check the immutable window flag first (async), then check shared native conflict state last
         // so nothing suspends between the final native check and `markVaultFilled`.
         let domCustomFlag =
-            (try? await probe(page, world: .agent).evaluateJSON(Self.customScriptMarkerCheckScript)) as? Bool
+            (try? await probe(target.page, world: .agent).evaluateJSON(Self.customScriptMarkerCheckScript)) as? Bool
         let customScriptDetected =
             domCustomFlag != false
             || application.vault.hasCustomEvaluationConflict(
-                forTab: tabID, documentToken: page.committedNavigationCount)
+                forTab: target.tabID, documentToken: target.page.committedNavigationCount)
         guard customScriptDetected else { return }
-        await application.vault.auditLog.record(
-            VaultAuditEntry(
-                spaceID: spaceID,
-                origin: origin,
-                credentialID: credentialID,
-                actor: agentClient ?? agentName,
-                action: action,
-                outcome: .denied,
-                detail: "Custom script previously ran in document"
-            )
-        )
-        throw OhmVaultError.fillFailed(
-            "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+        throw await customScriptRefusal(action, credentialID: credentialID, in: target.space.id, origin: origin)
     }
 
     private func verifyVaultTargetAfterApproval(
-        tabID: UUID,
-        page: BrowserPage,
-        spaceID: UUID,
-        expectedOrigin: String,
-        credentialID: UUID,
-        action: VaultAuditEntry.Action,
-        under policy: VaultAgentPolicy,
+        _ target: VaultTarget, credentialID: UUID, action: VaultAuditEntry.Action, under policy: VaultAgentPolicy,
         kept: VaultAgentPolicy? = nil
     ) async throws {
+        let page = target.page
+        let spaceID = target.space.id
         try await rejectIfCustomScriptRan(
-            tabID: tabID,
-            page: page,
-            spaceID: spaceID,
-            origin: ProbeScript.originString(for: page.live.documentURL) ?? "",
-            credentialID: credentialID,
-            action: action
-        )
+            on: target, origin: ProbeScript.originString(for: page.live.documentURL) ?? "",
+            credentialID: credentialID, action: action)
         // Re-check all synchronous invariants AFTER the marker probe await so nothing suspends
         // between this guard and the caller's synchronous `markVaultFilled` reservation.
         guard !browser.isPrivateBrowsing, !page.isPrivateBrowsing else {
             throw OhmVaultError.privateSpaceBlocked
         }
-        guard let (currentSpace, _) = locate(tabID),
+        guard let (currentSpace, _) = locate(target.tabID),
             currentSpace.id == spaceID,
             !application.spaceAccess.isLocked(currentSpace)
         else {
-            throw BrowserBridgeError.tabNotFound(tabID)
+            throw BrowserBridgeError.tabNotFound(target.tabID)
         }
         let currentOrigin = ProbeScript.originString(for: page.live.documentURL)
-        guard currentOrigin == expectedOrigin else {
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: spaceID,
-                    origin: currentOrigin ?? "",
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: action,
-                    outcome: .denied,
-                    detail: "Origin changed during approval"
-                )
-            )
-            throw OhmVaultError.originMismatch(
-                tabOrigin: currentOrigin ?? "",
-                expectedOrigin: expectedOrigin
-            )
+        guard currentOrigin == target.origin else {
+            await audit(
+                action, .denied, credentialID: credentialID, in: spaceID, origin: currentOrigin ?? "",
+                detail: "Origin changed during approval")
+            throw OhmVaultError.originMismatch(tabOrigin: currentOrigin ?? "", expectedOrigin: target.origin)
         }
         guard
             !application.vault.hasCustomEvaluationConflict(
-                forTab: tabID, documentToken: page.committedNavigationCount)
+                forTab: target.tabID, documentToken: page.committedNavigationCount)
         else {
-            throw OhmVaultError.fillFailed(
-                "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+            throw OhmVaultError.fillFailed(Self.customScriptMessage)
         }
         // The person may have left Full Access, or chosen Never, since this was allowed.
         guard
@@ -526,9 +511,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID {
-        let (space, _, committedURL, _) = try committedVaultTarget(tabID: tabID)
+        let target = try committedVaultTarget(tabID: tabID)
         let candidates = try await application.vault.candidates(
-            for: kind, at: committedURL, in: space.id, browser: browser)
+            for: kind, at: target.url, in: target.space.id, browser: browser)
         return try VaultAccountCandidate.choice(from: candidates, named: account).id
     }
 
@@ -540,242 +525,100 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-        let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
-        guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
-            throw OhmVaultError.credentialNotFound(credentialID)
+    /// The login `id` of the target's Space, once one of its sites is the page's.
+    private func credential(
+        _ id: UUID, for target: VaultTarget, action: VaultAuditEntry.Action
+    ) async throws -> BrowserCredential {
+        guard let credential = try await browser.credential(id: id, in: target.space.id) else {
+            throw OhmVaultError.credentialNotFound(id)
         }
         let originMatched = credential.descriptor.origins.contains { origin in
             guard let credURL = URL(string: origin.description) else { return false }
-            return VaultOriginMatcher.matchesForAgentFill(credentialURL: credURL, pageURL: committedURL)
+            return VaultOriginMatcher.matchesForAgentFill(credentialURL: credURL, pageURL: target.url)
         }
         guard originMatched else {
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: space.id,
-                    origin: expectedOrigin,
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: .fillPassword,
-                    outcome: .denied,
-                    detail: "Origin mismatch"
-                )
-            )
+            await audit(
+                action, .denied, credentialID: id, in: target.space.id, origin: target.origin,
+                detail: "Origin mismatch")
             throw OhmVaultError.originMismatch(
-                tabOrigin: expectedOrigin,
-                expectedOrigin: credential.descriptor.origin.description
-            )
+                tabOrigin: target.origin, expectedOrigin: credential.descriptor.origin.description)
         }
-        try await rejectIfCustomScriptRan(
-            tabID: tabID,
-            page: page,
-            spaceID: space.id,
-            origin: expectedOrigin,
-            credentialID: credentialID,
-            action: .fillPassword
-        )
+        return credential
+    }
 
+    /// Fills one secret of `credential` into the target's page once its policy allows it. `secret` makes it only
+    /// then, since a code lasts seconds, and `script` types it.
+    private func fill(
+        _ credential: BrowserCredential, into target: VaultTarget, action: VaultAuditEntry.Action, asking: String,
+        noField: String, secret: () -> String, script: (String) -> String
+    ) async throws -> VaultFillResult {
+        let id = credential.descriptor.id
+        let (page, spaceID) = (target.page, target.space.id)
+        try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
         let policy = try await application.vault.enforceAgentPolicy(
-            credentialID: credentialID,
-            in: space.id,
-            origin: expectedOrigin,
-            actionDescription: String(
-                localized: "Allow \(agentName) to sign in to \(credential.descriptor.origin.description)"),
-            actor: agentClient ?? agentName,
-            action: .fillPassword,
-            isAsk: isAsk
-        )
-        try await verifyVaultTargetAfterApproval(
-            tabID: tabID,
-            page: page,
-            spaceID: space.id,
-            expectedOrigin: expectedOrigin,
-            credentialID: credentialID,
-            action: .fillPassword,
-            under: policy
-        )
+            credentialID: id, in: spaceID, origin: target.origin, actionDescription: asking,
+            actor: agentClient ?? agentName, action: action, isAsk: isAsk)
+        try await verifyVaultTargetAfterApproval(target, credentialID: id, action: action, under: policy)
 
-        application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
-        application.vault.trackFilledSecret(credential.password, forTab: tabID)
-        let script = ProbeScript.vaultFillLoginScript(
-            username: credential.descriptor.username,
-            password: credential.password,
-            expectedOrigin: expectedOrigin
-        )
-        let raw = try await fill(page, with: script)
-        if raw?["error"] as? String == "custom_script_ran" {
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: space.id,
-                    origin: expectedOrigin,
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: .fillPassword,
-                    outcome: .denied,
-                    detail: "Custom script previously ran in document"
-                )
-            )
-            throw OhmVaultError.fillFailed(
-                "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
-        }
-        if raw?["error"] as? String == "origin_mismatch" {
+        let secret = secret()
+        application.vault.markVaultFilled(forTab: target.tabID, documentToken: page.committedNavigationCount)
+        application.vault.trackFilledSecret(secret, forTab: target.tabID)
+        let raw = try await fill(page, with: script(secret))
+        switch raw?["error"] as? String {
+        case "custom_script_ran":
+            throw await customScriptRefusal(action, credentialID: id, in: spaceID, origin: target.origin)
+        case "origin_mismatch":
             let observedOrigin = ProbeScript.originString(for: page.live.documentURL) ?? ""
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: space.id,
-                    origin: observedOrigin,
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: .fillPassword,
-                    outcome: .denied,
-                    detail: "Origin mismatch"
-                )
-            )
-            throw OhmVaultError.originMismatch(tabOrigin: observedOrigin, expectedOrigin: expectedOrigin)
+            await audit(
+                action, .denied, credentialID: id, in: spaceID, origin: observedOrigin, detail: "Origin mismatch")
+            throw OhmVaultError.originMismatch(tabOrigin: observedOrigin, expectedOrigin: target.origin)
+        default: break
         }
         let ok = (raw?["ok"] as? Bool) ?? false
         let filled = (raw?["filled"] as? [String]) ?? []
-
-        await application.vault.auditLog.record(
-            VaultAuditEntry(
-                spaceID: space.id,
-                origin: expectedOrigin,
-                credentialID: credentialID,
-                actor: agentClient ?? agentName,
-                action: .fillPassword,
-                outcome: ok ? .allowed : .failed,
-                detail: "filled=\(filled.joined(separator: ","))"
-            )
-        )
-
-        guard ok else {
-            throw OhmVaultError.fillFailed("No visible login form fields found on the active page.")
-        }
+        await audit(
+            action, ok ? .allowed : .failed, credentialID: id, in: spaceID, origin: target.origin,
+            detail: "filled=\(filled.joined(separator: ","))")
+        guard ok else { throw OhmVaultError.fillFailed(noField) }
         return VaultFillResult(
-            ok: true, filled: filled, site: committedURL.host(), account: credential.descriptor.username)
+            ok: true, filled: filled, site: target.url.host(), account: credential.descriptor.username)
+    }
+
+    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
+        let target = try committedVaultTarget(tabID: tabID)
+        let credential = try await credential(credentialID, for: target, action: .fillPassword)
+        let descriptor = credential.descriptor
+        return try await fill(
+            credential, into: target, action: .fillPassword,
+            asking: String(localized: "Allow \(agentName) to sign in to \(descriptor.origin.description)"),
+            noField: "No visible login form fields found on the active page.", secret: { credential.password },
+            script: {
+                ProbeScript.vaultFillLoginScript(
+                    username: descriptor.username, password: $0, expectedOrigin: target.origin)
+            })
     }
 
     func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-        let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
-        guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
-            throw OhmVaultError.credentialNotFound(credentialID)
-        }
-        let originMatched = credential.descriptor.origins.contains { origin in
-            guard let credURL = URL(string: origin.description) else { return false }
-            return VaultOriginMatcher.matchesForAgentFill(credentialURL: credURL, pageURL: committedURL)
-        }
-        guard originMatched else {
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: space.id,
-                    origin: expectedOrigin,
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: .fillTOTP,
-                    outcome: .denied,
-                    detail: "Origin mismatch"
-                )
-            )
-            throw OhmVaultError.originMismatch(
-                tabOrigin: expectedOrigin,
-                expectedOrigin: credential.descriptor.origin.description
-            )
-        }
-        guard let extras = try await browser.credentialExtras(id: credentialID, in: space.id),
+        let target = try committedVaultTarget(tabID: tabID)
+        let credential = try await credential(credentialID, for: target, action: .fillTOTP)
+        guard let extras = try await browser.credentialExtras(id: credentialID, in: target.space.id),
             let codeLink = extras.codeLink,
             let totpConfig = VaultTOTPConfiguration(otpauthURI: codeLink)
         else {
             throw OhmVaultError.missingSecret("TOTP verification code")
         }
-        try await rejectIfCustomScriptRan(
-            tabID: tabID,
-            page: page,
-            spaceID: space.id,
-            origin: expectedOrigin,
-            credentialID: credentialID,
-            action: .fillTOTP
-        )
-
-        let policy = try await application.vault.enforceAgentPolicy(
-            credentialID: credentialID,
-            in: space.id,
-            origin: expectedOrigin,
-            actionDescription: String(
-                localized:
-                    "Allow \(agentName) to fill a verification code on \(credential.descriptor.origin.description)"),
-            actor: agentClient ?? agentName,
-            action: .fillTOTP,
-            isAsk: isAsk
-        )
-        try await verifyVaultTargetAfterApproval(
-            tabID: tabID,
-            page: page,
-            spaceID: space.id,
-            expectedOrigin: expectedOrigin,
-            credentialID: credentialID,
-            action: .fillTOTP,
-            under: policy
-        )
-
-        let code = totpConfig.generateCode(at: Date())
-        application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
-        application.vault.trackFilledSecret(code, forTab: tabID)
-        let raw = try await fill(
-            page, with: ProbeScript.vaultFillTOTPScript(code: code, expectedOrigin: expectedOrigin))
-        if raw?["error"] as? String == "custom_script_ran" {
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: space.id,
-                    origin: expectedOrigin,
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: .fillTOTP,
-                    outcome: .denied,
-                    detail: "Custom script previously ran in document"
-                )
-            )
-            throw OhmVaultError.fillFailed(
-                "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
-        }
-        if raw?["error"] as? String == "origin_mismatch" {
-            let observedOrigin = ProbeScript.originString(for: page.live.documentURL) ?? ""
-            await application.vault.auditLog.record(
-                VaultAuditEntry(
-                    spaceID: space.id,
-                    origin: observedOrigin,
-                    credentialID: credentialID,
-                    actor: agentClient ?? agentName,
-                    action: .fillTOTP,
-                    outcome: .denied,
-                    detail: "Origin mismatch"
-                )
-            )
-            throw OhmVaultError.originMismatch(tabOrigin: observedOrigin, expectedOrigin: expectedOrigin)
-        }
-        let ok = (raw?["ok"] as? Bool) ?? false
-        let filled = (raw?["filled"] as? [String]) ?? []
-
-        await application.vault.auditLog.record(
-            VaultAuditEntry(
-                spaceID: space.id,
-                origin: expectedOrigin,
-                credentialID: credentialID,
-                actor: agentClient ?? agentName,
-                action: .fillTOTP,
-                outcome: ok ? .allowed : .failed,
-                detail: "filled=\(filled.joined(separator: ","))"
-            )
-        )
-
-        guard ok else {
-            throw OhmVaultError.fillFailed("No visible one-time code field found on the active page.")
-        }
-        return VaultFillResult(
-            ok: true, filled: filled, site: committedURL.host(), account: credential.descriptor.username)
+        let site = credential.descriptor.origin.description
+        return try await fill(
+            credential, into: target, action: .fillTOTP,
+            asking: String(localized: "Allow \(agentName) to fill a verification code on \(site)"),
+            noField: "No visible one-time code field found on the active page.",
+            secret: { totpConfig.generateCode(at: Date()) },
+            script: { ProbeScript.vaultFillTOTPScript(code: $0, expectedOrigin: target.origin) })
     }
 
     func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
-        let (space, page, _, expectedOrigin) = try committedVaultTarget(tabID: tabID)
+        let target = try committedVaultTarget(tabID: tabID)
+        let (space, expectedOrigin) = (target.space, target.origin)
         guard let record = try await application.vault.passkeyStore.passkeyRecord(id: credentialID, in: space.id) else {
             throw OhmVaultError.credentialNotFound(credentialID)
         }
@@ -818,29 +661,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             context: context
         )
         try await verifyVaultTargetAfterApproval(
-            tabID: tabID,
-            page: page,
-            spaceID: space.id,
-            expectedOrigin: expectedOrigin,
-            credentialID: credentialID,
-            action: .signPasskey,
-            under: policy,
-            kept: kept
-        )
-        await page.installWebAuthnPageBridgeIfNeeded()
+            target, credentialID: credentialID, action: .signPasskey, under: policy, kept: kept)
+        await target.page.installWebAuthnPageBridgeIfNeeded()
         try await verifyVaultTargetAfterApproval(
-            tabID: tabID,
-            page: page,
-            spaceID: space.id,
-            expectedOrigin: expectedOrigin,
-            credentialID: credentialID,
-            action: .signPasskey,
-            under: policy,
-            kept: kept
-        )
+            target, credentialID: credentialID, action: .signPasskey, under: policy, kept: kept)
         guard
             application.vault.armPasskeyAssertion(
-                tabID: page.corePage.id,
+                tabID: target.page.corePage.id,
                 credentialID: credentialID,
                 rpId: authorized.rpId,
                 origin: expectedOrigin,
@@ -867,11 +694,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// password fields. It is saved first, so no form ever holds one the person can't find again, and beside
     /// a password the account already has, which a site that refuses the new one still takes.
     func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
-        let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
+        let target = try committedVaultTarget(tabID: tabID)
+        let (space, page, expectedOrigin) = (target.space, target.page, target.origin)
         let id = UUID()
-        try await rejectIfCustomScriptRan(
-            tabID: tabID, page: page, spaceID: space.id, origin: expectedOrigin, credentialID: id,
-            action: .savePassword)
+        try await rejectIfCustomScriptRan(on: target, origin: expectedOrigin, credentialID: id, action: .savePassword)
         let form =
             try await probe(page).evaluateJSON(
                 ProbeScript.vaultNewPasswordScript(password: nil, expectedOrigin: expectedOrigin)) as? [String: Any]
@@ -885,24 +711,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard
             let password = try browser.core.query(StrongPassword(requirements: .none, style: .grouped)).drawPassword()
         else { throw OhmVaultError.fillFailed("No password could be made.") }
-        try await verifyVaultTargetAfterApproval(
-            tabID: tabID, page: page, spaceID: space.id, expectedOrigin: expectedOrigin, credentialID: id,
-            action: .savePassword, under: policy)
+        try await verifyVaultTargetAfterApproval(target, credentialID: id, action: .savePassword, under: policy)
         let username = account?.nilIfEmpty ?? (form?["account"] as? String) ?? ""
         let saved = try await browser.saveCredential(
-            username: username, password: password, for: committedURL, in: space.id)
-        try await verifyVaultTargetAfterApproval(
-            tabID: tabID, page: page, spaceID: space.id, expectedOrigin: expectedOrigin, credentialID: id,
-            action: .savePassword, under: policy)
+            username: username, password: password, for: target.url, in: space.id)
+        try await verifyVaultTargetAfterApproval(target, credentialID: id, action: .savePassword, under: policy)
         application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(password, forTab: tabID)
         let filled = try await fill(
             page, with: ProbeScript.vaultNewPasswordScript(password: password, expectedOrigin: expectedOrigin))
         let ok = filled?["ok"] as? Bool == true
-        await application.vault.auditLog.record(
-            VaultAuditEntry(
-                spaceID: space.id, origin: expectedOrigin, credentialID: saved.id, actor: agentClient ?? agentName,
-                action: .savePassword, outcome: ok ? .allowed : .failed))
+        await audit(
+            .savePassword, ok ? .allowed : .failed, credentialID: saved.id, in: space.id, origin: expectedOrigin)
         guard ok else {
             throw OhmVaultError.fillFailed(
                 "The new password is saved in Ohm for \(username), but the form didn't take it. Tell the person.")
@@ -910,7 +730,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return VaultFillResult(
             ok: true, filled: ["new_password"],
             detail: "Saved in Ohm. Submit the form, then tell the person a new password was made and saved.",
-            site: committedURL.host(), account: username)
+            site: target.url.host(), account: username)
     }
 
     private static func authenticateDeviceOwner(reason: String) async -> Bool {
@@ -1822,53 +1642,60 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return String(array.dropFirst().dropLast())
     }
 
+    /// What every script of an agent's runs behind: the page still at `expectedOrigin`, nothing the vault filled in
+    /// it, and the mark that keeps the vault from filling it afterwards.
+    private static func agentScriptGuard(expectedOrigin: String?) -> String {
+        """
+        const __ohmExpectedOrigin = \(jsonStringLiteralOrNull(expectedOrigin?.lowercased()));
+        if (__ohmExpectedOrigin !== null) {
+          const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
+          if (__ohmActualOrigin !== __ohmExpectedOrigin) {
+            return { ok: false, error: 'origin_mismatch' };
+          }
+        }
+        if (window.__ohmVaultDocumentFilled === true) {
+          return { ok: false, error: 'vault_filled' };
+        }
+        const __ohmHasFilled = (root) => {
+          if (!root || typeof root.querySelector !== 'function') return false;
+          if (root.querySelector('[data-ohm-vault-filled]')) return true;
+          for (const node of root.querySelectorAll('*')) {
+            if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
+            if (node.tagName === 'IFRAME') {
+              try {
+                if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
+              } catch (_) {}
+            }
+          }
+          return false;
+        };
+        if (__ohmHasFilled(document)) {
+          return { ok: false, error: 'vault_filled' };
+        }
+        try {
+          if (window.__ohmCustomScriptRan !== true) {
+            Object.defineProperty(window, '__ohmCustomScriptRan', {
+              value: true, writable: false, configurable: false
+            });
+          }
+        } catch (_) {}
+        if (window.__ohmCustomScriptRan !== true) {
+          return { ok: false, error: 'vault_filled' };
+        }
+        """
+    }
+
     static func atomicEvaluateBody(
         expectedOrigin: String?,
         scriptBody: String,
         isExpression: Bool
     ) -> String {
-        let encodedOrigin = Self.jsonStringLiteralOrNull(expectedOrigin?.lowercased())
         let invoke =
             isExpression
             ? "const __ohmValue = await (\(scriptBody));"
             : "const __ohmValue = await (async () => {\n\(scriptBody)\n})();"
         return """
-            const __ohmExpectedOrigin = \(encodedOrigin);
-            if (__ohmExpectedOrigin !== null) {
-              const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
-              if (__ohmActualOrigin !== __ohmExpectedOrigin) {
-                return { ok: false, error: 'origin_mismatch' };
-              }
-            }
-            if (window.__ohmVaultDocumentFilled === true) {
-              return { ok: false, error: 'vault_filled' };
-            }
-            const __ohmHasFilled = (root) => {
-              if (!root || typeof root.querySelector !== 'function') return false;
-              if (root.querySelector('[data-ohm-vault-filled]')) return true;
-              for (const node of root.querySelectorAll('*')) {
-                if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
-                if (node.tagName === 'IFRAME') {
-                  try {
-                    if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
-                  } catch (_) {}
-                }
-              }
-              return false;
-            };
-            if (__ohmHasFilled(document)) {
-              return { ok: false, error: 'vault_filled' };
-            }
-            try {
-              if (window.__ohmCustomScriptRan !== true) {
-                Object.defineProperty(window, '__ohmCustomScriptRan', {
-                  value: true, writable: false, configurable: false
-                });
-              }
-            } catch (_) {}
-            if (window.__ohmCustomScriptRan !== true) {
-              return { ok: false, error: 'vault_filled' };
-            }
+            \(agentScriptGuard(expectedOrigin: expectedOrigin))
             try {
               \(invoke)
               return { ok: true, value: __ohmValue ?? null };
@@ -1885,46 +1712,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// `.agent`-world preflight body that checks origin, checks untamperable Vault DOM/window markers,
     /// and stamps immutable `window.__ohmCustomScriptRan = true` in `.agent` before any `.page`-world eval.
     static func agentWorldPreflightBody(expectedOrigin: String?) -> String {
-        let encodedOrigin = Self.jsonStringLiteralOrNull(expectedOrigin?.lowercased())
-        return """
-            const __ohmExpectedOrigin = \(encodedOrigin);
-            if (__ohmExpectedOrigin !== null) {
-              const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
-              if (__ohmActualOrigin !== __ohmExpectedOrigin) {
-                return { ok: false, error: 'origin_mismatch' };
-              }
-            }
-            if (window.__ohmVaultDocumentFilled === true) {
-              return { ok: false, error: 'vault_filled' };
-            }
-            const __ohmHasFilled = (root) => {
-              if (!root || typeof root.querySelector !== 'function') return false;
-              if (root.querySelector('[data-ohm-vault-filled]')) return true;
-              for (const node of root.querySelectorAll('*')) {
-                if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
-                if (node.tagName === 'IFRAME') {
-                  try {
-                    if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
-                  } catch (_) {}
-                }
-              }
-              return false;
-            };
-            if (__ohmHasFilled(document)) {
-              return { ok: false, error: 'vault_filled' };
-            }
-            try {
-              if (window.__ohmCustomScriptRan !== true) {
-                Object.defineProperty(window, '__ohmCustomScriptRan', {
-                  value: true, writable: false, configurable: false
-                });
-              }
-            } catch (_) {}
-            if (window.__ohmCustomScriptRan !== true) {
-              return { ok: false, error: 'vault_filled' };
-            }
-            return { ok: true };
-            """
+        """
+        \(agentScriptGuard(expectedOrigin: expectedOrigin))
+        return { ok: true };
+        """
     }
 
     /// `.agent`-world post-eval stamp run before releasing `endCustomEvaluation`, ensuring any same-origin

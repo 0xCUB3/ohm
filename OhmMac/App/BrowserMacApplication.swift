@@ -102,9 +102,11 @@ final class BrowserMacApplication {
     ///   - reviewPersistenceID: The isolated store a review build of this
     ///     composition keeps, so each engine's review app has its own. A test
     ///     run the review build hosts keeps nothing, as in every other host.
+    ///   - vault: The vault a test sets up, in place of the launch's own.
     init(
         secondEngine: (any NativeEngineBinding)? = nil,
-        reviewPersistenceID: String = "core-native-ui-review"
+        reviewPersistenceID: String = "core-native-ui-review",
+        vault: OhmAgentVaultController? = nil
     ) throws {
         _ = BrowserPictureInPicturePresenter.installed
         #if OHM_REVIEW_BUILD
@@ -152,7 +154,7 @@ final class BrowserMacApplication {
         BrowserAppPreferenceStore.shared.reconcileWebKitSpellChecking()
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
         let passkeyAccess = BrowserPasskeyAccessController(core: core)
-        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        let vault = vault ?? OhmAgentVaultController(isolated: usesIsolatedLaunch)
         OhmAgentVaultController.active = vault
         let cloudSync =
             usesIsolatedLaunch

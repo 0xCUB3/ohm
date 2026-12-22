@@ -123,6 +123,55 @@ extension ProbeScript {
 
     // MARK: - Actions - Blind Vault Injection
 
+    /// What both fills begin with: the checks that the page is still the one expected and ran no script of an agent's,
+    /// the mark that it holds a secret now, its fields a person can see, and how one is filled.
+    private static func vaultFillHelpers(expectedOrigin: String?) -> String {
+        """
+          const EXPECTED_ORIGIN = \(encodeJSONLiteral(expectedOrigin));
+          if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
+            return { ok: false, filled: [], error: 'origin_mismatch' };
+          }
+          if (window.__ohmCustomScriptRan === true) {
+            return { ok: false, filled: [], error: 'custom_script_ran' };
+          }
+          if (window.__ohmVaultDocumentFilled !== true) {
+            Object.defineProperty(window, '__ohmVaultDocumentFilled', {
+              value: true, writable: false, configurable: false
+            });
+          }
+          const isVisible = (el) => {
+            if (!el || el.disabled || el.readOnly) return false;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+            const rect = el.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0;
+          };
+          const setNativeValue = (el, val) => {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            el.focus();
+            if (setter) setter.call(el, val); else el.value = val;
+            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          };
+          const setSecret = (el, val) => {
+            el.setAttribute('data-ohm-vault-filled', '1');
+            el.setAttribute('data-ohm-sensitive', '1');
+            // Dots even where the page reveals its password, for a picture an agent takes.
+            el.style.setProperty('-webkit-text-security', 'disc', 'important');
+            setNativeValue(el, val);
+          };
+          const collectInputs = (root, out = []) => {
+            if (!root || typeof root.querySelectorAll !== 'function') return out;
+            for (const el of root.querySelectorAll('input')) out.push(el);
+            for (const node of root.querySelectorAll('*')) {
+              if (node.shadowRoot) collectInputs(node.shadowRoot, out);
+            }
+            return out;
+          };
+          const inputs = collectInputs(document).filter(isVisible);
+        """
+    }
+
     /// Injects `username` and/or `password` natively into the page's login form, stamping filled
     /// password fields with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`, and returns
     /// ONLY `{ ok, filled: [...] }` with zero secret values.
@@ -133,47 +182,11 @@ extension ProbeScript {
     ) -> String {
         let userLiteral = encodeJSONLiteral(username)
         let passLiteral = encodeJSONLiteral(password)
-        let originLiteral = encodeJSONLiteral(expectedOrigin)
         return """
             (() => {
-              const EXPECTED_ORIGIN = \(originLiteral);
-              if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
-                return { ok: false, filled: [], error: 'origin_mismatch' };
-              }
-              if (window.__ohmCustomScriptRan === true) {
-                return { ok: false, filled: [], error: 'custom_script_ran' };
-              }
-              if (window.__ohmVaultDocumentFilled !== true) {
-                Object.defineProperty(window, '__ohmVaultDocumentFilled', {
-                  value: true, writable: false, configurable: false
-                });
-              }
+            \(vaultFillHelpers(expectedOrigin: expectedOrigin))
               const USERNAME = \(userLiteral);
               const PASSWORD = \(passLiteral);
-              const isVisible = (el) => {
-                if (!el || el.disabled || el.readOnly) return false;
-                const style = window.getComputedStyle(el);
-                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-                const rect = el.getBoundingClientRect();
-                return rect.width > 0 && rect.height > 0;
-              };
-              const setNativeValue = (el, val) => {
-                const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-                el.focus();
-                if (setter) setter.call(el, val); else el.value = val;
-                el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-              };
-              const collectInputs = (root, out = []) => {
-                if (!root || typeof root.querySelectorAll !== 'function') return out;
-                for (const el of root.querySelectorAll('input')) out.push(el);
-                for (const node of root.querySelectorAll('*')) {
-                  if (node.shadowRoot) collectInputs(node.shadowRoot, out);
-                }
-                return out;
-              };
-              const inputs = collectInputs(document).filter(isVisible);
               const passwordInput = inputs.find((el) => {
                 const type = (el.type || '').toLowerCase();
                 const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
@@ -204,11 +217,7 @@ extension ProbeScript {
                 filled.push('username');
               }
               if (PASSWORD && PASSWORD.length > 0 && passwordInput) {
-                passwordInput.setAttribute('data-ohm-vault-filled', '1');
-                passwordInput.setAttribute('data-ohm-sensitive', '1');
-                // Dots even where the page reveals its password, for a picture an agent takes.
-                passwordInput.style.setProperty('-webkit-text-security', 'disc', 'important');
-                setNativeValue(passwordInput, PASSWORD);
+                setSecret(passwordInput, PASSWORD);
                 filled.push('password');
               }
               return { ok: filled.length > 0, filled };
@@ -221,49 +230,11 @@ extension ProbeScript {
     /// and returns ONLY `{ ok, filled: ["totp"] }` without echoing the code.
     public static func vaultFillTOTPScript(code: String, expectedOrigin: String? = nil) -> String {
         let codeLiteral = encodeJSONLiteral(code)
-        let originLiteral = encodeJSONLiteral(expectedOrigin)
         return """
             (() => {
-              const EXPECTED_ORIGIN = \(originLiteral);
-              if (EXPECTED_ORIGIN && window.location.origin !== EXPECTED_ORIGIN) {
-                return { ok: false, filled: [], error: 'origin_mismatch' };
-              }
-              if (window.__ohmCustomScriptRan === true) {
-                return { ok: false, filled: [], error: 'custom_script_ran' };
-              }
-              if (window.__ohmVaultDocumentFilled !== true) {
-                Object.defineProperty(window, '__ohmVaultDocumentFilled', {
-                  value: true, writable: false, configurable: false
-                });
-              }
+            \(vaultFillHelpers(expectedOrigin: expectedOrigin))
               const CODE = \(codeLiteral);
               if (!CODE) return { ok: false, filled: [] };
-              const isVisible = (el) => {
-                if (!el || el.disabled || el.readOnly) return false;
-                const style = window.getComputedStyle(el);
-                if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-                const rect = el.getBoundingClientRect();
-                return rect.width > 0 && rect.height > 0;
-              };
-              const setNativeValue = (el, val) => {
-                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-                el.setAttribute('data-ohm-vault-filled', '1');
-                el.setAttribute('data-ohm-sensitive', '1');
-                el.style.setProperty('-webkit-text-security', 'disc', 'important');
-                el.focus();
-                if (setter) setter.call(el, val); else el.value = val;
-                el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-              };
-              const collectInputs = (root, out = []) => {
-                if (!root || typeof root.querySelectorAll !== 'function') return out;
-                for (const el of root.querySelectorAll('input')) out.push(el);
-                for (const node of root.querySelectorAll('*')) {
-                  if (node.shadowRoot) collectInputs(node.shadowRoot, out);
-                }
-                return out;
-              };
-              const inputs = collectInputs(document).filter(isVisible);
 
               // 1. Prefer split single-character OTP inputs if their count matches CODE.length.
               const singleCharInputs = inputs.filter((el) => {
@@ -273,7 +244,7 @@ extension ProbeScript {
               });
               if (singleCharInputs.length === CODE.length) {
                 for (let i = 0; i < CODE.length; i++) {
-                  setNativeValue(singleCharInputs[i], CODE[i]);
+                  setSecret(singleCharInputs[i], CODE[i]);
                 }
                 return { ok: true, filled: ['totp'] };
               }
@@ -296,7 +267,7 @@ extension ProbeScript {
                 .sort((a, b) => b.score - a.score)[0]?.el || null;
 
               if (!target) return { ok: false, filled: [] };
-              setNativeValue(target, CODE);
+              setSecret(target, CODE);
               return { ok: true, filled: ['totp'] };
             })()
             """

@@ -594,6 +594,70 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    // MARK: - Actions - Vault
+
+    /// An agent's use of the vault fills only a page of the login's own site, never one its own script ran in, and the
+    /// log keeps each use and refusal without the secret.
+    func testTheVaultFillsOnlyItsOwnSitesPageAndLogsEveryUse() async throws {
+        let suite = "ohm.tests.bridge-vault.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = try BrowserMacApplication(vault: OhmAgentVaultController(isolated: true, defaults: defaults))
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let own = try await app.browser.saveCredential(
+            username: "person@example.com", password: "test-only", for: Self.signInAddress, in: space.id)
+        let other = try await app.browser.saveCredential(
+            username: "person", password: "other-only", for: try Self.url("https://other.test/"), in: space.id)
+        try await app.browser.credentialVault.saveExtras(
+            BrowserCredentialExtras(
+                notes: "", codeLink: "otpauth://totp/Ohm:person?secret=JBSWY3DPEHPK3PXP&issuer=Ohm"),
+            for: own, in: space.id)
+        for login in [own, other] { app.vault.setCredentialPolicy(.always, for: login.id, in: space.id) }
+        let (tabID, page) = try await signInPage(in: space, of: app)
+        let site = "https://login.ohm.test"
+
+        let result = try await bridge.vaultFill(tabID: tabID, credentialID: own.id)
+        XCTAssertEqual(result.filled, ["username", "password"])
+        XCTAssertEqual(result.account, "person@example.com")
+        let typed = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
+        XCTAssertEqual(typed as? String, "test-only")
+        // A focused field would take the code.
+        _ = try await page.webView.evaluateJavaScript("document.activeElement.blur()")
+        await assertThrows(
+            OhmVaultError.fillFailed("No visible one-time code field found on the active page.")
+        ) { _ = try await bridge.vaultTOTP(tabID: tabID, credentialID: own.id) }
+        for fill in [bridge.vaultFill, bridge.vaultTOTP] {
+            await assertThrows(OhmVaultError.originMismatch(tabOrigin: site, expectedOrigin: "https://other.test")) {
+                _ = try await fill(tabID, other.id)
+            }
+        }
+        app.vault.setCredentialPolicy(.never, for: own.id, in: space.id)
+        await assertThrows(OhmVaultError.deniedByPolicy(.never)) {
+            _ = try await bridge.vaultFill(tabID: tabID, credentialID: own.id)
+        }
+        app.vault.setCredentialPolicy(.always, for: own.id, in: space.id)
+        let (scriptedTabID, _) = try await signInPage(in: space, of: app)
+        _ = try await bridge.evaluateScript(tabID: scriptedTabID, expression: "1")
+        let scripted = OhmVaultError.fillFailed(
+            "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
+        for fill in [bridge.vaultFill, bridge.vaultTOTP] {
+            await assertThrows(scripted) { _ = try await fill(scriptedTabID, own.id) }
+        }
+
+        let log = await app.vault.auditLog.recent()
+        XCTAssertTrue(log.allSatisfy { $0.origin == site && $0.spaceID == space.id && $0.actor == "Ask" })
+        XCTAssertEqual(
+            log.reversed().map { "\($0.action.rawValue) \($0.outcome.rawValue) \($0.detail ?? "")" },
+            [
+                "fill_password allowed filled=username,password", "fill_totp failed filled=",
+                "fill_password denied Origin mismatch", "fill_totp denied Origin mismatch",
+                "fill_password denied Policy is never",
+                "fill_password denied Custom script previously ran in document",
+                "fill_totp denied Custom script previously ran in document",
+            ])
+    }
+
     // MARK: - Mutators
 
     /// A tab of `space` showing the sign-in page, and its page.
@@ -658,6 +722,16 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             try await run()
             XCTFail("\(name) should be refused.", file: file, line: line)
         } catch {}
+    }
+
+    /// Fails the test unless `run` throws `expected`.
+    private func assertThrows(
+        _ expected: OhmVaultError, file: StaticString = #filePath, line: UInt = #line, _ run: () async throws -> Void
+    ) async {
+        do {
+            try await run()
+            XCTFail("\(expected) should be thrown.", file: file, line: line)
+        } catch { XCTAssertEqual(error as? OhmVaultError, expected, file: file, line: line) }
     }
 
     /// Focuses the field `selector` names as the person's own click would,
