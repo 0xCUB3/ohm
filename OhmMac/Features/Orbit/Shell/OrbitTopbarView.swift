@@ -11,6 +11,7 @@ struct OrbitTopbarView: View {
     let compact: Bool
     var editor: OrbitCommandPaletteOverlay?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var hoveredTabID: UUID?
     @State private var isPointerInside = false
     /// How many tabs the widths make room for. Closing tabs with the pointer over them keeps their widths,
@@ -128,8 +129,9 @@ struct OrbitTopbarView: View {
                 // In the toolbar the strip keeps all its room, and its contents grow and shrink within it.
                 let total = compact ? min(proxy.size.width, compactWidth) : proxy.size.width
                 strip(entries: entries, pins: pins, in: space, width: total)
-                    .frame(width: total, height: 36)
+                    .frame(width: total, height: compact ? 36 : OrbitTabTrack.height)
                     .modifier(OrbitTabStripSurface(isShown: compact))
+                    .modifier(OrbitTabTrack(isShown: !compact))
                     .frame(maxWidth: .infinity)
                     .onHover { inside in
                         isPointerInside = inside
@@ -141,13 +143,14 @@ struct OrbitTopbarView: View {
                     }
                     .animation(motion, value: entries.map(\.id))
                     .animation(motion, value: pins.map(\.id))
-                    .animation(motion, value: selectedTabID)
+                    // Below the toolbar choosing a tab changes nothing's size, so it shows at once. In the toolbar
+                    // the chosen tab becomes the address, and the others make room.
+                    .animation(motion, value: compact ? selectedTabID : nil)
                     .animation(motion, value: heldCount)
             }
             .frame(height: 36)
-            .background {
-                if !compact { Rectangle().fill(.quaternary.opacity(0.22)) }
-            }
+            .padding(.horizontal, compact ? 0 : 8)
+            .padding(.bottom, compact ? 0 : 4)
         }
     }
 
@@ -163,8 +166,10 @@ struct OrbitTopbarView: View {
             total - CGFloat(min(slots, pins.count)) * 37 - (agents.isEmpty ? 0 : OrbitAgentTabsButton.width)
         return HStack(spacing: 0) {
             ForEach(pins.prefix(visibleCount)) { pin in
-                OrbitPinnedTab(tab: pin, space: space, model: model, selected: pin.id == selectedTabID)
-                    .transition(.opacity)
+                OrbitPinnedTab(
+                    tab: pin, space: space, model: model, selected: pin.id == selectedTabID, isInTrack: !compact
+                )
+                .transition(.opacity)
             }
             if pins.count > visibleCount { overflowMenu(of: pins.dropFirst(visibleCount), in: space) }
             tabs(entries, in: space, available: available)
@@ -226,7 +231,7 @@ struct OrbitTopbarView: View {
                                 }
                             }
                             .id(entry.id)
-                            .transition(.tabGrowth)
+                            .transition(entrance(isLast: entry.id == entries.last?.id, width: width))
                     }
                 }
                 .overlay(alignment: .trailing) {
@@ -248,6 +253,14 @@ struct OrbitTopbarView: View {
                 scroll.scrollTo(entry.id)
             }
         }
+    }
+
+    /// A tab at the end slides in from the side, opaque and whole, as the others make room. One between others
+    /// opens where they part.
+    private func entrance(isLast: Bool, width: CGFloat) -> AnyTransition {
+        guard isLast else { return .tabGrowth }
+        let distance = layoutDirection == .rightToLeft ? -width : width
+        return .asymmetric(insertion: .offset(x: distance), removal: .tabGrowth)
     }
 
     @ViewBuilder
@@ -302,7 +315,7 @@ struct OrbitTopbarView: View {
             .contextMenu {
                 OrbitTabContextMenuContent(
                     tab: tab, space: space, model: model,
-                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) })
+                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }, isInStrip: true)
                 Divider()
                 BrowserCustomizeToolbarButton()
             }
@@ -314,7 +327,7 @@ extension EnvironmentValues {
     @Entry fileprivate var tabGrowth: CGFloat = 1
 }
 
-/// Opens a tab from nothing as the tabs beside it make room, and closes it the same way.
+/// Slides a tab in at its full width as the tabs beside it make room, and closes its room the same way.
 private struct OrbitTabGrowth: ViewModifier, Animatable {
     nonisolated var part: CGFloat
     nonisolated var animatableData: CGFloat {
@@ -323,7 +336,7 @@ private struct OrbitTabGrowth: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        content.environment(\.tabGrowth, part).opacity(part)
+        content.environment(\.tabGrowth, part)
     }
 }
 
@@ -341,7 +354,9 @@ private struct OrbitTabWidth: ViewModifier {
     @Environment(\.tabGrowth) private var growth
 
     func body(content: Content) -> some View {
-        content.frame(width: max(0, width * growth)).clipShape(Rectangle().inset(by: growth < 1 ? 0 : -8))
+        // What shows is laid out for the whole width from the start, so its title comes in with it.
+        content.frame(width: width).frame(width: max(0, width * growth), alignment: .leading)
+            .clipShape(Rectangle().inset(by: growth < 1 ? 0 : -8))
     }
 }
 
@@ -367,6 +382,38 @@ struct OrbitTabStripSurface: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The gray capsule the tabs below the toolbar lie in, as Safari's do. It darkens or lightens what is under it,
+/// so it suits a toolbar in a page's color too.
+private struct OrbitTabTrack: ViewModifier {
+    static let height: CGFloat = 32
+
+    let isShown: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if isShown {
+            content
+                .background { colorScheme == .dark ? Color.white.opacity(0.1) : Color.black.opacity(0.125) }
+                .clipShape(Capsule())
+                .frame(height: 36)
+        } else {
+            content
+        }
+    }
+}
+
+/// The selected tab in the track, a lighter pill with an outline.
+struct OrbitSelectedTabPill: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        Capsule()
+            .fill(.white.opacity(isDark ? 0.16 : 0.28))
+            .overlay { Capsule().strokeBorder(isDark ? .white.opacity(0.1) : .black.opacity(0.075), lineWidth: 1) }
     }
 }
 

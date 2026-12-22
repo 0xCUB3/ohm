@@ -173,6 +173,23 @@ extension BrowserStore {
         return closeTab(id, in: assignment.spaceID)
     }
 
+    /// Archives the open tabs `ids` together, once each of their pages agrees to go.
+    @discardableResult
+    func closeTabs(_ ids: [UUID], matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
+        guard spaceModel(matching: assignment) != nil, !ids.isEmpty else { return false }
+        let tabs = ids.map {
+            BrowserTabRuntimeAssignment(tabID: $0, spaceID: assignment.spaceID, profileID: assignment.profileID)
+        }
+        return performPageDismissal(of: tabs) { [weak self] in
+            guard let self, self.spaceModel(matching: assignment) != nil else { return false }
+            return self.family.send(
+                CloseTabs(
+                    workspaceID: self.family.workspaceID, windowID: self.windowID, spaceID: assignment.spaceID,
+                    selection: TabSelection(tabIDs: ids, folderIDs: [], memberTabIDs: ids)),
+                from: self)
+        }
+    }
+
     /// Archives the Space's open tabs, but for the tab this window shows there
     /// when `keepingShownTab`, and offers this window's Undo for the clear.
     @discardableResult

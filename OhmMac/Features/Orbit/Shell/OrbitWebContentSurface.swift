@@ -110,7 +110,11 @@ struct OrbitWebContentSurface: View {
                 : (activePeekRequest != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring),
             value: activePeekRequest?.id
         )
-        .animation(reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.map(\.id))
+        // Cards move as a split gains or loses one. A tab shown alone replaces the one before it at once, which
+        // would show through it otherwise.
+        .animation(
+            reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.count > 1 ? shownCards.map(\.id) : []
+        )
         .onChange(of: canAcceptSplitDrop) { _, allowed in
             if !allowed {
                 activeSplitDropEdge = nil

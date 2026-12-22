@@ -161,6 +161,9 @@
     "Archive Tabs" : {
 
     },
+    "Arrange Tabs By" : {
+
+    },
     "Ask anything, @ for tabs" : {
 
     },
@@ -228,6 +231,15 @@
 
     },
     "Click to hide. Drag to select more." : {
+
+    },
+    "Close Other Tabs" : {
+
+    },
+    "Close Tabs Below" : {
+
+    },
+    "Close Tabs to the Right" : {
 
     },
     "Closed tab" : {
@@ -396,6 +408,9 @@
 
     },
     "more" : {
+
+    },
+    "Move Tab to New Window" : {
 
     },
     "Moving chat" : {

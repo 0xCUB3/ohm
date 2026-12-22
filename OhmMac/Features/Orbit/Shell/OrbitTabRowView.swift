@@ -249,7 +249,8 @@ private struct OrbitTabCellView: View {
                 tab: tab,
                 space: space,
                 model: model,
-                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
+                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) },
+                isInStrip: centered
             )
             if centered {
                 Divider()
@@ -399,7 +400,9 @@ struct OrbitTabRowView: View {
         .background {
             if isActive || isPartOfActiveSplit {
                 if layoutMode == .topbar {
-                    Capsule().fill(.background)
+                    OrbitSelectedTabPill()
+                        .transition(
+                            .asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
                 } else {
                     OrbitSidebarActiveTabBackground()
                 }
@@ -615,6 +618,7 @@ struct OrbitPinnedTab: View {
     let space: SpaceModel
     let model: BrowserRootModel
     let selected: Bool
+    var isInTrack = false
     @State private var hovered = false
     @State private var dropEdge: OrbitTabDropEdge?
 
@@ -626,7 +630,13 @@ struct OrbitPinnedTab: View {
         } label: {
             OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
                 .frame(width: 34, height: 30)
-                .background(.primary.opacity(selected ? 0.13 : hovered ? 0.07 : 0), in: Capsule())
+                .background {
+                    if selected && isInTrack {
+                        OrbitSelectedTabPill()
+                    } else {
+                        Capsule().fill(.primary.opacity(selected ? 0.13 : hovered ? 0.07 : 0))
+                    }
+                }
                 .contentShape(Rectangle())
         }
         .frame(width: 37)
@@ -642,7 +652,7 @@ struct OrbitPinnedTab: View {
         .contextMenu {
             OrbitTabContextMenuContent(
                 tab: tab, space: space, model: model,
-                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) })
+                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }, isInStrip: true)
         }
         .overlay(alignment: dropEdge == .after ? .trailing : .leading) {
             if dropEdge != nil { OrbitTabInsertionLine(orientation: .vertical) }
@@ -729,7 +739,7 @@ struct OrbitInlineSplitTabRowView: View {
         let shape =
             layoutMode == .sidebar
             ? OrbitSidebarMetrics.rowShape
-            : RoundedRectangle(cornerRadius: OrbitTokens.tabCornerRadius, style: .continuous)
+            : RoundedRectangle(cornerRadius: OrbitTokens.controlHeight / 2, style: .continuous)
         HStack(spacing: 0) {
             ForEach(Array(members.enumerated()), id: \.element.id) { index, member in
                 if index > 0 {
@@ -753,11 +763,7 @@ struct OrbitInlineSplitTabRowView: View {
                 if layoutMode == .sidebar {
                     OrbitSidebarActiveTabBackground()
                 } else {
-                    shape
-                        .fill(Color.primary.opacity(0.08))
-                        .overlay {
-                            shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.65), lineWidth: 0.5)
-                        }
+                    OrbitSelectedTabPill()
                 }
             } else if layoutMode == .topbar {
                 shape
@@ -811,6 +817,10 @@ struct OrbitTabContextMenuContent: View {
     let space: SpaceModel
     let model: BrowserRootModel
     let onClose: () -> Void
+    /// Whether the tabs lie beside each other rather than under each other.
+    var isInStrip = false
+
+    @Environment(\.browserMacWindows) private var windows
 
     private var isSpaceLocked: Bool {
         model.spaceAccess.isLocked(space)
@@ -955,6 +965,8 @@ struct OrbitTabContextMenuContent: View {
                 }
 
                 moveToSpaceMenu
+                moveToWindowButton
+                arrangeMenu
 
                 if let adBlockAction {
                     Divider()
@@ -983,9 +995,65 @@ struct OrbitTabContextMenuContent: View {
                 } label: {
                     Label("Close Tab", systemImage: "xmark")
                 }
+                closeButton(
+                    "Close Other Tabs", systemImage: "xmark.square",
+                    tabs: OrbitTabActions.otherTabs(than: tab, in: space, model: model))
+                closeButton(
+                    isInStrip ? "Close Tabs to the Right" : "Close Tabs Below",
+                    systemImage: isInStrip
+                        ? "rectangle.trailinghalf.inset.filled.arrow.trailing" : "rectangle.bottomhalf.inset.filled",
+                    tabs: OrbitTabActions.tabs(after: tab, in: space, model: model))
             }
             .labelStyle(.titleAndIcon)
         }
+    }
+
+    private func closeButton(
+        _ title: LocalizedStringKey, systemImage: String, tabs: [TabStateModel]
+    ) -> some View {
+        Button(title, systemImage: systemImage, role: .destructive) {
+            guard !isSpaceLocked else { return }
+            OrbitTabActions.close(tabs, keeping: tab, in: space, model: model)
+        }
+        .disabled(tabs.isEmpty)
+    }
+
+    @ViewBuilder
+    private var moveToWindowButton: some View {
+        if let windows, tab.placement == .current, !model.browser.isPrivateBrowsing {
+            let neighbor = OrbitTabActions.neighbor(of: tab, in: space, model: model)
+            Button("Move Tab to New Window", systemImage: "macwindow.badge.plus") {
+                guard !isSpaceLocked, let neighbor else { return }
+                // The window the tab leaves goes on with the one beside it.
+                if tab.id == model.browser.shownTab?.id {
+                    model.browser.selectTab(neighbor.id)
+                    model.pages.select()
+                }
+                windows.openNewWindow(
+                    moving: BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID),
+                    from: model.browser.windowID)
+            }
+            .disabled(neighbor == nil)
+        }
+    }
+
+    private var arrangeMenu: some View {
+        Menu("Arrange Tabs By", systemImage: "arrow.up.arrow.down") {
+            ForEach(TabArrangement.all, id: \.self) { arrangement in
+                Button {
+                    guard !isSpaceLocked else { return }
+                    model.browser.arrangeTabs(by: arrangement, matching: spaceAssignment)
+                } label: {
+                    Label {
+                        Text(arrangement.title)
+                    } icon: {
+                        Image(systemName: arrangement.symbol)
+                    }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        .disabled(OrbitTabActions.openTabs(in: space, model: model).count < 2)
     }
 
     @ViewBuilder
@@ -1068,6 +1136,55 @@ enum OrbitTabActions {
     static func engineHelp(title: String, engineBadge: EngineKind?) -> String? {
         guard let engineBadge else { return nil }
         return String(localized: "\(title) (\(String(localized: engineBadge.title)))")
+    }
+
+    /// The Space's open tabs in the order the strip and the sidebar list them, folders taken apart. A Start Page
+    /// has a place only while it shows, after the others.
+    static func openTabs(in space: SpaceModel, model: BrowserRootModel) -> [TabStateModel] {
+        func tabs(in rows: [SidebarRow]) -> [TabStateModel] {
+            rows.flatMap { row in
+                row.kind.opensList
+                    ? tabs(in: space.sidebar.inside(row.id).rows)
+                    : (row.members.isEmpty ? [row.id] : row.members).compactMap(space.shownTab)
+            }
+        }
+        let listed = tabs(in: space.sidebar.section(.current).rows)
+        let ids = Set(listed.map(\.id))
+        return listed + model.browser.shownCards.filter { $0.placement == .current && !ids.contains($0.id) }
+    }
+
+    /// Every open tab but `tab` and the ones split with it, which only go together.
+    static func otherTabs(than tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) -> [TabStateModel] {
+        openTabs(in: space, model: model).filter { !isTogether($0, tab) }
+    }
+
+    static func tabs(after tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) -> [TabStateModel] {
+        let open = openTabs(in: space, model: model)
+        guard let last = open.lastIndex(where: { isTogether($0, tab) }) else { return [] }
+        return Array(open[(last + 1)...])
+    }
+
+    /// The tab beside `tab`, the next one first.
+    static func neighbor(of tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) -> TabStateModel? {
+        let open = openTabs(in: space, model: model)
+        guard let index = open.firstIndex(where: { $0.id == tab.id }) else { return nil }
+        return index + 1 < open.count ? open[index + 1] : index > 0 ? open[index - 1] : nil
+    }
+
+    private static func isTogether(_ tab: TabStateModel, _ other: TabStateModel) -> Bool {
+        tab.id == other.id || (other.splitGroupID != nil && tab.splitGroupID == other.splitGroupID)
+    }
+
+    /// Closes `tabs` together, showing `kept` in place of one of them. A Start Page among them goes with that.
+    static func close(
+        _ tabs: [TabStateModel], keeping kept: TabStateModel, in space: SpaceModel, model: BrowserRootModel
+    ) {
+        guard !tabs.isEmpty else { return }
+        if tabs.contains(where: { $0.id == model.browser.shownTab?.id }) { model.browser.selectTab(kept.id) }
+        _ = model.browser.closeTabs(
+            tabs.filter { !$0.isStartPage }.map(\.id), matching: BrowserSpaceRuntimeAssignment(space: space))
+        model.pages.reconcile()
+        model.pages.select()
     }
 
     static func close(tab: TabStateModel, in space: SpaceModel, model: BrowserRootModel) {

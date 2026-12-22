@@ -270,6 +270,18 @@ final class BrowserMacWindows {
         application.startPageWindowIDs = []
     }
 
+    /// Moves a tab and its live page from the window `source` to a window of its own.
+    func openNewWindow(moving item: BrowserTabDragItem, from source: UUID) {
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: source)
+        let coordinator = application.windowCoordinator
+        guard coordinator.model(for: request) != nil else { return }
+        guard coordinator.move(item, from: source, to: request.id) else {
+            coordinator.closeWindow(request.id)
+            return
+        }
+        open(request, activation: .key)
+    }
+
     func openPrivateWindow() {
         guard !bringForwardOpenWindow(of: .private) else { return }
         let privatePages = application.privatePages

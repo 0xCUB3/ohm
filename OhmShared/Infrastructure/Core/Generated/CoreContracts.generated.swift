@@ -4093,6 +4093,12 @@ struct ArchivedTabState: Equatable, Sendable {
     }
 }
 
+struct ArrangeTabs: Intent, SessionIntent, Equatable, Sendable {
+    let workspaceID: UUID
+    let spaceID: UUID
+    let arrangement: TabArrangement
+}
+
 struct AskAboutPage: Equatable, Sendable {
 }
 
@@ -50725,6 +50731,60 @@ struct SyncStagingFailure: Hashable, Sendable {
         init(name: String, title: LocalizedStringResource) {
             self.name = name
             self.title = title
+        }
+    }
+}
+
+/// The members of the core's `TabArrangement`. A member's wire tag is its index in `all`.
+/// Core-only behavior, not emitted: `key`.
+struct TabArrangement: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var title: LocalizedStringResource { facts.title }
+    var symbol: String { facts.symbol }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, title: LocalizedStringResource, symbol: String) {
+        self.tag = tag
+        facts = Facts(name: name, title: title, symbol: symbol)
+    }
+
+    static let byTitle = TabArrangement(
+        tag: 0,
+        name: "title",
+        title: LocalizedStringResource("Title"),
+        symbol: "textformat"
+    )
+    static let byWebsite = TabArrangement(
+        tag: 1,
+        name: "website",
+        title: LocalizedStringResource("Website"),
+        symbol: "globe"
+    )
+
+    static let all: [TabArrangement] = [byTitle, byWebsite]
+
+    static func named(_ name: String?) -> TabArrangement? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: TabArrangement, rhs: TabArrangement) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let title: LocalizedStringResource
+        let symbol: String
+
+        init(name: String, title: LocalizedStringResource, symbol: String) {
+            self.name = name
+            self.title = title
+            self.symbol = symbol
         }
     }
 }

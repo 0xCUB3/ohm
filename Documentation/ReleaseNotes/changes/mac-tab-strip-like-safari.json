@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "mac-separate-tabs-capsule",
+      "category": "improved",
+      "message": "Separate tabs on the Mac lie in one gray capsule with the selected tab raised out of it, so you can see at a glance which tab is open.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "mac-tabs-switch-at-once",
+      "category": "improved",
+      "message": "Switching tabs on the Mac moves the selection at once, and a new tab slides in from the side with its title.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

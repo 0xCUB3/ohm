@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-tab-menu-close-move-arrange",
+      "category": "new",
+      "message": "A tab's menu on the Mac can close the other tabs or the ones after it, move the tab to a new window, and arrange your tabs by title or website.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

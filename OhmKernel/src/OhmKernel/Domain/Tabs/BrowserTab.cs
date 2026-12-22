@@ -22,6 +22,12 @@ public sealed class BrowserTab {
     public string? Url => State.Url;
     public string Title => State.Title;
     public string? CustomTitle => State.CustomTitle;
+    public string DisplayTitle => State.DisplayTitle;
+    /// The site the tab's page is on, without the `www.` in front of it, or
+    /// null without a page.
+    public string? Site => Uri.TryCreate(State.Url, UriKind.Absolute, out var address) && address.IdnHost is { Length: > 0 } host
+        ? host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? host[4..] : host
+        : null;
     public string? SavedUrl => State.SavedUrl;
     public TabPlacement Placement => State.Placement;
     public Guid? FolderId => State.FolderId;

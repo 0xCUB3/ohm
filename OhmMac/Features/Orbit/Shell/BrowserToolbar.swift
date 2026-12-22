@@ -413,7 +413,8 @@ struct BrowserLocationButton: View {
             if compact, let tab = model.browser.shownTab, let space = model.browser.shownSpace {
                 OrbitTabContextMenuContent(
                     tab: tab, space: space, model: model,
-                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
+                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) },
+                    isInStrip: true
                 )
                 if !model.selectedSpaceIsLocked {
                     Divider()
@@ -581,5 +582,6 @@ struct BrowserCustomizeToolbarButton: View {
         Button("Customize Toolbar…", systemImage: "rectangle.topthird.inset.filled") {
             NSApp.keyWindow?.runToolbarCustomizationPalette(nil)
         }
+        .labelStyle(.titleAndIcon)
     }
 }

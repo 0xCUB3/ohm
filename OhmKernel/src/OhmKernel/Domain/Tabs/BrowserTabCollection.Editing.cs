@@ -39,6 +39,31 @@ public sealed partial class BrowserTabCollection {
         return true;
     }
 
+    /// Puts the open tabs of each folder, and those in none, in `arrangement`'s
+    /// order. A split goes by its first card and keeps its cards together. The
+    /// tabs of a folder trade places with each other alone, so what lies
+    /// between them stays there, a folder placed before one of them included.
+    public void ArrangeOpenTabs(TabArrangement arrangement, DateTimeOffset now) {
+        var original = tabs.ToArray();
+        foreach (var level in original.Where(tab => tab.Placement == TabPlacement.Current).GroupBy(tab => tab.FolderId)) {
+            List<List<BrowserTab>> runs = [];
+            foreach (var tab in level) {
+                if (runs is [.., var last] && tab.SplitGroupId is { } split && last[0].SplitGroupId == split) last.Add(tab);
+                else runs.Add([tab]);
+            }
+            var placed = runs.Zip(arrangement.Order(runs)).ToDictionary(pair => pair.First[0].Id, pair => pair.Second);
+            var members = level.Select(tab => tab.Id).ToHashSet();
+            BrowserTab[] arranged = [.. tabs.SelectMany(tab =>
+                members.Contains(tab.Id) ? placed.GetValueOrDefault(tab.Id) ?? [] : [tab])];
+            FolderState[] anchored = [.. folders.Select(folder => folder.OrderAnchorTabId is { } anchor
+                && runs.Find(run => run.Exists(tab => tab.Id == anchor)) is { } run
+                    ? folder with { OrderAnchorTabId = placed[run[0].Id][0].Id } : folder)];
+            tabs.Clear(); tabs.AddRange(arranged); folders.Clear(); folders.AddRange(anchored);
+        }
+        foreach (var (tab, index) in tabs.Select((tab, index) => (tab, index)))
+            if (original[index] != tab) tab.MarkPosition(now);
+    }
+
     /// Joins the tab to the split of `targetId`, or to a new split `newGroup`
     /// with it, at member `memberIndex`. Refused with `AlreadyInSplit` for a
     /// tab named to join itself, `CannotPinSplit` for a target whose section
