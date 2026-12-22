@@ -174,6 +174,10 @@ struct OrbitTabFaviconView: View {
             } else if let emoji = tab.emojiIcon {
                 Text(verbatim: emoji)
                     .font(.system(size: size * 0.78))
+            } else if tab.isStartPage {
+                Image(systemName: tab.symbol)
+                    .font(.system(size: size * 0.84))
+                    .foregroundStyle(.secondary)
             } else if tab.nativeView == nil, !tab.symbol.isEmpty, tab.symbol != "globe",
                 !tab.symbol.hasPrefix(TabIconMode.emojiPrefix)
             {
@@ -181,10 +185,9 @@ struct OrbitTabFaviconView: View {
                     .font(.system(size: size * 0.68, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if tab.nativeView == nil, let host = tab.address?.host(),
-                let initial = host.split(separator: ".").first(where: { $0 != "www" })?.first
+                let name = host.split(separator: ".").first(where: { $0 != "www" })
             {
-                Text(verbatim: initial.uppercased())
-                    .font(.system(size: size * 0.78))
+                OrbitSiteLetterTile(name: String(name), size: size)
             } else {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: size * 0.68, weight: .medium))

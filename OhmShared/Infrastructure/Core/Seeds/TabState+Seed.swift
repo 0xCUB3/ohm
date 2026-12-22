@@ -5,7 +5,7 @@ extension TabState.Seed {
 
     /// The title and symbol a Start Page tab wears.
     static let startPageTitle = "Start Page"
-    static let startPageSymbol = "flag.fill"
+    static let startPageSymbol = "star"
 
     // MARK: - Initializers
 

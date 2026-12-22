@@ -17,11 +17,7 @@ struct OrbitPasswordSiteIcon: View {
                 // Many icons are dark on nothing, which a dark card would swallow.
                 image.resizable().interpolation(.high).scaledToFit().background(.white)
             } else {
-                Text(verbatim: String(item.title.first ?? "•").localizedUppercase)
-                    .font(.system(size: size * 0.55, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.gray)
+                OrbitSiteLetterTile(name: item.title, size: size)
             }
         }
         .frame(width: size, height: size)
