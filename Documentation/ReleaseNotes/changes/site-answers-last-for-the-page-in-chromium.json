@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "id": "site-answers-last-for-the-page-in-chromium",
-      "category": "improved",
-      "message": "On Chromium pages too, an answer you give a website without saving it lasts until the page reloads or you leave it, and it never reaches other tabs or blocks the site later."
-    }
-  ]
-}

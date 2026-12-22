@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "id": "prune-app-code-nothing-calls",
-      "category": "internal",
-      "message": "Remove password models the new Passwords screens replaced, app code nothing calls, and text no screen shows."
-    }
-  ]
-}

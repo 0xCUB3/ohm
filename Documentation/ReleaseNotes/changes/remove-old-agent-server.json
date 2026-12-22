@@ -1,9 +1,0 @@
-{
-  "entries": [
-    {
-      "id": "remove-old-agent-server",
-      "category": "internal",
-      "message": "Remove the agent server the ohm command replaced, which nothing could turn on, with its helper, its core state and its Stop All Agents menu item."
-    }
-  ]
-}
