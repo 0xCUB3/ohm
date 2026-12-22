@@ -8,22 +8,7 @@ extension BrandColor {
     // each as a tincture.
     static let ink = Tincture.ink.color
     static let indigo = Tincture.indigo.color
-    static let ocean = Tincture.ocean.color
-    static let sky = Tincture.sky.color
-    static let teal = Tincture.teal.color
-    static let sage = Tincture.sage.color
-    static let gold = Tincture.gold.color
-    static let ember = Tincture.ember.color
-    static let rose = Tincture.rose.color
-    static let sand = Tincture.sand.color
     static let folderDefault = BrandColor(red: 0.43, green: 0.48, blue: 0.54, alpha: 1)
-
-    // MARK: - Variables
-
-    /// The tone that reads best over this one solid color.
-    var foregroundTone: BrowserSpaceForegroundTone {
-        ColorPalette(colors: [self]).foregroundTone(strength: 1, readabilityFade: 0, system: .light)
-    }
 
     // MARK: - Initializers
 

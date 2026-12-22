@@ -10,19 +10,11 @@ extension OhmCharge {
 
     // MARK: - Initializers
 
-    static func heraldic(_ symbol: OhmSymbol) -> OhmCharge {
-        OhmCharge(kind: .heraldic, symbol: symbol, text: nil, style: nil)
-    }
-
     static func system(_ name: String) -> OhmCharge {
         OhmCharge(kind: .system, symbol: nil, text: name, style: nil)
     }
 
     static func emoji(_ emoji: String) -> OhmCharge {
         OhmCharge(kind: .emoji, symbol: nil, text: emoji, style: nil)
-    }
-
-    static func monogram(_ letters: String, _ style: OhmMonogramStyle) -> OhmCharge {
-        OhmCharge(kind: .monogram, symbol: nil, text: letters, style: style)
     }
 }

@@ -2,13 +2,6 @@ import Foundation
 
 /// A scheme as the starting point of a Space's look.
 extension SpaceScheme {
-    // MARK: - Actions - Lookup
-
-    /// The scheme a look started from, by the name its ohm recorded.
-    static func startingPoint(of branding: SpaceBranding) -> SpaceScheme? {
-        all.first { $0.name == branding.ohm.startingPresetID }
-    }
-
     // MARK: - Actions - Looks
 
     /// `branding` wearing the scheme's sidebar: its colors, gradient, strength,
