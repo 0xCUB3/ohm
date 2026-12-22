@@ -50,7 +50,6 @@ struct BrowserMacWindowScene: View {
             shortcuts: shortcuts
         )
         .frame(
-            minWidth: BrowserMacWindowKind.browserMinimumContentSize.width,
             idealWidth: BrowserMacWindowKind.browserContentSize.width,
             maxWidth: .infinity,
             minHeight: BrowserMacWindowKind.browserMinimumContentSize.height,

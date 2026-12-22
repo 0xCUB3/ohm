@@ -119,6 +119,7 @@ final class BrowserWindowToolbar: NSObject {
             arrange(arrangement.items(showing: shownExtensions))
         }
         for item in toolbar.items { refresh(item) }
+        limitPage()
         // What it shows is gone, or its Space has locked.
         if let popover {
             let kind = BrowserToolbarItem.named(popover.name, in: state)
@@ -126,7 +127,24 @@ final class BrowserWindowToolbar: NSObject {
         }
     }
 
+    /// Lets Ask give up its width before the page above which the address field is.
+    private func limitPage() {
+        let page = (askSplit?.delegate as? NSSplitViewController)?.splitViewItems.first
+        let width =
+            state.style == .items
+            ? BrowserToolbarState.minimumPageWidth(besideSidebar: state.showsSidebar)
+            : NSSplitViewItem.unspecifiedDimension
+        if let page, page.minimumThickness != width { page.minimumThickness = width }
+    }
+
     private func refresh(_ item: NSToolbarItem) {
+        // The space that sets the Ask button apart has nothing to set apart where a window has no Ask.
+        if item.itemIdentifier == .space, item === toolbar.items.dropLast().last,
+            toolbar.items.last?.itemIdentifier.rawValue == BrowserToolbarArrangement.askToggle
+        {
+            if item.isHidden == state.hasAsk { withoutAnimation { item.isHidden = !state.hasAsk } }
+            return
+        }
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
         let isHidden = !kind.isShown(state)
         if item.isHidden != isHidden { withoutAnimation { item.isHidden = isHidden } }

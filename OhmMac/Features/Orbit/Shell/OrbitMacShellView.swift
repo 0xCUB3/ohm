@@ -4,6 +4,11 @@ import SwiftUI
 
 /// The window owns the chrome. The same page stays mounted when either pane changes.
 struct OrbitMacShellView: View {
+    // MARK: - Static Variables
+
+    private static let minimumAskWidth: CGFloat = 270
+    private static let minimumSidebarWidth: CGFloat = 210
+
     // MARK: - Variables
 
     let model: BrowserRootModel
@@ -368,7 +373,7 @@ struct OrbitMacShellView: View {
         return
             rootShellStack
             .environment(model)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: stylesWindow ? minimumWidth : nil, maxWidth: .infinity, maxHeight: .infinity)
             // The hosted window's titlebar is transparent and takes no toolbar background of its own.
             .background {
                 (tint ?? .clear).ignoresSafeArea()
@@ -494,6 +499,19 @@ struct OrbitMacShellView: View {
         stylesWindow && !isContentFullscreen && !isReaderFocusMode && !layout.showsSidebar
     }
 
+    /// How narrow the page may get beside Ask.
+    private var minimumPageWidth: CGFloat {
+        usesToolbar ? BrowserToolbarState.minimumPageWidth(besideSidebar: showsSidebar) : 0
+    }
+
+    /// How narrow the window may get: with Ask open, no narrower than leaves the address readable above the page.
+    private var minimumWidth: CGFloat {
+        let minimum = BrowserMacWindowKind.browserMinimumContentSize.width
+        guard usesToolbar, isAskDrawerVisible else { return minimum }
+        let sidebar = showsSidebar ? max(Self.minimumSidebarWidth, detailFrame.minX) : 0
+        return max(minimum, sidebar + minimumPageWidth + 1 + Self.minimumAskWidth)
+    }
+
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
         actions.toggleSidebar = toggleSidebarLayout
         actions.setLayout = { layout = $0 }
@@ -544,8 +562,9 @@ struct OrbitMacShellView: View {
                     if layout.showsSidebar { sidebarActions }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .frame(minWidth: layout.showsSidebar ? 256 : 210)
-                .navigationSplitViewColumnWidth(min: layout.showsSidebar ? 256 : 210, ideal: 256, max: 420)
+                .frame(minWidth: layout.showsSidebar ? 256 : Self.minimumSidebarWidth)
+                .navigationSplitViewColumnWidth(
+                    min: layout.showsSidebar ? 256 : Self.minimumSidebarWidth, ideal: 256, max: 420)
             } detail: {
                 browserDetail
             }
@@ -695,7 +714,7 @@ struct OrbitMacShellView: View {
                     onCloseDrawer: { closeAskDrawer() }
                 )
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .inspectorColumnWidth(min: 300, ideal: askDrawerWidth, max: 640)
+                .inspectorColumnWidth(min: Self.minimumAskWidth, ideal: askDrawerWidth, max: 640)
                 .accessibilityIdentifier("orbit-ask-drawer")
                 .background {
                     OrbitShellDrawerAnchorView { askDrawerAnchor.view = $0 }
@@ -767,10 +786,19 @@ struct OrbitMacShellView: View {
             showsAskDrawer = shown
             return
         }
-        if !shown, let width = askDrawerAnchor.view?.bounds.width, width >= 300 { askDrawerWidth = width }
+        let width = detailFrame.width
+        let change: CGFloat
+        if shown {
+            change = max(minimumPageWidth, width - askDrawerWidth - 1) - width
+        } else {
+            let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? askDrawerWidth
+            // A window with no room for Ask's own width says nothing about the width the person wants.
+            if ask >= Self.minimumAskWidth, width > minimumPageWidth + 1 { askDrawerWidth = ask }
+            change = ask + 1
+        }
         askDrawerTarget = shown
         Task {
-            await page.settle(widthChange: (askDrawerWidth + 1) * (shown ? -1 : 1)) {
+            await page.settle(widthChange: change) {
                 showsAskDrawer = shown
                 askDrawerTarget = nil
             }

@@ -113,9 +113,13 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: window), field)
         }
         // Beside a pane it shrinks only once nothing but the sidebar's button and the overflow menu are left.
-        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 520), 256)
-        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 420), 224)
-        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 320), 124)
+        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 420), 228)
+        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 244, besideSidebar: true), 172)
+        // With Ask open the page never gets that narrow.
+        for besideSidebar in [false, true] {
+            let page = BrowserToolbarState.minimumPageWidth(besideSidebar: besideSidebar)
+            XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: page, besideSidebar: besideSidebar), 256)
+        }
     }
 
     /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.

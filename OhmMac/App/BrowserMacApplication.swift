@@ -401,10 +401,7 @@ final class BrowserMacApplication {
         .environment(vault)
         .environment(privateBrowser.core)
         .environment(privateBrowser.core.engines)
-        .frame(
-            minWidth: BrowserMacWindowKind.browserMinimumContentSize.width,
-            minHeight: BrowserMacWindowKind.browserMinimumContentSize.height
-        )
+        .frame(minHeight: BrowserMacWindowKind.browserMinimumContentSize.height)
         .preferredColorScheme(.dark)
         .environment(\.filterListUpdater, filterLists)
         .background(

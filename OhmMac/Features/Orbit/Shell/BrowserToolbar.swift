@@ -53,7 +53,7 @@ final class BrowserToolbarState {
 
     /// How wide the address field is, or in Compact the tabs around it, which take what the buttons leave.
     var locationWidth: CGFloat {
-        let field = Self.fieldWidth(besidePageOf: pageWidth)
+        let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
         let tabs = OrbitTopbarView(model: model, compact: true)
         guard layout.inline && tabs.supportsInlineEditing else { return field }
         let leading: CGFloat = model.browser.spaceModels.count > 1 && !showsSidebar ? 345 : 290
@@ -93,11 +93,23 @@ final class BrowserToolbarState {
 
     // MARK: - Actions - Layout
 
+    /// What the toolbar keeps beside the address field when all else is in its overflow menu: that menu, and the
+    /// window's own buttons and the sidebar's where no sidebar holds them.
+    private nonisolated static func gutter(besideSidebar: Bool) -> CGFloat { besideSidebar ? 72 : 192 }
+
+    /// The least width an address is readable in.
+    private nonisolated static let minimumFieldWidth: CGFloat = 256
+
+    /// How wide the page stays while Ask and the window get narrower, for the field above it.
+    nonisolated static func minimumPageWidth(besideSidebar: Bool) -> CGFloat {
+        minimumFieldWidth + gutter(besideSidebar: besideSidebar)
+    }
+
     /// Safari's width for the address field: 41% of the width it is centered in, and no less than reads as an
-    /// address. Buttons go to the overflow menu before it gets narrower, until only the window's own buttons, the
-    /// sidebar's and that menu are left beside it. A field any wider than that would go there itself.
-    nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
-        min(max(256, (width * 0.41).rounded(.up)), max(96, width - 196))
+    /// address. Buttons go to the overflow menu before it gets narrower. A field any wider than what is left
+    /// beside that menu would go there itself.
+    nonisolated static func fieldWidth(besidePageOf width: CGFloat, besideSidebar: Bool = false) -> CGFloat {
+        min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter(besideSidebar: besideSidebar)))
     }
 
     // MARK: - Mutators
