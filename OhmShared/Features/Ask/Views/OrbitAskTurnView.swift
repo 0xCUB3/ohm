@@ -38,6 +38,11 @@ struct OrbitAskTurnView: View {
     var hostAccessCommand: String? = nil
     var onRequestRemoteAccess: (() async -> (approved: Bool, message: String?))? = nil
     var showsShareButton: Bool = false
+    /// Who answers, as a failure names it.
+    var agentName: String = String(localized: "The agent")
+    var readyProviders: [BrowserAskProvider] = []
+    /// Switches the chat to a model and tries again.
+    var chooseModel: ((BrowserAskProvider, BrowserAskModel) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHoveringUser = false
@@ -348,20 +353,37 @@ struct OrbitAskTurnView: View {
     @ViewBuilder
     private var statusAndFootnotes: some View {
         switch turn.state {
-        case .running, .done:
+        case .running:
+            if turn.isReconnecting {
+                HStack(spacing: 6) {
+                    OrbitQuietProgressRing(size: 11)
+                    Text("Reconnecting…")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            }
+        case .done:
             EmptyView()
         case .failed(let message):
             let isRemoteAccessError = isRemoteAccessPermissionError(message)
+            let failure = AskFailure(message)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 11.5))
                         .foregroundStyle(OhmStatusTone.danger.color)
-                    Text(verbatim: message)
+                    Text(verbatim: isRemoteAccessError ? message : failure.sentence(naming: agentName))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
                         .textSelection(.enabled)
+                        .help(failure.details)
+                        .contextMenu {
+                            Button("Copy Details", systemImage: "doc.on.doc") {
+                                OrbitAskMarkdownView.copyString(failure.details)
+                            }
+                        }
                 }
                 if let accessRequestNote, !accessRequestNote.isEmpty {
                     Text(verbatim: accessRequestNote)
@@ -395,13 +417,7 @@ struct OrbitAskTurnView: View {
                         .controlSize(.small)
                         .disabled(isRequestingRemoteAccess)
                     }
-                    if let retry {
-                        Button("Retry", action: retry)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(retryBlocker != nil || isRequestingRemoteAccess)
-                            .help(retryBlocker ?? "")
-                    }
+                    if !isRemoteAccessError { remedyButton(for: failure) }
                     if isRemoteAccessError, let hostAccessCommand {
                         Button {
                             OrbitAskMarkdownView.copyString(hostAccessCommand)
@@ -419,10 +435,6 @@ struct OrbitAskTurnView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help(hostAccessCommand)
-                    } else if let onOpenSettings {
-                        Button("Open Settings", action: onOpenSettings)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                     }
                 }
             }
@@ -465,6 +477,53 @@ struct OrbitAskTurnView: View {
                 onRevealPath: isRemoteTurn ? nil : onRevealMemoryPath,
                 onForgetMemory: onForgetMemory
             )
+        }
+    }
+}
+
+// MARK: - Failure Remedies
+
+extension OrbitAskTurnView {
+    /// The one button that fits: signing in happens on the Mac that runs the agent, and another model only helps
+    /// where there is one.
+    @ViewBuilder
+    private func remedyButton(for failure: AskFailure) -> some View {
+        if failure.remedy == .signIn, !isRemoteHost, let onOpenSettings {
+            Button("Sign In", action: onOpenSettings)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        } else if failure.remedy == .chooseAnotherModel, retry != nil, let chooseModel, !readyProviders.isEmpty {
+            Menu("Choose Another Model") {
+                ForEach(readyProviders) { provider in
+                    let models = ForEach(provider.models) { model in
+                        Button {
+                            chooseModel(provider, model)
+                        } label: {
+                            Label {
+                                Text(verbatim: model.title)
+                            } icon: {
+                                OrbitProviderIcon.menuImage(providerID: provider.id, fallbackSymbol: provider.symbol)
+                            }
+                        }
+                    }
+                    if provider.models.count > 8 {
+                        Menu(provider.title, systemImage: provider.symbol) { models.labelStyle(.titleAndIcon) }
+                    } else {
+                        Section(provider.title) { models }
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .fixedSize()
+        } else if let retry {
+            Button("Try Again", action: retry)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(retryBlocker != nil)
+                .help(retryBlocker ?? "")
         }
     }
 }
@@ -801,7 +860,15 @@ extension OrbitAskTurnView {
             onRequestRemoteAccess: remoteHostID.map { hostID in
                 { await ask.requestRemoteAskAccess(for: hostID) }
             },
-            showsShareButton: showsShareButton
+            showsShareButton: showsShareButton,
+            agentName: ask.provider(turn.providerID ?? thread.providerID, for: remoteHostID)?.title
+                ?? String(localized: "The agent"),
+            readyProviders: ask.providers(for: remoteHostID).filter(\.isReady),
+            chooseModel: { provider, model in
+                ask.setModel(
+                    providerID: provider.id, modelID: model.id, effortID: model.defaultEffortID, for: threadID)
+                ask.retry(turnID, in: threadID)
+            }
         )
     }
 }

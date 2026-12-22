@@ -147,6 +147,72 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(reopened.thread(thread.id)?.turns.count, 2)
     }
 
+    func testAFailureSaysWhoFailedAndWhatHelps() {
+        let cases: [(String, AskFailure.Remedy, Bool)] = [
+            ("Sign in to Claude Code with `claude auth login` or check Settings → Providers.", .signIn, false),
+            (#"API Error: 529 {"type":"overloaded_error","message":"Overloaded"}"#, .tryAgain, true),
+            ("stream disconnected before completion: error sending request", .tryAgain, true),
+            ("Claude AI usage limit reached|1766430000", .chooseAnotherModel, false),
+            (
+                "There's an issue with the selected model (x). It may not exist or you may not have access to it.",
+                .chooseAnotherModel, false
+            ),
+            ("posix_spawn failed for codex (2)", .tryAgain, false),
+        ]
+        for (message, remedy, passes) in cases {
+            let failure = AskFailure(message)
+            XCTAssertEqual(failure.remedy, remedy, message)
+            XCTAssertEqual(failure.passesByItself, passes, message)
+            XCTAssertTrue(failure.sentence(naming: "Codex").contains("Codex"), message)
+            XCTAssertEqual(failure.details, message)
+        }
+        let plain = "Claude Code reached the maximum number of tool steps before finishing."
+        XCTAssertEqual(AskFailure(plain).sentence(naming: "Claude Code"), plain)
+    }
+
+    @MainActor
+    func testAShortOutageTriesAgainThreeTimesWithoutRepeatingFinishedSteps() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json")),
+            reconnectDelays: [.zero, .zero, .zero])
+        await store.refreshProviders()
+        let id = store.startThread().id
+        store.send("Compare the fares", in: id)
+        func failRun() async {
+            await backend.waitForRun()
+            backend.emit(.failed("API Error: 529 Overloaded"))
+            backend.finishStream()
+        }
+
+        // Nothing done yet: the same prompt goes again, in the same turn.
+        await failRun()
+        await backend.waitForRun()
+        XCTAssertEqual(backend.requests.map(\.prompt), ["Compare the fares", "Compare the fares"])
+        // After a step, the agent goes on from it instead.
+        backend.emit(.stepStarted(id: "1", toolName: "browser_act"))
+        backend.emit(.stepFinished(id: "1", isError: false))
+        backend.emit(.failed("Connection error."))
+        backend.finishStream()
+        await backend.waitForRun()
+        XCTAssertEqual(backend.requests.last?.prompt, BrowserAskTurn.reconnectPrompt)
+        XCTAssertEqual(backend.requests.last?.priorTurns.last?.steps.map(\.id), ["1"])
+        XCTAssertEqual(store.thread(id)?.turns.count, 1)
+        XCTAssertEqual(store.thread(id)?.isRunning, true)
+
+        // The third new try is the last, and then the person hears of it.
+        backend.emit(.failed("Connection error."))
+        backend.finishStream()
+        await failRun()
+        await waitUntil { store.thread(id)?.isRunning == false }
+        XCTAssertEqual(store.thread(id)?.turns.last?.state, .failed("API Error: 529 Overloaded"))
+        XCTAssertEqual(backend.requests.count, 4)
+    }
+
     func testLegacyPageDoesNotChangeTheQuestion() throws {
         let data = Data(#"{"title":"Existing page","address":"https://example.org"}"#.utf8)
         let page = try JSONDecoder().decode(BrowserAskPageContext.self, from: data)

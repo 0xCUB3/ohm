@@ -416,6 +416,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var attachments: [BrowserAskAttachment] = []
     /// Whether a stopped turn was still running when Ohm quit or crashed, so it can go on from there.
     var endedByQuit = false
+    /// Whether the turn waits out a short outage before its agent tries again. Never saved.
+    var isReconnecting = false
 
     /// The active approval shown at the front of the turn's approval queue.
     var approval: BrowserAskApproval? {
@@ -474,10 +476,14 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     /// What Continue sends: the word itself in the chat, and what it means to the agent, whose session may have
     /// lost the last moments before Ohm quit.
     static var continuePrompt: String {
-        String(localized: "Continue") + contextMarker
-            + "Ohm quit while you were working on the previous request. Go on with it from the steps that finished, "
-            + "without repeating anything that already took effect. Pages may have changed, so look before you act."
+        String(localized: "Continue") + contextMarker + "Ohm quit while you were working on the previous request. "
+            + goOnInstruction
     }
+    /// What an agent that lost its connection between steps is told once it is back.
+    static let reconnectPrompt = "The connection dropped while you were working on this request. " + goOnInstruction
+    private static let goOnInstruction =
+        "Go on with it from the steps that finished, without repeating anything that already took effect. Pages may "
+        + "have changed, so look before you act."
     private static let contextMarker = "\n\n<!--orbit-context-->"
 
     /// Prompt text shown to the person, stripping any appended context block.
@@ -857,12 +863,13 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         guard let turn = turns.last else { return String(localized: "Ready") }
         switch turn.state {
         case .running:
+            if turn.isReconnecting { return String(localized: "Reconnecting…") }
             if let step = turn.steps.last(where: { !$0.isFinished }) {
                 return OrbitAskWorkSummary.liveStepSummary(for: step)
             }
             return Self.line(turn.reply) ?? String(localized: "Thinking…")
         case .failed(let message):
-            return Self.line(message) ?? turn.state.title
+            return AskFailure(message).sentence(naming: turn.modelTitle ?? String(localized: "The agent"))
         case .done:
             return Self.line(turn.reply) ?? turn.state.title
         case .stopped where turn.endedByQuit:
@@ -1055,9 +1062,9 @@ struct BrowserAskReadPage: Hashable, Sendable, Codable {
 struct BrowserAskTurnRequest: Sendable {
     let threadID: UUID
     let turnID: UUID
-    let prompt: String
+    var prompt: String
     /// Whether the prompt redirects the thread's running turn.
-    let steer: Bool
+    var steer: Bool
     let providerID: String?
     let modelID: String?
     let effortID: String?

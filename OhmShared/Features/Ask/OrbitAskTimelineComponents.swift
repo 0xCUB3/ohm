@@ -741,7 +741,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     private var hasDetails: Bool { turn.hasWorkLog }
 
     private var showsThinkingIndicator: Bool {
-        guard turn.state.isRunning else { return false }
+        guard turn.state.isRunning, !turn.isReconnecting else { return false }
         let hasReply = !turn.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasActiveStep = turn.steps.contains(where: Self.isActiveStep)
         return !hasReply && !hasActiveStep && turn.pendingApprovals.isEmpty

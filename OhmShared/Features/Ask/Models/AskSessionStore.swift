@@ -33,6 +33,8 @@ final class AskSessionStore {
     private static let remoteProgressLimit = 12
     /// How long to wait before each new try at a Mac that didn't answer; the last repeats.
     private static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+    /// How long a turn waits before each new try during a short outage.
+    static let reconnectDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(10)]
 
     // MARK: - Variables
 
@@ -158,6 +160,7 @@ final class AskSessionStore {
     /// The title being written for each thread. A title lands only while its entry is here.
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
+    @ObservationIgnored private let reconnectDelays: [Duration]
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
     /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
@@ -190,7 +193,8 @@ final class AskSessionStore {
 
     init(
         local: (any BrowserAskBackend)?, remote: any BrowserAskBackend, deviceLink: DeviceLinkSessionStore,
-        archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json")
+        archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json"),
+        reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) {
         self.local = local
         self.remote = remote
@@ -198,6 +202,7 @@ final class AskSessionStore {
         self.archive = archive
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
+        self.reconnectDelays = reconnectDelays
         Self.migrateWorkingShelfPreferenceIfNeeded()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
         // any remote memory receipts and legacy forgotten local receipts left
@@ -1199,26 +1204,33 @@ final class AskSessionStore {
             $0.leaseHeldByUser = false
         }
         beginLease(id)
-        let request = BrowserAskTurnRequest(
-            threadID: id, turnID: turn.id,
-            prompt: page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt,
-            steer: replaced != nil, providerID: turnProviderID,
-            modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
-            clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
-            remoteSessionID: thread.remoteSessionID, page: page,
-            boundTabID: thread.omitsPage ? nil : thread.boundTabID,
-            spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
-            personWords: (priorTurns.map(\.displayPrompt) + [prompt]).joined(separator: "\n"),
-            // Going on with a task is still about what the person asked before.
-            personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [prompt])
-                .joined(separator: "\n"))
-        let backend = backend(for: thread.hostDeviceID)
-        let events = backend.run(request)
+        start(
+            BrowserAskTurnRequest(
+                threadID: id, turnID: turn.id,
+                prompt: page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt,
+                steer: replaced != nil, providerID: turnProviderID,
+                modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
+                clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
+                remoteSessionID: thread.remoteSessionID, page: page,
+                boundTabID: thread.omitsPage ? nil : thread.boundTabID,
+                spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
+                personWords: (priorTurns.map(\.displayPrompt) + [prompt]).joined(separator: "\n"),
+                // Going on with a task is still about what the person asked before.
+                personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [prompt])
+                    .joined(separator: "\n")))
+    }
+
+    /// Runs `request`, waiting out short outages of this Mac's agents. A paired Mac waits out its own.
+    private func start(_ request: BrowserAskTurnRequest, tries: Int = 0) {
+        let id = request.threadID
+        let turnID = request.turnID
+        let events = backend(for: request.hostDeviceID).run(request)
         let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
-            self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turn.id, in: id)
+            self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turnID, in: id)
         }
         activeDeltaBatchers[id] = batcher
-        running[turn.id] = Task { [weak self] in
+        running[turnID] = Task { [weak self] in
+            var delay: Duration?
             defer {
                 batcher.cancel()
                 if self?.activeDeltaBatchers[id] === batcher {
@@ -1227,19 +1239,60 @@ final class AskSessionStore {
             }
             for await event in events {
                 guard !Task.isCancelled else { return }
+                guard delay == nil else { continue }
                 switch event {
+                case .failed(let message)
+                where request.hostDeviceID == nil && AskFailure(message).passesByItself:
+                    batcher.flushNow()
+                    delay = self?.reconnectDelays.dropFirst(tries).first
+                    if delay == nil { self?.apply(event, to: turnID, in: id) }
                 case .textDelta(let text):
                     batcher.appendText(text)
                 case .reasoningDelta(let text):
                     batcher.appendReasoning(text)
                 default:
                     batcher.flushNow()
-                    self?.apply(event, to: turn.id, in: id)
+                    self?.apply(event, to: turnID, in: id)
                 }
             }
             batcher.flushNow()
-            self?.finish(turn.id, in: id)
+            guard let delay else {
+                self?.finish(turnID, in: id)
+                return
+            }
+            self?.setTurn(turnID, in: id) {
+                $0.isReconnecting = true
+                Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
+            }
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.reconnect(request, tries: tries + 1)
         }
+    }
+
+    /// Runs `request` again after an outage: from the start when its agent had done nothing yet, and otherwise from
+    /// its finished steps, so nothing it did happens twice.
+    private func reconnect(_ request: BrowserAskTurnRequest, tries: Int) {
+        guard let turn = thread(request.threadID)?.runningTurn, turn.id == request.turnID else { return }
+        var request = request
+        request.steer = false
+        if !turn.steps.isEmpty {
+            var history = turn
+            history.state = .stopped
+            history.endedByQuit = true
+            request.prompt = BrowserAskTurn.reconnectPrompt
+            request.priorTurns = request.priorTurns.filter { $0.id != turn.id } + [history]
+        }
+        setTurn(turn.id, in: request.threadID) {
+            $0.isReconnecting = false
+            if $0.steps.isEmpty {
+                $0.reply = ""
+                $0.reasoning = ""
+            } else if !$0.reply.isEmpty {
+                $0.reply += "\n\n"
+            }
+        }
+        start(request, tries: tries)
     }
 
     /// Sends failed or stopped turn `turnID` of thread `id` again, about the

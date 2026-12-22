@@ -4,7 +4,22 @@
     "" : {
 
     },
+    "%@ can’t be reached right now." : {
+
+    },
+    "%@ can’t use this model." : {
+
+    },
+    "%@ declined this request." : {
+
+    },
     "%@ group" : {
+
+    },
+    "%@ has reached its usage limit." : {
+
+    },
+    "%@ ran into a problem and stopped." : {
 
     },
     "%@ was blocked on %lld websites" : {
@@ -125,6 +140,9 @@
     "Blocking is off on this site" : {
 
     },
+    "Choose Another Model" : {
+
+    },
     "Click to hide. Drag to select more." : {
 
     },
@@ -135,6 +153,9 @@
 
     },
     "Convert to Group" : {
+
+    },
+    "Copy Details" : {
 
     },
     "Couldn’t hide that" : {
@@ -243,6 +264,9 @@
     "Queued message actions" : {
 
     },
+    "Reconnecting…" : {
+
+    },
     "Remove from Group" : {
 
     },
@@ -283,6 +307,9 @@
 
     },
     "Tap to hide. Hold and drag to select more." : {
+
+    },
+    "The agent" : {
 
     },
     "This Space is locked" : {
@@ -17070,6 +17097,9 @@
 
     },
     "Yours on every device" : {
+
+    },
+    "You’re signed out of %@." : {
 
     },
     "Zoom" : {

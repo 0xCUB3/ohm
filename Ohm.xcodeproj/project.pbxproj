@@ -1018,6 +1018,7 @@
 		24896B0A328D167C3FBA85F1 /* ResetPageScale+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CFA610E4BF607EC56271B4F /* ResetPageScale+WebKitEnginePages.swift */; };
 		248A0C28CB878F6819B58665 /* BrowserPagePoolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 509E5785AA75D30ECE66F844 /* BrowserPagePoolTests.swift */; };
 		248D7B30E6F1D1DB34DB5ACD /* BrowserShortcutSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 453486E30DE6F23EC80D9871 /* BrowserShortcutSettingsModel.swift */; };
+		2496F79775645916C9D6D3C3 /* AskFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */; };
 		249C2DF7A16A0A0D25651D47 /* DownloadsRemoved+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00FCD253FDF7904C99EABFBC /* DownloadsRemoved+CoreState.swift */; };
 		24A3AEA4A447AF18DC91AF98 /* BrowserLegacyCloudSyncState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C453EDD093337D2F574F701B /* BrowserLegacyCloudSyncState.swift */; };
 		24A44EF95027F160F62288F3 /* WebKitPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E052480AD6B427ADF25018B /* WebKitPopup.swift */; };
@@ -1381,6 +1382,7 @@
 		32A4CF03E7AB7393F9110BAF /* BrowserSoftwareUpdateRefreshCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E59FB43B573E2D48D0131D0E /* BrowserSoftwareUpdateRefreshCoordinator.swift */; };
 		32A84B7699402A7629BD10D6 /* BrowserHTTPAuthenticationSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = F21E35F9B8B4D1F371F27EC7 /* BrowserHTTPAuthenticationSession.swift */; };
 		32AB0E4D964908D4F648290B /* OhmMacDeviceLinkHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = A46F7F7F0F7271158B49B92D /* OhmMacDeviceLinkHost.swift */; };
+		32AD0D375DDB1C6C390C3C89 /* AskFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */; };
 		32AFDCA8E48355C23BF40910 /* BrowserPageMediaSessionChanged.swift in Sources */ = {isa = PBXBuildFile; fileRef = 835B3654064D975B97037CA1 /* BrowserPageMediaSessionChanged.swift */; };
 		32C2F1214D8C6C2E57929A25 /* BrowserCloudUploadRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06A2D7A27E18AF8CA24C95BC /* BrowserCloudUploadRecord.swift */; };
 		32D7023CCA9AE75080E9D103 /* OrbitAskThreadSidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C5E79DB0936120834D73FF2 /* OrbitAskThreadSidebarView.swift */; };
@@ -1992,6 +1994,7 @@
 		487A8ACBF108A06C01196F25 /* CloseInspector+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7335104FC88552A996AA887C /* CloseInspector+WebKitEnginePages.swift */; };
 		488B5FFA920C50A3F3BB6090 /* BrowserSystemConsenting.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5794CFD66B6D5D5E0144AD0 /* BrowserSystemConsenting.swift */; };
 		48B11BD90C73F27BC69EAF4E /* BrowserStore+Shown.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E3ECA5CB84786D826FEB33D /* BrowserStore+Shown.swift */; };
+		48BE42A4BB7148A014BFBAA8 /* AskFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */; };
 		48C5BEA7B3510EB7CD93567F /* BrowserSpaceDataReleaseBarrier.swift in Sources */ = {isa = PBXBuildFile; fileRef = E182A2EE1371F6362E0483DE /* BrowserSpaceDataReleaseBarrier.swift */; };
 		48CABFFDAD381F70129615AA /* BrowserStore+Groups.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F08496EEE36DCF935AED520 /* BrowserStore+Groups.swift */; };
 		48CCB69945C26CF92BC77767 /* BrowserWebHostViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46A36DFB2EB77DE95A1B8155 /* BrowserWebHostViewTests.swift */; };
@@ -3957,6 +3960,7 @@
 		92D572CFFA41CF8F9D94C67C /* GeolocationSystemService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A0645E154AB8F17D1807EB /* GeolocationSystemService.swift */; };
 		92D7A387893DBF8E55169B91 /* BrowserWebKitFeatureFlag.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB7A50F121561C9DD743C40E /* BrowserWebKitFeatureFlag.swift */; };
 		92DF5B4520981EFC36DE32EF /* BrowserSpaceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35B993A62C68FE3C7C07ECDE /* BrowserSpaceIdentity.swift */; };
+		92E3C471417B0BC9981003B3 /* AskFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */; };
 		92F688686478502D784082B9 /* BrowserMacAgents+Windows.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41573EE68C65677422D6E93 /* BrowserMacAgents+Windows.swift */; };
 		92FDCD9C52AD4CFABE2994A8 /* PlatformPage+ContentPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68767317E4738D76D073C7F1 /* PlatformPage+ContentPolicy.swift */; };
 		9304C2E752EED4FD0E6DDA83 /* PageCertificates+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A352E670E0BCFF0DDB788F7B /* PageCertificates+WebKitEnginePages.swift */; };
@@ -4789,6 +4793,7 @@
 		B1D1A9AC47EBC889FA4907F2 /* OfferedWindowAdopted+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2959EA477E406C39EFD926C4 /* OfferedWindowAdopted+CoreState.swift */; };
 		B1D78C32E678DDC237250436 /* OhmRemoteAskBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2541B04FF324A24073CE3C40 /* OhmRemoteAskBackend.swift */; };
 		B1E40EBB724DC81CAC9031B7 /* BrowserPageNavigationContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 267CA442772E3C4FF744F85D /* BrowserPageNavigationContext.swift */; };
+		B1F4F5EA10A9D72CE7FDA79B /* AskFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */; };
 		B20B16102EB50892C1BE00EB /* BrowserStore+CoreCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35156D4E4EFBE2CC5D4D1038 /* BrowserStore+CoreCommands.swift */; };
 		B21059D41F1049275B2A9A74 /* BrowserLinkContextCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6844A150F3BEA87872693344 /* BrowserLinkContextCapture.swift */; };
 		B219F6BB3781878E5BCC3658 /* WebKitAutomaticDownloadRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E6FAF69ED25DA56A18A1E31 /* WebKitAutomaticDownloadRequest.swift */; };
@@ -5405,6 +5410,7 @@
 		CA1F0417D5B707BD138F5043 /* CoreContracts.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D3B921A11A16AB8CB1317DD /* CoreContracts.generated.swift */; };
 		CA272FC285C09F0CB48A5396 /* BrowserPageAutofill+Choices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 613941FCE9B4127AAC89E4A8 /* BrowserPageAutofill+Choices.swift */; };
 		CA3495C2C644CC627CCD42CB /* OhmRemoteAskBackend.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2541B04FF324A24073CE3C40 /* OhmRemoteAskBackend.swift */; };
+		CA3DBEF7E20B5C2CF2F87FD1 /* AskFailure.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */; };
 		CA42213316382A01C10C785C /* BrowserLegacySessionDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A907115725B47CA167EFB79 /* BrowserLegacySessionDefaults.swift */; };
 		CA47A0D81643C91587C82C28 /* BrowserFirstPaintContentBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBA73E23AFB739442328202A /* BrowserFirstPaintContentBridge.swift */; };
 		CA491A023EB16CA03F47F9C5 /* OhmPageProbeExecutor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD2C297930230B34D564C190 /* OhmPageProbeExecutor.swift */; };
@@ -6948,10 +6954,11 @@
 		00CA2879C9C87E4F89AC35C0 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = Contents/Helpers;
-			dstSubfolderSpec = 1;
+			dstPath = "";
+			dstSubfolderSpec = 13;
 			files = (
-				D6F51E2BC614A144E47D00F2 /* OhmBrowserHelper in Embed Dependencies */,
+				360EE0F53180296394EEB081 /* OhmDockTilePlugin.bundle in Embed Dependencies */,
+				171CB83F29006A58FD471168 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -6982,11 +6989,10 @@
 		C142B889E6C537B7CF019144 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
 			files = (
-				360EE0F53180296394EEB081 /* OhmDockTilePlugin.bundle in Embed Dependencies */,
-				171CB83F29006A58FD471168 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
+				D6F51E2BC614A144E47D00F2 /* OhmBrowserHelper in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -7881,6 +7887,7 @@
 		98E7DA8A8082572A2CB28672 /* AgentToolDefinition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentToolDefinition.swift; sourceTree = "<group>"; };
 		9985CBCE6BB636D35897A200 /* BrowserStore+AppPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserStore+AppPreferences.swift"; sourceTree = "<group>"; };
 		999A6E089C42583F18932E5B /* TabState+Reading.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TabState+Reading.swift"; sourceTree = "<group>"; };
+		9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskFailure.swift; sourceTree = "<group>"; };
 		9A4910FD762ED3BBE180BD60 /* BrowserPageAutofill+Passkeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserPageAutofill+Passkeys.swift"; sourceTree = "<group>"; };
 		9A5C883DB4EAE3A87470FAB0 /* WebKitSignInResponder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebKitSignInResponder.swift; sourceTree = "<group>"; };
 		9A6BE5E3C3CC9D272C8A8AED /* BrowserMacKeyStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserMacKeyStage.swift; sourceTree = "<group>"; };
@@ -11095,6 +11102,7 @@
 			isa = PBXGroup;
 			children = (
 				AEE634B86B551C3915ECF455 /* AskDeltaBatcher.swift */,
+				9A2CA19D3C25C4540644BBF0 /* AskFailure.swift */,
 				E79161E6579C22DCC6002872 /* AskSessionStore.swift */,
 				2967C0B7F82918D4FF4B7BFC /* BrowserAskModels.swift */,
 				4855293EEBF4B0A440C7CF21 /* OhmHandLeaseGate.swift */,
@@ -13706,6 +13714,7 @@
 				B236AC4CB8B38B9F05949E44 /* ArchiveModel.swift in Sources */,
 				BD15507FEB74BF7A2FACB2F7 /* ArchivedTabState+Reading.swift in Sources */,
 				32EE661000C22ACE82BF7BCA /* AskDeltaBatcher.swift in Sources */,
+				32AD0D375DDB1C6C390C3C89 /* AskFailure.swift in Sources */,
 				9B0F8DDBD121C1A527331B59 /* AskSessionStore.swift in Sources */,
 				9F609468C5EDE4AF334A002F /* AudioSpectrumChanged+ChromiumEngine.swift in Sources */,
 				73E66A682F7B4E634FAA2B72 /* AuthenticationAsked+CoreState.swift in Sources */,
@@ -15072,6 +15081,7 @@
 				FA5B3EC40F91ECC5649CC7DC /* ArchiveModel.swift in Sources */,
 				462B2C6559EA28A7531CA339 /* ArchivedTabState+Reading.swift in Sources */,
 				35CBD6C72D21F4953E33C755 /* AskDeltaBatcher.swift in Sources */,
+				CA3DBEF7E20B5C2CF2F87FD1 /* AskFailure.swift in Sources */,
 				22A235FE5D48FD724339FE2C /* AskSessionStore.swift in Sources */,
 				A1C8F63C2C83E7B1FDDDD378 /* AuthenticationAsked+CoreState.swift in Sources */,
 				652CA7BE7DF9FC27354E1090 /* AuthenticationChallenge+AuthenticationQuestion.swift in Sources */,
@@ -16213,6 +16223,7 @@
 				DB67D54E94756297CF66054B /* ArchiveModel.swift in Sources */,
 				6A7884CE39E0E1BF7501934D /* ArchivedTabState+Reading.swift in Sources */,
 				FA3E8D6928A37A83202281E8 /* AskDeltaBatcher.swift in Sources */,
+				2496F79775645916C9D6D3C3 /* AskFailure.swift in Sources */,
 				1CE400EEB9FF37DAACD4BE2E /* AskSessionStore.swift in Sources */,
 				878A54991015995F8F206F1A /* AudioSpectrumChanged+ChromiumEngine.swift in Sources */,
 				7FE560C8ADC21ED00FC2E19A /* AuthenticationAsked+CoreState.swift in Sources */,
@@ -17403,6 +17414,7 @@
 				5D639E5137778673BA0F7830 /* ArchiveModel.swift in Sources */,
 				51DDD4CB5BF26C47D1749601 /* ArchivedTabState+Reading.swift in Sources */,
 				6DDC87892829C8ED29937C18 /* AskDeltaBatcher.swift in Sources */,
+				48BE42A4BB7148A014BFBAA8 /* AskFailure.swift in Sources */,
 				124E81F663284F1FA4165AF6 /* AskSessionStore.swift in Sources */,
 				3B358578F51F2694A35C382A /* AuthenticationAsked+CoreState.swift in Sources */,
 				D0FA4120D5A81330F3B0DF94 /* AuthenticationChallenge+AuthenticationQuestion.swift in Sources */,
@@ -18303,6 +18315,7 @@
 				A5359F7B96B48906685BCCBD /* ArchiveModel.swift in Sources */,
 				3D14072A1D2CC5509DA86D1B /* ArchivedTabState+Reading.swift in Sources */,
 				D6A11AD5EEEC51448B8D9BBD /* AskDeltaBatcher.swift in Sources */,
+				92E3C471417B0BC9981003B3 /* AskFailure.swift in Sources */,
 				151259BD50DDDA265E0FE5F2 /* AskSessionStore.swift in Sources */,
 				B77ED58F1CD62BEFC3101354 /* AuthenticationAsked+CoreState.swift in Sources */,
 				A7C9345A670BAF68A14FAE1F /* AuthenticationChallenge+AuthenticationQuestion.swift in Sources */,
@@ -19437,6 +19450,7 @@
 				5D909FD18F62A7A8BD07094E /* ArchiveModel.swift in Sources */,
 				E6263D56F4BEFD420573263A /* ArchivedTabState+Reading.swift in Sources */,
 				B71BE32862546FE41BED8230 /* AskDeltaBatcher.swift in Sources */,
+				B1F4F5EA10A9D72CE7FDA79B /* AskFailure.swift in Sources */,
 				25C53675D2DEFDD5B6B51570 /* AskSessionStore.swift in Sources */,
 				8EC839CA1680E6EA35CB3413 /* AuthenticationAsked+CoreState.swift in Sources */,
 				E3B96D664F55EB9D6B286AB1 /* AuthenticationChallenge+AuthenticationQuestion.swift in Sources */,
