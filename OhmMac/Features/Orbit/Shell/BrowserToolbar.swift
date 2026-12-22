@@ -36,8 +36,10 @@ final class BrowserToolbarState {
     var layout = BrowserTabLayout.standard
     var showsSidebar = false
     var isEditing = false
-    /// Whether Ask is open beside the page, or on its way there.
-    var showsAsk = false
+    /// Whether the sidebar has slid all the way in.
+    var hasSidebar = false
+    /// Whether the window has Ask at all, which a private one doesn't.
+    var hasAsk = false
     var canShowAsk = false
     var activeDrawerThreadID: UUID?
     var pageWidth: CGFloat = 0
@@ -55,20 +57,19 @@ final class BrowserToolbarState {
             currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
     }
 
-    /// How narrow and how wide the address field may be. AppKit makes it as wide as it can before it moves
-    /// trailing buttons to the overflow menu, so matching gutters keep room for both sides and the field in
-    /// the middle.
-    var locationWidths: ClosedRange<CGFloat> {
+    /// How wide the address field is, or in Compact the tabs around it, which take what the buttons leave.
+    var locationWidth: CGFloat {
+        let field = Self.fieldWidth(besidePageOf: pageWidth)
+        let tabs = OrbitTopbarView(model: model, compact: true)
+        guard layout.inline && tabs.supportsInlineEditing else { return field }
         let leading: CGFloat = model.browser.spaceModels.count > 1 && !showsSidebar ? 345 : 290
         // Six buttons at most, then an icon for each extension.
         let trailing = 24 + 37 * CGFloat(6 + extensions.items.count(where: \.isPinned))
-        let available = max(160, pageWidth - 2 * max(leading, trailing))
-        let tabs = OrbitTopbarView(model: model, compact: true)
-        guard layout.inline && tabs.supportsInlineEditing else { return 120...min(available, 620) }
+        let available = max(field, pageWidth - 2 * max(leading, trailing))
         // Where the strip draws its own glass, the item never changes size, so the toolbar lays nothing
         // out while tabs move.
-        if #available(macOS 26, *) { return 160...available }
-        return 160...max(160, min(available, tabs.compactWidth))
+        if #available(macOS 26, *) { return available }
+        return max(field, min(available, tabs.compactWidth))
     }
 
     // MARK: - Initializers
@@ -94,6 +95,15 @@ final class BrowserToolbarState {
             rootView: BrowserToolbarPopover.Content(content: content).modifier(BrowserToolbarContext(state: self)))
         controller.sizingOptions = .preferredContentSize
         return controller
+    }
+
+    // MARK: - Actions - Layout
+
+    /// Safari's width for the address field: 41% of the width it is centered in, and no less than reads as an
+    /// address. Buttons go to the overflow menu before it gets narrower, until only the window's own buttons and
+    /// that menu are left beside it.
+    nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
+        min(max(256, (width * 0.41).rounded(.up)), max(120, width - 160))
     }
 
     // MARK: - Mutators
@@ -220,20 +230,19 @@ struct BrowserToolbarLocation: View {
                 if let editor { editor } else { BrowserLocationButton(model: state.model) }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 32)
+            .frame(height: 36)
             .animation(nil, value: editor != nil)
-            .modifier(OrbitTabStripSurface(isShown: state.layout.inline))
+            .modifier(OrbitTabStripSurface(isShown: true))
         }
     }
 }
 
-/// Holds the address field to the widths the state gives it. Measuring what it shows instead would measure
-/// every tab, and lay the toolbar out, each time one of them changed.
+/// Holds the address field to the width the state gives it. Measuring what it shows instead would measure every
+/// tab, and lay the toolbar out, each time one of them changed.
 final class BrowserToolbarLocationHost: NSHostingView<ModifiedContent<BrowserToolbarLocation, BrowserToolbarContext>> {
     // MARK: - Variables
 
-    private lazy var narrowest = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
-    private lazy var widest = widthAnchor.constraint(lessThanOrEqualToConstant: 0)
+    private lazy var width = widthAnchor.constraint(equalToConstant: 0)
 
     // MARK: - Initializers
 
@@ -242,8 +251,8 @@ final class BrowserToolbarLocationHost: NSHostingView<ModifiedContent<BrowserToo
             rootView: ModifiedContent(
                 content: BrowserToolbarLocation(state: state), modifier: BrowserToolbarContext(state: state)))
         sizingOptions = []
-        fit(state.locationWidths)
-        NSLayoutConstraint.activate([narrowest, widest, heightAnchor.constraint(equalToConstant: 36)])
+        fit(state.locationWidth)
+        NSLayoutConstraint.activate([width, heightAnchor.constraint(equalToConstant: 36)])
     }
 
     // MARK: - Actions - Accessibility
@@ -252,9 +261,8 @@ final class BrowserToolbarLocationHost: NSHostingView<ModifiedContent<BrowserToo
 
     // MARK: - Mutators
 
-    func fit(_ widths: ClosedRange<CGFloat>) {
-        if narrowest.constant != widths.lowerBound { narrowest.constant = widths.lowerBound }
-        if widest.constant != widths.upperBound { widest.constant = widths.upperBound }
+    func fit(_ width: CGFloat) {
+        if self.width.constant != width { self.width.constant = width }
     }
 }
 
@@ -318,7 +326,10 @@ struct BrowserLocationButton: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if inSidebar { BrowserBlockingButton(model: model) }
+            if inSidebar {
+                let blocking = BrowserBlockingButton(model: model)
+                if blocking.canAct { blocking }
+            }
             Button {
                 model.chrome.openLocation(location)
             } label: {

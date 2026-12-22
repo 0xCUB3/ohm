@@ -508,7 +508,7 @@ struct OrbitMacShellView: View {
         state.set(\.layout, layout)
         state.set(\.showsSidebar, showsSidebar)
         state.set(\.isEditing, paletteController.isPresented)
-        state.set(\.showsAsk, inspector.wrappedValue)
+        state.set(\.hasAsk, !model.browser.isPrivateBrowsing && ohm != nil)
         state.set(\.canShowAsk, canShowAskDrawer)
         state.set(\.activeDrawerThreadID, activeDrawerThreadID)
         state.set(\.pageWidth, detailFrame.width)

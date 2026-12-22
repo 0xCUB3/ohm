@@ -22,27 +22,28 @@ struct BrowserBlockingButton: View {
         return BrowserShieldTarget(pageID: page.corePage.id, spaceID: space.id, url: url)
     }
 
-    var isShown: Bool { target != nil }
+    /// Whether the page is one it can say anything about.
+    var canAct: Bool { target != nil }
+
+    private var blocks: Bool {
+        let core = model.browser.core
+        // Observe changes made in Settings and other windows.
+        let _ = (core.state.blockingSites, core.state.filterLists)
+        guard let target, let page = model.pages.activePage else { return true }
+        return core.state.filterLists.level.blocksContent
+            && page.pageEngine.registration.supports(.contentBlocking)
+            && OrbitAdBlockAction(core: core, spaceID: target.spaceID, url: target.url)?.isBlocking == true
+    }
 
     var body: some View {
-        if let target, let page = model.pages.activePage {
-            let core = model.browser.core
-            // Observe changes made in Settings and other windows.
-            let _ = (core.state.blockingSites, core.state.filterLists)
-            let blocks =
-                core.state.filterLists.level.blocksContent
-                && page.pageEngine.registration.supports(.contentBlocking)
-                && OrbitAdBlockAction(core: core, spaceID: target.spaceID, url: target.url)?.isBlocking == true
-            Button("Ad Blocker", systemImage: blocks ? "shield.lefthalf.filled" : "shield.slash") {
-                isPresented.toggle()
-            }
-            .labelStyle(.iconOnly)
-            .help("Ad Blocker")
-            .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) {
-                BrowserBlockingPopover(model: model, page: page, target: target) { isPresented = false }
-            }
-            .onChange(of: target) { isPresented = false }
+        Button("Ad Blocker", systemImage: blocks ? "shield.lefthalf.filled" : "shield.slash") {
+            isPresented.toggle()
         }
+        .labelStyle(.iconOnly)
+        .help("Ad Blocker")
+        .disabled(!canAct)
+        .ohmPopover(isPresented: $isPresented, arrowEdge: .bottom) { popover { isPresented = false } }
+        .onChange(of: target) { isPresented = false }
     }
 
     // MARK: - Actions - Popover

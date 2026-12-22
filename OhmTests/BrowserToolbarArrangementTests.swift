@@ -7,6 +7,7 @@ import XCTest
 final class BrowserToolbarArrangementTests: XCTestCase {
     private let space = NSToolbarItem.Identifier.space.rawValue
     private let flexible = NSToolbarItem.Identifier.flexibleSpace.rawValue
+    private let sidebarDivider = NSToolbarItem.Identifier.sidebarTrackingSeparator.rawValue
     private let divider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
 
     private func arrangement(order: [String]?, hidden: [String]? = []) throws -> (
@@ -51,29 +52,68 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             ["extension.a", "newTab", "location"])
     }
 
-    /// Ask's part of the toolbar never becomes part of the person's order, whatever they do while it is open.
-    func testAskLeavesTheOrderAlone() {
-        let order = ["history", flexible, "location", flexible, "ask", space, "share", "newTab"]
-        let open = BrowserToolbarArrangement.dividing(order, room: true)
+    /// Ohm's arrangement put the button that opens Ask before New Tab. Who never changed it gets the new one;
+    /// anyone else's stays, and so does the old one where the person has made it since.
+    func testOnlyOhmsOwnFormerArrangementMoves() throws {
+        let former = [
+            "sidebar", "spaces", space, "history", space, "blocking", flexible, "location", flexible, "extension.a",
+            "downloads", "share", "activity", "askTab", "ask", "newTab",
+        ]
+        let hidden = ["share"]
+        let (moved, defaults) = try arrangement(order: former.filter { $0 != "share" }, hidden: hidden)
         XCTAssertEqual(
-            open,
-            [
-                "history", flexible, "location", flexible, space, "share", "newTab", divider, "ask.history", "ask.new",
-                "ask.more", flexible, "ask",
-            ])
-        XCTAssertEqual(BrowserToolbarArrangement.items(in: open, keeping: order), order)
+            moved.items(showing: []), BrowserToolbarArrangement.initial.filter { $0 != "share" })
+        XCTAssertEqual(moved.items(showing: ["extension.a"]).suffix(2), [space, "ask"])
+
+        moved.keep(former.filter { $0 != "share" })
         XCTAssertEqual(
-            BrowserToolbarArrangement.items(in: open.filter { $0 != "history" }, keeping: order),
-            order.filter { $0 != "history" })
-        var moved = open.filter { $0 != "share" }
-        moved.insert("share", at: 0)
+            BrowserToolbarArrangement(defaults: defaults).items(showing: ["extension.a"]),
+            former.filter { $0 != "share" })
+
+        var own = former
+        own.swapAt(0, 1)
+        let (kept, _) = try arrangement(order: own)
+        XCTAssertEqual(kept.items(showing: ["extension.a"]), own)
+    }
+
+    /// The panes' parts of the toolbar never become part of the person's order, whatever they do while one is open.
+    func testPanesLeaveTheOrderAlone() {
+        let ask = ["ask.history", "ask.new", "ask.more"]
+        for order in [
+            ["sidebar", "history", flexible, "location", flexible, "share", "newTab", space, "ask"],
+            ["history", "sidebar", "location", "newTab", "share", flexible, "ask"],
+            ["history", flexible, "location", flexible, "ask", space, "share", "newTab"],
+            ["sidebar", "location", "share"],
+        ] {
+            for shown in [
+                BrowserToolbarArrangement.dividing(order, besideAsk: false, showingAskItems: false),
+                BrowserToolbarArrangement.dividing(order, besideAsk: true, showingAskItems: false),
+                BrowserToolbarArrangement.dividing(order, besideAsk: true, showingAskItems: true),
+            ] {
+                XCTAssertEqual(BrowserToolbarArrangement.items(in: shown, keeping: order), order)
+                let without = shown.filter { $0 != "share" }
+                XCTAssertEqual(
+                    BrowserToolbarArrangement.items(in: without, keeping: order), order.filter { $0 != "share" })
+            }
+        }
+        // The button that opens Ask keeps its place: at the far end where it is last, else among the others.
         XCTAssertEqual(
-            BrowserToolbarArrangement.items(in: moved, keeping: order),
-            ["share", "history", flexible, "location", flexible, "ask", space, "newTab"])
+            BrowserToolbarArrangement.dividing(
+                ["sidebar", "location", "newTab", space, "ask"], besideAsk: true, showingAskItems: true),
+            [flexible, "sidebar", sidebarDivider, "location", "newTab", divider] + ask + [flexible, "ask"])
         XCTAssertEqual(
-            BrowserToolbarArrangement.items(in: open.dropLast(), keeping: order), order.filter { $0 != "ask" })
-        XCTAssertEqual(
-            BrowserToolbarArrangement.dividing(["location", "share"], room: false), ["location", "share", divider])
+            BrowserToolbarArrangement.dividing(["location", "ask", "newTab"], besideAsk: true, showingAskItems: true),
+            [sidebarDivider, "location", "ask", "newTab", divider] + ask)
+    }
+
+    /// Measured in Safari, whose field is 41% of the window and stops shrinking at 256 points.
+    func testTheAddressFieldIsAsWideAsSafaris() {
+        let safari: KeyValuePairs<CGFloat, CGFloat> = [1440: 591, 1200: 492, 1000: 410, 900: 369, 800: 328, 600: 256]
+        for (window, field) in safari {
+            XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: window), field)
+        }
+        // Beside a pane it shrinks only once nothing but the overflow menu is left next to it.
+        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 320), 160)
     }
 
     /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.
@@ -114,7 +154,12 @@ final class BrowserToolbarArrangementTests: XCTestCase {
     private struct OpenWindow {
         let window: NSWindow
         let toolbar: BrowserWindowToolbar
-        @MainActor var names: [String]? { window.toolbar?.itemIdentifiers.map(\.rawValue) }
+        /// The person's items in the toolbar.
+        @MainActor var names: [String]? {
+            window.toolbar.map {
+                BrowserToolbarArrangement.items(in: $0.itemIdentifiers.map(\.rawValue), keeping: [])
+            }
+        }
     }
 
     private func openWindow(following arrangement: BrowserToolbarArrangement) throws -> OpenWindow {

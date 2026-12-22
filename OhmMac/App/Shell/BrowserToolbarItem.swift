@@ -18,21 +18,21 @@ struct BrowserToolbarItem {
     // MARK: - Static Variables
 
     static let sidebar = BrowserToolbarItem(
-        "sidebar", String(localized: "Toggle Sidebar"), symbol: "sidebar.left", isLeading: true,
+        "sidebar", String(localized: "Toggle Sidebar"), symbol: "sidebar.left",
         view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.actions?.toggleSidebar() })
     static let spaces = BrowserToolbarItem(
-        "spaces", String(localized: "Spaces"), symbol: "circle.grid.2x2", isLeading: true, showsViewInPalette: true,
-        isShown: { $0.model.browser.spaceModels.count > 1 && !$0.showsSidebar },
+        "spaces", String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,
+        isShown: { $0.model.browser.spaceModels.count > 1 && !($0.showsSidebar && $0.hasSidebar) },
         view: { $0.host(OrbitSpacePickerView(model: $0.model)) },
         menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
     static let history = BrowserToolbarItem(
-        "history", String(localized: "Back/Forward"), symbol: "chevron.left", isLeading: true,
+        "history", String(localized: "Back/Forward"), symbol: "chevron.left",
         showsViewInPalette: true,
         view: { $0.host(BrowserToolbarHistory(model: $0.model)) },
         menu: { $0.menu(BrowserHistoryCommands(model: $0.model)) })
     static let blocking = BrowserToolbarItem(
-        "blocking", String(localized: "Ad Blocker"), symbol: "shield.lefthalf.filled", isLeading: true,
-        isShown: { BrowserBlockingButton(model: $0.model).isShown },
+        "blocking", String(localized: "Ad Blocker"), symbol: "shield.lefthalf.filled",
+        isEnabled: { BrowserBlockingButton(model: $0.model).canAct },
         view: { $0.host(BrowserBlockingButton(model: $0.model)) },
         popover: Popover { state, close in
             state.popover { BrowserBlockingButton(model: state.model).popover(close: close) }
@@ -73,10 +73,11 @@ struct BrowserToolbarItem {
     )
     static let askTab = BrowserToolbarItem(
         "askTab", String(localized: "Open Ask in Tab"), symbol: "sparkles", help: String(localized: "Open Ask in Tab"),
-        isShown: { $0.canShowAsk }, perform: { $0.actions?.askTab() })
+        isShown: { $0.hasAsk }, isEnabled: { $0.canShowAsk }, perform: { $0.actions?.askTab() })
     static let ask = BrowserToolbarItem(
         BrowserToolbarArrangement.askToggle, String(localized: "Ask"), symbol: "sidebar.right",
-        help: String(localized: "Toggle Ask Sidebar (⌥⌘A)"), isShown: { $0.canShowAsk }, perform: { $0.actions?.ask() })
+        help: String(localized: "Toggle Ask Sidebar (⌥⌘A)"), isShown: { $0.hasAsk }, isEnabled: { $0.canShowAsk },
+        perform: { $0.actions?.ask() })
     static let newTab = BrowserToolbarItem(
         "newTab", String(localized: "New Tab"), symbol: "plus", isEnabled: { !$0.isLocked },
         perform: { $0.model.openNewTab() })
@@ -104,8 +105,6 @@ struct BrowserToolbarItem {
     let title: String
     let symbol: String
     let help: String?
-    /// Whether the system may keep the item at the leading edge, where spacers can't hold it there.
-    let isLeading: Bool
     /// Whether the customization palette draws the item as the toolbar does, rather than its symbol.
     let showsViewInPalette: Bool
     let isShown: @MainActor (BrowserToolbarState) -> Bool
@@ -118,7 +117,7 @@ struct BrowserToolbarItem {
     // MARK: - Initializers
 
     private init(
-        _ name: String, _ title: String, symbol: String, help: String? = nil, isLeading: Bool = false,
+        _ name: String, _ title: String, symbol: String, help: String? = nil,
         showsViewInPalette: Bool = false, isShown: @escaping @MainActor (BrowserToolbarState) -> Bool = { _ in true },
         isEnabled: @escaping @MainActor (BrowserToolbarState) -> Bool = { _ in true },
         view: (@MainActor (BrowserToolbarState) -> NSView)? = nil,
@@ -129,7 +128,6 @@ struct BrowserToolbarItem {
         self.title = title
         self.symbol = symbol
         self.help = help
-        self.isLeading = isLeading
         self.showsViewInPalette = showsViewInPalette
         self.isShown = isShown
         self.isEnabled = isEnabled
@@ -175,15 +173,16 @@ struct BrowserToolbarItem {
             // The toolbar follows the state its items show, which AppKit would otherwise answer for.
             item.autovalidates = false
         }
-        // Compact tabs draw their own glass, which changes size with them.
-        if name == BrowserToolbarArrangement.location, toolbar.state.layout.inline { item.isBordered = false }
+        // The address field draws its own glass, which Compact tabs change the size of and no neighbor shares.
+        if name == BrowserToolbarArrangement.location { item.isBordered = false }
         item.label = title
         item.paletteLabel = title
         item.menuFormRepresentation = overflowItem(for: toolbar)
-        if #unavailable(macOS 26) { item.isNavigational = isLeading }
         if name == BrowserToolbarArrangement.location || BrowserToolbarArrangement.askItems.contains(name) {
             item.visibilityPriority = .high
         }
+        // Last in line, it would be the first in the overflow menu.
+        if name == BrowserToolbarArrangement.askToggle { item.visibilityPriority = .init(rawValue: 500) }
         return item
     }
 

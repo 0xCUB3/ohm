@@ -4,8 +4,9 @@ import SwiftUI
 
 /// The toolbar of one browser window. It shows the person's arrangement and keeps what they change in it.
 ///
-/// While Ask is open beside the page, the toolbar divides where Ask begins: the person's items stay above
-/// the page and move with it, and Ask's own sit above Ask, with the button that closes it at the far end.
+/// The toolbar divides where the sidebar ends and where Ask begins, so the person's items stay above the page and
+/// move with it. Nothing changes its place for that: the divider beside the sidebar is always there, and the one
+/// beside Ask comes once Ask's edge has passed the button that opened it.
 @MainActor
 final class BrowserWindowToolbar: NSObject {
     // MARK: - Types
@@ -32,9 +33,10 @@ final class BrowserWindowToolbar: NSObject {
     private weak var window: NSWindow?
     private var observations: [NSKeyValueObservation] = []
     private var popover: BrowserToolbarPopover?
-    /// The split Ask opens in, which the divider follows.
+    /// The splits the sidebar and Ask open in, which the dividers follow.
+    private weak var sidebarSplit: NSSplitView?
     private weak var askSplit: NSSplitView?
-    private var hasInlineTabs: Bool
+    private var settling: Task<Void, Never>?
     /// Whether what changes in the toolbar is Ohm's doing. AppKit puts the default items in a new toolbar
     /// before anything else, which is never the person's.
     private var isArranging = true
@@ -48,6 +50,13 @@ final class BrowserWindowToolbar: NSObject {
         return pane.frame.width
     }
 
+    /// Whether the sidebar has slid all the way in.
+    private var hasSidebar: Bool {
+        guard let pane = sidebarSplit?.arrangedSubviews.first, sidebarSplit?.window != nil, !pane.isHidden
+        else { return false }
+        return pane.frame.minX > -4
+    }
+
     private var shownExtensions: [String] { state.extensions.items.filter(\.isPinned).map(\.id) }
 
     // MARK: - Initializers
@@ -55,7 +64,6 @@ final class BrowserWindowToolbar: NSObject {
     init(state: BrowserToolbarState, arrangement: BrowserToolbarArrangement = .shared) {
         self.state = state
         self.arrangement = arrangement
-        hasInlineTabs = state.layout.inline
         super.init()
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -106,23 +114,23 @@ final class BrowserWindowToolbar: NSObject {
             case .none: nil
             }
         if window?.toolbar !== shown { window?.toolbar = shown }
-        if hasInlineTabs != state.layout.inline {
-            // An item keeps the glass it came with.
-            hasInlineTabs = state.layout.inline
-            toolbar.removeItem(identifier: .init(BrowserToolbarArrangement.location))
+        if state.style == .items {
+            findSplits()
+            arrange(arrangement.items(showing: shownExtensions))
         }
-        let items = arrangement.items(showing: shownExtensions)
-        if state.style == .items { arrange(items) }
         for item in toolbar.items { refresh(item) }
         // What it shows is gone, or its Space has locked.
-        if let popover, BrowserToolbarItem.named(popover.name, in: state)?.isShown(state) != true { popover.close() }
+        if let popover {
+            let kind = BrowserToolbarItem.named(popover.name, in: state)
+            if kind?.isShown(state) != true || kind?.isEnabled(state) != true { popover.close() }
+        }
     }
 
     private func refresh(_ item: NSToolbarItem) {
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
         let isHidden = !kind.isShown(state)
-        if item.isHidden != isHidden { item.isHidden = isHidden }
-        (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidths)
+        if item.isHidden != isHidden { withoutAnimation { item.isHidden = isHidden } }
+        (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidth)
         guard item.view == nil else { return }
         let isEnabled = kind.isEnabled(state)
         if item.isEnabled != isEnabled { item.isEnabled = isEnabled }
@@ -133,33 +141,63 @@ final class BrowserWindowToolbar: NSObject {
     private func arrange(_ items: [String]) {
         guard !toolbar.customizationPaletteIsRunning, !isUnkept else { return }
         let width = askWidth
-        let isDivided = state.showsAsk || width > 1
-        let shown =
-            isDivided
-            ? BrowserToolbarArrangement.dividing(items, room: width >= Self.askItemsWidth) : items
+        let shown = BrowserToolbarArrangement.dividing(
+            items, besideAsk: width >= BrowserToolbarArrangement.dividingWidth(for: items),
+            showingAskItems: width >= Self.askItemsWidth)
         guard toolbar.itemIdentifiers.map(\.rawValue) != shown else { return }
         let wasArranging = isArranging
         isArranging = true
-        toolbar.itemIdentifiers = shown.map { .init($0) }
+        withoutAnimation { toolbar.itemIdentifiers = shown.map { .init($0) } }
         isArranging = wasArranging
-        if isDivided { followAsk() }
     }
 
-    /// Finds the split the divider follows. The items keep up with it on their own; only Ask's own come
-    /// once there is room, and the divider goes once Ask has slid away.
-    private func followAsk() {
-        let divider = toolbar.items.lazy.compactMap { $0 as? NSTrackingSeparatorToolbarItem }.first
-        guard let split = divider?.splitView, split !== askSplit else { return }
+    /// Changes items in place. AppKit grows a new item from a dot, on its own time, while the pane it belongs to
+    /// slides.
+    private func withoutAnimation(_ change: () -> Void) {
+        change()
+        guard let bar = window?.standardWindowButton(.closeButton)?.superview?.superview else { return }
+        bar.layoutSubtreeIfNeeded()
+        func settle(_ view: NSView) {
+            view.layer?.removeAllAnimations()
+            view.subviews.forEach(settle)
+        }
+        settle(bar)
+    }
+
+    /// Finds the splits in the window's content, the sidebar's around Ask's.
+    private func findSplits() {
+        guard askSplit?.window == nil || sidebarSplit?.window == nil, let content = window?.contentView else { return }
+        var views = [content]
+        var splits: [NSSplitView] = []
+        while let view = views.first, splits.count < 2 {
+            views.removeFirst()
+            if let split = view as? NSSplitView { splits.append(split) }
+            views += view.subviews
+        }
+        guard splits.count == 2 else { return }
         let center = NotificationCenter.default
-        center.removeObserver(self, name: NSSplitView.didResizeSubviewsNotification, object: askSplit)
-        askSplit = split
-        center.addObserver(
-            self, selector: #selector(askMoved), name: NSSplitView.didResizeSubviewsNotification, object: split)
+        center.removeObserver(self, name: NSSplitView.didResizeSubviewsNotification, object: nil)
+        (sidebarSplit, askSplit) = (splits[0], splits[1])
+        state.set(\.hasSidebar, hasSidebar)
+        for split in splits {
+            center.addObserver(
+                self, selector: #selector(paneMoved), name: NSSplitView.didResizeSubviewsNotification, object: split)
+        }
     }
 
-    @objc private func askMoved() {
+    @objc private func paneMoved() {
         // The split is in the middle of its own layout here.
-        Task { if state.style == .items { arrange(arrangement.items(showing: shownExtensions)) } }
+        Task {
+            guard state.style == .items else { return }
+            arrange(arrangement.items(showing: shownExtensions))
+        }
+        // A pane has its whole width for a moment before it starts to slide in.
+        settling?.cancel()
+        settling = Task {
+            try? await Task.sleep(for: .milliseconds(60))
+            guard !Task.isCancelled else { return }
+            state.set(\.hasSidebar, hasSidebar)
+        }
     }
 
     /// The person moved, added or removed an item, or finished customizing.
@@ -226,16 +264,17 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
 
     func toolbarImmovableItemIdentifiers(_ toolbar: NSToolbar) -> Set<NSToolbarItem.Identifier> {
         let names = [BrowserToolbarArrangement.location] + BrowserToolbarArrangement.askItems
-        return Set(names.map { .init($0) } + [.inspectorTrackingSeparator])
+        return Set(names.map { .init($0) } + [.sidebarTrackingSeparator, .inspectorTrackingSeparator])
     }
 
     func toolbar(
         _ toolbar: NSToolbar, itemIdentifier: NSToolbarItem.Identifier, canBeInsertedAt index: Int
     ) -> Bool {
-        guard index != NSNotFound,
-            let divider = toolbar.itemIdentifiers.firstIndex(of: .inspectorTrackingSeparator)
-        else { return true }
-        return index <= divider
+        guard index != NSNotFound else { return true }
+        let identifiers = toolbar.itemIdentifiers
+        let first = identifiers.firstIndex(of: .sidebarTrackingSeparator).map { $0 + 1 } ?? 0
+        let last = identifiers.firstIndex(of: .inspectorTrackingSeparator) ?? identifiers.count
+        return first...max(first, last) ~= index
     }
 
     func toolbar(
