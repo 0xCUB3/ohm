@@ -10,11 +10,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     private struct ScrollMetrics: Equatable {
         let contentOffsetY: CGFloat
         let contentHeight: CGFloat
+        /// What no bar or keyboard covers.
         let viewportHeight: CGFloat
-        let bottomInset: CGFloat
 
         var distanceFromBottom: CGFloat {
-            max(0, (contentHeight + bottomInset) - (contentOffsetY + viewportHeight))
+            max(0, contentHeight - (contentOffsetY + viewportHeight))
         }
     }
 
@@ -55,11 +55,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 scrollPhase = newPhase
             }
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
-                ScrollMetrics(
-                    contentOffsetY: geometry.contentOffset.y,
+                let insets = geometry.contentInsets
+                return ScrollMetrics(
+                    contentOffsetY: geometry.contentOffset.y + insets.top,
                     contentHeight: geometry.contentSize.height,
-                    viewportHeight: geometry.containerSize.height,
-                    bottomInset: geometry.contentInsets.bottom
+                    viewportHeight: geometry.bounds.height - insets.top - insets.bottom
                 )
             } action: { oldMetrics, newMetrics in
                 let distance = newMetrics.distanceFromBottom
