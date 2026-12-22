@@ -360,7 +360,7 @@ struct OrbitAskTurnView: View {
                         } label: {
                             if isRequestingRemoteAccess {
                                 HStack(spacing: 5) {
-                                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                                    OrbitQuietProgressRing(size: 11)
                                     Text("Waiting for \(remoteHostName ?? "host Mac")…")
                                 }
                             } else {

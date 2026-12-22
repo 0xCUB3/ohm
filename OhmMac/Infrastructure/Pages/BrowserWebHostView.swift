@@ -411,6 +411,10 @@ final class BrowserWebHostView: NSView {
     /// window: longer than SwiftUI takes to make and place the host replacing
     /// a dismantled one, which can take several turns of the main queue.
     private static let keptWebViewWait = Duration.milliseconds(500)
+    /// How long the page keeps its final size while a sidebar moves, a little longer than one takes, and
+    /// how its old picture fades meanwhile.
+    private static let layoutHold = Duration.milliseconds(450)
+    private static let pictureFade: TimeInterval = 0.22
 
     // MARK: - Variables
 
@@ -452,6 +456,7 @@ final class BrowserWebHostView: NSView {
     /// What this host shows over its page while the page moves to another
     /// engine.
     private var cover: BrowserPageEngineCover?
+    private var layoutHoldEnd: Task<Void, Never>?
 
     // MARK: - Actions - Hosting
 
@@ -691,6 +696,37 @@ final class BrowserWebHostView: NSView {
         guard let cover else { return }
         cover.frame = bounds
         addSubview(cover)
+    }
+
+    /// Lays the page out at `width` now and leaves it there while this host changes size around it, with
+    /// `picture`, what the page showed, fading over it.
+    func holdLayout(width: CGFloat, under picture: NSImage?) {
+        guard let webView = hostedWebView, webView.superview === self else { return }
+        layoutHoldEnd?.cancel()
+        clipsToBounds = true
+        webView.autoresizingMask = []
+        webView.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        if let picture {
+            let view = NSImageView(image: picture)
+            view.imageScaling = .scaleNone
+            view.imageAlignment = .alignTopLeft
+            view.setAccessibilityElement(false)
+            view.frame = NSRect(origin: .zero, size: bounds.size)
+            addSubview(view, positioned: .above, relativeTo: webView)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Self.pictureFade
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                view.animator().alphaValue = 0
+            } completionHandler: {
+                MainActor.assumeIsolated { view.removeFromSuperview() }
+            }
+        }
+        layoutHoldEnd = Task { [weak self, weak webView] in
+            try? await Task.sleep(for: Self.layoutHold)
+            guard !Task.isCancelled, let self, let webView else { return }
+            webView.autoresizingMask = [.width, .height]
+            if webView.superview === self { webView.frame = bounds }
+        }
     }
 
     // MARK: - Actions - Showing

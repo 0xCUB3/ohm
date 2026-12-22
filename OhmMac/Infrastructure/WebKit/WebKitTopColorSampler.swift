@@ -77,7 +77,8 @@ final class WebKitTopColorSampler {
         }
     }
 
-    /// The color `image` shows from side to side, or nil when it shows more than one.
+    /// The color most of `image` shows from side to side, whatever small thing sits on it, or nil when
+    /// no color does.
     private static func color(of image: NSImage) -> NSColor? {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
             let space = CGColorSpace(name: CGColorSpace.sRGB)
@@ -94,11 +95,13 @@ final class WebKitTopColorSampler {
             return true
         }
         guard drawn else { return nil }
-        let channels = (0..<4).map { channel in (0..<samples).map { Int(pixels[$0 * 4 + channel]) } }
-        guard channels.allSatisfy({ ($0.max() ?? 0) - ($0.min() ?? 0) <= tolerance }), channels[3][0] == 255 else {
-            return nil
+        let colors = (0..<samples).map { place in (0..<4).map { Int(pixels[place * 4 + $0]) } }
+        func matches(_ color: [Int]) -> Int {
+            colors.count { zip($0, color).allSatisfy { abs($0 - $1) <= tolerance } }
         }
-        let middle = channels.map { CGFloat($0[samples / 2]) / 255 }
-        return NSColor(srgbRed: middle[0], green: middle[1], blue: middle[2], alpha: 1)
+        guard let most = colors.max(by: { matches($0) < matches($1) }), matches(most) > samples / 2, most[3] == 255
+        else { return nil }
+        let channels = most.map { CGFloat($0) / 255 }
+        return NSColor(srgbRed: channels[0], green: channels[1], blue: channels[2], alpha: 1)
     }
 }

@@ -21,6 +21,9 @@ struct OrbitMacShellView: View {
     @Namespace private var shellSpace
     @State private var detailFrame = CGRect(x: 0, y: 0, width: 800, height: 600)
     @State private var showsAskDrawer = false
+    /// What the drawer is on its way to while the page gets ready for it.
+    @State private var askDrawerTarget: Bool?
+    @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     /// Independent thread selection for Ask Side (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
@@ -56,6 +59,9 @@ struct OrbitMacShellView: View {
     private var activeDrawerThreadID: UUID? {
         isAskDrawerVisible ? drawerSelectedThreadID : nil
     }
+
+    /// Whether the toolbar has a part of its own above Ask.
+    private var dividesToolbar: Bool { inspector.wrappedValue && usesToolbar }
 
     private var paneAnimation: Animation? {
         reduceMotion ? nil : .default
@@ -397,6 +403,15 @@ struct OrbitMacShellView: View {
                 setReaderFocusMode(!isReaderFocusMode)
             }
             .animation(reduceMotion ? nil : OrbitTokens.floatAppearSpring, value: quickSwitcher.isVisible)
+            .onChange(of: dividesToolbar) { _, divides in
+                guard let window = model.pages.presentationWindow else { return }
+                guard !divides else { return BrowserToolbarArrangement.setShowsAsk(true, in: window) }
+                Task {
+                    // Ask's buttons leave once it has slid away.
+                    try? await Task.sleep(for: .milliseconds(280))
+                    if !dividesToolbar { BrowserToolbarArrangement.setShowsAsk(false, in: window) }
+                }
+            }
             .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
                 if model.chrome.isAskDrawerPresented != visible {
                     model.chrome.isAskDrawerPresented = visible
@@ -673,7 +688,7 @@ struct OrbitMacShellView: View {
                     onCloseDrawer: { closeAskDrawer() }
                 )
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .inspectorColumnWidth(min: 300, ideal: 380, max: 640)
+                .inspectorColumnWidth(min: 300, ideal: askDrawerWidth, max: 640)
                 .accessibilityIdentifier("orbit-ask-drawer")
                 .background {
                     OrbitShellDrawerAnchorView { askDrawerAnchor.view = $0 }
@@ -750,9 +765,28 @@ struct OrbitMacShellView: View {
         model.browser.core.state.spaceID(forTab: tabID)
     }
 
+    /// Opens or closes the drawer beside a page that is laid out once for it.
+    private func moveAskDrawer(toShown shown: Bool) {
+        guard askDrawerTarget ?? showsAskDrawer != shown else { return }
+        guard !reduceMotion, let page = model.pages.activePage, model.browser.shownCards.count == 1,
+            model.browser.shownTab?.nativeView == nil
+        else {
+            showsAskDrawer = shown
+            return
+        }
+        if !shown, let width = askDrawerAnchor.view?.bounds.width, width >= 300 { askDrawerWidth = width }
+        askDrawerTarget = shown
+        Task {
+            await page.settle(widthChange: (askDrawerWidth + 1) * (shown ? -1 : 1)) {
+                showsAskDrawer = shown
+                askDrawerTarget = nil
+            }
+        }
+    }
+
     private func toggleAskDrawer() {
         guard canShowAskDrawer else { return }
-        if isAskDrawerVisible {
+        if askDrawerTarget ?? isAskDrawerVisible {
             closeAskDrawer()
         } else {
             let ask = ohm?.activate().ask
@@ -778,7 +812,7 @@ struct OrbitMacShellView: View {
             } else {
                 drawerSelectedThreadID = nil
             }
-            showsAskDrawer = true
+            moveAskDrawer(toShown: true)
             agentBeads.closeCard()
         }
     }
@@ -818,7 +852,7 @@ struct OrbitMacShellView: View {
         _ = ohm?.activate()
         model.chrome.dismissCommandPalette()
         drawerSelectedThreadID = threadID
-        showsAskDrawer = true
+        moveAskDrawer(toShown: true)
         agentBeads.closeCard()
         agentBeads.dismissUrgentPopover()
     }
@@ -861,7 +895,12 @@ struct OrbitMacShellView: View {
         {
             lastDrawerThreadByTabID[tabID] = id
         }
-        showsAskDrawer = false
+        if restorePageFocus {
+            moveAskDrawer(toShown: false)
+        } else {
+            // Another surface takes the page's place at once.
+            showsAskDrawer = false
+        }
         if shouldRestorePageFocus, let page = model.pages.activePage {
             page.focusRestoration.requestPageFocus()
         }

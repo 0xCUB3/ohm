@@ -220,11 +220,14 @@ struct OrbitQuietProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
-                .stroke(.tertiary, lineWidth: 1.5)
+                .stroke(.primary.opacity(0.1), lineWidth: 1.5)
+            // The tail fades out behind the head.
             Circle()
-                .trim(from: 0.0, to: 0.32)
+                .trim(from: 0.05, to: 0.72)
                 .stroke(
-                    Color.primary.opacity(0.72),
+                    AngularGradient(
+                        colors: [.primary.opacity(0), .primary.opacity(0.7)], center: .center,
+                        startAngle: .degrees(18), endAngle: .degrees(259)),
                     style: StrokeStyle(lineWidth: 1.5, lineCap: .round)
                 )
                 .rotationEffect(.degrees(isSpinning ? 360 : 0))

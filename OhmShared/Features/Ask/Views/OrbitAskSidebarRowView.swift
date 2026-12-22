@@ -23,7 +23,7 @@ struct OrbitAskStatusMark: View {
 
     var body: some View {
         if state.showsSpinner {
-            ProgressView().controlSize(.mini)
+            OrbitQuietProgressRing(size: 11)
         } else if let symbol = state.symbol {
             if state.tone == .warning || state.tone == .danger {
                 Image(systemName: symbol).foregroundStyle(state.tone.color)

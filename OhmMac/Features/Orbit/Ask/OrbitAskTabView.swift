@@ -272,12 +272,11 @@ private struct OrbitAskTabContent: View {
             .onChange(of: inlineHistory) { _, _ in showsThreadList = false }
         }
         .toolbar {
-            if usesWindowToolbar && isDrawerPresented {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    historyButton
-                    newThreadButton
-                    if thread != nil { overflowMenu }
-                }
+            // Always there, so the toolbar never starts over. The window's arrangement shows them with Ask.
+            if usesWindowToolbar {
+                ToolbarItem(id: BrowserToolbarArrangement.askItems[0]) { historyButton }
+                ToolbarItem(id: BrowserToolbarArrangement.askItems[1]) { newThreadButton }
+                ToolbarItem(id: BrowserToolbarArrangement.askItems[2]) { overflowMenu.disabled(thread == nil) }
             }
         }
         .onChange(of: isDrawerPresented) { _, presented in if !presented { showsThreadList = false } }

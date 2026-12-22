@@ -210,7 +210,7 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
             if isResolving {
                 HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
+                    OrbitQuietProgressRing(size: 12)
                     Text(verbatim: resolvingMessage)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)

@@ -118,6 +118,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored let blockedRequests = BrowserBlockedRequests()
     /// The color drawn along the top of the page, when it is one color from side to side.
     var sampledTopColor: NSColor?
+    /// Whether the page's top was read, which says more than the color it declares even when it has no one color.
+    var hasSampledTop = false
     /// Documents the page committed and finished.
     var committedNavigationCount = 0 {
         didSet {
@@ -338,7 +340,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// draws comes first, since a declared theme color often names something the page doesn't show.
     var toolbarAccent: BrowserTabIconAccent? {
         if let engineCover { return engineCover.toolbarAccent }
-        return Self.accent(sampledTopColor) ?? siteThemeIconAccent
+        return hasSampledTop ? Self.accent(sampledTopColor) : siteThemeIconAccent
     }
 
     private static func accent(_ color: NSColor?) -> BrowserTabIconAccent? {
@@ -711,6 +713,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         estimatedProgress = 0
         themeColor = nil
         sampledTopColor = nil
+        hasSampledTop = false
         blockedRequests.reset()
         arriveOnNewEngine(under: cover)
         installEngine()

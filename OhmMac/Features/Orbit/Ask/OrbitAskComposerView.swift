@@ -738,7 +738,7 @@ struct OrbitAskComposerView: View {
         if let remoteHostID = targetHostID, providers.isEmpty {
             if ask.refreshingRemoteHosts.contains(remoteHostID) {
                 HStack(spacing: 5) {
-                    ProgressView().controlSize(.small)
+                    OrbitQuietProgressRing(size: 12)
                     Text("Loading models…")
                 }
                 .font(.subheadline)

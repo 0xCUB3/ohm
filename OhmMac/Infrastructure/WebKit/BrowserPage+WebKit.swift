@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OhmPageProbe
 import WebKit
@@ -10,6 +11,23 @@ extension BrowserPage {
     /// engine hosts it.
     var webKitEnginePage: WebKitEnginePage? { webKitAdapter?.webKitPage }
     var webKitView: WKWebView? { webKitAdapter?.webView }
+    /// Pictures what the page shows, for a moment's use. WebKit hands over the image itself, which is
+    /// quicker than the encoded capture any engine makes.
+    func takePicture(_ completion: @escaping @MainActor (NSImage?) -> Void) {
+        guard let webKitView else {
+            let size = nativeView.bounds.size
+            enginePage.capture { data in
+                let picture = data.flatMap(NSImage.init(data:))
+                picture?.size = size
+                completion(picture)
+            }
+            return
+        }
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = false
+        webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
+    }
+
     /// Where the page's own content starts in its view.
     var contentOrigin: CGPoint {
         guard #available(macOS 26.0, *), let insets = webKitView?.obscuredContentInsets else { return .zero }
