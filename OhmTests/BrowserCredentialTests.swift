@@ -286,6 +286,26 @@ final class BrowserCredentialTests: XCTestCase {
         }
     }
 
+    /// The second save waits for the first, so it finds the login to update.
+    func testTwoSavesAtOnceForANewAccountKeepOneLogin() async throws {
+        let store = BrowserStore(seed: .preview, credentialVault: KeychainCredentialVault.inMemory())
+        let spaceID = try XCTUnwrap(store.selectedSpaceID)
+        let origin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://accounts.ohm.test"))))
+        func save(_ password: String) async throws {
+            try await store.commitCredentialSave(
+                BrowserCredentialSaveCandidate(
+                    id: UUID(), origin: origin, topLevelOrigin: origin, username: "new", password: password,
+                    passwordKind: .current, isCrossOriginFrame: false, submittedAt: .now), in: spaceID)
+        }
+
+        async let first: Void = save("first")
+        async let second: Void = save("second")
+        _ = try await (first, second)
+
+        let kept = try await store.credentialRecords(in: spaceID)
+        XCTAssertEqual(kept.count, 1)
+    }
+
     /// A group keeps its passwords in its primary: one saved in a Sub-Space
     /// is kept there and fills in every Space of the group. Deleting the
     /// primary hands them to the Sub-Space that takes the group over, even

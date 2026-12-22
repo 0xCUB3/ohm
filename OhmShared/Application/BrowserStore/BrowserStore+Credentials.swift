@@ -186,7 +186,7 @@ extension BrowserStore {
         for candidate: BrowserCredentialSaveCandidate,
         in spaceID: UUID,
         now: Date = .now
-    ) async throws -> any BrowserCredentialSavePlan {
+    ) async throws -> BrowserCredentialSavePlan {
         try validateCredentialSaveCandidate(candidate, in: spaceID, now: now)
         let descriptors = try await groupDescriptors(of: spaceID) {
             try await credentialVault.descriptors(matching: candidate.origin, in: $0)
@@ -225,14 +225,9 @@ extension BrowserStore {
             }
         }
         guard let plan = try? core.query(CredentialSave(matchID: descriptor?.id, stored: stored)),
-            plan.kind == .create || plan.id == descriptor?.id
+            plan.kind == .create || descriptor != nil && plan.id == descriptor?.id
         else { throw CredentialVaultError.saveDecisionUnavailable }
-        switch (plan.kind, descriptor) {
-        case (.create, _): return BrowserCredentialCreatePlan()
-        case (.update, let descriptor?): return BrowserCredentialUpdatePlan(existing: descriptor)
-        case (.alreadyStored, let descriptor?): return BrowserCredentialAlreadyStoredPlan(existing: descriptor)
-        default: throw CredentialVaultError.saveDecisionUnavailable
-        }
+        return BrowserCredentialSavePlan(kind: plan.kind, existing: plan.kind == .create ? nil : descriptor)
     }
 
     /// The saved login, among those the Space keeps for the candidate's site,
@@ -256,38 +251,28 @@ extension BrowserStore {
         return try core.mostRecentCredential(holding)
     }
 
+    /// Saves `candidate` as the core plans it. Saves take turns, so one for an
+    /// account that another is still adding updates it.
     func commitCredentialSave(
         _ candidate: BrowserCredentialSaveCandidate,
         in spaceID: UUID,
         now: Date = .now
-    ) async throws -> BrowserCredentialSaveResult {
+    ) async throws {
         try validateCredentialSaveCandidate(candidate, in: spaceID, now: now)
-        let key = BrowserCredentialSaveKey(candidate: candidate, spaceID: spaceID)
-        let precedingCompletion = credentialSaveOperations[key]?.completion
-        let operationID = UUID()
-        let task = Task { @MainActor [self] in
-            if let precedingCompletion {
-                await precedingCompletion.value
-            }
-            return try await performCredentialSave(
-                candidate,
-                in: spaceID,
-                now: now
-            )
+        guard let url = URL(string: candidate.origin.description) else {
+            throw CredentialVaultError.invalidOrigin
         }
-        let completion = Task {
-            _ = try? await task.value
+        let preceding = credentialSave
+        let save = Task { @MainActor [self] in
+            _ = await preceding?.result
+            let plan = try await credentialSavePlan(for: candidate, in: spaceID, now: now)
+            guard plan.kind != .alreadyStored else { return }
+            try await saveCredential(
+                username: candidate.username, password: candidate.password, for: url, in: spaceID,
+                replacing: plan.existing, now: now)
         }
-        credentialSaveOperations[key] = BrowserCredentialSaveOperation(
-            id: operationID,
-            completion: completion
-        )
-        defer {
-            if credentialSaveOperations[key]?.id == operationID {
-                credentialSaveOperations[key] = nil
-            }
-        }
-        return try await task.value
+        credentialSave = save
+        try await save.value
     }
 
     @discardableResult
@@ -454,40 +439,6 @@ extension BrowserStore {
             try await credentialVault.saveExtras(extras, for: descriptor, in: vaultID)
         }
         return descriptor
-    }
-
-    private func performCredentialSave(
-        _ candidate: BrowserCredentialSaveCandidate,
-        in spaceID: UUID,
-        now: Date
-    ) async throws -> BrowserCredentialSaveResult {
-        let plan = try await credentialSavePlan(
-            for: candidate,
-            in: spaceID,
-            now: now
-        )
-        return try await plan.commit(candidate, in: spaceID, now: now, on: self)
-    }
-
-    /// Saves `candidate` in the Space `spaceID`, in place of `existing` when
-    /// it names the account the candidate changes.
-    func saveCredential(
-        _ candidate: BrowserCredentialSaveCandidate,
-        in spaceID: UUID,
-        replacing existing: CredentialDescriptor?,
-        now: Date
-    ) async throws -> CredentialDescriptor {
-        guard let url = URL(string: candidate.origin.description) else {
-            throw CredentialVaultError.invalidOrigin
-        }
-        return try await saveCredential(
-            username: candidate.username,
-            password: candidate.password,
-            for: url,
-            in: spaceID,
-            replacing: existing,
-            now: now
-        )
     }
 
     private func validateCredentialSaveCandidate(

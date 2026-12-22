@@ -22,9 +22,9 @@ struct SavePasswordQuestion {
 
     /// The question `plan` asks about `candidate`, or nil when it is saved
     /// already.
-    init?(_ plan: any BrowserCredentialSavePlan, for candidate: BrowserCredentialSaveCandidate) {
+    init?(_ plan: BrowserCredentialSavePlan, for candidate: BrowserCredentialSaveCandidate) {
         let site = candidate.origin.host
-        switch plan.promptPhase {
+        switch plan.kind {
         case .create:
             title = String(localized: "Do you want to save your password for “\(site)”?")
             message = String(
@@ -74,7 +74,7 @@ extension PageAutofilling {
         guard store(saving: candidate) === browser else { return }
         do {
             // The person may take longer to answer than a submission lasts.
-            _ = try await browser.commitCredentialSave(candidate.reoffered(at: .now), in: page.spaceID)
+            try await browser.commitCredentialSave(candidate.reoffered(at: .now), in: page.spaceID)
         } catch {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "Couldn’t save the password."), systemImage: "key.fill"))

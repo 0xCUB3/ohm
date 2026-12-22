@@ -3,14 +3,12 @@ import Observation
 
 // MARK: - Types
 
-struct BrowserCredentialSaveResult: Equatable, Sendable {
-    let descriptor: CredentialDescriptor
-    let disposition: BrowserCredentialSaveDisposition
-}
-
-struct BrowserCredentialSaveOperation {
-    let id: UUID
-    let completion: Task<Void, Never>
+/// The core's save plan for one candidate: whether to add it, to replace the
+/// password of the saved login `existing`, or to leave it, which keeps the
+/// password already.
+struct BrowserCredentialSavePlan: Sendable {
+    let kind: CredentialSavePlanKind
+    let existing: CredentialDescriptor?
 }
 
 @Observable
@@ -37,7 +35,8 @@ final class BrowserStore {
     @ObservationIgnored let credentialVault: any CredentialVault
     @ObservationIgnored weak var agentVault: OhmAgentVaultController?
 
-    @ObservationIgnored var credentialSaveOperations: [BrowserCredentialSaveKey: BrowserCredentialSaveOperation] = [:]
+    /// The last password save, which the next one waits for.
+    @ObservationIgnored var credentialSave: Task<Void, any Error>?
     @ObservationIgnored let linkPreferences: BrowserLinkPreferenceStore
     @ObservationIgnored var pendingMovedTabActivation: BrowserTabRuntimeAssignment?
     @ObservationIgnored weak var tabCopying: (any BrowserTabCopying)?
@@ -286,7 +285,7 @@ final class BrowserStore {
 extension BrowserStore {
     func resetPrivateBrowsingSession() {
         guard isPrivateBrowsing else { return }
-        credentialSaveOperations.removeAll()
+        credentialSave = nil
         family.resetDeletionState()
         guard
             family.send(
