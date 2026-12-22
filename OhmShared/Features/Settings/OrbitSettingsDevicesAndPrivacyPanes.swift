@@ -73,6 +73,9 @@ struct OrbitDevicesSettingsPane: View {
         @Environment(\.colorScheme) private var colorScheme
     #endif
     @State private var pairingNearbyMac: BrowserNearbyDevice?
+    /// Whether the person asked to look for Macs nearby. Looking makes the
+    /// system ask for local network access, so nothing looks before they do.
+    @State private var looksNearby = false
     @State private var pairingCode = ""
     @State private var pendingRemoveDevice: BrowserLinkedDevice?
     @State private var pendingCloudSyncAction: CloudSyncConfirmation?
@@ -144,10 +147,10 @@ struct OrbitDevicesSettingsPane: View {
                 await deviceLink.cancelPairing()
             }
             .task {
-                let deviceLink = ohm?.activate().deviceLink
-                deviceLink?.startBrowsingNearby()
+                await ohm?.activate().deviceLink.refreshTailscaleStatus()
             }
             .onDisappear {
+                looksNearby = false
                 ohm?.intelligence?.deviceLink.stopBrowsingNearby()
             }
     }
@@ -286,7 +289,7 @@ struct OrbitDevicesSettingsPane: View {
                     }
                     Section("Nearby") {
                         let nearby = unlinkedNearby(deviceLink)
-                        if nearby.isEmpty { OrbitSettingsProgressRow("Looking for nearby Macs running Ohm…") }
+                        if nearby.isEmpty { nearbySearchRow(deviceLink) }
                         ForEach(nearby) { mac in
                             HStack {
                                 Label(mac.name, systemImage: mac.symbol)
@@ -399,7 +402,7 @@ struct OrbitDevicesSettingsPane: View {
                     let unlinkedNearby = unlinkedNearby(deviceLink)
                     Section {
                         if unlinkedNearby.isEmpty {
-                            OrbitSettingsProgressRow("Looking for nearby Macs running Ohm…")
+                            nearbySearchRow(deviceLink)
                         } else {
                             ForEach(unlinkedNearby) { mac in
                                 HStack {
@@ -518,6 +521,19 @@ struct OrbitDevicesSettingsPane: View {
     private func unlinkedNearby(_ deviceLink: DeviceLinkSessionStore) -> [BrowserNearbyDevice] {
         let paired = Set(deviceLink.paired.map { $0.id.uuidString.lowercased() })
         return deviceLink.nearby.filter { !paired.contains($0.id.lowercased()) }
+    }
+
+    /// Starts looking for Macs nearby when the person asks, and then says so.
+    @ViewBuilder
+    private func nearbySearchRow(_ deviceLink: DeviceLinkSessionStore) -> some View {
+        if looksNearby {
+            OrbitSettingsProgressRow("Looking for nearby Macs running Ohm…")
+        } else {
+            Button("Look for Nearby Macs") {
+                looksNearby = true
+                deviceLink.startBrowsingNearby()
+            }
+        }
     }
 
     private func beginPairing(with mac: BrowserNearbyDevice) {

@@ -310,9 +310,6 @@ final class DeviceLinkSessionStore {
                 self?.nearby = devices
             }
         }
-        Task { [weak self] in
-            await self?.refreshTailscaleStatus()
-        }
     }
 
     func stopBrowsingNearby() {
