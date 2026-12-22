@@ -116,8 +116,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.emit(.stepStarted(id: "1", toolName: "browser_read"))
         backend.emit(.stepDetail(id: "1", detail: "example.com/fares"))
         backend.emit(.stepFinished(id: "1", isError: false))
+        backend.emit(.signInUsed(VaultUse(kind: .password, site: "example.com", account: "me@example.com")))
         backend.emit(.stepStarted(id: "2", toolName: "browser_act"))
-        await waitUntil { store.thread(thread.id)?.turns.last?.steps.count == 2 }
+        await waitUntil { store.thread(thread.id)?.turns.last?.steps.count == 3 }
         // Saved while the turn still runs, which is all a crash leaves.
         for _ in 0..<40 where archive.read()?.first?.turns.last?.steps.first?.isFinished != true {
             try await Task.sleep(for: .milliseconds(100))
@@ -132,7 +133,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(turn.endedByQuit)
         XCTAssertEqual(backend.requests.count, 1, "Nothing goes on by itself.")
         let handoff = OhmMacAskBackend.handoffTurns(from: [turn])
-        XCTAssertEqual(handoff.last?.steps, ["browser_read example.com/fares"])
+        XCTAssertEqual(
+            handoff.last?.steps, ["browser_read example.com/fares", "vault_used"], "The account stays here.")
 
         reopened.continueTurn(turn.id, in: thread.id)
         await backend.waitForRun()

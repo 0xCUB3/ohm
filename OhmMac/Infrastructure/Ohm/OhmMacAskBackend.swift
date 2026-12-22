@@ -1048,6 +1048,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         return true
     }
 
+    /// What a finished step worked on, as a fresh session hears it. Which account signed in stays on this Mac.
+    private static func handoffDetail(of step: BrowserAskStep) -> String? {
+        OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind) == .login
+            ? nil : OrbitAskWorkSummary.scrubbedDetail(for: step)
+    }
+
     static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
         for turn in priorTurns {
@@ -1069,7 +1075,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         failed: turn.state.failureMessage != nil,
                         steps: turn.endedByQuit
                             ? finished.map { step in
-                                [step.toolName, OrbitAskWorkSummary.scrubbedDetail(for: step)].compactMap { $0 }
+                                [step.toolName, Self.handoffDetail(of: step)].compactMap { $0 }
                                     .joined(separator: " ") + (step.isError ? " (failed)" : "")
                             } : turn.steps.map(\.toolName)
                     ))
