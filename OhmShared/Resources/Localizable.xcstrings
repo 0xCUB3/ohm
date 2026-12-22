@@ -176,6 +176,9 @@
     "Hide Elements" : {
 
     },
+    "Interrupted when Ohm quit" : {
+
+    },
     "Ohm blocked %lld trackers in the last 30 days." : {
       "localizations" : {
         "en" : {

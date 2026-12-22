@@ -414,6 +414,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var isSteered: Bool = false
     /// The files the person attached to the prompt, which Retry sends again.
     var attachments: [BrowserAskAttachment] = []
+    /// Whether a stopped turn was still running when Ohm quit or crashed, so it can go on from there.
+    var endedByQuit = false
 
     /// The active approval shown at the front of the turn's approval queue.
     var approval: BrowserAskApproval? {
@@ -469,9 +471,18 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.attachments = attachments
     }
 
+    /// What Continue sends: the word itself in the chat, and what it means to the agent, whose session may have
+    /// lost the last moments before Ohm quit.
+    static var continuePrompt: String {
+        String(localized: "Continue") + contextMarker
+            + "Ohm quit while you were working on the previous request. Go on with it from the steps that finished, "
+            + "without repeating anything that already took effect. Pages may have changed, so look before you act."
+    }
+    private static let contextMarker = "\n\n<!--orbit-context-->"
+
     /// Prompt text shown to the person, stripping any appended context block.
     var displayPrompt: String {
-        if let range = prompt.range(of: "\n\n<!--orbit-context-->") {
+        if let range = prompt.range(of: Self.contextMarker) {
             return String(prompt[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -484,7 +495,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
             startedAt
         case host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered,
-            attachments, readPage
+            attachments, readPage, endedByQuit
     }
 }
 
@@ -535,6 +546,7 @@ extension BrowserAskTurn {
         actionReceipts = try values.decodeIfPresent([BrowserAskActionReceipt].self, forKey: .actionReceipts) ?? []
         isSteered = try values.decodeIfPresent(Bool.self, forKey: .isSteered) ?? false
         attachments = try values.decodeIfPresent([BrowserAskAttachment].self, forKey: .attachments) ?? []
+        endedByQuit = try values.decodeIfPresent(Bool.self, forKey: .endedByQuit) ?? false
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -564,6 +576,9 @@ extension BrowserAskTurn {
         }
         if !attachments.isEmpty {
             try container.encode(attachments, forKey: .attachments)
+        }
+        if endedByQuit {
+            try container.encode(endedByQuit, forKey: .endedByQuit)
         }
     }
 }
@@ -850,6 +865,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
             return Self.line(message) ?? turn.state.title
         case .done:
             return Self.line(turn.reply) ?? turn.state.title
+        case .stopped where turn.endedByQuit:
+            return String(localized: "Interrupted when Ohm quit")
         case .stopped, .redirected:
             return turn.state.title
         }

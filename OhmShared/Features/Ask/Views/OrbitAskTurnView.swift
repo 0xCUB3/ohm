@@ -20,6 +20,8 @@ struct OrbitAskTurnView: View {
     let answer: (UUID, Bool, String?) -> Void
     var takeOver: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
+    /// Goes on with a turn that was running when Ohm quit.
+    var continueTurn: (() -> Void)? = nil
     var retryBlocker: String? = nil
     var allowAlways: ((UUID) -> Void)? = nil
     var onEditAndResend: ((String) -> Void)? = nil
@@ -428,11 +430,19 @@ struct OrbitAskTurnView: View {
             if !showsTimeline || retry != nil {
                 HStack(spacing: 8) {
                     if !showsTimeline {
-                        Text("You stopped")
+                        Text(turn.endedByQuit ? "Interrupted when Ohm quit" : "You stopped")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                     }
-                    if let retry {
+                    if turn.endedByQuit {
+                        if let continueTurn {
+                            Button("Continue", action: continueTurn)
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(retryBlocker != nil)
+                                .help(retryBlocker ?? "")
+                        }
+                    } else if let retry {
                         Button("Retry", action: retry)
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -775,6 +785,7 @@ extension OrbitAskTurnView {
             },
             takeOver: thread.boundTabID != nil ? { ask.takeOver(threadID) } : nil,
             retry: turnID == thread.turns.last?.id ? { ask.retry(turnID, in: threadID) } : nil,
+            continueTurn: turnID == thread.turns.last?.id ? { ask.continueTurn(turnID, in: threadID) } : nil,
             retryBlocker: ask.sendBlocker(in: thread),
             allowAlways: isRemoteHost ? nil : { ask.allowAlways($0) },
             onEditAndResend: onEditAndResend,

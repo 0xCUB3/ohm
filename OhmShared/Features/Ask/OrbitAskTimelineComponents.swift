@@ -772,6 +772,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
                 ? String(localized: "Continuing for \(elapsed)")
                 : String(localized: "Working for \(elapsed)")
         }
+        if turn.endedByQuit { return String(localized: "Interrupted when Ohm quit") }
         if turn.state == .stopped {
             if let end = turn.finishedAt {
                 let duration = durationLabel(from: turn.startedAt, to: end)

@@ -97,6 +97,56 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.stop(thread.id)
     }
 
+    @MainActor
+    func testATurnCutShortByAQuitGoesOnOnlyWhenAskedAndFromItsFinishedSteps() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        let backend = Self.makeReadyEventStreamBackend()
+        func makeStore() -> AskSessionStore {
+            AskSessionStore(
+                local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+                deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil), archive: archive)
+        }
+        let store = makeStore()
+        let thread = store.startThread()
+        let page = BrowserAskPageContext(link: nil, title: "Fares")
+        store.send("Compare the fares", in: thread.id, page: page)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "1", toolName: "browser_read"))
+        backend.emit(.stepDetail(id: "1", detail: "example.com/fares"))
+        backend.emit(.stepFinished(id: "1", isError: false))
+        backend.emit(.stepStarted(id: "2", toolName: "browser_act"))
+        await waitUntil { store.thread(thread.id)?.turns.last?.steps.count == 2 }
+        // Saved while the turn still runs, which is all a crash leaves.
+        for _ in 0..<40 where archive.read()?.first?.turns.last?.steps.first?.isFinished != true {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(archive.read()?.first?.turns.last?.steps.first?.isFinished, true)
+        await store.shutdown()
+
+        let reopened = makeStore()
+        await reopened.refreshProviders()
+        let turn = try XCTUnwrap(reopened.thread(thread.id)?.turns.last)
+        XCTAssertEqual(turn.state, .stopped)
+        XCTAssertTrue(turn.endedByQuit)
+        XCTAssertEqual(backend.requests.count, 1, "Nothing goes on by itself.")
+        let handoff = OhmMacAskBackend.handoffTurns(from: [turn])
+        XCTAssertEqual(handoff.last?.steps, ["browser_read example.com/fares"])
+
+        reopened.continueTurn(turn.id, in: thread.id)
+        await backend.waitForRun()
+        let request = try XCTUnwrap(backend.requests.last)
+        XCTAssertEqual(request.priorTurns.map(\.id), [turn.id])
+        XCTAssertEqual(request.page, page)
+        XCTAssertEqual(reopened.thread(thread.id)?.turns.last?.displayPrompt, String(localized: "Continue"))
+        XCTAssertGreaterThan(request.prompt.count, String(localized: "Continue").count)
+        // A turn the person stopped is not one to go on with.
+        reopened.stop(thread.id)
+        reopened.continueTurn(try XCTUnwrap(reopened.thread(thread.id)?.turns.last?.id), in: thread.id)
+        XCTAssertEqual(reopened.thread(thread.id)?.turns.count, 2)
+    }
+
     func testLegacyPageDoesNotChangeTheQuestion() throws {
         let data = Data(#"{"title":"Existing page","address":"https://example.org"}"#.utf8)
         let page = try JSONDecoder().decode(BrowserAskPageContext.self, from: data)

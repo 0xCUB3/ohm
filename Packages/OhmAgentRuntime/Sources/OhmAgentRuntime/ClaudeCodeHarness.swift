@@ -134,12 +134,18 @@ public actor ClaudeCodeHarness: HarnessTransport {
     private var idleReapGeneration = 0
     /// Persisted Claude Code session IDs that already have a session file on disk and must use `--resume`.
     private var startedSessionIDs: Set<UUID> = []
+    /// The session a later run can go on with, once Claude Code has saved one.
+    public private(set) var lastSessionID: String?
     public private(set) var warmSessionReuseCount: Int = 0
     public private(set) var spawnCount: Int = 0
 
     public var hasWarmSession: Bool {
         guard let warm = warmSession else { return false }
         return SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
+    public func canResumeSession(sessionID: UUID) async -> Bool {
+        startedSessionIDs.contains(sessionID)
     }
 
     // MARK: - Initializers
@@ -591,7 +597,10 @@ public actor ClaudeCodeHarness: HarnessTransport {
         spawnCount += 1
     }
     private func setTempDir(_ dir: URL?) { mcpConfigTempDir = dir }
-    private func markSessionStarted(_ id: UUID) { startedSessionIDs.insert(id) }
+    private func markSessionStarted(_ id: UUID) {
+        startedSessionIDs.insert(id)
+        lastSessionID = id.uuidString
+    }
     private func clearSessionStarted(_ id: UUID) { startedSessionIDs.remove(id) }
     private func clearStreamTask(generation: Int) {
         if generation == turnGeneration { streamTask = nil }

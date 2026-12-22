@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-continue-after-quit",
+      "category": "new",
+      "message": "A task Ask was working on when Ohm quit now offers Continue, which goes on from the steps that finished instead of starting over.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

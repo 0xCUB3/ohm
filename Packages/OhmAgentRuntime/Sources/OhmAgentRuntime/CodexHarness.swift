@@ -119,6 +119,10 @@ public actor CodexHarness: HarnessTransport {
             state.withLock { if $0.turnID == nil { $0.turnID = turnID } }
         }
 
+        var threadID: String? {
+            state.withLock { $0.threadID.isEmpty ? nil : $0.threadID }
+        }
+
         func prepareInterrupt() -> (fd: Int32, rpcID: Int, threadID: String, turnID: String)? {
             state.withLock {
                 guard !$0.settled, $0.inWriteFD >= 0, !$0.threadID.isEmpty, let turnID = $0.turnID, !turnID.isEmpty
@@ -219,6 +223,13 @@ public actor CodexHarness: HarnessTransport {
     public var hasWarmSession: Bool {
         guard let warm = warmSession else { return false }
         return !warm.threadID.isEmpty && SubprocessLifecycle.isRunning(warm.child.pid)
+    }
+
+    /// The thread a later run can go on with: the running turn's, or the last one's.
+    public var lastSessionID: String? { activeTurnBox?.threadID ?? lastThreadID }
+
+    public func canResumeSession(sessionID: UUID) async -> Bool {
+        activeTurnBox != nil || startedThreadIDs[sessionID] != nil
     }
 
     // MARK: - Initializers

@@ -26,6 +26,7 @@ final class AskSessionStore {
     private static let deltaBatchInterval: Duration = .milliseconds(50)
     /// How long the tabs a finished chat opened stay before they close by themselves.
     private static let agentTabLife: Duration = .seconds(15 * 60)
+    private static let stepsSaveDelay: Duration = .seconds(1)
     private static let prewarmDebounce: Duration = .milliseconds(150)
     /// How often, and how many times, to ask a Mac still checking its agents what it found.
     private static let remoteProgressInterval: Duration = .seconds(1)
@@ -156,6 +157,7 @@ final class AskSessionStore {
     @ObservationIgnored private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
     /// The title being written for each thread. A title lands only while its entry is here.
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var stepsSave: Task<Void, Never>?
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
     /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
@@ -224,6 +226,7 @@ final class AskSessionStore {
             }
             if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
                 thread.turns[index].state = .stopped
+                thread.turns[index].endedByQuit = true
                 thread.turns[index].approval = nil
                 Self.settleUnfinishedSteps(of: &thread.turns[index], as: .interrupted)
             }
@@ -1248,7 +1251,24 @@ final class AskSessionStore {
         else { return }
         // A failure held the queue back, which goes on after another try. Only Resume undoes a stop.
         if turn.state.failureMessage != nil { update(id, touch: false) { $0.isQueuePaused = false } }
-        send(turn.prompt, in: id, page: turn.attachedPage, attachments: turn.attachments)
+        send(turn.prompt, in: id, page: resentPage(of: turn, in: thread), attachments: turn.attachments)
+    }
+
+    /// What an earlier prompt goes with when it is sent again: not the page, once the person took it out.
+    private func resentPage(of turn: BrowserAskTurn, in thread: BrowserAskThread) -> BrowserAskPageContext? {
+        guard thread.omitsPage, let page = turn.attachedPage, page.selection == nil else { return turn.attachedPage }
+        return page.tabs.isEmpty ? nil : BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
+    }
+
+    /// Goes on with turn `turnID` of thread `id`, which was running when Ohm quit, once the thread can take a prompt.
+    func continueTurn(_ turnID: UUID, in id: UUID) {
+        guard let thread = thread(id), sendBlocker(in: thread) == nil,
+            let turn = thread.turns.last, turn.id == turnID, turn.endedByQuit
+        else { return }
+        send(
+            BrowserAskTurn.continuePrompt, in: id, page: resentPage(of: turn, in: thread),
+            attachments: turn.attachments,
+            clearsPendingAttachments: false)
     }
 
     /// Returns queued follow-ups waiting for thread `threadID`'s active turn to finish.
@@ -1741,7 +1761,11 @@ final class AskSessionStore {
         cancelScheduledPrewarm(clearDraftReservation: true)
         for task in titleTasks.values { task.cancel() }
         titleTasks.removeAll()
-        for id in threads.filter(\.isRunning).map(\.id) { stop(id) }
+        for thread in threads {
+            guard let turn = thread.runningTurn else { continue }
+            setTurn(turn.id, in: thread.id) { $0.endedByQuit = true }
+            stop(thread.id)
+        }
         await local?.shutdown()
         await remote.shutdown()
     }
@@ -2036,6 +2060,13 @@ final class AskSessionStore {
                 turn.steps[index].isFinished = true
                 turn.steps[index].isError = isError
                 turn.steps[index].failure = failure
+            }
+            // A crash loses what isn't saved, and the turn goes on from its finished steps. Quick ones share a save.
+            guard stepsSave == nil else { break }
+            stepsSave = Task { [weak self] in
+                try? await Task.sleep(for: Self.stepsSaveDelay)
+                self?.stepsSave = nil
+                self?.save()
             }
         case .approval(let approval):
             setTurn(turnID, in: id) { turn in
