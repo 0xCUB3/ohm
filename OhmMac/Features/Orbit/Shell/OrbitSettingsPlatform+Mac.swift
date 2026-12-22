@@ -11,6 +11,9 @@ enum OrbitSettingsPlatform {
     static let underPageBackgroundColor = Color(nsColor: .underPageBackgroundColor)
     static let separatorColor = Color(nsColor: .separatorColor)
 
+    /// Shows a Space's passwords in the Passwords window.
+    @MainActor static var openPasswords: (UUID) -> Void = { _ in }
+
     // MARK: - Actions - Images
 
     static func image(_ data: Data) -> Image? { NSImage(data: data).map(Image.init(nsImage:)) }

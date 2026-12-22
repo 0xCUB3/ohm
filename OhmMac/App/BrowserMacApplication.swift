@@ -353,6 +353,7 @@ final class BrowserMacApplication {
                 self?.openPictureInPictureSettings(from: page, in: window)
             })
         BrowserPageAutofill.openPasswords = { [weak self] in self?.openPasswords(of: $0.spaceID) }
+        OrbitSettingsPlatform.openPasswords = { [weak self] in self?.openPasswords(of: $0) }
         BrowserPage.importPasskeys = { [weak self] page in
             guard let self, let window = page.host?.windowID, let space = browser.spaceModel(page.spaceID) else {
                 return

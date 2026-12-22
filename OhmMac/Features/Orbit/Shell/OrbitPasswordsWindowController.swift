@@ -72,8 +72,3 @@ final class OrbitPasswordsWindowController: NSObject, NSWindowDelegate {
         Task { closing.contentViewController = nil }
     }
 }
-
-extension EnvironmentValues {
-    /// Shows a Space's passwords in the Passwords window.
-    @Entry var openPasswords: @MainActor (UUID) -> Void = { _ in }
-}

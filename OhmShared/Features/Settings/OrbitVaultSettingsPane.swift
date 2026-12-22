@@ -8,10 +8,7 @@ struct OrbitVaultSettingsPane: View {
 
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
-    #if os(macOS)
-        /// Shows a Space's passwords in their own window.
-        @Environment(\.openPasswords) private var openPasswords
-    #else
+    #if !os(macOS)
         @State private var passwords: OrbitPasswordsModel?
     #endif
 
@@ -56,7 +53,7 @@ struct OrbitVaultSettingsPane: View {
                         lockedSection(space)
                     } else {
                         OrbitSettingsRow("Passwords") {
-                            Button("Open Passwords…") { openPasswords(space.id) }
+                            Button("Open Passwords…") { OrbitSettingsPlatform.openPasswords(space.id) }
                         }
                         OrbitSettingsRow("Import and export") {
                             OrbitVaultTransferControls(space: space, browser: browser, vault: vault)

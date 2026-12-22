@@ -270,6 +270,7 @@ private struct AutofillAccountRow: View {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()
+                .background(.white)
                 .clipShape(Self.iconShape)
         } else {
             Image(systemName: mark.symbol)

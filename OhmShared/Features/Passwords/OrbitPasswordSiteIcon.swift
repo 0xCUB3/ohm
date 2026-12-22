@@ -14,7 +14,8 @@ struct OrbitPasswordSiteIcon: View {
     var body: some View {
         Group {
             if let image {
-                image.resizable().interpolation(.high).scaledToFit()
+                // Many icons are dark on nothing, which a dark card would swallow.
+                image.resizable().interpolation(.high).scaledToFit().background(.white)
             } else {
                 Text(verbatim: String(item.title.first ?? "•").localizedUppercase)
                     .font(.system(size: size * 0.55, weight: .medium, design: .rounded))

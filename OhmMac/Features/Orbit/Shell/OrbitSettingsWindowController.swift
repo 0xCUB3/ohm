@@ -110,7 +110,6 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         .environment(resolvedBrowser.core)
         .environment(resolvedBrowser.core.engines)
         .environment(\.filterListUpdater, application.filterLists)
-        .environment(\.openPasswords) { [weak application] in application?.openPasswords(of: $0) }
 
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = []
