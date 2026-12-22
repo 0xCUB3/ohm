@@ -8,6 +8,14 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "hide-elements-from-the-address-field",
+      "category": "new",
+      "message": "Hide Elements is now among the actions in the address field on iPhone and iPad, so you can hide things on a page by touch.",
+      "platforms": [
+        "ios"
+      ]
     }
   ]
 }

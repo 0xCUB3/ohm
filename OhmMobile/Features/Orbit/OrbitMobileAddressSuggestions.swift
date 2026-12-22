@@ -163,6 +163,13 @@ struct OrbitMobileAddressSuggestions {
                     model.send(.close)
                     Task { await model.toggleAdBlocker(blocking) }
                 })
+            if blocking.blocks, !browser.isPrivateBrowsing, page.cosmeticFilters != nil {
+                rows.append(
+                    Row(id: "hide-elements", symbol: "eye.slash", title: String(localized: "Hide Elements")) {
+                        model.send(.close)
+                        Task { await page.pickElementToBlock() }
+                    })
+            }
         }
         rows.append(
             Row(id: "settings", symbol: "gearshape", title: String(localized: "Settings")) { model.openSettings() })
