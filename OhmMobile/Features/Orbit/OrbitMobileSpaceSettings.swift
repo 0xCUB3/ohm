@@ -38,17 +38,7 @@ struct OrbitMobileSpaceSettings: View {
         .formStyle(.grouped)
         .navigationTitle(space.settings.name)
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog(
-            pendingChange?.title ?? "", isPresented: .isPresent($pendingChange), titleVisibility: .visible,
-            presenting: pendingChange
-        ) { change in
-            Button(change.confirmTitle, role: change.isDestructive ? .destructive : nil) {
-                browser.sendSpaceSettings(change.intent)
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(verbatim: $0.message)
-        }
+        .confirms($pendingChange) { browser.sendSpaceSettings($0.intent) }
     }
 
     // MARK: - Actions - Core Menus

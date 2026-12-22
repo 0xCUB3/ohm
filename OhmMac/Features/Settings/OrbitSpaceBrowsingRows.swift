@@ -31,17 +31,7 @@ struct OrbitSpaceBrowsingRows: View {
         let _ = space.settings.browsingPreferences
         coreMenu(.keepsHistory, "Keep history", on: .privacy)
             .orbitSettingsGroup()
-            .confirmationDialog(
-                pendingChange?.title ?? "", isPresented: .isPresent($pendingChange), titleVisibility: .visible,
-                presenting: pendingChange
-            ) { change in
-                Button(change.confirmTitle, role: change.isDestructive ? .destructive : nil) {
-                    browser.sendSpaceSettings(change.intent)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(verbatim: $0.message)
-            }
+            .confirms($pendingChange) { browser.sendSpaceSettings($0.intent) }
         coreMenu(.keepsArchivedTabs, "Keep archived tabs", on: .privacy)
         coreMenu(.currentTabCleanup, "Archive unused tabs", on: .browsing)
 

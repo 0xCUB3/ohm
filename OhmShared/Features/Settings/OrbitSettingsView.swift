@@ -152,7 +152,7 @@ struct OrbitSettingsView: View {
                 let items: [SectionID]
             }
 
-            static func sidebarGroups(offersExtensions: Bool) -> [SidebarGroup] {
+            static var sidebarGroups: [SidebarGroup] {
                 [
                     SidebarGroup(
                         id: "browser", title: String(localized: "Browser"), items: [.general, .spaces, .adBlocker]),
@@ -168,11 +168,10 @@ struct OrbitSettingsView: View {
                 return searchKeywords.contains { $0.contains(normalizedQuery) }
             }
 
-            static func filteredSidebarGroups(matching query: String, offersExtensions: Bool) -> [SidebarGroup] {
-                let groups = sidebarGroups(offersExtensions: offersExtensions)
+            static func filteredSidebarGroups(matching query: String) -> [SidebarGroup] {
                 let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if normalized.isEmpty { return groups }
-                return groups.compactMap { group in
+                if normalized.isEmpty { return sidebarGroups }
+                return sidebarGroups.compactMap { group in
                     let matches = group.items.filter { $0.matchesSearch(normalized, groupTitle: group.title) }
                     guard !matches.isEmpty else { return nil }
                     return SidebarGroup(id: group.id, title: group.title, items: matches)
@@ -348,10 +347,7 @@ struct OrbitSettingsView: View {
 
     #if !os(macOS)
         private var iosBody: some View {
-            let filteredGroups = SectionID.filteredSidebarGroups(
-                matching: searchQuery,
-                offersExtensions: browser.core.state.offers(.extensions)
-            )
+            let filteredGroups = SectionID.filteredSidebarGroups(matching: searchQuery)
             return NavigationSplitView {
                 List(selection: $splitSelection) {
                     ForEach(filteredGroups) { group in

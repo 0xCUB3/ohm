@@ -6,46 +6,27 @@ import SwiftUI
 struct OrbitDevicesSettingsPane: View {
     // MARK: - Types
 
-    private struct CloudSyncConfirmation: Equatable {
-        enum Operation: Equatable {
-            case replaceCloud(token: UUID)
-            case replaceDevice(token: UUID)
-            case pullFromICloud
-
-            @MainActor
-            func perform(on cloudSync: BrowserCloudSyncController) async {
-                switch self {
-                case .replaceCloud(let token): await cloudSync.resolveUsingThisDevice(matching: token)
-                case .replaceDevice(let token): await cloudSync.resolveUsingICloud(matching: token)
-                case .pullFromICloud: await cloudSync.pullFromICloud()
-                }
-            }
-        }
-
+    private struct CloudSyncConfirmation {
         let title: LocalizedStringKey
         let message: LocalizedStringKey
         let confirmTitle: LocalizedStringKey
-        let isDestructive: Bool
-        let operation: Operation
+        var isDestructive = true
+        let perform: @MainActor (BrowserCloudSyncController) async -> Void
 
         static func replaceCloud(token: UUID) -> Self {
             Self(
                 title: "Replace the iCloud Copy?",
                 message: "Replace Ohm’s iCloud data with the copy on this device.",
-                confirmTitle: "Keep This Device",
-                isDestructive: true,
-                operation: .replaceCloud(token: token)
-            )
+                confirmTitle: "Keep This Device"
+            ) { await $0.resolveUsingThisDevice(matching: token) }
         }
 
         static func replaceDevice(token: UUID) -> Self {
             Self(
                 title: "Replace This Device’s Copy?",
                 message: "Replace Ohm’s data on this device with the copy in iCloud.",
-                confirmTitle: "Replace This Device",
-                isDestructive: true,
-                operation: .replaceDevice(token: token)
-            )
+                confirmTitle: "Replace This Device"
+            ) { await $0.resolveUsingICloud(matching: token) }
         }
 
         static var pullFromICloud: Self {
@@ -53,14 +34,8 @@ struct OrbitDevicesSettingsPane: View {
                 title: "Pull from iCloud?",
                 message: "Pull from iCloud to recover an incomplete download.",
                 confirmTitle: "Pull from iCloud",
-                isDestructive: false,
-                operation: .pullFromICloud
-            )
-        }
-
-        @MainActor
-        func perform(on cloudSync: BrowserCloudSyncController) async {
-            await operation.perform(on: cloudSync)
+                isDestructive: false
+            ) { await $0.pullFromICloud() }
         }
     }
 
@@ -101,7 +76,7 @@ struct OrbitDevicesSettingsPane: View {
                     Button(action.confirmTitle, role: action.isDestructive ? .destructive : nil) {
                         pendingCloudSyncAction = nil
                         guard let cloudSync else { return }
-                        Task { await action.perform(on: cloudSync) }
+                        Task { await action.perform(cloudSync) }
                     }
                 }
                 Button("Cancel", role: .cancel) { pendingCloudSyncAction = nil }
@@ -789,23 +764,9 @@ struct OrbitPrivacySettingsPane: View {
 
     var body: some View {
         content
-            .confirmationDialog(
-                pendingClearData?.title ?? String(localized: "Clear Browsing Data?"),
-                isPresented: .isPresent($pendingClearData),
-                titleVisibility: .visible
-            ) {
-                if let confirmation = pendingClearData {
-                    Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
-                        pendingClearData = nil
-                        guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
-                        Task { await clearData(clear) }
-                    }
-                }
-                Button("Cancel", role: .cancel) { pendingClearData = nil }
-            } message: {
-                if let confirmation = pendingClearData {
-                    Text(confirmation.message)
-                }
+            .confirms($pendingClearData) { confirmation in
+                guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
+                Task { await clearData(clear) }
             }
             .onAppear {
                 if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
@@ -1024,32 +985,17 @@ struct OrbitPrivacySettingsPane: View {
 
     /// Asks before removing every site's data, over whatever lists the sites.
     private func confirmingWebsiteDataRemoval(_ sites: some View) -> some View {
-        sites
-            .confirmationDialog(
-                pendingWebsiteDataRemoval?.title ?? String(localized: "Remove All Website Data?"),
-                isPresented: .isPresent($pendingWebsiteDataRemoval),
-                titleVisibility: .visible
-            ) {
-                if let confirmation = pendingWebsiteDataRemoval {
-                    Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
-                        pendingWebsiteDataRemoval = nil
-                        guard let delete = confirmation.intent as? DeleteBrowsingData else { return }
-                        Task {
-                            if let list = websiteData, list.profileID == delete.profileID {
-                                await list.removeAll(delete)
-                            } else {
-                                _ = await browser.core.deleteData(delete)
-                                await websiteData?.read()
-                            }
-                        }
-                    }
-                }
-                Button("Cancel", role: .cancel) { pendingWebsiteDataRemoval = nil }
-            } message: {
-                if let confirmation = pendingWebsiteDataRemoval {
-                    Text(confirmation.message)
+        sites.confirms($pendingWebsiteDataRemoval) { confirmation in
+            guard let delete = confirmation.intent as? DeleteBrowsingData else { return }
+            Task {
+                if let list = websiteData, list.profileID == delete.profileID {
+                    await list.removeAll(delete)
+                } else {
+                    _ = await browser.core.deleteData(delete)
+                    await websiteData?.read()
                 }
             }
+        }
     }
 
     private func clearData(_ clear: ClearSpaceBrowsingData) async {
