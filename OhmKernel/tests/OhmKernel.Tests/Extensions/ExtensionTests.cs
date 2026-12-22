@@ -60,7 +60,6 @@ public sealed partial class BrowserContractsTests {
         app.Send(new SetSpaceAccess(workspace, first, SpaceAccessPolicy.DeviceOwnerAuthentication));
         Assert.Equal(new SpaceLocked(first), Refusal(app, new ChangeExtension(first, "reader", ExtensionChange.Enable)));
         Assert.Equal(new SpaceLocked(first), Refusal(app, new ListExtensions(first)));
-        Assert.False(app.Query(new CanChangeExtensions(first)).Refusal is null);
         app.Report(lead, new ExtensionsListed(profile, [Installed("reader")]));
         Assert.DoesNotContain(app.Drain(), change => change is InstalledExtensionsChanged);
         Assert.Equal(issued, binding.Commands.Count);

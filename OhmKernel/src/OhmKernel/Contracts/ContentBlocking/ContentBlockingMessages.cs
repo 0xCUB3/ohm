@@ -162,77 +162,19 @@ public sealed record PageBlocking(int Requests, IReadOnlyList<BlockedTracker> Tr
     public static PageBlocking None { get; } = new(0, []);
 
     #endregion
-
-    #region Variables
-
-    public IReadOnlyList<BlockedTracker> Trackers {
-        get;
-        init => field = [.. value];
-    } = [.. Trackers];
-
-    #endregion
-
-    #region Actions - Equality
-
-    public bool Equals(PageBlocking? other) => other is not null && Requests == other.Requests && Trackers.SequenceEqual(other.Trackers);
-
-    public override int GetHashCode() => HashCode.Combine(Requests, Trackers.Count);
-
-    #endregion
 }
 
 /// A website in the privacy report with the trackers blocked on it, or a
 /// tracker with the websites it was blocked on (`Related`), each by its
 /// registrable domain, and how many requests that was.
-public sealed record PrivacyReportEntry(string Domain, IReadOnlyList<string> Related, int Requests) {
-    #region Variables
-
-    public IReadOnlyList<string> Related {
-        get;
-        init => field = [.. value];
-    } = [.. Related];
-
-    #endregion
-
-    #region Actions - Equality
-
-    public bool Equals(PrivacyReportEntry? other) => other is not null && Domain == other.Domain && Requests == other.Requests
-        && Related.SequenceEqual(other.Related);
-
-    public override int GetHashCode() => HashCode.Combine(Domain, Requests, Related.Count);
-
-    #endregion
-}
+public sealed record PrivacyReportEntry(string Domain, IReadOnlyList<string> Related, int Requests);
 
 /// What Ohm blocked in a Space's profile over the last 30 days: how many
 /// requests, the share of the websites visited that contacted a tracker, in
 /// percent, the websites by how many trackers were blocked on them and the
 /// trackers by how many websites they were blocked on, the most first.
 public sealed record PrivacyReport(int Requests, int ContactedPercent, IReadOnlyList<PrivacyReportEntry> Websites,
-    IReadOnlyList<PrivacyReportEntry> Trackers) {
-    #region Variables
-
-    public IReadOnlyList<PrivacyReportEntry> Websites {
-        get;
-        init => field = [.. value];
-    } = [.. Websites];
-
-    public IReadOnlyList<PrivacyReportEntry> Trackers {
-        get;
-        init => field = [.. value];
-    } = [.. Trackers];
-
-    #endregion
-
-    #region Actions - Equality
-
-    public bool Equals(PrivacyReport? other) => other is not null && Requests == other.Requests
-        && ContactedPercent == other.ContactedPercent && Websites.SequenceEqual(other.Websites) && Trackers.SequenceEqual(other.Trackers);
-
-    public override int GetHashCode() => HashCode.Combine(Requests, ContactedPercent, Websites.Count, Trackers.Count);
-
-    #endregion
-}
+    IReadOnlyList<PrivacyReportEntry> Trackers);
 
 #endregion
 

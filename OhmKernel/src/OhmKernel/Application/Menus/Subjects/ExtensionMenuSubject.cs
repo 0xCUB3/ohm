@@ -21,7 +21,7 @@ internal sealed class ExtensionMenuSubject {
     internal InstalledExtension? Record { get; }
 
     /// Whether the Space's extensions may change now: a private window's and
-    /// a locked Space's never do, as `CanChangeExtensions` answers.
+    /// a locked Space's never do.
     internal bool MayChange { get; }
 
     internal Guid SpaceId => Scope.Space.Id;

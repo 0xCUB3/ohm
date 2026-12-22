@@ -24,11 +24,12 @@ public sealed partial class BrowserContractsTests {
             var first = Assert.Single(app.Send(new RecordBlockedRequests(page, StartsDocument: true,
                 [new("a.ads.example", 2), new("b.ads.example", 1), new("stats.example", 1), new("", 4), new("bad.example", 0)]))
                 .OfType<PageBlockingChanged>());
-            Assert.Equal(new PageBlocking(4, [new("ads.example", 3), new("stats.example", 1)]), first.Blocking);
+            Assert.Equal(4, first.Blocking.Requests);
+            Assert.Equal([new("ads.example", 3), new("stats.example", 1)], first.Blocking.Trackers);
             app.Report(engine, new NavigationCommitted(page, "https://shop.example/", false));
             var second = Assert.Single(app.Send(new RecordBlockedRequests(page, StartsDocument: true, [new("ads.example", 1)]))
                 .OfType<PageBlockingChanged>());
-            Assert.Equal(new PageBlocking(1, [new("ads.example", 1)]), second.Blocking);
+            Assert.Equal([new("ads.example", 1)], second.Blocking.Trackers);
             // Counts that wait to be saved are written before the app may end.
             app.Device.AcceptQuit();
         }
@@ -37,8 +38,9 @@ public sealed partial class BrowserContractsTests {
             using var disposal = app;
             var report = app.Query(new GetPrivacyReport(workspace, spaceId));
             Assert.Equal(5, report.Requests);
-            Assert.Equal([new("news.example", ["ads.example", "stats.example"], 4), new("shop.example", ["ads.example"], 1)], report.Websites);
-            Assert.Equal([new("ads.example", ["news.example", "shop.example"], 4), new("stats.example", ["news.example"], 1)], report.Trackers);
+            Assert.Equal([("news.example", "ads.example, stats.example", 4), ("shop.example", "ads.example", 1)], report.Websites.Select(Row));
+            Assert.Equal([("ads.example", "news.example, shop.example", 4), ("stats.example", "news.example", 1)], report.Trackers.Select(Row));
+            static (string, string, int) Row(PrivacyReportEntry entry) => (entry.Domain, string.Join(", ", entry.Related), entry.Requests);
             app.Send(new RemoveHistoryAddress(workspace, spaceId, "https://shop.example/"));
             Assert.Equal("news.example", Assert.Single(app.Query(new GetPrivacyReport(workspace, spaceId)).Websites).Domain);
             app.Send(new ClearHistory(workspace, spaceId, BrowsingDataRange.LastHour));

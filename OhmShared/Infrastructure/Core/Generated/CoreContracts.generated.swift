@@ -4458,12 +4458,6 @@ struct ButtonPrompt: Sendable {
     let display: PromptDisplay
 }
 
-struct CanChangeExtensions: Query, Equatable, Sendable {
-    typealias Answer = SendPermission
-
-    let spaceID: UUID
-}
-
 struct CanPreviewSpace: Query, Equatable, Sendable {
     typealias Answer = Bool
 
