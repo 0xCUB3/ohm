@@ -8,6 +8,19 @@ import Foundation
 /// program that edits the preferences can't make one, and ending it never waits for the Keychain.
 @MainActor
 final class VaultFullAccess {
+    // MARK: - Types
+
+    private enum Standing {
+        /// Nobody asked since the person came into Full Access, or since this launch.
+        case unasked
+        /// The device owner is being asked. The question's name tells it from one asked before Full Access ended.
+        case asking(UUID, Task<Bool, Never>)
+        /// The person said no, after which Ask doesn't ask again until they choose Full Access anew.
+        case declined
+        /// The approval whose halves were seen to agree.
+        case confirmed(String)
+    }
+
     // MARK: - Static Variables
 
     private static let account = "full-access"
@@ -23,13 +36,7 @@ final class VaultFullAccess {
     private let service: String
     /// The approval's half outside the Keychain, for a launch that keeps no preferences.
     private var unsavedApproval: String?
-    /// The approval whose halves were seen to agree.
-    private var confirmed: String?
-    private var asking: Task<Bool, Never>?
-    /// Whether the person said no, after which Ask doesn't ask again until they choose Full Access anew.
-    private var hasDeclined = false
-    /// How often Full Access ended, so an answer to an earlier question counts for nothing.
-    private var endings = 0
+    private var standing = Standing.unasked
 
     private var approval: String? {
         get { defaults?.string(forKey: Self.approvalKey) ?? unsavedApproval }
@@ -40,7 +47,10 @@ final class VaultFullAccess {
     }
 
     /// Whether Ask may sign in without asking, right now.
-    var stands: Bool { isOn() && confirmed != nil && confirmed == approval }
+    var stands: Bool {
+        guard isOn(), case .confirmed(let confirmed) = standing else { return false }
+        return confirmed == approval
+    }
 
     // MARK: - Initializers
 
@@ -64,33 +74,43 @@ final class VaultFullAccess {
         if let approval, let kept = try? await store.item(account: Self.account, in: service),
             kept.secret == Data(approval.utf8), approval == self.approval
         {
-            confirmed = approval
+            standing = .confirmed(approval)
             return stands
         }
-        guard isOn(), !hasDeclined else { return false }
-        if let asking { return await asking.value }
-        let question = Task { await ask() }
-        asking = question
-        defer { asking = nil }
+        guard isOn() else { return false }
+        switch standing {
+        case .declined: return false
+        case .asking(_, let question): return await question.value
+        case .unasked, .confirmed: break
+        }
+        let name = UUID()
+        let question = Task { await ask(as: name) }
+        standing = .asking(name, question)
         return await question.value
     }
 
-    private func ask() async -> Bool {
-        let ending = endings
+    /// Asks the device owner, and stands by the answer unless Full Access ended meanwhile.
+    private func ask(as question: UUID) async -> Bool {
+        let answer = await answer(to: question)
+        guard isAsking(question) else { return false }
+        standing = isOn() ? answer : .unasked
+        if case .confirmed(let approval) = standing { self.approval = approval }
+        return stands
+    }
+
+    private func answer(to question: UUID) async -> Standing {
         let reason = String(
             localized: "let Ask sign in for you with your saved passwords and passkeys, without asking each time")
-        guard (try? await authenticator.authenticate(reason: reason)) == true else {
-            hasDeclined = ending == endings
-            return false
-        }
+        guard (try? await authenticator.authenticate(reason: reason)) == true else { return .declined }
+        guard isAsking(question), isOn() else { return .unasked }
         let approval = UUID().uuidString
         let item = CredentialKeychainItem(
             account: Self.account, metadata: Data(), secret: Data(approval.utf8), isSynchronizable: false)
-        guard ending == endings, isOn(), (try? await store.upsert(item, in: service)) != nil, ending == endings, isOn()
-        else { return false }
-        self.approval = approval
-        confirmed = approval
-        return true
+        return (try? await store.upsert(item, in: service)) == nil ? .unasked : .confirmed(approval)
+    }
+
+    private func isAsking(_ question: UUID) -> Bool {
+        if case .asking(question, _) = standing { true } else { false }
     }
 
     // MARK: - Actions - Following
@@ -98,16 +118,14 @@ final class VaultFullAccess {
     /// Follows the person into Full Access, which asks for the approval, and out of it, which ends it.
     func modeChanged() {
         guard isOn() else { return end() }
-        hasDeclined = false
+        if case .declined = standing { standing = .unasked }
         Task { _ = await ensure() }
     }
 
     /// Ends the approval at once.
     func end() {
-        endings += 1
-        confirmed = nil
+        standing = .unasked
         approval = nil
-        hasDeclined = false
         Task { [store, service] in try? await store.delete(account: Self.account, in: service) }
     }
 }

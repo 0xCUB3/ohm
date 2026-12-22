@@ -75,6 +75,21 @@ final class VaultFullAccessTests: XCTestCase {
         XCTAssertFalse(allowed || access.stands)
     }
 
+    /// Nobody has to say that the person left: the next look asks anew, and counts nothing answered before.
+    func testAQuestionThePersonLeftUnannouncedIsAskedAnew() async {
+        let access = access()
+        owner.meanwhile = { self.isFullAccess = false }
+        let left = await access.ensure()
+        XCTAssertFalse(left)
+
+        owner.meanwhile = {}
+        isFullAccess = true
+        XCTAssertFalse(access.stands)
+        let allowed = await access.ensure()
+        XCTAssertTrue(allowed)
+        XCTAssertEqual(owner.asked, 2)
+    }
+
     func testAskDoesNotAskAgainAfterANo() async {
         let access = access()
         owner.approves = false
