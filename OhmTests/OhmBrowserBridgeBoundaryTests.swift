@@ -70,6 +70,15 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(subActiveID, pinnedID)
         let subMeta = bridge.tabMetadata(for: pinnedID, in: subSpace.id)
         XCTAssertEqual(subMeta.address, "https://video.example/pinned")
+        XCTAssertEqual(bridge.pageToName(ofTab: pinnedID, in: subSpace.id).address, subMeta.address)
+
+        // A page no chip shows, such as a local file, gives nothing away, its title included.
+        let fileID = try XCTUnwrap(
+            model.browser.openNewTab(
+                url: URL(fileURLWithPath: "/tmp/Private Plans.html"), in: subSpace.id, selecting: false))
+        let filePage = bridge.pageToName(ofTab: fileID, in: subSpace.id)
+        XCTAssertNil(filePage.title)
+        XCTAssertNil(filePage.address)
 
         // Locked Space suppresses activeTabID and tabMetadata.
         app.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: subSpace.id)
