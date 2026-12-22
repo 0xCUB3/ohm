@@ -898,6 +898,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return (title, address)
     }
 
+    /// The page of tab `tabID` as a prompt names it: only a web page, which the chat shows as a chip too.
+    func pageToName(ofTab tabID: UUID, in spaceID: UUID?) -> (title: String?, address: String?) {
+        let page = tabMetadata(for: tabID, in: spaceID)
+        return page.address.flatMap(URL.init(string:))?.webScheme == nil ? (nil, nil) : page
+    }
+
     /// Whether `access` may reach its Space's memory right now. Private and
     /// global access carry no Space lock to revoke; a Space-scoped access
     /// fails closed if its ID isn't a UUID or that Space is locked or gone.

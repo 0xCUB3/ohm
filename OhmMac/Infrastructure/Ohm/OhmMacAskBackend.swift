@@ -677,7 +677,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             if request.page == nil, !contextIsPrivate, browser.allowsMemory(origin.access),
                 let targetTabID
             {
-                browser.tabMetadata(for: targetTabID, in: origin.spaceID)
+                browser.pageToName(ofTab: targetTabID, in: origin.spaceID)
             } else {
                 (nil, nil)
             }
