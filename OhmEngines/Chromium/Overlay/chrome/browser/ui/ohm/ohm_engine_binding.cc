@@ -12,6 +12,7 @@
 #include "base/check.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
@@ -37,6 +38,7 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/global_routing_id.h"
+#include "content/public/browser/gpu_utils.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/common/referrer.h"
@@ -786,6 +788,7 @@ void EngineBinding::Close(const engine::ClosePage& closing) {
   }
   DestroyContents(key, contents, runs_before_unload);
   Report(engine::PageClosed{.page_id = closing.page_id, .restore_state = std::move(restore_state)});
+  RestSoon();
 }
 
 void EngineBinding::PageLost(const std::string& key) {
@@ -815,6 +818,27 @@ void EngineBinding::Forget(const std::string& key) {
     notifications_->Forget(page->id());
   }
   pages_.erase(key);
+  RestSoon();
+}
+
+// Chromium stays loaded until Ohm quits. Once it has shown no page for a
+// while it gives back what only pages need: its caches, the renderer it keeps
+// ready and the GPU process, which the next page starts again.
+void EngineBinding::RestSoon() {
+  if (!pages_.empty() || disposing_) {
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&EngineBinding::Rest, weak_factory_.GetWeakPtr()), base::Seconds(30));
+}
+
+void EngineBinding::Rest() {
+  if (!pages_.empty() || disposing_) {
+    return;
+  }
+  base::MemoryPressureListenerRegistry::NotifyMemoryPressure(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  base::MemoryPressureListenerRegistry::NotifyMemoryPressure(base::MEMORY_PRESSURE_LEVEL_NONE);
+  content::KillGpuProcess();
 }
 
 // Offered pages and links.

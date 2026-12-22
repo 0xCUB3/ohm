@@ -381,6 +381,8 @@ class EngineBinding {
   // Answers erasure `erasure` with whether it erased all it covers.
   base::OnceCallback<void(bool)> ErasureAnswer(const engine::Guid& erasure);
   void Forget(const std::string& page);
+  void RestSoon();
+  void Rest();
   // Destroys `contents`, the WebContents of `page`, after the shell drops
   // the views beside it. With `runs_before_unload`, its document first runs
   // its beforeunload handlers without asking the person (see
