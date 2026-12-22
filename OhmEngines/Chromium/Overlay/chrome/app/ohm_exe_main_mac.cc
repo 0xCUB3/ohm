@@ -26,6 +26,8 @@
 #include <errno.h>
 #include <libgen.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <malloc/malloc.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -69,10 +71,31 @@ __attribute__((used)) constexpr char kLaunchSentinel[] = "ohm-browser-launch";
   abort();
 }
 
+// malloc_default_zone() names the first zone the process had, whichever is the
+// default now.
+malloc_zone_t* DefaultMallocZone() {
+  vm_address_t* zones = nullptr;
+  unsigned int count = 0;
+  if (malloc_get_all_zones(mach_task_self(), nullptr, &zones, &count) !=
+          KERN_SUCCESS ||
+      count == 0) {
+    FatalError("malloc_get_all_zones failed.");
+  }
+  return reinterpret_cast<malloc_zone_t*>(UNSAFE_TODO(zones[0]));
+}
+
 }  // namespace
 
 __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
+  // The zone Chromium puts first until its framework loads says it holds none
+  // of the memory it hands out. AppKit runs without the framework here, and a
+  // toolbar whose memory has no size never finishes its layout, so the zone
+  // answers for what the system's zone gave it.
+  static malloc_zone_t* const system_zone = DefaultMallocZone();
   partition_alloc::EarlyMallocZoneRegistration();
+  DefaultMallocZone()->size = [](malloc_zone_t*, const void* pointer) {
+    return system_zone->size(system_zone, pointer);
+  };
 
   uint32_t exec_path_size = 0;
   int rv = _NSGetExecutablePath(NULL, &exec_path_size);
