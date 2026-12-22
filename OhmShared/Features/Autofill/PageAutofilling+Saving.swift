@@ -48,7 +48,9 @@ extension PageAutofilling {
     /// and neither does one Ohm made.
     func offerSaving(_ submitted: BrowserCredentialSaveCandidate) async {
         guard let page else { return }
-        defer { if page.credentialSaveCandidate?.id == submitted.id { page.dismissCredentialSaveCandidate() } }
+        defer {
+            if page.credentialState.saveCandidate?.id == submitted.id { page.credentialState.dismissSaveCandidate() }
+        }
         guard let browser = store(saving: submitted) else { return }
         if await keepsStrongPassword(submitted, in: browser) { return }
         var candidate = submitted

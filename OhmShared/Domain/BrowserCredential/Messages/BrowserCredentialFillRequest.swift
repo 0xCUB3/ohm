@@ -13,18 +13,6 @@ struct BrowserCredentialFillFields: Equatable, Sendable {
     let newPasswords: [Int]
 }
 
-/// What an address or card fill needs from the page: the section the core
-/// read around the focused field, and the form's fields the core plans the
-/// fill over.
-struct BrowserAutofillOffer: Equatable, Sendable {
-    let section: AutofillSection
-    let fields: [FormField]
-    let focused: Int
-
-    /// Whether the section takes a payment card rather than an address.
-    var takesCard: Bool { section.kind == .card }
-}
-
 struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
     let id: UUID
     let origin: CredentialOrigin
@@ -54,9 +42,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
     /// takes one, which offers codes rather than a password.
     let codeFields: OneTimeCodeFields?
 
-    /// The address or card section a request from one of its fields offers.
-    let autofill: BrowserAutofillOffer?
-
     /// The login the person chose on the username step just before this
     /// password step, which fills by itself instead of being offered.
     let chosenCredentialID: UUID?
@@ -73,7 +58,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
         fields: BrowserCredentialFillFields = .none,
         requirements: PasswordRequirements = .none,
         codeFields: OneTimeCodeFields? = nil,
-        autofill: BrowserAutofillOffer? = nil,
         chosenCredentialID: UUID? = nil
     ) {
         self.id = id
@@ -87,7 +71,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
         self.fields = fields
         self.requirements = requirements
         self.codeFields = codeFields
-        self.autofill = autofill
         self.chosenCredentialID = chosenCredentialID
     }
 
@@ -109,7 +92,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
             fields: fields,
             requirements: requirements,
             codeFields: codeFields,
-            autofill: autofill,
             chosenCredentialID: chosenCredentialID
         )
     }

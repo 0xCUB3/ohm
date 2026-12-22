@@ -140,7 +140,7 @@ final class BrowserPageAutofillTests: XCTestCase {
         try await focus("#password")
         try await Task.sleep(for: .milliseconds(400))
 
-        XCTAssertNil(page.credentialFillRequest)
+        XCTAssertNil(page.credentialState.fillRequest)
         XCTAssertEqual(autofill.choices.filter(\.isAccount).count, 0)
     }
 
@@ -292,7 +292,7 @@ final class BrowserPageAutofillTests: XCTestCase {
         await keychain.whileSaving {}
         unlock()
         try await focus("#password")
-        try await waitUntil { self.page.credentialFillRequest != nil }
+        try await waitUntil { self.page.credentialState.fillRequest != nil }
         await autofill.take(choice)
 
         values = try await fieldValues()
@@ -488,7 +488,7 @@ final class BrowserPageAutofillTests: XCTestCase {
         try await load(Self.site)
         runAgentScript()
         try await focus("#email")
-        try await waitUntil { self.page.credentialFillRequest != nil }
+        try await waitUntil { self.page.credentialState.fillRequest != nil }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(autofill.choices.isEmpty, "A document an agent's script ran in must be offered nothing.")
     }
@@ -551,10 +551,10 @@ final class BrowserPageAutofillTests: XCTestCase {
 
     /// Focuses the field as the person's click would and waits for its rows.
     private func offer(_ selector: String) async throws {
-        let earlier = page.credentialFillRequest?.id
+        let earlier = page.credentialState.fillRequest?.id
         try await focus(selector)
         try await waitUntil {
-            self.page.credentialFillRequest?.id != earlier && self.autofill.choices.contains(where: \.isAccount)
+            self.page.credentialState.fillRequest?.id != earlier && self.autofill.choices.contains(where: \.isAccount)
         }
     }
 

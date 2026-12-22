@@ -128,7 +128,7 @@ final class MobilePageAutofill: PageAutofilling {
     /// may: the field is in another site's frame or asks for something else,
     /// the window is private, or the Space is locked or keeps no passwords.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
-        guard request.autofill == nil, !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
+        guard !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
         else { return nil }
         return openStore
     }

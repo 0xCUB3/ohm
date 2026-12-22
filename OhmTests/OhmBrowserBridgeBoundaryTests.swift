@@ -529,18 +529,18 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         ] {
             try await waitUntil("the person's suggestions before \(action)") {
                 try await focus("#email", in: page)
-                return page.credentialFillRequest != nil
+                return page.credentialState.fillRequest != nil
             }
             let acted = try await bridge.act(tabID: tabID, ref: ref, action: action, text: text)
             XCTAssertTrue(acted.ok, acted.detail)
             try await Task.sleep(for: .milliseconds(500))
-            XCTAssertNil(page.credentialFillRequest, "Ask's \(action) must not open Ohm's suggestions.")
+            XCTAssertNil(page.credentialState.fillRequest, "Ask's \(action) must not open Ohm's suggestions.")
         }
         let typed = try await page.webView.evaluateJavaScript("document.getElementById('email').value")
         XCTAssertEqual(typed as? String, "agent@example.com")
         try await waitUntil("the person's suggestions after Ask's input") {
             try await focus("#password", in: page)
-            return page.credentialFillRequest != nil
+            return page.credentialState.fillRequest != nil
         }
     }
 

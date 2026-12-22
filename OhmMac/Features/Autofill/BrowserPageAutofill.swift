@@ -162,9 +162,9 @@ final class BrowserPageAutofill: PageAutofilling {
 
     private func follow() {
         guard let page else { return }
-        let request = page.credentialFillRequest
-        let press = page.credentialKeyPress
-        let candidate = page.credentialSaveCandidate
+        let request = page.credentialState.fillRequest
+        let press = page.credentialState.keyPress
+        let candidate = page.credentialState.saveCandidate
         if request?.id != requestID {
             requestID = request?.id
             requestChanged(to: request)
@@ -204,7 +204,7 @@ final class BrowserPageAutofill: PageAutofilling {
     /// Reads what the focused field offers again, once the page asked for a
     /// passkey or stopped asking.
     private func refreshChoices() {
-        guard let request = page?.credentialFillRequest, request.id == requestID else { return }
+        guard let request = page?.credentialState.fillRequest, request.id == requestID else { return }
         loading?.cancel()
         load(for: request, opens: false)
     }
@@ -238,7 +238,7 @@ final class BrowserPageAutofill: PageAutofilling {
     /// extension handles them. The core already refused a page or frame that
     /// is not secure.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
-        guard let page, request.autofill == nil, !page.isPrivateBrowsing, page.isCredentialAccessEnabled,
+        guard let page, !page.isPrivateBrowsing, page.isCredentialAccessEnabled,
             !page.credentialState.passwordsHandledElsewhere, !page.credentialSession.isAgentActing,
             !page.isSpaceLockedForVault, !agentScriptRan(in: page),
             let browser = page.linkDestinationHost.browser ?? page.host?.browser, !browser.isPrivateBrowsing
@@ -270,7 +270,7 @@ final class BrowserPageAutofill: PageAutofilling {
                 show(measured)
             } else {
                 hide()
-                page?.dismissCredentialFillRequest()
+                page?.credentialState.dismissFillRequest()
             }
         }
     }
@@ -365,7 +365,7 @@ final class BrowserPageAutofill: PageAutofilling {
     private func toggleMenu() {
         if menu.isShown { return closeMenu() }
         guard !isChoosing else { return }
-        if page?.credentialFillRequest != nil, !choices.isEmpty { return openMenu(selectsFirst: false) }
+        if page?.credentialState.fillRequest != nil, !choices.isEmpty { return openMenu(selectsFirst: false) }
         guard let frame, let evaluate = page?.credentialEvaluator else { return }
         opensNextRequest = true
         Task { _ = try? await evaluate(Self.refocusScript, [:], frame) }
@@ -417,7 +417,7 @@ final class BrowserPageAutofill: PageAutofilling {
     /// Does what the person's choice stands for. A failed fill leaves the
     /// page as it was.
     func take(_ choice: AutofillChoice) async {
-        guard !isChoosing, let page, let request = page.credentialFillRequest else { return }
+        guard !isChoosing, let page, let request = page.credentialState.fillRequest else { return }
         isChoosing = true
         defer { isChoosing = false }
         closeMenu()
@@ -445,7 +445,7 @@ final class BrowserPageAutofill: PageAutofilling {
         } catch {
             throw BrowserCredentialSensitiveAccessError.authenticationDenied
         }
-        guard let page, let live = page.credentialFillRequest, live.origin == request.origin,
+        guard let page, let live = page.credentialState.fillRequest, live.origin == request.origin,
             live.topLevelOrigin == request.topLevelOrigin, live.passwordKind == request.passwordKind,
             let formID, page.credentialState.fillTarget(for: live.id)?.formID == formID,
             store(offering: live) != nil

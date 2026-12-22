@@ -175,7 +175,7 @@ final class MobilePageAutofillTests: XCTestCase {
         }
         try await signIn("new", password: "first")
         try await waitUntil("the question") { questions.count == 1 }
-        try await waitUntil("the password to be let go") { self.page.credentialSaveCandidate == nil }
+        try await waitUntil("the password to be let go") { self.page.credentialState.saveCandidate == nil }
         var saved = try await savedPasswords()
         XCTAssertEqual(saved, [])
 

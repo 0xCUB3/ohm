@@ -80,17 +80,6 @@ extension BrowserPlatformPage {
     // MARK: - Actions - Credentials & Autofill
 
     var isCredentialAccessEnabled: Bool { credentialSession.isEnabled }
-    var credentialFillRequest: BrowserCredentialFillRequest? { credentialState.fillRequest }
-    var credentialSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.saveCandidate }
-    var credentialKeyPress: BrowserCredentialKeyPress? { credentialState.keyPress }
-
-    func dismissCredentialFillRequest() {
-        credentialState.dismissFillRequest()
-    }
-
-    func dismissCredentialSaveCandidate() {
-        credentialState.dismissSaveCandidate()
-    }
 
     func setCredentialAccessEnabled(_ isEnabled: Bool) {
         credentialSession.setEnabled(isEnabled)

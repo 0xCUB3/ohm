@@ -91,7 +91,7 @@ extension BrowserPageAutofill {
                 "signature": signed.signatureBase64URL,
                 "userHandle": signed.userHandleBase64URL,
             ], requestID: waiting.id, expectedOrigin: waiting.origin)
-        page.dismissCredentialFillRequest()
+        page.credentialState.dismissFillRequest()
     }
 
     private func verifyPerson(signingInTo site: String, as userName: String) async -> Bool {

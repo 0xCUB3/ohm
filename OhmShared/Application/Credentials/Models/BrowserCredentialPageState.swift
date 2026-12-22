@@ -51,8 +51,7 @@ final class BrowserCredentialPageState<FillTarget> {
     @ObservationIgnored private var chosenAccount: BrowserCredentialChosenAccount?
 
     /// Whether an extension handles passwords in the page's profile, so the
-    /// page offers and saves no passwords or codes, though addresses and cards
-    /// still fill.
+    /// page offers and saves no passwords or codes.
     @ObservationIgnored var passwordsHandledElsewhere = false {
         didSet {
             guard passwordsHandledElsewhere else { return }
@@ -373,10 +372,11 @@ extension BrowserCredentialPageState: CredentialCapturePerformer {
         let message = observation.message
         let decision = observation.decision
         let form = decision.form
+        // Ohm fills no address or card, so a field for one only ends the offer
+        // before it.
+        guard decision.autofill == nil else { return dismissFillRequest() }
         // An extension that handles passwords keeps them and codes to itself.
-        guard
-            (decision.passwordKind != nil || decision.codeFields != nil) && !passwordsHandledElsewhere
-                || decision.autofill != nil,
+        guard decision.passwordKind != nil || decision.codeFields != nil, !passwordsHandledElsewhere,
             let formID = message.formID,
             let fillTarget = observation.fillTarget
         else { return }
@@ -413,9 +413,6 @@ extension BrowserCredentialPageState: CredentialCapturePerformer {
                 PasswordRequirements(minLength: $0.minLength, maxLength: $0.maxLength, rules: $0.passwordRules)
             } ?? .none,
             codeFields: decision.codeFields,
-            autofill: decision.autofill.flatMap { section in
-                message.focusedField.map { BrowserAutofillOffer(section: section, fields: message.fields, focused: $0) }
-            },
             chosenCredentialID: chosen
         )
         if let previousRequest = fillRequest {
