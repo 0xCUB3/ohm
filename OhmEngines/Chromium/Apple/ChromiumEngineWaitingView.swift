@@ -7,6 +7,8 @@
 
         let store: ChromiumEngineStore
         let retry: () -> Void
+        /// Opens the page with WebKit instead.
+        let leave: () -> Void
 
         // MARK: - Body
 
@@ -14,14 +16,16 @@
             Group {
                 switch store.state {
                 case .fetching(let part):
-                    waiting(progress: part)
+                    waiting("Getting Chromium", progress: part)
                 case .unpacking:
-                    waiting(progress: nil)
+                    waiting("Installing Chromium", progress: nil)
                 case .failed(let reason):
                     OrbitPageFailureCardView(
                         title: String(localized: "Couldn't Get Chromium"), symbol: "arrow.down.circle",
                         message: reason, onRetry: retry)
-                case .missing, .ready:
+                case .missing:
+                    Button("Get Chromium", action: retry)
+                case .ready:
                     Color.clear
                 }
             }
@@ -29,9 +33,9 @@
             .background(Color(nsColor: .windowBackgroundColor))
         }
 
-        private func waiting(progress: Double?) -> some View {
+        private func waiting(_ title: LocalizedStringKey, progress: Double?) -> some View {
             VStack(spacing: 10) {
-                Text("Getting Chromium")
+                Text(title)
                     .font(.headline)
                 ProgressView(value: progress)
                     .frame(width: 220)
@@ -40,8 +44,9 @@
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
+                Button("Open with WebKit", action: leave)
+                    .padding(.top, 6)
             }
-            .accessibilityElement(children: .combine)
         }
     }
 #endif

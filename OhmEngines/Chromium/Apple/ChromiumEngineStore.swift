@@ -93,6 +93,8 @@
                     state = .ready
                     markUsed()
                     ready()
+                } catch where Task.isCancelled {
+                    state = .missing
                 } catch {
                     DiagnosticLog.pages.error("Chromium didn't arrive: \(DiagnosticLog.describe(error))")
                     state = .failed(error.localizedDescription)
@@ -100,6 +102,9 @@
                 fetch = nil
             }
         }
+
+        /// Stops the download. The next page that needs Chromium begins it again.
+        func cancel() { fetch?.cancel() }
 
         private func install(_ package: Package) async throws {
             guard let url = package.url else {
@@ -114,8 +119,10 @@
             let archive = try await Self.receive(bytes, of: package, in: staging) { [weak self] part in
                 self?.state = .fetching(part)
             }
+            try Task.checkCancellation()
             state = .unpacking
             try await Self.unpack(archive, in: staging)
+            try Task.checkCancellation()
             try FileManager.default.removeItem(at: archive)
             let folder = folder(of: package)
             try? FileManager.default.removeItem(at: folder)
@@ -199,7 +206,8 @@
 
         /// The engines earlier versions of the app used.
         private func removeOthers(than package: Package) {
-            let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+            let folders =
+                (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
             // An engine's folder is named after its checksum. Whatever else is here isn't ours to remove.
             for folder in folders
             where folder.lastPathComponent != package.id
