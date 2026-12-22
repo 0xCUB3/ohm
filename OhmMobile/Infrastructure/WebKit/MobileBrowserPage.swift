@@ -144,6 +144,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The element picker the page's bar shows while the person picks
     /// something to block.
     @ObservationIgnored let elementPicker = BrowserElementPicker()
+    @ObservationIgnored private(set) lazy var blockedRequests = BrowserBlockedRequests(page: corePage)
     /// Runs the content filter's scriptlets in the page's documents.
     @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)

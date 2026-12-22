@@ -210,6 +210,9 @@ struct OrbitMobileShellView: View {
             OrbitMobileLibrarySheet(title: "Archive", prompt: "Search Archive", dismiss: dismiss) {
                 OrbitMobileArchiveList(model: model, query: $0)
             }
+        case .adBlocker:
+            OrbitMobileAdBlockerSheet(model: model, dismiss: dismiss)
+                .presentationDetents([.medium, .large])
         }
     }
 

@@ -72,6 +72,21 @@ extension MobileBrowserRootModel {
         page.find.present(searchingFor: text)
     }
 
+    /// Whether the person can hide things on the shown page: its site is
+    /// blocked, and the window keeps what they hide.
+    var canHideElements: Bool {
+        guard !browser.isPrivateBrowsing, let page = selectedPage, page.cosmeticFilters != nil else { return false }
+        return SiteContentBlockingSwitch(
+            core: browser.core, spaceID: browser.shownSpace?.id, url: page.live.documentURL)?.blocks == true
+    }
+
+    /// Lets the person tap away what they don't want on the shown page.
+    func hideElements() {
+        guard canHideElements, let page = selectedPage else { return }
+        send(.close)
+        Task { await page.pickElementToBlock() }
+    }
+
     func presentDownloads() {
         guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return }
         _ = pages.downloadCenter.acknowledgeItems(for: space.profileID)

@@ -61,7 +61,9 @@ extension MobileBrowserPage: WKNavigationDelegate {
             activeNavigation = reload
             return
         }
+        blockedRequests.send()
         if let url = webView.url { reporter.committed(url) }
+        blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         mediaSessionCoordinator?.didCommitNavigation()
         committedNavigationCount &+= 1
@@ -70,6 +72,18 @@ extension MobileBrowserPage: WKNavigationDelegate {
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         refreshNavigationState()
         webKitPage.resetAutomaticDownloads()
+    }
+
+    /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(
+        _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
+        forURL url: URL
+    ) {
+        guard action.responds(to: NSSelectorFromString("blockedLoad")),
+            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
+        else { return }
+        blockedRequests.record(host)
     }
 
     func webView(

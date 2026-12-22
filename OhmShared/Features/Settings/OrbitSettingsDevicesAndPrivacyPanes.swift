@@ -560,6 +560,8 @@ struct OrbitDevicesSettingsPane: View {
                 LabeledContent("Status") {
                     Label(String(localized: cloudSync.phase.title), systemImage: cloudSync.phase.symbol)
                         .foregroundStyle(statusColor(for: cloudSync.phase.tone))
+                        // A label that may wrap has the row take the height of its narrowest measure.
+                        .lineLimit(1)
                 }
 
                 if let lastSuccessAt = cloudSync.lastSuccessAt {
@@ -920,6 +922,7 @@ struct OrbitPrivacySettingsPane: View {
                         .id(space.id)
                     } else {
                         clearDataSection(for: space)
+                        OrbitMobileWebsitePermissions(core: browser.core, space: space)
                         websiteDataSection
                     }
                 }

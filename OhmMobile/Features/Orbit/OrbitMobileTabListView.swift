@@ -68,6 +68,7 @@ struct OrbitSpacePickerButton: View {
                     }
                     if let onOpenSettings {
                         Button("Settings", systemImage: "gearshape", action: onOpenSettings)
+                            .disabled(model.selectedSpaceIsLocked)
                     }
                 }
             }
@@ -110,6 +111,8 @@ struct OrbitMobileTabMenu: View {
                 spaceAccess: model.spaceAccess,
                 onAskAboutPage: onAskAboutPage,
                 onFindOnPage: onFindOnPage,
+                onHideElements: model.canHideElements ? { model.hideElements() } : nil,
+                onShowAdBlocker: { model.send(.present(.adBlocker)) },
                 onReloadOrStop: {
                     if tab.id == model.browser.shownTab?.id, let activePage = model.pages.activePage {
                         activePage.reloadOrStop()
@@ -136,6 +139,8 @@ struct OrbitMobileTabMenu: View {
         spaceAccess: BrowserSpaceAccessController,
         onAskAboutPage: (() -> Void)?,
         onFindOnPage: (() -> Void)?,
+        onHideElements: (() -> Void)? = nil,
+        onShowAdBlocker: (() -> Void)? = nil,
         onReloadOrStop: (() -> Void)?,
         onSplitWithTab: (() -> Void)?,
         onSeparateSplit: @escaping () -> Void,
@@ -200,7 +205,9 @@ struct OrbitMobileTabMenu: View {
                     let blocking = SiteContentBlockingSwitch(
                         core: browser.core, spaceID: space.id, url: liveDocumentURL)
                 {
-                    Button(blocking.menuTitle, systemImage: blocking.menuSystemImage) { onToggleAdBlocker(blocking) }
+                    blockingItems(
+                        blocking, onHideElements: page == nil ? nil : onHideElements,
+                        onShowAdBlocker: page == nil ? nil : onShowAdBlocker, onToggle: onToggleAdBlocker)
                 }
                 if !browser.isPrivateBrowsing, resolvedURL != nil, let onAskAboutPage {
                     Button("Ask about Page", systemImage: "sparkles", action: onAskAboutPage)
@@ -230,6 +237,25 @@ struct OrbitMobileTabMenu: View {
             if !tab.placement.isDurable, let onCloseTab {
                 Button("Close Tab", systemImage: "xmark", role: .destructive, action: onCloseTab)
             }
+        }
+    }
+
+    /// The page on screen leads to all the Ad Blocker did there, and any other
+    /// tab only switches it for its site.
+    @ViewBuilder
+    private static func blockingItems(
+        _ blocking: SiteContentBlockingSwitch,
+        onHideElements: (() -> Void)?,
+        onShowAdBlocker: (() -> Void)?,
+        onToggle: @escaping (SiteContentBlockingSwitch) -> Void
+    ) -> some View {
+        if let onShowAdBlocker {
+            if let onHideElements {
+                Button("Hide Elements", systemImage: "eye.slash", action: onHideElements)
+            }
+            Button("Ad Blocker", systemImage: "shield.lefthalf.filled", action: onShowAdBlocker)
+        } else {
+            Button(blocking.menuTitle, systemImage: blocking.menuSystemImage) { onToggle(blocking) }
         }
     }
 }
