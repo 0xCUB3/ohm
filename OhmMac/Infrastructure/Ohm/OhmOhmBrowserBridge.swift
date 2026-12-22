@@ -204,6 +204,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             // A page of the agent's own goes without asking the person whether it may.
             tab.agentID == agentID ? target.closeSessionTab(id, in: space.id) : target.closeTab(id, in: space.id)
         else { return false }
+        // No window may be open to let its page go.
+        application.pages.reconcile()
         forget(id)
         application.vault.clearTrackedSecrets(forTab: id)
         return true

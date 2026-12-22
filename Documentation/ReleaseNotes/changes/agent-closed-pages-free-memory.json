@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "agent-closed-pages-free-memory",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Pages an agent worked in give back their memory when they close."
+    }
+  ]
+}

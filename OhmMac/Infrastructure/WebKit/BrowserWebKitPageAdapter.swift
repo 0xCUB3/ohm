@@ -243,6 +243,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     }
 
     func detach(from page: BrowserPage) {
+        webKitPage.binding?.enginePages.agents.leave(webKitPage)
         enginePage.close()
         webView.linkHover = nil
         webView.linkDrag = nil

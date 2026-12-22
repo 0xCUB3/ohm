@@ -120,12 +120,7 @@ final class WebKitPageAgents {
     func observe(_ request: ObservePageActivity) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
         guard request.observing else {
-            activities[request.pageID] = nil
-            if let handler = handlers.removeValue(forKey: request.pageID), page.ownsUserContentController {
-                page.webView.configuration.userContentController.removeScriptMessageHandler(
-                    forName: Self.handlerName, contentWorld: .page)
-                handler.stop()
-            }
+            stopObserving(page)
             return true
         }
         // A popup shares its opener's controller, whose handlers it must
@@ -182,6 +177,14 @@ final class WebKitPageAgents {
         return true
     }
 
+    /// Keeps nothing more of `page`, which is closing. A stage still there would take the view back as it leaves its
+    /// window, and keep both for as long as Ohm runs.
+    func leave(_ page: WebKitEnginePage) {
+        stages.removeValue(forKey: page.id)?.end()
+        stopObserving(page)
+        observed.remove(page.id)
+    }
+
     // MARK: - Actions - Acting
 
     /// Whether an agent, not the person, is what the page `pageID` answers to
@@ -200,6 +203,15 @@ final class WebKitPageAgents {
     }
 
     // MARK: - Mutators
+
+    private func stopObserving(_ page: WebKitEnginePage) {
+        activities[page.id] = nil
+        guard let handler = handlers.removeValue(forKey: page.id) else { return }
+        handler.stop()
+        guard page.ownsUserContentController else { return }
+        page.webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: Self.handlerName, contentWorld: .page)
+    }
 
     private func synthesize(_ pageID: UUID, _ inputID: UUID, _ input: [String: Any]) -> Bool {
         guard let page = pages.page(pageID) else { return false }

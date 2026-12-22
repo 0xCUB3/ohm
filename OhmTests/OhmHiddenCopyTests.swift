@@ -81,6 +81,33 @@ final class OhmHiddenCopyTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    /// A page an agent holds goes for good when it closes: its view leaves the stage's window, and both are freed.
+    func testAPageAnAgentHoldsIsFreedWhenItCloses() async throws {
+        let fixture = try Fixture()
+        let bridge = OhmOhmBrowserBridge(application: fixture.application)
+        let server = try await Server(html: "<main><p>Here for a moment.</p></main>")
+        defer { server.listener.cancel() }
+        for opensCopy in [false, true] {
+            weak var view: NSView?
+            weak var stage: NSWindow?
+            let known = Set(fixture.application.pages.livePages.map { ObjectIdentifier($0) })
+            let tab =
+                opensCopy
+                ? try await bridge.openHiddenCopy(of: server.url, like: nil)
+                : try await bridge.openTab(url: server.url, background: true)
+            _ = try await bridge.snapshot(tabID: tab.id, interactiveOnly: true, showHidden: false, selector: nil)
+            autoreleasepool {
+                view = fixture.application.pages.livePages.first { !known.contains(ObjectIdentifier($0)) }?.nativeView
+                stage = view?.window
+            }
+            XCTAssertNotNil(stage, "The agent's page lives on a stage")
+            let closed = await bridge.closeTab(id: tab.id)
+            XCTAssertTrue(closed)
+            XCTAssertNil(view?.window)
+            try await waitUntil("the closed page's view and window to go") { view == nil && stage == nil }
+        }
+    }
+
     func testALockedSpaceTakesNoCopyAndClosesTheReachOfOneItHad() async throws {
         let fixture = try Fixture()
         let bridge = OhmOhmBrowserBridge(application: fixture.application)
