@@ -4,7 +4,8 @@ import UIKit
 /// Offers the logins the page's Space keeps for a focused sign-in field, in a
 /// bar above the keyboard, and fills the one the person takes once they proved
 /// who they are. The system's own AutoFill stays in the keyboard, and the bar
-/// shows only where Ohm keeps a login for the site.
+/// shows only where Ohm keeps a login for the site. A password the page signed
+/// in with is offered to be saved.
 ///
 /// The page reports its fields and nothing more, and every rule is checked
 /// again when a login fills.
@@ -32,12 +33,18 @@ final class MobilePageAutofill {
 
     // MARK: - Variables
 
-    private weak var page: MobileBrowserPage?
+    private(set) weak var page: MobileBrowserPage?
     /// Asks who the person is before a password leaves the vault.
     var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
+    /// Asks whether to save a password; tests answer in the person's place.
+    lazy var askToSave:
+        (MobileSavePasswordQuestion, @escaping @MainActor (MobileSavePasswordQuestion.Answer) -> Void) -> Void = {
+            [weak self] in self?.present($0, answer: $1)
+        }
     /// The logins offered for the focused field, best first.
     private(set) var accounts: [AutofillAccount] = []
     private var requestID: UUID?
+    private var candidateID: UUID?
     private var bar: UIView?
     private var isFilling = false
     private var loading: Task<Void, Never>?
@@ -50,10 +57,11 @@ final class MobilePageAutofill {
 
     // MARK: - Actions - Following
 
-    /// Follows the page's requests from now on.
+    /// Follows the page's requests and submitted passwords from now on.
     func start() {
         withObservationTracking {
             follow(page?.credentialState.fillRequest)
+            follow(page?.credentialState.saveCandidate)
         } onChange: { [weak self] in
             Task { @MainActor in self?.start() }
         }
@@ -65,6 +73,12 @@ final class MobilePageAutofill {
         loading?.cancel()
         guard let request, let browser = store(offering: request) else { return hide() }
         loading = Task { [weak self] in await self?.offer(request, from: browser) }
+    }
+
+    private func follow(_ candidate: BrowserCredentialSaveCandidate?) {
+        guard candidate?.id != candidateID else { return }
+        candidateID = candidate?.id
+        if let candidate { Task { await offerSaving(candidate) } }
     }
 
     private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
@@ -98,8 +112,16 @@ final class MobilePageAutofill {
     /// may: the field is in another site's frame or asks for something else,
     /// the window is private, or the Space is locked or keeps no passwords.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
-        guard let page, request.passwordKind == .current, request.codeFields == nil, request.autofill == nil,
-            !request.isCrossOriginFrame, request.origin == request.topLevelOrigin, page.credentialSession.isEnabled,
+        guard request.passwordKind == .current, request.codeFields == nil, request.autofill == nil,
+            !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
+        else { return nil }
+        return openStore
+    }
+
+    /// The store of the page's Space while its passwords may be used: not in
+    /// a private window, nor in a Space that is locked or keeps none.
+    var openStore: BrowserStore? {
+        guard let page, page.credentialSession.isEnabled,
             let browser = page.linkDestinationHost.browser ?? page.host?.browser, !browser.isPrivateBrowsing,
             let space = browser.spaceModel(page.spaceID),
             page.linkDestinationHost.spaceAccess.map({ !$0.isLocked(space) }) ?? !space.settings.requiresAuthentication
