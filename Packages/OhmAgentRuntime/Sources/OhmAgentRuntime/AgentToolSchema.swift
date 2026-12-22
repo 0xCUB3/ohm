@@ -2055,7 +2055,7 @@ public actor AgentToolDispatcher {
         if !action.isReadOnly {
             try await enforceDrivingSession(for: Self.computerControlGate, context: context)
             let app = arguments["app"]?.stringValue ?? arguments["bundleId"]?.stringValue ?? "another app"
-            let carried = signedInTextCarried(by: [arguments["text"]?.stringValue ?? ""], to: nil, target: app)
+            let carried = signedInTextCarried(by: BrowserComputerAction.texts(typedBy: arguments), to: nil, target: app)
             // Terminal and the like run commands, which the person allows or not with a switch of its own.
             let runsCommands = protection == .alwaysAsk
             let permissions = await context.currentPermissions()

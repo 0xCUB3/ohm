@@ -31,6 +31,7 @@ private final class FakeScreen: ComputerScreen {
     var log: [String] = []
     var isInFront = false
     var focused: Int?
+    var defaultButton: Int?
     var menuItems: Set<String> = []
     var describes = 0
     /// Keys reach the app only in front.
@@ -240,5 +241,11 @@ struct ComputerHandTests {
         #expect(try read(hand).nodes.count == 7)
         _ = try read(hand)
         #expect(screen.describes == 1)
+
+        // A browser's own buttons say enough, but the page between them says nothing.
+        let browser = window(Control(role: "AXGroup"))
+        browser.fuller = browser.controls.merging([1: Control(role: "AXWebArea", name: "Shop", children: [9])]) { $1 }
+        browser.fuller?[9] = Control(role: "AXButton", name: "Pay")
+        #expect(try read(self.hand(browser)).nodes.contains { $0.name == "Pay" })
     }
 }

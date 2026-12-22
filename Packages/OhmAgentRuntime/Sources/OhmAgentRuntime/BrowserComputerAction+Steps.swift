@@ -40,6 +40,12 @@ extension BrowserComputerAction {
         }
     }
 
+    /// What a call types: its text, or each step's and all of theirs in a row, which can say what none says alone.
+    static func texts(typedBy call: [String: JSONValue]) -> [String] {
+        let texts = ([call] + steps(in: call).map(\.arguments)).compactMap { $0["text"]?.stringValue }
+        return texts.count > 1 ? texts + [texts.joined()] : texts
+    }
+
     /// Every step in words, one to a line, for the person to read before they allow them.
     static func stepSummary(_ call: [String: JSONValue]) -> String {
         steps(in: call).enumerated().map { "\($0 + 1). \($1.action.approvalSummary($1.arguments))" }

@@ -14,6 +14,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private struct Walk {
         let maxDepth: Int
         let maxNodes: Int
+        let named: [[Element: String]]
         let deadline = ContinuousClock.now + .seconds(10)
         var visited = 0
         var nodes: [ComputerNode] = []
@@ -21,7 +22,11 @@ public final class ComputerHand<Screen: ComputerScreen> {
         var truncated = false
         /// Controls that say something, outside the window's own frame.
         var spoken = 0
+        /// A large part of a window says nothing at all, as a page does that isn't described yet.
         var hasEmptyPage = false
+        /// The size of the window being read.
+        var area: CGFloat = 0
+        var buttons: Set<String> = []
 
         /// Whether the app may be holding back a fuller description.
         var isThin: Bool { spoken < 5 || hasEmptyPage }
@@ -37,6 +42,9 @@ public final class ComputerHand<Screen: ComputerScreen> {
     }
 
     // MARK: - Static Variables
+
+    /// How many times to look for a fuller description, about 0.12 seconds apart.
+    private static var patience: Int { 27 }
 
     /// Roles that hold other controls or say everything in their name, so asking for a value is a wasted wait.
     private static var valueless: Set<String> {
@@ -55,6 +63,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private let nextRef: () -> String
     private var elements: [String: Element] = [:]
     private var refs: [Element: String] = [:]
+    /// The names of the buttons the last read found.
+    private var buttons: Set<String> = []
     /// Whether the app was asked for its fuller description, and so is not asked again.
     public private(set) var isDescribedFully = false
 
@@ -73,22 +83,22 @@ public final class ComputerHand<Screen: ComputerScreen> {
     /// The app's controls, or those of `window`. A control keeps its ref from one read to the next. The fuller
     /// description, which costs the app work, is asked for only when the first says almost nothing.
     public func read(window: Element?, maxDepth: Int, maxNodes: Int, refsExpireInSeconds: Int) throws -> ComputerTree {
-        var walk = try walk(window, maxDepth: maxDepth, maxNodes: maxNodes)
+        var walk = try walk(window, maxDepth: maxDepth, maxNodes: maxNodes, named: refs)
         if walk.isThin, !isDescribedFully {
             isDescribedFully = true
             if screen.describeFully() {
-                // The app builds it in its own time. Reading it needs most of a second, once.
-                for _ in 0..<12 {
+                let briefly = walk.nodes.count
+                // Chromium begins two seconds after it is asked, and then describes a page at once.
+                for _ in 0..<Self.patience {
                     screen.pause(0.12)
-                    let fuller = try self.walk(window, maxDepth: maxDepth, maxNodes: maxNodes)
-                    let hasGrown = fuller.nodes.count > walk.nodes.count
-                    let hasSettled = fuller.nodes.count == walk.nodes.count
-                    walk = fuller
-                    if !walk.isThin, hasSettled || !hasGrown { break }
+                    let last = walk
+                    walk = try self.walk(window, maxDepth: maxDepth, maxNodes: maxNodes, named: refs, last.seen)
+                    if walk.nodes.count > briefly, walk.nodes.count == last.nodes.count { break }
                 }
             }
         }
         if window == nil { (elements, refs) = ([:], [:]) }
+        buttons = walk.buttons
         for (element, ref) in walk.seen {
             elements[ref] = element
             refs[element] = ref
@@ -97,8 +107,11 @@ public final class ComputerHand<Screen: ComputerScreen> {
             app: name, pid: pid, nodes: walk.nodes, truncated: walk.truncated, refsExpireInSeconds: refsExpireInSeconds)
     }
 
-    private func walk(_ window: Element?, maxDepth: Int, maxNodes: Int) throws -> Walk {
-        var walk = Walk(maxDepth: maxDepth, maxNodes: maxNodes)
+    /// Reads once. A control that has a ref in one of `named` keeps it.
+    private func walk(
+        _ window: Element?, maxDepth: Int, maxNodes: Int, named: [Element: String]...
+    ) throws -> Walk {
+        var walk = Walk(maxDepth: maxDepth, maxNodes: maxNodes, named: named)
         let roots = try window.map { [$0] } ?? screen.roots()
         guard !roots.isEmpty else {
             throw BrowserBridgeError.scriptError("\(name) offers no controls to read.")
@@ -121,11 +134,15 @@ public final class ComputerHand<Screen: ComputerScreen> {
         let value =
             reading.isSecure || Self.valueless.contains(reading.role)
             ? nil : reading.value ?? screen.value(of: element).flatMap { $0.isEmpty ? nil : $0 }
-        let isSilentGroup = ["AXGroup", "AXUnknown"].contains(reading.role) && reading.name == nil
+        // A cell is what its label says, but an empty one is a place to click.
+        let isSilentGroup =
+            reading.name == nil
+            && (["AXGroup", "AXUnknown"].contains(reading.role)
+                || reading.role == "AXCell" && !reading.children.isEmpty)
         let isEcho = reading.role == "AXStaticText" && container != nil && (value ?? reading.name) == container
         if isEcho { return }
         if !isSilentGroup {
-            let ref = refs[element] ?? walk.seen[element] ?? nextRef()
+            let ref = walk.seen[element] ?? walk.named.lazy.compactMap { $0[element] }.first ?? nextRef()
             walk.seen[element] = ref
             walk.nodes.append(
                 ComputerNode(
@@ -138,7 +155,12 @@ public final class ComputerHand<Screen: ComputerScreen> {
                 walk.spoken += 1
             }
         }
-        if reading.role == "AXWebArea", reading.children.isEmpty { walk.hasEmptyPage = true }
+        if reading.role == "AXButton" || reading.role == "AXLink", let name = reading.name { walk.buttons.insert(name) }
+        let area = reading.frame.map { $0.width * $0.height } ?? 0
+        if level == 0 { walk.area = area }
+        if reading.children.isEmpty, isSilentGroup ? area > 0 && area >= walk.area / 4 : reading.role == "AXWebArea" {
+            walk.hasEmptyPage = true
+        }
         // A closed menu holds hundreds of items nobody sees.
         if reading.role == "AXMenuBarItem", !reading.isOpen { return }
         for child in reading.children {
@@ -161,6 +183,30 @@ public final class ComputerHand<Screen: ComputerScreen> {
         return element
     }
 
+    // MARK: - Actions - Naming
+
+    /// What a click on `element` presses: it, and what it lies in.
+    public func names(clicking element: Element) -> [String] {
+        var names: [String] = []
+        var candidate: Element? = element
+        for _ in 0..<4 {
+            guard let current = candidate, let reading = screen.read(current), reading.role != "AXWindow",
+                reading.role != "AXWebArea"
+            else { break }
+            names += [reading.name, reading.isSecure ? nil : reading.value ?? screen.value(of: current)].compactMap {
+                $0
+            }
+            candidate = screen.parent(of: current)
+        }
+        return names
+    }
+
+    /// What Return or Space may press. A page's form doesn't say which of its buttons Return stands for, so it may be
+    /// any that was there at the last read.
+    public func namesPressedByKey() -> [String] {
+        [screen.focused, screen.defaultButton].compactMap { $0.flatMap { screen.read($0)?.name } } + buttons
+    }
+
     // MARK: - Actions - Clicking
 
     /// Clicks `element`: presses it, or what it lies in, selects its row or gives it the keyboard, and only then
@@ -171,7 +217,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
         if !isDescribedFully {
             isDescribedFully = true
             if screen.describeFully() {
-                for _ in 0..<8 {
+                for _ in 0..<Self.patience {
                     screen.pause(0.12)
                     if act(on: element) { return outcome(.accessibility) }
                 }

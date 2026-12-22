@@ -60,12 +60,14 @@ public protocol ComputerScreen {
     var isInFront: Bool { get }
     /// The control the app would send keys to.
     var focused: Element? { get }
+    /// The button Return presses in the window that has the keyboard.
+    var defaultButton: Element? { get }
 
     /// The app's windows, then its menu bar.
     func roots() throws -> [Element]
     func read(_ element: Element) -> ComputerReading<Element>?
     /// Turns on the fuller description that browsers and apps built on one give only when asked. False when the app
-    /// has none.
+    /// has none, which costs no wait.
     func describeFully() -> Bool
 
     /// Whether the app took the press. A press that opens a dialog counts, though the app answers only once it closes.

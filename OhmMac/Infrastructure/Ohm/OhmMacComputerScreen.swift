@@ -47,6 +47,12 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     var focused: Element? { Self.element(root, kAXFocusedUIElementAttribute) }
 
+    var defaultButton: Element? {
+        (Self.element(root, kAXFocusedWindowAttribute) ?? Self.element(root, kAXMainWindowAttribute)).flatMap {
+            Self.element($0.native, kAXDefaultButtonAttribute)
+        }
+    }
+
     // MARK: - Initializers
 
     init(_ app: NSRunningApplication) {
@@ -98,6 +104,7 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     func describeFully() -> Bool {
+        guard isBuiltOnChromium else { return false }
         // Electron answers to the first name, other apps built on Chromium to the second, which say they refuse it
         // and turn it on all the same.
         if AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
@@ -105,6 +112,13 @@ struct OhmMacComputerScreen: ComputerScreen {
         }
         return AXUIElementSetAttributeValue(root, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
             != .attributeUnsupported
+    }
+
+    /// Whether the app carries Chromium, itself or in Electron, whose framework is named after the app.
+    private var isBuiltOnChromium: Bool {
+        let folder = app.bundleURL?.appending(path: "Contents/Frameworks").path ?? ""
+        return (try? FileManager.default.contentsOfDirectory(atPath: folder))?
+            .contains { $0.hasSuffix(" Framework.framework") } == true
     }
 
     /// Ends the app's extra work for `describeFully`.
