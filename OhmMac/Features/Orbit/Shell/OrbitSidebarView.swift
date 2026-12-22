@@ -3,11 +3,11 @@ import SwiftUI
 /// The Space header, folders, actions and tabs share one icon and title column.
 enum OrbitSidebarMetrics {
     static let iconSize: CGFloat = 16
-    static let iconSpacing: CGFloat = 12
+    static let iconSpacing: CGFloat = 10
     static let rowInset: CGFloat = 10
-    static let rowHeight: CGFloat = 36
-    static let rowSpacing: CGFloat = 4
-    static let rowRadius: CGFloat = 12
+    static let rowHeight: CGFloat = 34
+    static let rowSpacing: CGFloat = 2
+    static let rowRadius: CGFloat = 10
     static let titleFont = Font.system(size: 13, weight: .regular)
     static let rowShape = RoundedRectangle(cornerRadius: rowRadius, style: .continuous)
 }
@@ -37,7 +37,7 @@ struct OrbitSidebarView: View {
             if let space = model.browser.shownSpace {
                 if layout.showsSidebar {
                     BrowserLocationButton(model: model, inSidebar: true)
-                        .background(OrbitTokens.hoverFill(for: colorScheme), in: Capsule())
+                        .background(OrbitTokens.hoverFill(for: colorScheme), in: OrbitSidebarMetrics.rowShape)
                         .padding(.horizontal, 8)
                 }
                 if layout.showsSidebar, spaces.count > 1 {
@@ -122,16 +122,9 @@ struct OrbitSidebarView: View {
             LazyVStack(spacing: OrbitSidebarMetrics.rowSpacing) {
                 if hasPins {
                     favoritesGrid(in: space)
-                        .padding(.top, 4)
-                        .padding(.bottom, 4)
+                        .padding(.vertical, 4)
                 }
-                if !layout.showsSidebar {
-                    spacePicker(space)
-                }
-                if hasPins && hasSaved {
-                    sidebarSeparator
-                        .padding(.vertical, 3)
-                }
+                spacePicker(space)
                 if hasSaved {
                     OrbitSidebarRowList(
                         rows: savedRows,
@@ -215,7 +208,7 @@ struct OrbitSidebarView: View {
     }
 }
 
-private struct SidebarActionStyle: ButtonStyle {
+struct SidebarActionStyle: ButtonStyle {
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -266,8 +259,6 @@ struct SidebarSpaceIndicators: View {
                 .scrollIndicators(.hidden)
                 .frame(maxWidth: CGFloat(spaces.count) * 16)
                 .frame(height: 24)
-                .padding(.horizontal, 5)
-                .orbitGlassSurface(in: Capsule())
                 .onChange(of: model.browser.shownSpace?.id, initial: true) { _, id in
                     if let id { reader.scrollTo(id, anchor: .center) }
                 }
@@ -414,6 +405,7 @@ private struct OrbitSidebarFolderRow: View {
     @State private var renameDraft = ""
     @State private var isConfirmingDeleteContents = false
     @State private var pendingDeletionSnapshot: Set<UUID>?
+    @State private var isHovered = false
     @FocusState private var isRenameFocused: Bool
 
     private var isSpaceLocked: Bool {
@@ -455,8 +447,8 @@ private struct OrbitSidebarFolderRow: View {
                     isExpandedBinding.wrappedValue.toggle()
                 } label: {
                     HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
-                        Image(systemName: "folder.fill")
-                            .foregroundStyle(.cyan)
+                        Image(systemName: folder.isCollapsed ? "folder.fill" : "folder")
+                            .foregroundStyle(.secondary)
                             .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                         HStack(spacing: 5) {
                             Text(verbatim: folder.title)
@@ -466,15 +458,17 @@ private struct OrbitSidebarFolderRow: View {
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(.secondary)
                                 .rotationEffect(.degrees(folder.isCollapsed ? 0 : 90))
+                                .opacity(isHovered ? 1 : 0)
                         }
                         Spacer(minLength: 0)
                     }
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(OrbitSidebarMetrics.titleFont)
                     .padding(.horizontal, OrbitSidebarMetrics.rowInset)
                     .frame(height: OrbitSidebarMetrics.rowHeight)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SidebarActionStyle())
+                .onHover { isHovered = $0 }
                 .accessibilityValue(folder.isCollapsed ? "Collapsed" : "Expanded")
                 .contextMenu { folderContextMenu }
             }

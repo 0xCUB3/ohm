@@ -57,6 +57,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         private static let returnKeyCodes: Set<UInt16> = [36, 76]
+        private static let arrowSteps: [UInt16: Int] = [125: 1, 126: -1]
 
         var parent: OrbitPaletteTextField
         weak var field: NSTextField?
@@ -228,6 +229,11 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                             self.parent.onReturn(mods)
                             return true
                         }
+                        if mods == .option, let step = Self.arrowSteps[keyCode],
+                            (editor as? NSTextInputClient)?.hasMarkedText() != true
+                        {
+                            return self.parent.onOptionMove?(step) == true
+                        }
                         return false
                     }
                     return consumed ? nil : event
@@ -263,6 +269,8 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     let selectAllOnFocus: Bool
     var onMoveUp: (() -> Void)?
     var onMoveDown: (() -> Void)?
+    /// Option with Up (-1) or Down (1); returning false leaves the key to the text field.
+    var onOptionMove: ((Int) -> Bool)?
     let onReturn: (NSEvent.ModifierFlags) -> Void
     let onEscape: () -> Void
     /// Tab's own action; returning false lets Tab move the selection down as before.

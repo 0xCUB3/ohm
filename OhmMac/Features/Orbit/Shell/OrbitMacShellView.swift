@@ -12,6 +12,7 @@ struct OrbitMacShellView: View {
     @Environment(\.browserRootStylesWindow) private var stylesWindow
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -257,6 +258,10 @@ struct OrbitMacShellView: View {
                     model.chrome.columnVisibility = newLayout.initialColumns
                 }
             }
+            .onChange(of: layout.newTabPosition, initial: true) { _, position in
+                let preferences = BrowserAppPreferenceStore.shared
+                if preferences.newTabPosition != position { preferences.newTabPosition = position }
+            }
             .onChange(of: controlActiveState, initial: true) { _, state in
                 model.isWindowFocusedBinding.wrappedValue = (state == .key)
             }
@@ -352,7 +357,7 @@ struct OrbitMacShellView: View {
     private var toolbarAccent: BrowserTabIconAccent? {
         guard usesToolbar, layout.inline, !model.selectedSpaceIsLocked, !model.browser.isPrivateBrowsing,
             model.browser.shownTab?.surface.showsPage == true,
-            let accent = model.pages.activePage?.siteThemeIconAccent, accent.isDistinctive
+            let accent = model.pages.activePage?.toolbarAccent
         else { return nil }
         return accent
     }
@@ -367,11 +372,13 @@ struct OrbitMacShellView: View {
             // AppKit centers the native traffic lights in its unified titlebar. The page draws
             // through it, and the only visible navigation controls live in the sidebar.
             .toolbar(usesToolbar ? .automatic : (sidebarTitlebar ? .visible : .hidden), for: .windowToolbar)
-            .toolbarBackground(tint ?? .clear, for: .windowToolbar)
-            .toolbarBackgroundVisibility(
-                sidebarTitlebar ? .hidden : (tint == nil ? .automatic : .visible), for: .windowToolbar
-            )
-            .toolbarColorScheme(accent.map { $0.toolbarScheme }, for: .windowToolbar)
+            .toolbarBackgroundVisibility(sidebarTitlebar ? .hidden : .automatic, for: .windowToolbar)
+            // The hosted window's titlebar is transparent and takes no toolbar background of its own.
+            .background {
+                (tint ?? .clear).ignoresSafeArea()
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: accent)
+                TitlebarAppearance(scheme: accent?.toolbarScheme)
+            }
             .orbitOptionDoubleTap {
                 if paletteController.isPresented {
                     paletteController.dismiss()
@@ -582,48 +589,47 @@ struct OrbitMacShellView: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyle(.iconOnly)
-                .font(.system(size: 15, weight: .medium))
-                .frame(width: 36, height: 36)
-                .contentShape(Circle())
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .contentShape(OrbitSidebarMetrics.rowShape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SidebarActionStyle())
         .help(Text(title))
     }
 
     private var sidebarNavigation: some View {
         let locked = model.selectedSpaceIsLocked
         let loading = !locked && model.pages.activePage?.live.isLoading == true
-        return HStack(spacing: 4) {
+        return HStack(spacing: 2) {
             Color.clear.frame(width: OrbitTokens.trafficLightsSpacerWidth + 14)
             navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
-                .orbitGlassSurface(in: Circle(), interactive: true)
                 .contextMenu { BrowserLayoutPicker(layout: $layout) }
             Spacer(minLength: 0)
-            HStack(spacing: 0) {
+            ForEach([BrowserHistoryDirection.back, .forward], id: \.symbol) { direction in
                 BrowserHistoryButton(
-                    model: model, direction: .back, symbolSize: 15, frameSize: CGSize(width: 36, height: 36))
-                if !locked && model.pages.canGoForward {
-                    BrowserHistoryButton(
-                        model: model, direction: .forward, symbolSize: 15, frameSize: CGSize(width: 36, height: 36))
-                }
+                    model: model, direction: direction, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
             }
-            .orbitGlassSurface(in: Capsule(), interactive: true)
             navigationButton(loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise") {
                 model.chrome.dismissCommandPalette()
                 model.pages.reloadOrStop()
             }
             .disabled(locked || model.pages.activePage == nil)
-            .orbitGlassSurface(in: Circle(), interactive: true)
         }
         .padding(.trailing, 8)
         .frame(height: 52)
     }
 
     private var sidebarActions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WebKitExtensionActions(model: model).buttonStyle(.borderless).padding(.horizontal, 12)
+            sidebarFooter
+        }
+    }
+
+    private var sidebarFooter: some View {
         HStack(spacing: 6) {
-            if !model.selectedSpaceIsLocked {
-                OrbitSpacePickerView(model: model, style: .sidebarFooter)
-            }
+            OrbitDownloadsButton(model: model, arrowEdge: .top).buttonStyle(.borderless)
             SidebarSpaceIndicators(model: model).frame(maxWidth: .infinity)
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
@@ -631,10 +637,8 @@ struct OrbitMacShellView: View {
                     currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
                 navigationButton("Open Ask in Tab", symbol: "sparkles", action: openAskTab)
                 navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
-                    .orbitGlassSurface(in: Circle(), interactive: true)
                     .help("Toggle Ask Sidebar (⌥⌘A)")
             }
-            OrbitDownloadsButton(model: model, arrowEdge: .top)
         }
         .padding(8)
     }
@@ -666,6 +670,7 @@ struct OrbitMacShellView: View {
             )
             .environment(\.browserPagePresentationWindowID, model.pages.windowID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
             .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
             .overlay(alignment: .bottom) {
                 if let picker = activePicker {
@@ -712,7 +717,8 @@ struct OrbitMacShellView: View {
                     editor: paletteController.isPresented ? palette(fieldOnly: true) : nil,
                     onToggleSidebar: toggleSidebarLayout,
                     agentBeads: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                    canShowAsk: canShowAskDrawer, onAsk: toggleAskDrawer, onAskTab: openAskTab
+                    canShowAsk: canShowAskDrawer, onAsk: toggleAskDrawer, onAskTab: openAskTab,
+                    scheme: toolbarAccent?.toolbarScheme ?? colorScheme
                 )
             }
         }
@@ -1006,6 +1012,45 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
 
 /// The page keeps its top-left links when the sidebar is hidden. Approach either
 /// window edge to reveal the real window buttons and the sidebar toggle.
+/// Draws the titlebar's controls for the color behind them, or for the window's own without one.
+private struct TitlebarAppearance: NSViewRepresentable {
+    let scheme: ColorScheme?
+
+    final class Reader: NSView {
+        var scheme: ColorScheme? { didSet { if scheme != oldValue { apply() } } }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        private func apply() {
+            guard let titlebar = window?.standardWindowButton(.closeButton)?.superview?.superview else { return }
+            titlebar.appearance = scheme.map { NSAppearance(named: $0 == .dark ? .darkAqua : .aqua) } ?? nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Reader { Reader() }
+    func updateNSView(_ view: Reader, context: Context) { view.scheme = scheme }
+}
+
+/// Beside a vertical sidebar the page is a card on the sidebar's own ground.
+private struct SidebarPageCard: ViewModifier {
+    let enabled: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: enabled ? 10 : 0, style: .continuous)
+        content
+            .clipShape(shape)
+            .shadow(color: enabled ? OrbitTokens.webCardShadow(for: colorScheme) : .clear, radius: 4, y: 1)
+            .padding(enabled ? [.vertical, .trailing] : [], 8)
+            .background {
+                if enabled { OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow) }
+            }
+    }
+}
+
 private struct CollapsedSidebarControls: View {
     let show: () -> Void
     @State private var revealed = false

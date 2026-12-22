@@ -1,6 +1,7 @@
 import AppKit
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Compact tabs share the toolbar with the location field. Separate tabs fill the row below.
 struct OrbitTopbarView: View {
@@ -93,8 +94,10 @@ struct OrbitTopbarView: View {
         {
             ordered.insert(TopbarEntry(id: groupID, tabs: missingShown), at: 0)
         } else {
+            // A saved tab leads the open ones. A new tab, which the sidebar lists once it has a page, comes last.
             for shown in missingShown.reversed() {
-                ordered.insert(TopbarEntry(id: shown.id, tabs: [shown]), at: 0)
+                let entry = TopbarEntry(id: shown.id, tabs: [shown])
+                ordered.insert(entry, at: shown.placement == .saved ? 0 : ordered.endIndex)
             }
         }
         return ordered
@@ -250,8 +253,6 @@ struct OrbitDownloadsButton: View {
     let model: BrowserRootModel
     var arrowEdge: Edge = .bottom
     var presentsPopover: Bool = true
-    var size: CGFloat = OrbitTokens.controlHeight
-    var iconSize: CGFloat = 13.5
 
     @State private var previewURL: URL?
 
@@ -303,20 +304,13 @@ struct OrbitDownloadsButton: View {
             if showsDownloadsButton {
                 let spaceID = activeSpace?.id
                 let profileID = activeSpace?.profileID
-                let button = OrbitButton(
-                    systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle",
-                    accessibilityLabel: "Downloads",
-                    isActive: model.chrome.isDownloadsPresented && !isActiveSpaceLocked,
-                    size: size,
-                    iconSize: iconSize,
-                    action: {
-                        guard !isActiveSpaceLocked else {
-                            model.chrome.isDownloadsPresented = false
-                            return
-                        }
-                        model.chrome.isDownloadsPresented.toggle()
-                    }
-                )
+                let button = Button(
+                    "Downloads", systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle"
+                ) {
+                    model.chrome.isDownloadsPresented = !model.chrome.isDownloadsPresented && !isActiveSpaceLocked
+                }
+                .labelStyle(.iconOnly)
+                .help("Downloads")
                 if presentsPopover {
                     button.popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) {
                         if let profileID, !isActiveSpaceLocked {
@@ -327,7 +321,6 @@ struct OrbitDownloadsButton: View {
                                 previewURL: $previewURL,
                                 canAccessFiles: { canAccessDownloads(spaceID: spaceID, profileID: profileID) }
                             )
-                            .orbitPopoverSurface()
                         }
                     }
                 } else {
@@ -348,7 +341,7 @@ struct OrbitDownloadsButton: View {
     }
 }
 
-// MARK: - Minimal Frosted Downloads Popover
+// MARK: - Downloads Popover
 
 private struct OrbitDownloadsPopoverView: View {
     let downloads: [DownloadState]
@@ -361,28 +354,22 @@ private struct OrbitDownloadsPopoverView: View {
     @State private var existingFilePaths: Set<String> = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Downloads")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Spacer()
-                if downloads.contains(where: { !$0.phase.isLive }) {
-                    Button("Clear") {
-                        guard canAccessFiles() else { return }
-                        for item in downloads where !item.phase.isLive {
-                            downloadCenter.clear(item.id)
+        VStack(spacing: 0) {
+            // Metrics follow Safari's popover: a centered title with Clear in the corner.
+            Text("Downloads")
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
+                .overlay(alignment: .trailing) {
+                    if downloads.contains(where: { !$0.phase.isLive }) {
+                        Button("Clear") {
+                            guard canAccessFiles() else { return }
+                            for item in downloads where !item.phase.isLive {
+                                downloadCenter.clear(item.id)
+                            }
                         }
                     }
-                    .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-
-            Divider()
+                .padding(8)
 
             if downloads.isEmpty {
                 ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle")
@@ -391,7 +378,7 @@ private struct OrbitDownloadsPopoverView: View {
                     .padding(.vertical, 12)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: 0) {
                         ForEach(downloads) { item in
                             let path = item.destinationURL.flatMap { $0.isFileURL ? $0.path : nil }
                             OrbitDownloadRow(
@@ -409,12 +396,14 @@ private struct OrbitDownloadsPopoverView: View {
                             )
                         }
                     }
-                    .padding(6)
+                    .padding(.bottom, 10)
                 }
-                .frame(maxHeight: 280)
+                .frame(maxHeight: 420)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(width: 280)
+        .font(.system(size: 13))
+        .frame(width: 320)
         .onAppear {
             guard canAccessFiles() else { return }
             _ = downloadCenter.acknowledgeItems(for: profileID)
@@ -479,6 +468,24 @@ private struct OrbitDownloadRow: View {
         return url
     }
 
+    private var typeIcon: NSImage {
+        let ending = (item.filename as NSString).pathExtension
+        return NSWorkspace.shared.icon(for: UTType(filenameExtension: ending) ?? .data)
+    }
+
+    private func trailingButton(
+        _ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel(title)
+        .help(title)
+    }
+
     var body: some View {
         let canAccess = canAccessFiles()
         let knownFileURL =
@@ -487,43 +494,28 @@ private struct OrbitDownloadRow: View {
         let completedFileURL = item.phase.isComplete ? knownFileURL : nil
         let canOpen = completedFileURL != nil
 
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             Button {
                 guard let url = validatedFileURL() else { return }
                 NSWorkspace.shared.open(url)
             } label: {
-                HStack(spacing: 10) {
-                    if completedFileURL != nil, let cachedIcon {
-                        Image(nsImage: cachedIcon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 20, height: 20)
-                    } else {
-                        Image(systemName: item.phase.isComplete ? "doc.fill" : "arrow.down.circle")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                    }
+                HStack(spacing: 8) {
+                    Image(nsImage: (canAccess ? cachedIcon : nil) ?? typeIcon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 32, height: 32)
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: item.filename)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-
                         if item.phase.isLive {
                             ProgressView(value: item.progress)
                                 .progressViewStyle(.linear)
-                                .controlSize(.mini)
-                            if let summary = item.liveStatusSummary {
-                                Text(verbatim: summary)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        } else {
-                            Text(verbatim: item.statusSummary)
+                                .controlSize(.small)
+                        }
+                        if let summary = item.phase.isLive ? item.liveStatusSummary : item.statusSummary {
+                            Text(verbatim: summary)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -531,56 +523,26 @@ private struct OrbitDownloadRow: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.98, showsHoverFill: true))
-            .disabled(!canOpen)
+            .allowsHitTesting(canOpen)
 
             if item.phase.isLive {
-                Button {
+                trailingButton("Cancel Download", symbol: "xmark.circle.fill") {
                     guard canAccessFiles() else { return }
                     downloadCenter.cancel(item.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
                 }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                .accessibilityLabel("Cancel Download")
-                .help("Cancel Download")
             } else if knownFileURL != nil {
-                if item.phase.isComplete {
-                    Button {
-                        guard let url = validatedFileURL() else { return }
-                        onQuickLook(url)
-                    } label: {
-                        Image(systemName: "eye")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                    .accessibilityLabel("Quick Look")
-                    .help("Quick Look")
-                }
-
-                Button {
+                trailingButton("Show in Finder", symbol: "magnifyingglass.circle.fill") {
                     guard let url = validatedFileURL() else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
                 }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                .accessibilityLabel("Show in Finder")
-                .help("Show in Finder")
             }
         }
-        .padding(.trailing, 4)
+        .buttonStyle(.plain)
+        .padding(.leading, 28)
+        .padding(.trailing, 37)
+        .frame(height: item.phase.isLive ? 60 : 52)
         .orbitOptionalFileDraggable(completedFileURL)
         .task(id: fileProbeKey) {
             guard !fileProbeKey.isEmpty, let url = item.destinationURL else { return }

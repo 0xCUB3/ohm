@@ -39,6 +39,15 @@ Crest's emoji picker catalog is generated from the official
 The Unicode data notice is preserved in
 [`ThirdParty/Unicode-LICENSE.txt`](ThirdParty/Unicode-LICENSE.txt).
 
+Ask's agent icons come from MIT-licensed
+[T3 Code](https://github.com/pingdotgg/t3code), except the Gemini CLI icon,
+which comes from the Apache-2.0-licensed
+[Agent Client Protocol registry](https://github.com/agentclientprotocol/registry).
+Both licenses ship beside the icons, in
+[`OhmShared/Resources/AskProviderIcons-LICENSE.txt`](OhmShared/Resources/AskProviderIcons-LICENSE.txt).
+The icons are trademarks of their owners and identify the agents a person can
+choose.
+
 When the person turns on Tidy, Crest downloads, as data and at runtime, the
 MIT-licensed [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)
 word-vector table by Minish Lab from Hugging Face, at a pinned revision checked

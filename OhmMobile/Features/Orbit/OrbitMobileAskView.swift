@@ -800,7 +800,7 @@ private struct OrbitMobileAskContent: View {
                     Label {
                         Text(verbatim: model.title)
                     } icon: {
-                        OrbitProviderIcon.menuImage(providerID: provider.id, fallbackSymbol: provider.symbol, size: 13)
+                        OrbitProviderIcon.menuImage(providerID: provider.id, fallbackSymbol: provider.symbol)
                     }
                 }
             }

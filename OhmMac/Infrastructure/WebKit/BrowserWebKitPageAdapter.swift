@@ -37,6 +37,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     private let recoverGeolocationSystemAuthorization: BrowserGeolocationCoordinator.RecoverSystemAuthorization?
     private weak var page: BrowserPage?
     private var observations: Set<AnyCancellable> = []
+    private var topColor: WebKitTopColorSampler?
     private var credentialMessageProxy: BrowserScriptMessageProxy?
     private var webAuthnMessageProxy: BrowserScriptMessageProxy?
     private var linkContextMessageProxy: BrowserScriptMessageProxy?
@@ -235,6 +236,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         // WebKit's page closes too, once the core has kept its history.
         webKit.retire()
         observations.removeAll()
+        topColor = nil
         page.removeGeolocationRequests()
         defer { geolocationCoordinator = nil }
         guard ownsUserContentController else {
@@ -391,6 +393,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             }
         }
         .store(in: &observations)
+        topColor = WebKitTopColorSampler(webView) { [weak self] color in self?.page?.sampledTopColor = color }
         webView.publisher(for: \.canGoBack, options: [.initial, .new]).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
         }

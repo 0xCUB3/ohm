@@ -44,6 +44,8 @@ struct OrbitGeneralSettingsPane: View {
     var body: some View {
         #if os(macOS)
             Form {
+                BrowserDefaultBrowserRow()
+
                 Picker("Appearance", selection: $appearance.mode) {
                     ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
                         Text(mode.title).tag(mode)

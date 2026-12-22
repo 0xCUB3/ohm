@@ -115,6 +115,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private var isContentFullscreenStorage = false
     var faviconData: Data?
     var themeColor: NSColor?
+    /// The color drawn along the top of the page, when it is one color from side to side.
+    var sampledTopColor: NSColor?
     /// Documents the page committed and finished.
     var committedNavigationCount = 0 {
         didSet {
@@ -312,10 +314,14 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
-    var siteThemeIconAccent: BrowserTabIconAccent? {
-        guard let color = themeColor?.usingColorSpace(.sRGB), color.alphaComponent > 0 else {
-            return nil
-        }
+    var siteThemeIconAccent: BrowserTabIconAccent? { Self.accent(themeColor) }
+
+    /// The color a compact toolbar blends into, neutral ones included, as in Safari. What the page
+    /// draws comes first, since a declared theme color often names something the page doesn't show.
+    var toolbarAccent: BrowserTabIconAccent? { Self.accent(sampledTopColor) ?? siteThemeIconAccent }
+
+    private static func accent(_ color: NSColor?) -> BrowserTabIconAccent? {
+        guard let color = color?.usingColorSpace(.sRGB), color.alphaComponent > 0 else { return nil }
         return BrowserTabIconAccent(
             red: Double(color.redComponent),
             green: Double(color.greenComponent),

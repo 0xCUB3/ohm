@@ -21,6 +21,8 @@ struct BrowserTabLayout: RawRepresentable, Hashable, Identifiable {
     let inline: Bool
     let showsSidebar: Bool
     var id: String { rawValue }
+    /// New tabs go to the right end of a tab bar, as in Safari, and to the top of the sidebar.
+    var newTabPosition: NewTabPosition { showsSidebar ? .top : .bottom }
     var initialColumns: NavigationSplitViewVisibility { showsSidebar ? .all : .detailOnly }
 
     // MARK: - Initializers

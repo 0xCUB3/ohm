@@ -14,6 +14,8 @@ struct BrowserToolbar: CustomizableToolbarContent {
     let canShowAsk: Bool
     let onAsk: () -> Void
     let onAskTab: () -> Void
+    /// What the toolbar's own ground calls for, which a page's color can change.
+    let scheme: ColorScheme
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.layoutDirection) private var layoutDirection
@@ -29,77 +31,125 @@ struct BrowserToolbar: CustomizableToolbarContent {
 
     var body: some CustomizableToolbarContent {
         ToolbarItem(id: "sidebar", placement: .navigation) {
-            Button("Toggle Sidebar", systemImage: "sidebar.left", action: onToggleSidebar)
-                .contextMenu {
-                    BrowserLayoutPicker(layout: $layout)
-                    Divider()
-                    BrowserCustomizeToolbarButton()
-                }
+            Group {
+                Button("Toggle Sidebar", systemImage: "sidebar.left", action: onToggleSidebar)
+                    .contextMenu {
+                        BrowserLayoutPicker(layout: $layout)
+                        Divider()
+                        BrowserCustomizeToolbarButton()
+                    }
+            }
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "spaces", placement: .navigation) {
-            if model.browser.spaceModels.count > 1 && !sidebar {
-                OrbitSpacePickerView(model: model)
+            Group {
+                if model.browser.spaceModels.count > 1 && !sidebar {
+                    OrbitSpacePickerView(model: model)
+                }
             }
+            .environment(\.colorScheme, scheme)
         }
-        ToolbarItem(id: "back", placement: .navigation) {
-            BrowserHistoryButton(
-                model: model, direction: .back, symbolSize: 13, frameSize: CGSize(width: 28, height: 28))
+        navigationSpacer
+        ToolbarItem(id: "history", placement: .navigation) {
+            Group {
+                ControlGroup {
+                    BrowserHistoryMenu(model: model, direction: .back)
+                    BrowserHistoryMenu(model: model, direction: .forward)
+                }
+                .controlGroupStyle(.navigation)
+                .menuIndicator(.hidden)
+                // The group keeps the enabled states it was made with, so it is made again for new ones.
+                .id([model.pages.canGoBack, model.pages.canGoForward, locked])
+            }
+            .environment(\.colorScheme, scheme)
         }
-        ToolbarItem(id: "forward", placement: .navigation) {
-            BrowserHistoryButton(
-                model: model, direction: .forward, symbolSize: 13, frameSize: CGSize(width: 28, height: 28))
-        }
+        navigationSpacer
         ToolbarItem(id: "blocking", placement: .navigation) {
-            BrowserBlockingMenu(model: model)
+            Group {
+                BrowserBlockingMenu(model: model)
+            }
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "location", placement: .principal) {
-            let tabs = OrbitTopbarView(model: model, compact: true, editor: editor)
-            if layout.inline && tabs.needsStrip && tabs.supportsInlineEditing {
-                let maximum = min(availableWidth, tabs.compactWidth)
-                tabs.frame(minWidth: 160, idealWidth: maximum, maxWidth: maximum)
-            } else {
-                ZStack {
-                    if let editor { editor } else { BrowserLocationButton(model: model) }
+            Group {
+                let tabs = OrbitTopbarView(model: model, compact: true, editor: editor)
+                if layout.inline && tabs.needsStrip && tabs.supportsInlineEditing {
+                    let maximum = min(availableWidth, tabs.compactWidth)
+                    tabs.frame(minWidth: 160, idealWidth: maximum, maxWidth: maximum)
+                } else {
+                    ZStack {
+                        if let editor { editor } else { BrowserLocationButton(model: model) }
+                    }
+                    .frame(minWidth: 120, idealWidth: min(availableWidth, 620), maxWidth: min(availableWidth, 620))
+                    .frame(height: 32)
+                    .animation(nil, value: editor != nil)
                 }
-                .frame(minWidth: 120, idealWidth: min(availableWidth, 620), maxWidth: min(availableWidth, 620))
-                .frame(height: 32)
-                .animation(nil, value: editor != nil)
             }
+            .environment(\.colorScheme, scheme)
         }
         .customizationBehavior(.disabled)
+        ToolbarItem(id: "extensions") {
+            Group {
+                WebKitExtensionActions(model: model)
+            }
+            .environment(\.colorScheme, scheme)
+        }
         ToolbarItem(id: "downloads") {
-            OrbitDownloadsButton(model: model)
+            Group {
+                OrbitDownloadsButton(model: model)
+            }
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "share") {
-            let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
-            Button("Share", systemImage: "square.and.arrow.up") {
-                actions.perform(.sharePage)
+            Group {
+                let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
+                Button("Share", systemImage: "square.and.arrow.up") {
+                    actions.perform(.sharePage)
+                }
+                .disabled(locked || !actions.canPerform(.sharePage) || actions.commandPage?.linkToCopy == nil)
+                .help("Share")
             }
-            .disabled(locked || !actions.canPerform(.sharePage) || actions.commandPage?.linkToCopy == nil)
-            .help("Share")
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "activity") {
-            if canShowAsk {
-                OrbitAgentBeadsButton(
-                    ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                    currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
+            Group {
+                if canShowAsk {
+                    OrbitAgentBeadsButton(
+                        ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
+                        currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
+                }
             }
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "askTab") {
-            if canShowAsk {
-                Button("Open Ask in Tab", systemImage: "sparkles", action: onAskTab)
-                    .help("Open Ask in Tab")
+            Group {
+                if canShowAsk {
+                    Button("Open Ask in Tab", systemImage: "sparkles", action: onAskTab)
+                        .help("Open Ask in Tab")
+                }
             }
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "ask") {
-            if canShowAsk {
-                Button("Ask", systemImage: "sidebar.right", action: onAsk)
-                    .help("Toggle Ask Sidebar (⌥⌘A)")
+            Group {
+                if canShowAsk {
+                    Button("Ask", systemImage: "sidebar.right", action: onAsk)
+                        .help("Toggle Ask Sidebar (⌥⌘A)")
+                }
             }
+            .environment(\.colorScheme, scheme)
         }
         ToolbarItem(id: "newTab") {
-            Button("New Tab", systemImage: "plus", action: model.openNewTab).disabled(locked)
+            Group {
+                Button("New Tab", systemImage: "plus", action: model.openNewTab).disabled(locked)
+            }
+            .environment(\.colorScheme, scheme)
         }
+    }
+
+    /// Each group sits in its own glass, as Safari's do, so pressing one leaves the others still.
+    @ToolbarContentBuilder private var navigationSpacer: some CustomizableToolbarContent {
+        if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: .navigation) }
     }
 }
 
@@ -350,6 +400,23 @@ struct BrowserHistoryButton: View {
     let symbolSize: CGFloat
     let frameSize: CGSize
 
+    var body: some View {
+        BrowserHistoryMenu(model: model, direction: direction)
+            .font(.system(size: symbolSize, weight: .medium))
+            .frame(width: frameSize.width, height: frameSize.height)
+            .labelStyle(.iconOnly)
+            .menuIndicator(.hidden)
+            .menuStyle(.borderlessButton)
+    }
+}
+
+/// Goes back or forward on a click, and lists the pages there on a press and hold.
+struct BrowserHistoryMenu: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let direction: BrowserHistoryDirection
+
     private var canNavigate: Bool {
         !model.selectedSpaceIsLocked && direction.canNavigate(model.pages)
     }
@@ -358,21 +425,14 @@ struct BrowserHistoryButton: View {
         Menu {
             history
         } label: {
-            Image(systemName: direction.symbol)
-                .font(.system(size: symbolSize, weight: .medium))
-                .frame(width: frameSize.width, height: frameSize.height)
-                .contentShape(Rectangle())
+            Label(direction.title, systemImage: direction.symbol)
         } primaryAction: {
             guard canNavigate else { return }
             model.chrome.dismissCommandPalette()
             direction.navigate(model.pages)
         }
-        .menuIndicator(.hidden)
-        .menuStyle(.borderlessButton)
-        .contextMenu { history }
         .disabled(!canNavigate)
         .help(direction.title)
-        .accessibilityLabel(direction.title)
     }
 
     @ViewBuilder private var history: some View {

@@ -521,6 +521,30 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(OrbitAskDispatchDestination.resolve(modifiers: [.command], hasAttachedPage: false), .background)
     }
 
+    func testSteppingBetweenMacsPassesOverOfflineOnes() {
+        let studio = UUID()
+        let mini = UUID()
+        func next(_ id: UUID?, _ step: Int, studioOnline: Bool = true, miniOnline: Bool = true) -> String? {
+            BrowserAskHost.next(
+                from: id, by: step,
+                in: [
+                    BrowserAskHost(id: nil, name: "Here", symbol: "laptopcomputer", isReachable: true),
+                    BrowserAskHost(id: studio, name: "Studio", symbol: "macstudio", isReachable: studioOnline),
+                    BrowserAskHost(id: mini, name: "Mini", symbol: "macmini", isReachable: miniOnline),
+                ])?.name
+        }
+
+        XCTAssertEqual(next(nil, 1), "Studio")
+        XCTAssertEqual(next(mini, 1), "Here")
+        XCTAssertEqual(next(nil, -1), "Mini")
+        XCTAssertEqual(next(nil, 1, studioOnline: false), "Mini")
+        XCTAssertEqual(next(mini, -1, studioOnline: false), "Here")
+        // A Mac that went offline while chosen can still be left.
+        XCTAssertEqual(next(studio, 1, studioOnline: false), "Mini")
+        XCTAssertNil(next(nil, 1, studioOnline: false, miniOnline: false))
+        XCTAssertNil(BrowserAskHost.next(from: nil, by: 1, in: []))
+    }
+
     func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() {
         let openTab = TabState.Seed(
             title: "Open", url: URL(string: "https://shared.example"), placement: .current)

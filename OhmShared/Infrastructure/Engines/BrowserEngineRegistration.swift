@@ -21,16 +21,22 @@ enum BrowserEngineRegistration {
     /// public find API has no match count. On the Mac, before-unload uses
     /// WebKit's desktop close and prompt SPI; a WebKit without it closes pages
     /// without asking.
-    static let webKit = BrowserAdapterRegistration(
-        kind: .webKit,
-        implementation: webKitImplementation,
-        supported: [
-            .pages, .navigation, .find, .zoom, .interactionState, .pageResidency,
-            .popups, .workspaceProfiles, .workspaceTransfer, .profileDeletion,
-            .contentBlocking, .downloads, .permissions, .reader, .translation,
-            .selectionTranslation, .localFiles, .protectedMedia, .pdf, .webArchive, .print,
-        ] + desktopWebKit,
-        archiveFormat: .webArchive)
+    static let webKit = webKit(extensions: [])
+    /// WebKit where the composition also runs Chrome Web Store extensions in it.
+    static let webKitWithExtensions = webKit(extensions: [.extensions])
+
+    private static func webKit(extensions: [EngineCapability]) -> BrowserAdapterRegistration {
+        BrowserAdapterRegistration(
+            kind: .webKit,
+            implementation: webKitImplementation,
+            supported: [
+                .pages, .navigation, .find, .zoom, .interactionState, .pageResidency,
+                .popups, .workspaceProfiles, .workspaceTransfer, .profileDeletion,
+                .contentBlocking, .downloads, .permissions, .reader, .translation,
+                .selectionTranslation, .localFiles, .protectedMedia, .pdf, .webArchive, .print,
+            ] + desktopWebKit + extensions,
+            archiveFormat: .webArchive)
+    }
 
     /// The native macOS Chromium host with Ohm's page and profile ports.
     ///

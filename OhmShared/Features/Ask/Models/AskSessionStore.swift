@@ -370,6 +370,13 @@ final class AskSessionStore {
         cacheRemoteProviders(from: snapshot, for: hostID)
     }
 
+    /// Asks each paired Mac what it offers, which also finds out whether it is online.
+    func refreshHosts() {
+        for mac in deviceLink.pairedMacs {
+            Task { await refreshRemoteProviders(for: mac.id) }
+        }
+    }
+
     /// Sends a live `Run Ask & Tabs` access request to paired Mac `hostID`, which asks that Mac's owner to approve.
     func requestRemoteAskAccess(for hostID: UUID) async -> (approved: Bool, message: String?) {
         guard !requestingAccessHostIDs.contains(hostID) else {
@@ -507,6 +514,20 @@ final class AskSessionStore {
         threads.filter {
             !$0.isArchived && isThreadVisible($0, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
         }
+    }
+
+    /// The chats that belong wholly to Space `spaceID`, most recent first.
+    /// Leaves out a chat that touches another Space, or a page whose Space is
+    /// unknown, so one Space never lists another's work.
+    func chats(
+        in spaceID: UUID,
+        isSpaceLocked: (UUID) -> Bool,
+        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+    ) -> [BrowserAskThread] {
+        visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab).filter {
+            let ownership = $0.spaceOwnership(spaceIDForTab: spaceIDForTab)
+            return !$0.turns.isEmpty && !ownership.hasUnresolvedReference && ownership.spaceIDs == [spaceID]
+        }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     /// Returns thread `id` only when it does not reference a locked Space.

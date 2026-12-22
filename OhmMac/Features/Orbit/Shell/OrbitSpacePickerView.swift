@@ -10,7 +10,6 @@ struct OrbitSpacePickerView: View {
         case topbarPill
         /// Quiet inline header used in Sidebar mode.
         case sidebarHeader
-        case sidebarFooter
     }
 
     // MARK: - Variables
@@ -137,15 +136,6 @@ struct OrbitSpacePickerView: View {
             }
             .contentShape(shape)
 
-        case .sidebarFooter:
-            if let space = activeSpace {
-                Image(systemName: spaceSymbol(for: space, isLocked: activeSpaceLocked))
-                    .font(.system(size: 16, weight: .medium))
-                    .frame(width: 32, height: 32)
-                    .orbitGlassSurface(in: Circle(), interactive: true)
-                    .help(name)
-            }
-
         case .sidebarHeader:
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 if let space = activeSpace {
@@ -155,8 +145,7 @@ struct OrbitSpacePickerView: View {
                         .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
                 }
                 Text(verbatim: name)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Image(systemName: "chevron.down")

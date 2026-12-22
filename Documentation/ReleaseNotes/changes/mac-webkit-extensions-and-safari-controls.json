@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "id": "mac-webkit-chrome-extensions",
+      "category": "new",
+      "message": "Add extensions from the Chrome Web Store. Their icons appear in the toolbar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-default-browser-setting",
+      "category": "new",
+      "message": "Make Ohm your default browser from General settings.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-new-tabs-at-end",
+      "category": "improved",
+      "message": "New tabs open at the right end of the tab bar.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-toolbar-groups",
+      "category": "fixed",
+      "message": "Back and Forward stay together, and pressing one toolbar button no longer moves the others.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-compact-toolbar-color",
+      "category": "fixed",
+      "message": "In Compact, the toolbar takes the color at the top of the page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-downloads-popover",
+      "category": "improved",
+      "message": "Downloads has larger file icons and a simpler list.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-vertical-tabs-card",
+      "category": "improved",
+      "message": "With vertical tabs, the page sits in a card beside a quieter sidebar that names your Space.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-ask-address-chats",
+      "category": "new",
+      "message": "Ask in the address field lists recent chats. Press Option-Up or Option-Down to choose a Mac.",
+      "platforms": ["mac"]
+    }
+  ]
+}

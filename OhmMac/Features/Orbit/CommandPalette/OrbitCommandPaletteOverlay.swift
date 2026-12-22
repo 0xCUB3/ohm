@@ -9,6 +9,14 @@ enum OrbitAskDispatchDestination: Equatable, Sendable {
     case sidebar
     case background
 
+    var title: String {
+        switch self {
+        case .fullTab: String(localized: "Open in Tab")
+        case .sidebar: String(localized: "Open in Sidebar")
+        case .background: String(localized: "Run in Background")
+        }
+    }
+
     static func resolve(modifiers: NSEvent.ModifierFlags, hasAttachedPage: Bool) -> Self {
         if modifiers.contains(.command) { return .background }
         return hasAttachedPage && !modifiers.contains(.option) ? .sidebar : .fullTab
@@ -25,6 +33,7 @@ private struct DropdownRow: Identifiable {
     enum Action {
         case navigation(OrbitPaletteNavigationAction)
         case command(OrbitPaletteBrowserCommand)
+        case ask
         case openChat(UUID)
         case restoreClosed(tabID: UUID, spaceID: UUID, fallbackURL: String?)
     }
@@ -57,6 +66,8 @@ struct OrbitCommandPaletteOverlay: View {
     private static let headerTopFirst: CGFloat = 2
     private static let headerTopOther: CGFloat = 12
     private static let headerBottom: CGFloat = 6
+    private static let askFooterHeight: CGFloat = 40
+    private static let askRowID = "ask"
     private static let relativeTime: RelativeDateTimeFormatter = {
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .abbreviated
@@ -103,19 +114,12 @@ struct OrbitCommandPaletteOverlay: View {
         canUseAsk && controller.attachesActivePage && !model.isShowingAskSurface
             && model.browser.shownTab?.surface.showsPage == true && currentPageContext != nil
     }
-    private var activeAskHint: String? {
-        guard activeMode == .ask else { return nil }
-        if controller.heldModifiers.contains(.command) { return String(localized: "⌘↵ Background") }
-        return controller.heldModifiers.contains(.option) && hasAttachedWebPage ? String(localized: "⌥↵ Tab") : nil
-    }
     private var shouldOpenSearchInNewTab: Bool {
         controller.opensInNewTab && model.browser.shownTab.map { $0.surface != .startPage } == true
     }
-    private var hasOnlineLinkedMac: Bool {
-        ohm?.intelligence?.ask.hosts.contains { !$0.isLocal && $0.isReachable } == true
-    }
-    private var showsAskAccessoryBar: Bool {
-        activeMode == .ask && (currentPageContext != nil || hasOnlineLinkedMac || activeAskHint != nil)
+    private var askHosts: [BrowserAskHost] { ohm?.intelligence?.ask.hosts ?? [] }
+    private var showsAskFooter: Bool {
+        activeMode == .ask && (currentPageContext != nil || askHosts.count > 1)
     }
     private var activeInlineCompletion: AddressCompletion? {
         guard !showingHistory else { return nil }
@@ -148,7 +152,7 @@ struct OrbitCommandPaletteOverlay: View {
                     let field = usesToolbar ? controller.toolbarField : fieldFrame(in: proxy.size)
                     let drop = dropdownFrame(for: field ?? .zero, in: proxy.size)
                     let sections =
-                        activeMode == .search && controller.revealsMatches ? buildSections(forDisplay: true) : []
+                        activeMode == .ask || controller.revealsMatches ? buildSections(forDisplay: true) : []
                     let flatRows = sections.flatMap(\.rows)
                     let maxH = max(120, min(Self.maxDropdownHeight, proxy.size.height - drop.minY - Self.margin))
 
@@ -169,12 +173,7 @@ struct OrbitCommandPaletteOverlay: View {
                                     .offset(x: field.minX, y: field.minY)
                             }
 
-                            if showsAskAccessoryBar {
-                                askAccessoryBar
-                                    .frame(width: drop.width, height: 32)
-                                    .background(dropdownChrome)
-                                    .offset(x: drop.minX, y: drop.minY)
-                            } else if !sections.isEmpty {
+                            if !sections.isEmpty {
                                 suggestionList(sections: sections, flatRows: flatRows, maxHeight: maxH)
                                     .frame(width: drop.width)
                                     .offset(x: drop.minX, y: drop.minY)
@@ -237,11 +236,12 @@ struct OrbitCommandPaletteOverlay: View {
         let available = max(0, min(420, window.height - top - 80))
         return VStack(spacing: 0) {
             addressField(flatRows: rows)
-            if showsAskAccessoryBar {
-                askAccessoryBar.padding(.horizontal, 10).padding(.bottom, 14)
-            } else if !sections.isEmpty {
-                floatingMatches(sections, selected: resolvedSelectedID(in: rows), available: available)
+            if !sections.isEmpty {
+                floatingMatches(
+                    sections, selected: resolvedSelectedID(in: rows),
+                    available: max(0, available - (showsAskFooter ? Self.askFooterHeight : 0)))
             }
+            if showsAskFooter { askFooter }
         }
         .frame(width: width)
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.82), in: shape)
@@ -341,7 +341,8 @@ struct OrbitCommandPaletteOverlay: View {
                     get: { controller.query },
                     set: {
                         controller.revealsMatches =
-                            showingHistory || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            activeMode == .ask || showingHistory
+                            || !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         controller.selectedID = nil
                         controller.query = $0
                     }),
@@ -352,8 +353,9 @@ struct OrbitCommandPaletteOverlay: View {
                 inlineSuffix: completion?.suffix ?? "",
                 focusRevision: controller.focusRevision,
                 selectAllOnFocus: controller.selectAllOnFocus,
-                onMoveUp: isAsk ? nil : { moveSelection(by: -1) },
-                onMoveDown: isAsk ? nil : { moveSelection(by: 1) },
+                onMoveUp: { moveSelection(by: -1) },
+                onMoveDown: { moveSelection(by: 1) },
+                onOptionMove: { moveAskHost(by: $0) },
                 onReturn: { handleReturn(modifiers: $0) },
                 onEscape: { controller.dismiss() },
                 onTab: { controller.toggleMode(canUseAsk: canUseAsk) },
@@ -436,39 +438,43 @@ struct OrbitCommandPaletteOverlay: View {
     ) -> some View {
         let activeID = resolvedSelectedID(in: flatRows)
         let contentHeight = estimatedListHeight(for: sections)
+        let maxHeight = maxHeight - (showsAskFooter ? Self.askFooterHeight : 0)
         let needsScroll = contentHeight > maxHeight
         let shape = RoundedRectangle(cornerRadius: Self.dropdownCornerRadius, style: .continuous)
 
-        return ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: needsScroll) {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
-                        let isTop = section.id == "top"
-                        if let title = section.title {
-                            Text(verbatim: title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 10)
-                                .frame(height: Self.headerTextHeight, alignment: .leading)
-                                .padding(.top, index == 0 ? Self.headerTopFirst : Self.headerTopOther)
-                                .padding(.bottom, Self.headerBottom)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                        VStack(spacing: 0) {
-                            ForEach(section.rows) { row in
-                                dropdownRow(row, isSelected: row.id == activeID, isTop: isTop)
+        return VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: needsScroll) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                            let isTop = section.id == "top"
+                            if let title = section.title {
+                                Text(verbatim: title)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: Self.headerTextHeight, alignment: .leading)
+                                    .padding(.top, index == 0 ? Self.headerTopFirst : Self.headerTopOther)
+                                    .padding(.bottom, Self.headerBottom)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            VStack(spacing: 0) {
+                                ForEach(section.rows) { row in
+                                    dropdownRow(row, isSelected: row.id == activeID, isTop: isTop)
+                                }
                             }
                         }
                     }
+                    .padding(Self.panelPadding)
                 }
-                .padding(Self.panelPadding)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(maxHeight, contentHeight))
+                .onChange(of: activeID, initial: true) { _, id in
+                    if needsScroll, let id { proxy.scrollTo(id) }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(maxHeight, contentHeight))
-            .onChange(of: activeID, initial: true) { _, id in
-                if needsScroll, let id { proxy.scrollTo(id) }
-            }
+            if showsAskFooter { askFooter }
         }
         .clipShape(shape)
         .background(dropdownChrome)
@@ -490,6 +496,9 @@ struct OrbitCommandPaletteOverlay: View {
             if row.isChecked {
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(isSelected ? Color.white : .secondary)
+            }
+            if activeMode == .ask, let trailingText = row.trailingText {
+                Text(verbatim: trailingText).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
             }
             if let shortcut = row.shortcut, !shortcut.isEmpty {
                 Text(verbatim: shortcut).font(.system(size: 11))
@@ -541,7 +550,7 @@ struct OrbitCommandPaletteOverlay: View {
                 }
             }
             Spacer(minLength: 8)
-            if showingHistory, let trailingText = row.trailingText, !trailingText.isEmpty {
+            if showingHistory || activeMode == .ask, let trailingText = row.trailingText, !trailingText.isEmpty {
                 Text(verbatim: trailingText)
                     .font(.system(size: 11.5))
                     .monospacedDigit()
@@ -598,32 +607,88 @@ struct OrbitCommandPaletteOverlay: View {
         .id(row.id)
     }
 
-    private var askAccessoryBar: some View {
+    private var askFooter: some View {
         HStack(spacing: 8) {
             if let page = currentPageContext {
                 let on = controller.attachesActivePage
                 Button {
                     controller.attachesActivePage.toggle()
                 } label: {
-                    Label(page.displayTitle, systemImage: on ? "globe" : "globe.badge.chevron.backward")
-                        .font(.system(size: 11, weight: on ? .medium : .regular))
+                    Label(page.displayTitle, systemImage: on ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(on ? Color.accentColor : .secondary)
-                        .lineLimit(1).frame(maxWidth: 260, alignment: .leading)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(OrbitPressButtonStyle(showsHoverFill: true))
+                .frame(minWidth: 120, maxWidth: 260, alignment: .leading)
                 .help(on ? "Detach current page context" : "Attach current page context")
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
-            Spacer(minLength: 6)
-            if let hint = activeAskHint {
-                Text(verbatim: hint).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            }
-            if hasOnlineLinkedMac, let ask = ohm?.intelligence?.ask {
-                OrbitAskHostMenu(
-                    ask: ask, selectedHostID: controller.selectedAskHostID,
-                    onSelect: { controller.selectedAskHostID = $0 })
+            Spacer(minLength: 0)
+            if let ask = ohm?.intelligence?.ask, askHosts.count > 1 {
+                askHostPicker(ask).layoutPriority(1)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, Self.panelPadding)
+        .frame(height: Self.askFooterHeight)
+        .overlay(alignment: .top) { Divider().padding(.horizontal, Self.panelPadding) }
+    }
+
+    private func askHostPicker(_ ask: AskSessionStore) -> some View {
+        let hosts = askHosts
+        let selected = askHost(in: hosts)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) {
+                ForEach(hosts) { host in
+                    askHostChip(host, isSelected: host.id == selected?.id)
+                }
+                askHostKeys
+            }
+            .fixedSize()
+            HStack(spacing: 2) {
+                OrbitAskHostMenu(ask: ask, selectedHostID: selected?.id) { controller.selectedAskHostID = $0 }
+                askHostKeys
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Run on")
+    }
+
+    private var askHostKeys: some View {
+        Text(verbatim: "⌥↑↓")
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+            .padding(.leading, 6)
+            .help("Switch Mac")
+            .accessibilityHidden(true)
+    }
+
+    private func askHostChip(_ host: BrowserAskHost, isSelected: Bool) -> some View {
+        Button {
+            controller.selectedAskHostID = host.id
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: host.isReachable ? host.symbol : "wifi.slash").font(.system(size: 11))
+                Text(verbatim: host.name).font(.system(size: 11.5)).lineLimit(1)
+            }
+            .foregroundStyle(isSelected ? .primary : .secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
+                        .fill(.quaternary)
+                }
+            }
+        }
+        .buttonStyle(OrbitPressButtonStyle(showsHoverFill: !isSelected))
+        .disabled(!host.isReachable)
+        .opacity(host.isReachable ? 1 : 0.5)
+        .help(host.isReachable ? Text("Run on \(host.name)") : Text("\(host.name) is offline."))
+        .accessibilityLabel(host.isReachable ? Text(verbatim: host.name) : Text("\(host.name) is offline."))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Actions - State & Keyboard
@@ -643,7 +708,9 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func syncOnOpen(flatReset: Bool) {
-        controller.revealsMatches = showingHistory || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty)
+        if activeMode == .ask { ohm?.activate().ask.refreshHosts() }
+        controller.revealsMatches =
+            activeMode == .ask || showingHistory || (!controller.selectAllOnFocus && !trimmedQuery.isEmpty)
         hoveredRowID = nil
         controller.selectedID = nil
         controller.allowsInlineCompletion = false
@@ -684,6 +751,21 @@ struct OrbitCommandPaletteOverlay: View {
         controller.selectedID = rows[(idx + delta + rows.count) % rows.count].id
     }
 
+    /// The Mac Ask shows and sends to: the chosen one, or this Mac once that is unpaired.
+    private func askHost(in hosts: [BrowserAskHost]) -> BrowserAskHost? {
+        hosts.first { $0.id == controller.selectedAskHostID } ?? hosts.first
+    }
+
+    private func moveAskHost(by step: Int) -> Bool {
+        let hosts = askHosts
+        guard activeMode == .ask, hosts.count > 1 else { return false }
+        if let next = BrowserAskHost.next(from: askHost(in: hosts)?.id, by: step, in: hosts) {
+            controller.selectedAskHostID = next.id
+            AccessibilityNotification.Announcement(next.name).post()
+        }
+        return true
+    }
+
     private func selectDisplayedRow(_ id: String) {
         guard let current = buildSections().flatMap(\.rows).first(where: { $0.id == id }) else { return }
         execute(current, openInNewTab: shouldOpenSearchInNewTab)
@@ -692,7 +774,16 @@ struct OrbitCommandPaletteOverlay: View {
     private func handleReturn(modifiers: NSEvent.ModifierFlags) {
         guard !model.selectedSpaceIsLocked else { return }
         if activeMode == .ask {
-            dispatchAsk(OrbitAskDispatchDestination.resolve(modifiers: modifiers, hasAttachedPage: hasAttachedWebPage))
+            guard let id = controller.selectedID, id != Self.askRowID else {
+                dispatchAsk(modifiers: modifiers)
+                return
+            }
+            // A highlighted chat can leave the list. Never send the prompt in its place.
+            if let row = buildSections().flatMap(\.rows).first(where: { $0.id == id }) {
+                execute(row, openInNewTab: false)
+            } else {
+                controller.selectedID = nil
+            }
             return
         }
         // Return can precede SwiftUI's next update, so resolve against the live editor text.
@@ -707,10 +798,15 @@ struct OrbitCommandPaletteOverlay: View {
         }
     }
 
-    private func dispatchAsk(_ destination: OrbitAskDispatchDestination) {
+    private func dispatchAsk(modifiers: NSEvent.ModifierFlags) {
         let prompt = trimmedQuery
-        guard !prompt.isEmpty, canUseAsk, let ask = ohm?.activate().ask else { return }
-        let host = controller.selectedAskHostID
+        // An offline Mac keeps the prompt here, where the Ask row says why.
+        guard !prompt.isEmpty, canUseAsk, let ask = ohm?.activate().ask,
+            let target = askHost(in: ask.hosts), target.isReachable
+        else { return }
+        let destination = OrbitAskDispatchDestination.resolve(
+            modifiers: modifiers, hasAttachedPage: hasAttachedWebPage)
+        let host = target.id
         let page = controller.attachesActivePage ? currentPageContext : nil
         let thread = ask.startTask(
             prompt: prompt, page: page,
@@ -733,6 +829,8 @@ struct OrbitCommandPaletteOverlay: View {
         case .command(let command):
             controller.dismiss(restoreFocus: false)
             command.action()
+        case .ask:
+            dispatchAsk(modifiers: NSEvent.modifierFlags)
         case .openChat(let threadID):
             controller.dismiss(restoreFocus: false)
             onOpenInTab(threadID)
@@ -807,6 +905,7 @@ struct OrbitCommandPaletteOverlay: View {
 
     private func buildSections(forDisplay: Bool = false) -> [DropdownSection] {
         guard !model.selectedSpaceIsLocked else { return [] }
+        if activeMode == .ask { return askSections() }
         let raw = trimmedQuery
         if !showingHistory && isCommandQuery {
             let rows = matchedCommands(String(raw.dropFirst()), allowAll: true).map(commandRow)
@@ -967,33 +1066,7 @@ struct OrbitCommandPaletteOverlay: View {
             }
         }
 
-        let chats: [DropdownRow] =
-            if canUseAsk, let ask = ohm?.intelligence?.ask {
-                ask.visibleThreads(
-                    isSpaceLocked: { model.lockedSpaceIDs.contains($0) },
-                    spaceIDForTab: { model.browser.core.state.spaceID(forTab: $0) }
-                )
-                .filter {
-                    let needle = raw.lowercased()
-                    return !$0.turns.isEmpty
-                        && (needle.isEmpty || $0.title.lowercased().contains(needle)
-                            || $0.contextLabel?.lowercased().contains(needle) == true)
-                }
-                .sorted { $0.updatedAt > $1.updatedAt }
-                .prefix(3)
-                .map { thread in
-                    let sub = [thread.contextLabel, thread.shortRelativeTime()].compactMap { $0 }.joined(
-                        separator: " · ")
-                    return DropdownRow(
-                        id: "chat-\(thread.id.uuidString)",
-                        title: thread.title.isEmpty ? String(localized: "Chat") : thread.title,
-                        subtitle: sub.isEmpty ? nil : sub, symbol: "bubble.left.and.text.bubble.right",
-                        action: .openChat(thread.id)
-                    )
-                }
-            } else {
-                []
-            }
+        let chats = askChats(matching: raw).prefix(3).map(chatRow)
 
         if top.isEmpty && !raw.isEmpty {
             let isURL = OrbitCommandPaletteController.looksLikeAddress(raw)
@@ -1021,6 +1094,78 @@ struct OrbitCommandPaletteOverlay: View {
             add("cmd", String(localized: "Actions"), [commandRow(cmd)])
         }
         return sections
+    }
+
+    private func askSections() -> [DropdownSection] {
+        let prompt = trimmedQuery
+        var sections: [DropdownSection] = []
+        if !prompt.isEmpty {
+            let hosts = askHosts
+            let host = askHost(in: hosts)
+            let offline = host.flatMap { $0.isReachable ? nil : String(localized: "\($0.name) is offline.") }
+            let destination = OrbitAskDispatchDestination.resolve(
+                modifiers: controller.heldModifiers, hasAttachedPage: hasAttachedWebPage)
+            let started =
+                hosts.count > 1
+                ? host.map { String(localized: "New chat on \($0.name)") } : String(localized: "New chat")
+            sections.append(
+                DropdownSection(
+                    id: "top", title: nil,
+                    rows: [
+                        DropdownRow(
+                            id: Self.askRowID, title: String(localized: "Ask “\(prompt)”"),
+                            subtitle: offline ?? started,
+                            trailingText: offline == nil ? destination.title : nil,
+                            symbol: offline == nil ? "sparkles" : "wifi.slash", action: .ask)
+                    ]))
+        }
+        // A prompt rarely names an old chat, so keep a few recent ones in reach.
+        let matches = prompt.isEmpty ? [] : askChats(matching: prompt)
+        let chats = matches.isEmpty ? askChats().prefix(prompt.isEmpty ? 5 : 3) : matches.prefix(5)
+        if !chats.isEmpty {
+            sections.append(
+                DropdownSection(
+                    id: "chats",
+                    title: matches.isEmpty ? String(localized: "Recent Chats") : String(localized: "Matching Chats"),
+                    rows: chats.map(chatRow)))
+        } else if prompt.isEmpty {
+            sections.append(DropdownSection(id: "chats", title: String(localized: "No Recent Chats"), rows: []))
+        }
+        return sections
+    }
+
+    /// This Space's chats whose title or site contains `text`, or all of them when it is empty.
+    private func askChats(matching text: String = "") -> [BrowserAskThread] {
+        guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = model.browser.shownSpace,
+            !model.spaceAccess.isLocked(space)
+        else { return [] }
+        let locked = model.lockedSpaceIDs
+        let chats = ask.chats(
+            in: space.id, isSpaceLocked: locked.contains,
+            spaceIDForTab: { model.browser.core.state.spaceID(forTab: $0) })
+        guard !text.isEmpty else { return chats }
+        return chats.filter {
+            $0.title.localizedCaseInsensitiveContains(text)
+                || $0.contextLabel?.localizedCaseInsensitiveContains(text) == true
+        }
+    }
+
+    private func chatRow(_ thread: BrowserAskThread) -> DropdownRow {
+        let isAsk = activeMode == .ask
+        let status = thread.lifecycleState
+        let details = [
+            isAsk && status.surfacesInShellStatus ? status.title : nil,
+            thread.contextLabel,
+            isAsk ? nil : thread.shortRelativeTime(),
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return DropdownRow(
+            id: "chat-\(thread.id.uuidString)",
+            title: thread.title.isEmpty ? String(localized: "Chat") : thread.title,
+            subtitle: details.isEmpty ? nil : details.joined(separator: " · "),
+            trailingText: isAsk ? thread.shortRelativeTime() : nil,
+            symbol: "bubble.left.and.text.bubble.right",
+            action: .openChat(thread.id)
+        )
     }
 
     private func navRow(

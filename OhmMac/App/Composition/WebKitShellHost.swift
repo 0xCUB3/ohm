@@ -1,9 +1,8 @@
 import AppKit
 
-/// What Ohm's Mac shell asks of WebKit, which needs nothing of it: WebKit's
-/// pages live in Ohm's own process and go with their windows, its key
-/// equivalents reach Ohm's menus through AppKit, and it has no extension
-/// shortcuts or extensions an import could bring.
+/// What Ohm's Mac shell asks of WebKit: only the shortcuts and popups of the
+/// extensions its pages run. Its pages live in Ohm's own process and go with
+/// their windows, and its key equivalents reach Ohm's menus through AppKit.
 @MainActor
 final class WebKitShellHost: BrowserMacEngineHost {
     // MARK: - Variables
@@ -18,7 +17,11 @@ final class WebKitShellHost: BrowserMacEngineHost {
 
     // MARK: - Actions - Shortcuts
 
-    func handleUnclaimedShortcut(_ event: NSEvent, page: BrowserPage) -> Bool { false }
+    func handleUnclaimedShortcut(_ event: NSEvent, page: BrowserPage) -> Bool {
+        guard #available(macOS 15.4, *), !page.isPrivateBrowsing else { return false }
+        let store = page.webKitEnginePage?.binding?.extensions as? WebKitExtensionStore
+        return store?.performCommand(for: event, in: page.profileID) ?? false
+    }
 
     // MARK: - Actions - Extensions
 

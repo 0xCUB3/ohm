@@ -39,11 +39,8 @@ struct BrowserStartPage<Favorites: View>: View {
 
     private var chats: [BrowserAskThread] {
         guard showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask else { return [] }
-        let locked = access.lockedSpaceIDs
-        return ask.visibleThreads(isSpaceLocked: locked.contains, spaceIDForTab: spaceForTab).filter {
-            let ownership = $0.spaceOwnership(spaceIDForTab: spaceForTab)
-            return !ownership.hasUnresolvedReference && ownership.spaceIDs == [space.id]
-        }
+        return ask.chats(
+            in: space.id, isSpaceLocked: access.lockedSpaceIDs.contains, spaceIDForTab: spaceForTab)
     }
 
     // MARK: - Body

@@ -35,6 +35,15 @@ final class BrowserMacWindowCoordinator {
     /// The page pool of each open window.
     var openWindowPages: [BrowserPagePool] { windows.values.map(\.pages) }
 
+    /// The same, with the window in front first.
+    var orderedWindowPages: [BrowserPagePool] {
+        let order = NSApp.orderedWindows
+        let place = { (pool: BrowserPagePool) in
+            pool.presentationWindow.flatMap { order.firstIndex(of: $0) } ?? order.endIndex
+        }
+        return openWindowPages.sorted { place($0) < place($1) }
+    }
+
     func preparePresentation(_ window: NSWindow, for id: UUID) {
         guard let model = windows[id] else { return }
         model.window = window

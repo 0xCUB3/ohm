@@ -29,6 +29,16 @@ struct BrowserAskHost: Identifiable, Hashable, Sendable {
     var isReachable: Bool
 
     var isLocal: Bool { id == nil }
+
+    /// The next Mac after `id` in the direction of `step`, wrapping around and
+    /// passing over offline Macs, or nil when no other Mac can answer.
+    static func next(from id: UUID?, by step: Int, in hosts: [BrowserAskHost]) -> BrowserAskHost? {
+        guard hosts.count > 1 else { return nil }
+        let start = hosts.firstIndex { $0.id == id } ?? 0
+        return (1..<hosts.count).lazy
+            .map { hosts[(start + (step < 0 ? hosts.count - $0 : $0)) % hosts.count] }
+            .first(where: \.isReachable)
+    }
 }
 
 /// How hard a model thinks, as its provider names the level.

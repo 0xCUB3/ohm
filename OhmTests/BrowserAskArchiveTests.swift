@@ -385,6 +385,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(
             Set(store.visibleThreads(isSpaceLocked: isSpaceLocked).map(\.id)),
             [openThread.id, globalThread.id])
+        // A Space's own chats leave out other Spaces' and unscoped ones, and a chat with a tab in another Space.
+        XCTAssertEqual(store.chats(in: openSpaceID, isSpaceLocked: isSpaceLocked).map(\.id), [openThread.id])
+        XCTAssertTrue(store.chats(in: lockedSpaceID, isSpaceLocked: isSpaceLocked).isEmpty)
+        XCTAssertEqual(
+            store.chats(in: lockedSpaceID, isSpaceLocked: { _ in false }).map(\.id), [lockedThread.id])
+        XCTAssertTrue(
+            store.chats(in: lockedSpaceID, isSpaceLocked: { _ in false }, spaceIDForTab: { _ in openSpaceID })
+                .isEmpty)
         XCTAssertNil(store.visibleThread(id: lockedThread.id, isSpaceLocked: isSpaceLocked))
         XCTAssertNil(store.thread(boundToTab: lockedTabID, isSpaceLocked: isSpaceLocked))
         XCTAssertTrue(store.shellStatusThreads(isSpaceLocked: isSpaceLocked).isEmpty)

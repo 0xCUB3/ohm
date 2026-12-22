@@ -136,8 +136,12 @@ final class BrowserMacApplication {
             launchEnvironment.presentsInstalledApplicationUI
         launchesInBackground = launchEnvironment.launchesInBackground
         let core = try BrowserStore.launchCore(for: launchEnvironment)
-        core.engines.register(
-            WebKitEngineBinding(keepsProfilesInMemory: usesEphemeralProfileStorage), isDefault: defaultEngine == nil)
+        // Another default engine runs its own extensions, so WebKit's stay out of its way.
+        var runsWebKitExtensions = false
+        if #available(macOS 15.4, *) { runsWebKitExtensions = defaultEngine == nil }
+        let webKit = WebKitEngineBinding(
+            keepsProfilesInMemory: usesEphemeralProfileStorage, runsExtensions: runsWebKitExtensions)
+        core.engines.register(webKit, isDefault: defaultEngine == nil)
         if let defaultEngine { core.engines.register(defaultEngine, isDefault: true) }
         // The core's device store keeps what an older release kept in its
         // defaults, carried once; the link preferences come first, since every
@@ -284,6 +288,16 @@ final class BrowserMacApplication {
             browser: browser, pages: pages, spaceAccess: spaceAccess, windowLayouts: windowLayouts,
             utilityDefaults: utilityDefaults)
         self.windowCoordinator = windowCoordinator
+        if #available(macOS 15.4, *), runsWebKitExtensions {
+            webKit.extensions = WebKitExtensionStore(
+                binding: webKit,
+                folder: usesEphemeralProfileStorage
+                    ? nil
+                    : try? BrowserStore.sessionDirectory(for: launchEnvironment)?.deletingLastPathComponent()
+                        .appendingPathComponent("Extensions", isDirectory: true),
+                windows: { [weak windowCoordinator] in windowCoordinator?.orderedWindowPages ?? [] },
+                isLocked: { [weak spaceAccess] in spaceAccess?.isLocked($0) ?? true })
+        }
         pictureInPictureActivity = BrowserMacPictureInPictureActivity(spaceAccess: spaceAccess) {
             [weak privatePages, weak windowCoordinator] window in
             if let privatePages, privatePages.presentationWindow === window { return privatePages }
