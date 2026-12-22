@@ -6,10 +6,10 @@ import OhmCore
 
 /// What a paired Mac last offered and the model last chosen there, kept so its models show at once next time.
 private struct AskMacModels: Codable, Sendable {
-    let snapshot: RemoteProviderSettingsSnapshot
-    let providerID: String?
-    let modelID: String?
-    let effortID: String?
+    var snapshot: RemoteProviderSettingsSnapshot?
+    var providerID: String?
+    var modelID: String?
+    var effortID: String?
 }
 
 /// How far an answer to a paired Mac got. One that arrived is forgotten.
@@ -81,12 +81,11 @@ final class AskSessionStore {
     private(set) var composers: [UUID?: AskComposer] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
-    /// Cached agents/models discovered on each paired Mac over Device Link.
-    private(set) var remoteProvidersByHost: [UUID: [BrowserAskProvider]] = [:]
-    private(set) var remoteDefaultsByHost: [UUID: (providerID: String?, modelID: String?, effortID: String?)] = [:]
-    /// What each paired Mac last said it offers, this launch or an earlier one.
-    private(set) var remoteSnapshotsByHost: [UUID: RemoteProviderSettingsSnapshot] = [:]
-    private(set) var refreshingRemoteHosts: Set<UUID> = []
+    /// What each paired Mac last said it offers, this launch or an earlier one, and what was chosen of it.
+    private var macModels: [UUID: AskMacModels] = [:]
+    /// The one refresh running for each paired Mac, which every caller shares.
+    private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
+    var refreshingRemoteHosts: Set<UUID> { Set(remoteRefreshes.keys) }
     /// The paired Macs whose last refresh got no answer.
     private(set) var silentRemoteHosts: Set<UUID> = []
     private(set) var requestingAccessHostIDs: Set<UUID> = []
@@ -181,8 +180,6 @@ final class AskSessionStore {
     @ObservationIgnored private let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
-    /// The one refresh running for each paired Mac, which every caller shares.
-    @ObservationIgnored private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
     /// The title being written for each thread. A title lands only while its entry is here.
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
@@ -267,11 +264,7 @@ final class AskSessionStore {
         if threads.count != count { scrubbedLegacyExcerpts = true }
         // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
         selectedThreadID = nil
-        for (hostID, saved) in macArchive.read() ?? [:] {
-            remoteSnapshotsByHost[hostID] = saved.snapshot
-            remoteProvidersByHost[hostID] = Self.browserProviders(from: saved.snapshot)
-            remoteDefaultsByHost[hostID] = (saved.providerID, saved.modelID, saved.effortID)
-        }
+        macModels = macArchive.read() ?? [:]
         if scrubbedLegacyExcerpts { save() }
     }
 
@@ -405,7 +398,7 @@ final class AskSessionStore {
 
     func providers(for hostDeviceID: UUID?) -> [BrowserAskProvider] {
         guard let hostDeviceID else { return providers }
-        return remoteProvidersByHost[hostDeviceID] ?? []
+        return macModels[hostDeviceID]?.snapshot.map(Self.browserProviders) ?? []
     }
 
     func provider(_ id: String?, for hostDeviceID: UUID?) -> BrowserAskProvider? {
@@ -417,9 +410,7 @@ final class AskSessionStore {
         guard let hostDeviceID else {
             return (defaultProviderID, defaultModelID, defaultEffortID)
         }
-        if let cached = remoteDefaultsByHost[hostDeviceID] {
-            return cached
-        }
+        if let mac = macModels[hostDeviceID] { return (mac.providerID, mac.modelID, mac.effortID) }
         let list = providers(for: hostDeviceID)
         let chosen = list.first(where: \.isReady) ?? list.first
         return (chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID)
@@ -434,16 +425,12 @@ final class AskSessionStore {
         }
         let task = Task { await loadRemoteProviders(for: hostID, forceRefresh: forceRefresh) }
         remoteRefreshes[hostID] = (task, forceRefresh)
-        refreshingRemoteHosts.insert(hostID)
         await task.value
     }
 
     /// Asks the Mac once, and again while it says it is still checking its agents, showing each as it is found.
     private func loadRemoteProviders(for hostID: UUID, forceRefresh: Bool) async {
-        defer {
-            refreshingRemoteHosts.remove(hostID)
-            remoteRefreshes[hostID] = nil
-        }
+        defer { remoteRefreshes[hostID] = nil }
         for attempt in 0..<Self.remoteProgressLimit {
             if attempt > 0 { try? await Task.sleep(for: Self.remoteProgressInterval) }
             guard
@@ -480,7 +467,7 @@ final class AskSessionStore {
 
     /// What `hostDeviceID`, or this Mac, last said it offers and how it is set up.
     func settingsSnapshot(for hostDeviceID: UUID?) -> RemoteProviderSettingsSnapshot? {
-        hostDeviceID.map { remoteSnapshotsByHost[$0] } ?? localSnapshot?.with(permissions)
+        hostDeviceID.map { macModels[$0]?.snapshot } ?? localSnapshot?.with(permissions)
     }
 
     /// Asks each paired Mac what it offers, which also finds out whether it is online.
@@ -506,51 +493,38 @@ final class AskSessionStore {
     }
 
     private func cacheRemoteProviders(from answer: RemoteProviderSettingsSnapshot, for hostID: UUID) {
-        let snapshot = answer.filled(from: remoteSnapshotsByHost[hostID])
-        remoteSnapshotsByHost[hostID] = snapshot
-        defer { saveMacModels() }
+        var mac = macModels[hostID] ?? AskMacModels()
+        let snapshot = answer.filled(from: mac.snapshot)
+        mac.snapshot = snapshot
         let mapped = Self.browserProviders(from: snapshot)
-        remoteProvidersByHost[hostID] = mapped
-        let chosen =
-            snapshot.defaultProviderID.flatMap { id in mapped.first { $0.id == id } }
-            ?? mapped.first(where: \.isReady)
-            ?? mapped.first
-        let status = chosen.flatMap { provider in snapshot.providers.first { $0.id == provider.id } }
-        let chosenModel =
-            chosen?.models.first { $0.id == status?.defaultModelID } ?? chosen?.defaultModel
-        let chosenEffort = status?.defaultEffortID ?? chosenModel?.defaultEffortID
-        let existing = remoteDefaultsByHost[hostID]
-        let keepsExisting =
-            existing?.providerID != nil && mapped.contains(where: { $0.id == existing?.providerID })
-        let effectiveDefaults: (providerID: String?, modelID: String?, effortID: String?) =
-            keepsExisting
-            ? (existing?.providerID, existing?.modelID, existing?.effortID)
-            : (chosen?.id, chosenModel?.id, chosenEffort)
-        remoteDefaultsByHost[hostID] = effectiveDefaults
+        if !mapped.contains(where: { $0.id == mac.providerID }) {
+            let chosen =
+                snapshot.defaultProviderID.flatMap { id in mapped.first { $0.id == id } }
+                ?? mapped.first(where: \.isReady)
+                ?? mapped.first
+            let status = chosen.flatMap { provider in snapshot.providers.first { $0.id == provider.id } }
+            let model = chosen?.models.first { $0.id == status?.defaultModelID } ?? chosen?.defaultModel
+            mac.providerID = chosen?.id
+            mac.modelID = model?.id
+            mac.effortID = status?.defaultEffortID ?? model?.defaultEffortID
+        }
+        macModels[hostID] = mac
+        saveMacModels()
         // A Mac still checking its agents may yet find the one a thread uses.
         guard snapshot.isRefreshing != true else { return }
 
         for index in threads.indices where threads[index].hostDeviceID == hostID && !threads[index].isRunning {
-            let currentProviderID = threads[index].providerID
-            let validOnHost = currentProviderID != nil && mapped.contains(where: { $0.id == currentProviderID })
-            if !validOnHost {
-                threads[index].providerID = effectiveDefaults.providerID
-                threads[index].modelID = effectiveDefaults.modelID
-                threads[index].effortID = effectiveDefaults.effortID
+            if !mapped.contains(where: { $0.id == threads[index].providerID }) {
+                threads[index].providerID = mac.providerID
+                threads[index].modelID = mac.modelID
+                threads[index].effortID = mac.effortID
             }
         }
     }
 
     private func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
-        var saved: [UUID: AskMacModels] = [:]
-        for (id, snapshot) in remoteSnapshotsByHost where paired.contains(id) {
-            let chosen = remoteDefaultsByHost[id]
-            saved[id] = AskMacModels(
-                snapshot: snapshot, providerID: chosen?.providerID, modelID: chosen?.modelID,
-                effortID: chosen?.effortID)
-        }
-        macArchive.write(saved)
+        macArchive.write(macModels.filter { paired.contains($0.key) && $0.value.snapshot != nil })
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -702,7 +676,7 @@ final class AskSessionStore {
             composers[threadID] = composer
         }
         threads.insert(thread, at: 0)
-        if let resolvedHostID, remoteProvidersByHost[resolvedHostID] == nil {
+        if let resolvedHostID, macModels[resolvedHostID]?.snapshot == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: resolvedHostID) }
         }
         if select {
@@ -1162,7 +1136,7 @@ final class AskSessionStore {
             $0.hostDeviceID = hostDeviceID
             $0.remoteSessionID = nil
         }
-        if let hostDeviceID, remoteProvidersByHost[hostDeviceID] == nil {
+        if let hostDeviceID, macModels[hostDeviceID]?.snapshot == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: hostDeviceID) }
         }
     }
@@ -1175,7 +1149,9 @@ final class AskSessionStore {
             $0.effortID = effortID
         }
         if let targetHostID {
-            remoteDefaultsByHost[targetHostID] = (providerID, modelID, effortID)
+            macModels[targetHostID] = AskMacModels(
+                snapshot: macModels[targetHostID]?.snapshot, providerID: providerID, modelID: modelID,
+                effortID: effortID)
             saveMacModels()
         } else {
             defaultProviderID = providerID
