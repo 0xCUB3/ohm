@@ -134,28 +134,19 @@ extension BrowserStore {
         folderID: UUID?,
         before destinationTabID: UUID?
     ) -> Bool {
-        let moved: Bool
         if source == destination, let placement {
             // The core takes a tab out of its split for a section that keeps none.
-            moved = moveSessionTab(id, in: source.spaceID, to: placement, folderID: folderID, before: destinationTabID)
-        } else {
-            moved = moveTabBetweenSpaces(
-                id,
-                from: source.spaceID,
-                into: destination.spaceID,
-                to: placement,
-                folderID: folderID,
-                before: destinationTabID
-            )
+            return moveSessionTab(
+                id, in: source.spaceID, to: placement, folderID: folderID, before: destinationTabID)
         }
-        guard moved else { return false }
-        if source != destination {
-            interactionObserver?.browserDidMoveTab(
-                from: BrowserTabRuntimeAssignment(tabID: id, in: source),
-                to: destination
-            )
-        }
-        return true
+        return moveTabBetweenSpaces(
+            id,
+            from: source.spaceID,
+            into: destination.spaceID,
+            to: placement,
+            folderID: folderID,
+            before: destinationTabID
+        )
     }
 
     /// A followed move explicitly opens one tab in its new profile. Ordinary

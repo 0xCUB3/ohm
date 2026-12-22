@@ -91,12 +91,8 @@ extension BrowserStore {
     /// agent, use `openNewTab`.
     @discardableResult
     func openBackgroundTab(url: URL, in spaceID: UUID, savesInSavedFolder: Bool = false) -> UUID? {
-        guard
-            let tabID = openNewTab(
-                url: url, in: spaceID, selecting: false, placesAsNewTab: true, savesInSavedFolder: savesInSavedFolder)
-        else { return nil }
-        interactionObserver?.browserDidOpenBackgroundTab()
-        return tabID
+        openNewTab(
+            url: url, in: spaceID, selecting: false, placesAsNewTab: true, savesInSavedFolder: savesInSavedFolder)
     }
 
     /// Opens `url` in a new tab of Space `spaceID` for a modified link,

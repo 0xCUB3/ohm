@@ -44,7 +44,6 @@ final class BrowserStore {
     @ObservationIgnored var credentialSaveOperations: [BrowserCredentialSaveKey: BrowserCredentialSaveOperation] = [:]
     @ObservationIgnored let linkPreferences: BrowserLinkPreferenceStore
     @ObservationIgnored var pendingMovedTabActivation: BrowserTabRuntimeAssignment?
-    @ObservationIgnored weak var interactionObserver: (any BrowserStoreInteractionObserving)?
     @ObservationIgnored weak var tabCopying: (any BrowserTabCopying)?
     /// What offers to take back a clear of a Space's open tabs from this
     /// window, where the platform has an Undo for it.
@@ -293,7 +292,6 @@ extension BrowserStore {
         guard isPrivateBrowsing else { return }
         credentialSaveOperations.removeAll()
         family.resetDeletionState()
-        interactionObserver?.browserWillResetSession()
         guard
             family.send(
                 ResetPrivateBrowsing(workspaceID: family.workspaceID, windowID: windowID), from: self)
