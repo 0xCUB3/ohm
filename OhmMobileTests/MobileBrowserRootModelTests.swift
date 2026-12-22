@@ -40,6 +40,28 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertTrue(actions.activePage === page)
     }
 
+    func testSettingsNameNoSiteALockedSpacePaused() async throws {
+        let open = makeSpace(index: 53)
+        var locked = makeSpace(index: 54)
+        locked.settings.accessPolicy = .deviceOwnerAuthentication
+        let access = BrowserSpaceAccessController(authenticator: MobileRootDeviceAuthenticator())
+        let browser = makeFixture(
+            spaces: [open, locked], selectedSpaceID: open.id, startupBehavior: .lastActiveTab, spaceAccess: access
+        ).browser
+        let unlocked = await access.unlock(try XCTUnwrap(browser.spaceModel(locked.id)))
+        XCTAssertTrue(unlocked)
+        for (space, host) in [(open.id, "open.example"), (locked.id, "locked.example")] {
+            let origin = try XCTUnwrap(SiteOrigin(domainInput: host))
+            try browser.core.send(SetSiteContentBlocking(spaceID: space, origin: origin, blocks: false))
+        }
+        let paused = { OrbitAdBlockerSettingsPane.pausedSites(of: browser, access: access).map(\.origin.host) }
+        XCTAssertEqual(Set(paused()), ["open.example", "locked.example"])
+
+        access.lock(locked.id)
+
+        XCTAssertEqual(paused(), ["open.example"])
+    }
+
     private func makeFixture(
         spaces: [SpaceState.Seed],
         selectedSpaceID: UUID,

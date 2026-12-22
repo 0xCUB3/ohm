@@ -141,9 +141,12 @@ struct OrbitAdBlockerSettingsPane: View {
         @State private var showsPausedSites = false
     #endif
 
+    private var pausedSites: [SiteContentBlocking] { Self.pausedSites(of: browser, access: spaceAccess) }
+
     private var blockingSites: [SiteContentBlocking] {
         var seen = Set<SiteOrigin>()
-        return core.state.blockingSites
+        return
+            pausedSites
             .filter { seen.insert($0.origin).inserted }
             .sorted {
                 $0.origin.displayName.localizedCaseInsensitiveCompare($1.origin.displayName) == .orderedAscending
@@ -431,6 +434,9 @@ struct OrbitAdBlockerSettingsPane: View {
                 Section("Paused Sites") {
                     HStack(spacing: 8) {
                         TextField("example.com", text: $newExceptionDomain)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
                             .onSubmit(addException)
                         Button("Add Exception", action: addException)
                             .disabled(newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -462,6 +468,18 @@ struct OrbitAdBlockerSettingsPane: View {
             .formStyle(.grouped)
         }
     #endif
+
+    // MARK: - Actions - Paused Sites
+
+    /// Every site paused in a Space that isn't locked. A locked one keeps to
+    /// itself which sites it has been to.
+    static func pausedSites(
+        of browser: BrowserStore, access: BrowserSpaceAccessController
+    ) -> [SiteContentBlocking] {
+        browser.core.state.blockingSites.filter { site in
+            browser.spaceModel(site.spaceID).map { !access.isLocked($0) } ?? false
+        }
+    }
 
     // MARK: - Actions - Custom Filter Lists
 
@@ -539,7 +557,9 @@ struct OrbitAdBlockerSettingsPane: View {
     }
 
     private func resumeBlocking(_ site: SiteContentBlocking) {
-        _ = try? core.send(SetSiteContentBlocking(spaceID: site.spaceID, origin: site.origin, blocks: true))
+        for paused in pausedSites where paused.origin == site.origin {
+            _ = try? core.send(SetSiteContentBlocking(spaceID: paused.spaceID, origin: paused.origin, blocks: true))
+        }
     }
 
     private func updateFilterLists() async {
