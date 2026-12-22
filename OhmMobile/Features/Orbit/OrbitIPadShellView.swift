@@ -50,7 +50,9 @@ struct OrbitIPadShellView: View {
         guard browser.shownTab?.surface == .webPage, let page = activePage else {
             return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
         }
-        let color = Color(uiColor: page.themeColor ?? page.underPageColor ?? .systemBackground)
+        // Until a page has painted, its color is clear.
+        let painted = [page.themeColor, page.underPageColor].lazy.compactMap(\.self).first { $0.cgColor.alpha > 0.5 }
+        let color = Color(uiColor: painted ?? .systemBackground)
         var environment = EnvironmentValues()
         environment.colorScheme = colorScheme
         let shown = color.resolve(in: environment)
