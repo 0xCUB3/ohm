@@ -419,7 +419,7 @@ struct MemoryVaultTests {
         #expect(SkillsCatalog.matching(host: "dictionary.cambridge.org")?.name == "cambridge-dictionary")
         #expect(SkillsCatalog.matching(host: "www.cambridge.org") == nil)
         // Pure Markdown only: no script tags or code fences, and every skill stays compact.
-        for skill in names.compactMap(SkillsCatalog.show(name:)) {
+        for skill in names.compactMap({ SkillsCatalog.show(name: $0) }) {
             #expect(!skill.markdown.contains("<script") && !skill.markdown.contains("```"))
             #expect(skill.markdown.count < 900, "\(skill.name) skill should stay token-lean")
         }
