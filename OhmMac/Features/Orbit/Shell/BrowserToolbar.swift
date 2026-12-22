@@ -36,6 +36,7 @@ final class BrowserToolbarState {
     var hasAsk = false
     var canShowAsk = false
     var activeDrawerThreadID: UUID?
+    /// How wide the page is, which the toolbar reads from the window's own splits.
     var pageWidth: CGFloat = 0
 
     var isLocked: Bool { model.selectedSpaceIsLocked }
@@ -161,7 +162,11 @@ struct BrowserToolbarBridge: NSViewRepresentable {
         return anchor
     }
 
-    func updateNSView(_ anchor: Anchor, context: Context) { update(context.coordinator.state, anchor.actions) }
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        update(context.coordinator.state, anchor.actions)
+        // The shell updates again as its panes are laid out, which is after the window first has it.
+        Task { [toolbar = context.coordinator] in toolbar.findSplits() }
+    }
 }
 
 /// What the shell's environment gives its views, for those the toolbar hosts outside it.

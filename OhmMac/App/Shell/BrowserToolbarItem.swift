@@ -181,8 +181,10 @@ struct BrowserToolbarItem {
         if name == BrowserToolbarArrangement.location || BrowserToolbarArrangement.askItems.contains(name) {
             item.visibilityPriority = .high
         }
-        // Last in line, it would be the first in the overflow menu.
-        if name == BrowserToolbarArrangement.askToggle { item.visibilityPriority = .init(rawValue: 500) }
+        // Last in line, it would be the first in the overflow menu, and either pane's button stays as panes move.
+        if [BrowserToolbarArrangement.askToggle, Self.sidebar.name].contains(name) {
+            item.visibilityPriority = .init(rawValue: 500)
+        }
         return item
     }
 

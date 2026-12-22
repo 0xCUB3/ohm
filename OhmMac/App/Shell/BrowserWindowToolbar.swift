@@ -50,6 +50,12 @@ final class BrowserWindowToolbar: NSObject {
         return pane.frame.width
     }
 
+    /// How wide the page is between the panes now.
+    private var pageWidth: CGFloat? {
+        guard let split = sidebarSplit, split.window != nil, let pane = split.arrangedSubviews.first else { return nil }
+        return split.bounds.width - (pane.isHidden ? 0 : max(0, pane.frame.maxX)) - askWidth
+    }
+
     /// Whether the sidebar has slid all the way in.
     private var hasSidebar: Bool {
         guard let pane = sidebarSplit?.arrangedSubviews.first, sidebarSplit?.window != nil, !pane.isHidden
@@ -182,9 +188,11 @@ final class BrowserWindowToolbar: NSObject {
         settle(bar)
     }
 
-    /// Finds the splits in the window's content, the sidebar's around Ask's.
-    private func findSplits() {
-        guard askSplit?.window == nil || sidebarSplit?.window == nil, let content = window?.contentView else { return }
+    /// Finds the splits in the window's content, the sidebar's around Ask's, once the content has them.
+    func findSplits() {
+        guard state.style == .items, askSplit?.window == nil || sidebarSplit?.window == nil,
+            let content = window?.contentView
+        else { return }
         var views = [content]
         var splits: [NSSplitView] = []
         while let view = views.first, splits.count < 2 {
@@ -196,6 +204,7 @@ final class BrowserWindowToolbar: NSObject {
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSSplitView.didResizeSubviewsNotification, object: nil)
         (sidebarSplit, askSplit) = (splits[0], splits[1])
+        fitLocation()
         state.set(\.hasSidebar, hasSidebar)
         for split in splits {
             center.addObserver(
@@ -203,11 +212,21 @@ final class BrowserWindowToolbar: NSObject {
         }
     }
 
+    /// Keeps the address field to the page as a pane moves, in the same layout. A moment later it would be too
+    /// wide for what is left, and go to the overflow menu and back.
+    private func fitLocation() {
+        guard let pageWidth else { return }
+        state.set(\.pageWidth, pageWidth)
+        for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidth) }
+    }
+
     @objc private func paneMoved() {
+        if state.style == .items { fitLocation() }
         // The split is in the middle of its own layout here.
         Task {
             guard state.style == .items else { return }
-            arrange(arrangement.items(showing: shownExtensions))
+            // What comes back from the overflow menu as a pane moves is there at once, too.
+            withoutAnimation { arrange(arrangement.items(showing: shownExtensions)) }
         }
         // A pane has its whole width for a moment before it starts to slide in.
         settling?.cancel()
