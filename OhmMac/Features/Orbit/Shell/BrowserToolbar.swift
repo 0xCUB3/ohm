@@ -97,7 +97,7 @@ final class BrowserToolbarState {
     /// address. Buttons go to the overflow menu before it gets narrower, until only the window's own buttons, the
     /// sidebar's and that menu are left beside it. A field any wider than that would go there itself.
     nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
-        min(max(256, (width * 0.41).rounded(.up)), max(96, width - 212))
+        min(max(256, (width * 0.41).rounded(.up)), max(96, width - 196))
     }
 
     // MARK: - Mutators
