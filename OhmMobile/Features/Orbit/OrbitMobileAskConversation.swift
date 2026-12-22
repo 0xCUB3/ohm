@@ -88,8 +88,7 @@ struct OrbitMobileAskConversation: View {
                                     ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
                                 ask: ask)
                         {
-                            OrbitAskHandoffRow(
-                                from: handoff.from, to: handoff.to, hairlineColor: Color(uiColor: .separator))
+                            handoff
                         }
                         OrbitAskTurnView(
                             turn: turn,
@@ -104,11 +103,7 @@ struct OrbitMobileAskConversation: View {
                     }
                     .id(turn.id)
                 }
-                if let pending = OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask) {
-                    OrbitAskHandoffRow(
-                        from: pending.from, to: pending.to, isPending: true,
-                        hairlineColor: Color(uiColor: .separator))
-                }
+                OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
             }
             .padding(.vertical, 16)
             .frame(maxWidth: Self.readingWidth, alignment: .leading)

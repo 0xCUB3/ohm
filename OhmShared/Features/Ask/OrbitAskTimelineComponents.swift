@@ -24,8 +24,7 @@ struct OrbitAskHandoffRow: View {
 
     let from: OrbitAskHandoffEndpoint
     let to: OrbitAskHandoffEndpoint
-    var isPending: Bool = false
-    var hairlineColor: Color = Color.primary.opacity(0.10)
+    var isPending = false
 
     var body: some View {
         Group {
@@ -63,7 +62,7 @@ struct OrbitAskHandoffRow: View {
         to nextTurn: BrowserAskTurn,
         fallbackProviderID: String?,
         ask: AskSessionStore
-    ) -> (from: OrbitAskHandoffEndpoint, to: OrbitAskHandoffEndpoint)? {
+    ) -> Self? {
         let prevPID = normalizedID(prevTurn.providerID)
         let nextPID = normalizedID(nextTurn.providerID)
         let providerChanged = prevPID != nil && nextPID != nil && prevPID != nextPID
@@ -73,26 +72,23 @@ struct OrbitAskHandoffRow: View {
         let modelChanged = prevMID != nil && nextMID != nil && prevMID != nextMID
         if let previous = prevTurn.host, let next = nextTurn.host, previous != next {
             let includeModel = providerChanged || modelChanged
-            return (
-                deviceEndpoint(previous, model: includeModel ? prevTurn.modelTitle ?? prevMID : nil, ask: ask),
-                deviceEndpoint(next, model: includeModel ? nextTurn.modelTitle ?? nextMID : nil, ask: ask)
+            return Self(
+                from: deviceEndpoint(previous, model: includeModel ? prevTurn.modelTitle ?? prevMID : nil, ask: ask),
+                to: deviceEndpoint(next, model: includeModel ? nextTurn.modelTitle ?? nextMID : nil, ask: ask)
             )
         }
         guard providerChanged || modelChanged else { return nil }
 
         let resolvedPrevPID = prevTurn.providerID ?? fallbackProviderID
         let resolvedNextPID = nextTurn.providerID ?? fallbackProviderID
-        return (
+        return Self(
             from: endpoint(providerID: resolvedPrevPID, modelID: prevMID, modelTitle: prevTurn.modelTitle, ask: ask),
             to: endpoint(providerID: resolvedNextPID, modelID: nextMID, modelTitle: nextTurn.modelTitle, ask: ask)
         )
     }
 
     @MainActor
-    static func pendingTransition(
-        for thread: BrowserAskThread,
-        ask: AskSessionStore
-    ) -> (from: OrbitAskHandoffEndpoint, to: OrbitAskHandoffEndpoint)? {
+    static func pendingTransition(for thread: BrowserAskThread, ask: AskSessionStore) -> Self? {
         guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
         let defaults = ask.defaultSelection(for: thread.hostDeviceID)
         let providerID = thread.providerID ?? defaults.providerID
@@ -102,7 +98,9 @@ struct OrbitAskHandoffRow: View {
             id: lastTurn.id, prompt: "", providerID: providerID, modelID: modelID,
             modelTitle: provider?.models.first(where: { $0.id == modelID })?.title ?? provider?.defaultModel?.title,
             host: .init(deviceID: thread.hostDeviceID))
-        return transition(from: lastTurn, to: selected, fallbackProviderID: providerID, ask: ask)
+        var row = transition(from: lastTurn, to: selected, fallbackProviderID: providerID, ask: ask)
+        row?.isPending = true
+        return row
     }
 
     @MainActor
@@ -119,12 +117,9 @@ struct OrbitAskHandoffRow: View {
     }
 
     @MainActor
-    static func endpoint(
-        providerID: String?,
-        modelID: String? = nil,
-        modelTitle: String?,
-        ask: AskSessionStore
-    ) -> OrbitAskHandoffEndpoint {
+    private static func endpoint(providerID: String?, modelID: String?, modelTitle: String?, ask: AskSessionStore)
+        -> OrbitAskHandoffEndpoint
+    {
         let provider = ask.provider(providerID)
         let trimmedTitle = modelTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let matchedTitle =
@@ -231,8 +226,6 @@ struct OrbitAskHandoffRow: View {
 
 /// Quiet right-aligned indicator shown above user bubbles that steered an active turn.
 struct OrbitAskSteerEyebrow: View {
-    var color: Color = .secondary
-
     var body: some View {
         HStack(spacing: 4) {
             Image(systemName: "arrow.turn.down.right")
@@ -240,7 +233,7 @@ struct OrbitAskSteerEyebrow: View {
             Text("Steer")
                 .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
         }
-        .foregroundStyle(color)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -255,46 +248,31 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         pattern: #"^\s*\*\*([^*\r\n]+)\*\*[ \t]*(?:\r?\n|$)"#
     )
 
+    /// A browser tool goes by its name without `browser_`, but where that names another tool too.
     private static let exactTools: [String: ToolMeta] = [
-        "browser_focus": ToolMeta(category: .tabs, done: "Focused tab", active: "Focusing tab"),
         "focus": ToolMeta(category: .tabs, done: "Focused tab", active: "Focusing tab"),
-        "browser_tabs": ToolMeta(category: .tabs, done: "Listed tabs", active: "Listing tabs"),
         "tabs": ToolMeta(category: .tabs, done: "Listed tabs", active: "Listing tabs"),
-        "browser_close": ToolMeta(category: .tabs, done: "Closed tab", active: "Closing tab"),
         "close": ToolMeta(category: .tabs, done: "Closed tab", active: "Closing tab"),
-        "browser_navigate": ToolMeta(category: .site, done: "Navigated", active: "Navigating"),
         "navigate": ToolMeta(category: .site, done: "Navigated", active: "Navigating"),
-        "browser_console": ToolMeta(category: .site, done: "Checked console", active: "Checking console"),
         "console": ToolMeta(category: .site, done: "Checked console", active: "Checking console"),
-        "browser_network": ToolMeta(category: .site, done: "Checked network", active: "Checking network"),
         "network": ToolMeta(category: .site, done: "Checked network", active: "Checking network"),
-        "browser_spaces": ToolMeta(category: .tabs, done: "Checked spaces", active: "Checking spaces"),
         "spaces": ToolMeta(category: .tabs, done: "Checked spaces", active: "Checking spaces"),
-        "browser_fetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
         "fetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
         "webfetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
         "web_fetch": ToolMeta(category: .site, done: "Fetched page", active: "Fetching page"),
-        "browser_open": ToolMeta(category: .site, done: "Opened tab", active: "Opening tab"),
         "open": ToolMeta(category: .site, done: "Opened tab", active: "Opening tab"),
-        "browser_search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "websearch": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
         "web_search": ToolMeta(category: .search, done: "Searched web", active: "Searching web"),
-        "browser_snapshot": ToolMeta(category: .site, done: "Inspected page", active: "Inspecting page"),
         "snapshot": ToolMeta(category: .site, done: "Inspected page", active: "Inspecting page"),
         "browser_read": ToolMeta(category: .site, done: "Read page", active: "Reading page"),
         "browser_transcript": ToolMeta(category: .site, done: "Read captions", active: "Reading captions"),
         "browser_copy": ToolMeta(category: .site, done: "Opened hidden copy", active: "Opening hidden copy"),
         "browser_show": ToolMeta(category: .site, done: "Showed place", active: "Showing place"),
-        "browser_act": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
         "act": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
-        "browser_batch": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
         "batch": ToolMeta(category: .act, done: "Interacted with page", active: "Interacting with page"),
-        "browser_repl": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
         "repl": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
-        "browser_evaluate": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
         "evaluate": ToolMeta(category: .site, done: "Ran page script", active: "Running page script"),
-        "browser_screenshot": ToolMeta(category: .site, done: "Captured screenshot", active: "Capturing screenshot"),
         "screenshot": ToolMeta(category: .site, done: "Captured screenshot", active: "Capturing screenshot"),
         "read": ToolMeta(category: .read, done: "Read file", active: "Reading"),
         "read_file": ToolMeta(category: .read, done: "Read file", active: "Reading"),
@@ -557,9 +535,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 
     private static func resolveMeta(for toolName: String, kind: BrowserAskStepKind? = nil) -> ToolMeta {
         let name = normalizedToolName(toolName)
-        if let exact = exactTools[name] {
-            return exact
-        }
+        if let exact = exactTools[name] ?? exactTools[name.replacing(/^browser_/, with: "")] { return exact }
         if let kind {
             switch kind {
             case .browser: return ToolMeta(category: .site, done: "Used browser", active: "Using browser")
@@ -599,25 +575,19 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
 /// or `Continued for 39s ›`, muted timestamp on the right, and a single `0.5pt` hairline).
 /// What the agent thinks and does between two messages is one row, as in T3 Code, which opens to show
 /// each thought and action in order. While it works, only its latest thought and action show below.
-struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
+struct OrbitAskWorkTimelineView: View {
     // MARK: - Static Variables
 
     #if os(iOS)
-        private static var rowHitInset: CGFloat { -8 }
+        private static let rowHitInset: CGFloat = -8
     #else
-        private static var rowHitInset: CGFloat { 0 }
+        private static let rowHitInset: CGFloat = 0
     #endif
 
     /// Quieter than the reply, and still easy to read.
-    private static var quiet: Color { .primary.opacity(0.64) }
+    private static let quiet = Color.primary.opacity(0.64)
 
     // MARK: - Types
-
-    private struct ToolBurst: Identifiable {
-        let id: String
-        let steps: [BrowserAskStep]
-        let summary: OrbitAskWorkSummary
-    }
 
     /// What happened between two messages.
     private struct WorkGroup: Identifiable {
@@ -626,7 +596,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         var id: String { "work-\(entries.first?.id ?? "")" }
         var steps: [BrowserAskStep] {
             entries.flatMap { entry -> [BrowserAskStep] in
-                if case .burst(let burst) = entry { burst.steps } else { [] }
+                if case .burst(_, let steps) = entry { steps } else { [] }
             }
         }
         var activeSteps: [BrowserAskStep] {
@@ -654,13 +624,13 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
     private enum TimelineEntry: Identifiable {
         case thought(id: String, text: String, isNarration: Bool = false)
-        case burst(ToolBurst)
+        case burst(id: String, steps: [BrowserAskStep])
         case activeStep(BrowserAskStep)
 
         var id: String {
             switch self {
             case .thought(let id, _, _): id
-            case .burst(let burst): burst.id
+            case .burst(let id, _): id
             case .activeStep(let step): "active-\(step.id)"
             }
         }
@@ -669,15 +639,13 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     // MARK: - Variables
 
     let turn: BrowserAskTurn
-    var isSteered: Bool = false
-    var reduceMotion: Bool = false
-    var bodyFontSize: CGFloat = 14
-    @ViewBuilder let detailAccessory: (String) -> DetailAccessory
+    let bodyFontSize: CGFloat
+    /// Shows a file a step names in the Finder, on the Mac that has it.
+    let onRevealPath: ((String) -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded = false
     @State private var expandedGroupIDs: Set<String> = []
-
-    private var hasDetails: Bool { turn.hasWorkLog }
 
     private var showsThinkingIndicator: Bool {
         guard turn.state.isRunning, !turn.isReconnecting else { return false }
@@ -689,7 +657,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     var body: some View {
         if turn.state.isRunning {
             liveTimeline
-        } else if hasDetails {
+        } else if turn.hasWorkLog {
             finishedTimeline
         }
     }
@@ -704,10 +672,10 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         return secs == 0 ? "\(mins)m" : "\(mins)m \(secs)s"
     }
 
-    static func headerLabel(for turn: BrowserAskTurn, isSteered: Bool, now: Date = .now) -> String {
+    private static func headerLabel(for turn: BrowserAskTurn, now: Date = .now) -> String {
         if turn.state.isRunning {
             let elapsed = durationLabel(turn.worked(until: now))
-            return isSteered
+            return turn.isSteered
                 ? String(localized: "Continuing for \(elapsed)")
                 : String(localized: "Working for \(elapsed)")
         }
@@ -721,7 +689,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         }
         if let end = turn.finishedAt {
             let duration = durationLabel(turn.worked(until: end))
-            return isSteered
+            return turn.isSteered
                 ? String(localized: "Continued for \(duration)")
                 : String(localized: "Worked for \(duration)")
         }
@@ -752,9 +720,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         if steps.allSatisfy({ $0.reasoningOffset == nil }) {
             var entries = thoughtEntries(from: reasoning, prefix: "legacy-thought")
             let burstSteps = splitActiveSteps ? steps.filter { !isActiveStep($0) } : steps
-            if let summary = OrbitAskWorkSummary.describe(steps: burstSteps) {
-                entries.append(.burst(ToolBurst(id: "finished-all", steps: burstSteps, summary: summary)))
-            }
+            if !burstSteps.isEmpty { entries.append(.burst(id: "finished-all", steps: burstSteps)) }
             if splitActiveSteps {
                 for step in steps where isActiveStep(step) {
                     entries.append(.activeStep(step))
@@ -769,11 +735,8 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         var burstIndex = 0
 
         func flushBurst() {
-            guard !pendingSteps.isEmpty, let summary = OrbitAskWorkSummary.describe(steps: pendingSteps) else {
-                pendingSteps.removeAll()
-                return
-            }
-            entries.append(.burst(ToolBurst(id: "burst-\(burstIndex)", steps: pendingSteps, summary: summary)))
+            guard !pendingSteps.isEmpty else { return }
+            entries.append(.burst(id: "burst-\(burstIndex)", steps: pendingSteps))
             burstIndex += 1
             pendingSteps.removeAll()
         }
@@ -850,7 +813,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(verbatim: Self.headerLabel(for: turn, isSteered: isSteered, now: context.date))
+                    Text(verbatim: Self.headerLabel(for: turn, now: context.date))
                         .font(.orbitAsk(14, iOS: .subheadline))
                         .foregroundStyle(Self.quiet)
                         .monospacedDigit()
@@ -880,13 +843,12 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             Button {
-                guard hasDetails else { return }
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                     isExpanded.toggle()
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(verbatim: Self.headerLabel(for: turn, isSteered: isSteered))
+                    Text(verbatim: Self.headerLabel(for: turn))
                         .font(.orbitAsk(14, iOS: .subheadline))
                         .foregroundStyle(Self.quiet)
                         .monospacedDigit()
@@ -936,7 +898,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
                     ForEach(group.entries) { entry in
                         switch entry {
                         case .thought(_, let text, _): thoughtRow(text)
-                        case .burst(let burst): ForEach(burst.steps) { stepRow($0) }
+                        case .burst(_, let steps): ForEach(steps) { stepRow($0) }
                         case .activeStep(let step): stepRow(step)
                         }
                     }
@@ -952,11 +914,8 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     }
 
     private func narrationRow(_ text: String) -> some View {
-        OrbitAskMarkdownView(
-            text: text,
-            fontSize: bodyFontSize
-        )
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        OrbitAskMarkdownView(text: text, fontSize: bodyFontSize)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 
     private func thoughtRow(_ text: String, lineLimit: Int? = nil) -> some View {
@@ -1028,42 +987,22 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
             if isActive {
                 OrbitActivityShimmer(reduceMotion: reduceMotion) {
-                    HStack(spacing: 5) {
-                        Text(verbatim: label)
-                            .font(.orbitAsk(14, iOS: .subheadline))
-                            .lineLimit(1)
-                        if let detail {
-                            Text(verbatim: detail)
-                                .font(
-                                    .orbitAsk(
-                                        14,
-                                        design: detail.hasPrefix("/") ? .monospaced : .default,
-                                        iOS: .subheadline
-                                    )
-                                )
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
+                    HStack(spacing: 5) { stepText(label, detail) }
                 }
             } else {
-                Text(verbatim: label)
-                    .font(.orbitAsk(14, iOS: .subheadline))
+                stepText(label, detail)
                     .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Self.quiet)
-                    .lineLimit(1)
-                if let detail {
-                    Text(verbatim: detail)
-                        .font(
-                            .orbitAsk(
-                                14,
-                                design: detail.hasPrefix("/") ? .monospaced : .default,
-                                iOS: .subheadline
-                            )
-                        )
-                        .foregroundStyle(isRealFailure ? OhmStatusTone.danger.color : Self.quiet)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    detailAccessory(detail)
+                if let detail, detail.hasPrefix("/"), let onRevealPath {
+                    Button {
+                        onRevealPath(detail)
+                    } label: {
+                        Image(systemName: "arrow.up.forward.square")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reveal file in Finder")
+                    .help("Reveal file in Finder")
                 }
             }
 
@@ -1085,22 +1024,18 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         .frame(minHeight: 24)
         .help(intent == nil ? "" : OrbitAskWorkSummary.scrubbedDetail(for: step) ?? "")
     }
-}
 
-extension OrbitAskWorkTimelineView where DetailAccessory == EmptyView {
-    init(
-        turn: BrowserAskTurn,
-        isSteered: Bool = false,
-        reduceMotion: Bool = false,
-        bodyFontSize: CGFloat = 14
-    ) {
-        self.init(
-            turn: turn,
-            isSteered: isSteered,
-            reduceMotion: reduceMotion,
-            bodyFontSize: bodyFontSize,
-            detailAccessory: { _ in EmptyView() }
-        )
+    @ViewBuilder
+    private func stepText(_ label: String, _ detail: String?) -> some View {
+        Text(verbatim: label)
+            .font(.orbitAsk(14, iOS: .subheadline))
+            .lineLimit(1)
+        if let detail {
+            Text(verbatim: detail)
+                .font(.orbitAsk(14, design: detail.hasPrefix("/") ? .monospaced : .default, iOS: .subheadline))
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 }
 
@@ -1155,7 +1090,7 @@ struct OrbitActivityShimmer<Content: View>: View {
 struct OrbitAskUserBubbleWidthLayout: Layout {
     // MARK: - Variables
 
-    var fraction: CGFloat = 0.8
+    private let fraction: CGFloat = 0.8
 
     // MARK: - Actions - Layout
 
@@ -1320,7 +1255,7 @@ private struct QueuedFollowUpRow: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitAskUserBubbleWidthLayout(fraction: 0.8) {
+        OrbitAskUserBubbleWidthLayout {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Queued", systemImage: "arrow.turn.down.right")

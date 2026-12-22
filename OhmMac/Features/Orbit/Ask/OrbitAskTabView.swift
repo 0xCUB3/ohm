@@ -675,12 +675,7 @@ private struct OrbitAskTabContent: View {
                                     ask: ask
                                 )
                             {
-                                OrbitAskHandoffRow(
-                                    from: handoff.from,
-                                    to: handoff.to,
-                                    isPending: false,
-                                    hairlineColor: Color(nsColor: .separatorColor)
-                                )
+                                handoff
                             }
                             OrbitAskTurnView(
                                 turn: turn,
@@ -729,14 +724,7 @@ private struct OrbitAskTabContent: View {
                             )
                         }
                     }
-                    if let pending = OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask) {
-                        OrbitAskHandoffRow(
-                            from: pending.from,
-                            to: pending.to,
-                            isPending: true,
-                            hairlineColor: Color(nsColor: .separatorColor)
-                        )
-                    }
+                    OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask)
                 }
                 .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)
                 .padding(.horizontal, OrbitTokens.inset)

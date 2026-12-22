@@ -18,7 +18,6 @@ struct OrbitAskTurnView: View {
     /// one only the system opens, such as a mail address.
     var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHoveringUser = false
     @State private var isHoveringReply = false
     @State private var isUserActionCopied = false
@@ -68,24 +67,7 @@ struct OrbitAskTurnView: View {
 
             if showsTimeline {
                 OrbitAskWorkTimelineView(
-                    turn: turn,
-                    isSteered: turn.isSteered,
-                    reduceMotion: reduceMotion,
-                    bodyFontSize: bodyFontSize
-                ) { detail in
-                    if !isRemoteTurn, let onRevealPath, detail.hasPrefix("/") {
-                        Button {
-                            onRevealPath(detail)
-                        } label: {
-                            Image(systemName: "arrow.up.forward.square")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Reveal file in Finder")
-                        .help("Reveal file in Finder")
-                    }
-                }
+                    turn: turn, bodyFontSize: bodyFontSize, onRevealPath: isRemoteTurn ? nil : onRevealPath)
             }
 
             if !turn.actionReceipts.isEmpty {
@@ -174,7 +156,7 @@ struct OrbitAskTurnView: View {
                     .background(.quaternary, in: Capsule())
             }
 
-            OrbitAskUserBubbleWidthLayout(fraction: 0.8) {
+            OrbitAskUserBubbleWidthLayout {
                 Text(verbatim: turn.displayPrompt)
                     .font(.system(size: bodyFontSize))
                     .foregroundStyle(.primary)
