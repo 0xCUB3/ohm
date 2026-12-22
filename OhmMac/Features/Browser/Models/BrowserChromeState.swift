@@ -6,19 +6,13 @@ enum BrowserCommandPaletteMode: Equatable, Sendable {
     case newTab
     case commandBar
     case history
-    case search(opensInNewTab: Bool)
     case editLocation(String)
     case ask(attachingPage: Bool)
-
-    var initialQuery: String {
-        if case .editLocation(let text) = self { return text }
-        return ""
-    }
 }
 
+/// Asks the open command palette to become a question for Ask.
 struct BrowserCommandPaletteAskSwitchRequest: Equatable, Sendable {
     let id: Int
-    let isAsk: Bool
     let attachPage: Bool
 }
 
@@ -80,10 +74,6 @@ final class BrowserChromeState {
         open(.newTab)
     }
 
-    func openSearch(opensInNewTab: Bool = false) {
-        open(.search(opensInNewTab: opensInNewTab))
-    }
-
     func toggleCommandBar() {
         if isCommandPalettePresented {
             dismissCommandPalette()
@@ -96,7 +86,7 @@ final class BrowserChromeState {
         if isCommandPalettePresented {
             let nextID = (askModeSwitchRequest?.id ?? 0) &+ 1
             askModeSwitchRequest = BrowserCommandPaletteAskSwitchRequest(
-                id: nextID, isAsk: true, attachPage: attachingPage)
+                id: nextID, attachPage: attachingPage)
             return
         }
         open(.ask(attachingPage: attachingPage))

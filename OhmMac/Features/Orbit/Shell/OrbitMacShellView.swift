@@ -115,17 +115,13 @@ struct OrbitMacShellView: View {
                 if let mode {
                     let sameTab = editingTabID == model.browser.shownTab?.id
                     editingTabID = model.browser.shownTab?.id
-                    let hasPage = model.pages.activePage != nil
                     switch mode {
                     case .history:
                         paletteController.open(mode: .search, canUseAsk: canUseAsk)
                     case .newTab:
                         paletteController.open(canUseAsk: canUseAsk, opensInNewTab: true)
                     case .commandBar:
-                        paletteController.open(canUseAsk: canUseAsk, attachPage: hasPage)
-                    case .search(let opensInNewTab):
-                        paletteController.open(
-                            mode: .search, canUseAsk: canUseAsk, opensInNewTab: opensInNewTab, attachPage: hasPage)
+                        paletteController.open(canUseAsk: canUseAsk, attachPage: model.pages.activePage != nil)
                     case .editLocation(let text):
                         if sameTab, paletteController.isPresented, paletteController.mode == .search {
                             paletteController.reselectLocation()
@@ -142,7 +138,7 @@ struct OrbitMacShellView: View {
             .onChange(of: model.chrome.askModeSwitchRequest) { _, request in
                 guard let request, paletteController.isPresented, !model.selectedSpaceIsLocked else { return }
                 paletteController.attachesActivePage = request.attachPage
-                paletteController.setMode(request.isAsk ? .ask : .search, canUseAsk: canUseAsk)
+                paletteController.setMode(.ask, canUseAsk: canUseAsk)
             }
             // Sync `paletteController` dismissal back to `chrome.dismissCommandPalette()`.
             .onChange(of: paletteController.isPresented) { _, isPresented in
