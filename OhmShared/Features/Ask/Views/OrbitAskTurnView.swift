@@ -162,7 +162,7 @@ struct OrbitAskTurnView: View {
         let turn = turn
         return OrbitAskVisualHost(
             isStreaming: turn.state.isRunning, ask: onEditAndResend, retry: retryBlocker == nil ? retry : nil,
-            videoPage: { OrbitAskVideoMoment.page(in: turn.reply, attached: turn.attachedPage?.address) })
+            videoPage: { OrbitAskVideoMoment.page(in: turn.reply, attached: turn.citedPage?.address) })
     }
 
     // MARK: - Subviews - User Message

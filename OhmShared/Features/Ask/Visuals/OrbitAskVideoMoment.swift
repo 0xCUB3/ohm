@@ -19,19 +19,6 @@ struct OrbitAskVideoMoment: Equatable, Sendable {
         page.appending(queryItems: [URLQueryItem(name: "t", value: "\(seconds)s")])
     }
 
-    /// The script that moves a page's main video here and answers whether it had one.
-    var seekScript: String {
-        """
-        const videos = [...document.querySelectorAll("video")].filter((video) => video.readyState > 0);
-        const area = (video) => video.clientWidth * video.clientHeight;
-        const video = videos.sort((a, b) => area(b) - area(a))[0];
-        if (!video) return false;
-        video.currentTime = \(seconds);
-        video.play().catch(() => {});
-        return true;
-        """
-    }
-
     // MARK: - Initializers
 
     init(page: URL, seconds: Int) {
@@ -63,23 +50,6 @@ struct OrbitAskVideoMoment: Equatable, Sendable {
             hosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }), url.path().count > 1
         else { return nil }
         return withoutTime(url)
-    }
-
-    /// Whether `address` shows this moment's video, whatever time it names.
-    func isShown(at address: URL) -> Bool {
-        Self.identity(address) == Self.identity(page)
-    }
-
-    /// Two addresses of one video differ in their time, their host's prefix
-    /// and what else a site added, so the video's own name decides.
-    private static func identity(_ url: URL) -> [String] {
-        var host = url.host()?.lowercased() ?? ""
-        for prefix in ["www.", "m."] where host.hasPrefix(prefix) { host.removeFirst(prefix.count) }
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        if host == "youtu.be" { return ["youtube.com", url.lastPathComponent] }
-        if host == "youtube.com", let video = items.first(where: { $0.name == "v" })?.value { return [host, video] }
-        let rest = items.filter { !names.contains($0.name) }.map { "\($0.name)=\($0.value ?? "")" }.sorted()
-        return [host, url.path()] + rest
     }
 
     private static func withoutTime(_ url: URL) -> URL {

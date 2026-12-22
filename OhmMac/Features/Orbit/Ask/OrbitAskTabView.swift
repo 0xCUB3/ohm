@@ -240,6 +240,10 @@ private struct OrbitAskTabContent: View {
     }
     private var host: BrowserAskHost? { ask.host(of: thread) }
 
+    private var visualTabs: OrbitAskVisualTabs {
+        OrbitAskVisualTabs(open: model.map { model in { model.openAskVisual($0) } })
+    }
+
     /// The chat list as wide as the person made it, with room left to read a chat.
     private func historyWidth(in width: CGFloat) -> CGFloat {
         min(liveHistoryWidth ?? storedHistoryWidth, max(Self.historyWidths.lowerBound, width - 460))
@@ -271,7 +275,7 @@ private struct OrbitAskTabContent: View {
             }
             .onChange(of: inlineHistory) { _, _ in showsThreadList = false }
         }
-        .modifier(OrbitAskLinkOpening(model: model))
+        .environment(\.orbitAskVisualTabs, visualTabs)
         .toolbar {
             // Always there, so the toolbar never starts over. The window's arrangement shows them with Ask.
             if usesWindowToolbar {
@@ -817,27 +821,6 @@ private struct OrbitAskTabContent: View {
             guard let memory = host?.activate().memory else { return }
             memory.access = BrowserMemoryAccess(spaceID: spaceID, isPrivate: false)
             await memory.forget(blockID: blockID)
-        }
-    }
-}
-
-/// Opens a chat's links, and its visuals, in the window the chat is in.
-private struct OrbitAskLinkOpening: ViewModifier {
-    let model: BrowserRootModel?
-
-    func body(content: Content) -> some View {
-        if let model {
-            content
-                .environment(
-                    \.openURL,
-                    OpenURLAction { url in
-                        model.openAskLink(url)
-                        return .handled
-                    }
-                )
-                .environment(\.orbitAskVisualTabs, OrbitAskVisualTabs { model.openAskVisual($0) })
-        } else {
-            content
         }
     }
 }

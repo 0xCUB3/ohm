@@ -90,14 +90,12 @@ final class OrbitAskVisualsTests: XCTestCase {
         }
     }
 
-    func testVideoTimesNameTheSameVideoWhateverElseTheAddressHolds() throws {
+    func testAReplysTimesAreAboutTheVideoItLinksTo() throws {
         let link = try XCTUnwrap(URL(string: "https://youtu.be/abc123?t=25m1s"))
         let moment = try XCTUnwrap(OrbitAskVideoMoment(url: link))
         XCTAssertEqual(moment.seconds, 1501)
         let watching = try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=abc123&list=xyz&t=3s"))
         let another = try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=other"))
-        XCTAssertTrue(moment.isShown(at: watching))
-        XCTAssertFalse(moment.isShown(at: another))
         XCTAssertNil(OrbitAskVideoMoment(url: another))
         XCTAssertEqual(
             OrbitAskVideoMoment.page(in: "See [the demo](\(watching.absoluteString)).", attached: nil)?.absoluteString,
