@@ -63,6 +63,10 @@ struct MobileBrowserWindowScene: View {
 
     var body: some View {
         browserSurface
+            .background {
+                MobileWindowAppearance(
+                    colorScheme: workspaceKind.isPrivate ? .dark : BrowserDeviceAppearanceStore.shared.colorScheme)
+            }
             .environment(model.browser.core)
             .environment(model.browser.core.engines)
             .accessibilityElement(children: .contain)
@@ -146,7 +150,6 @@ struct MobileBrowserWindowScene: View {
                 togglePrivateBrowsing: togglePrivateBrowsing,
                 closePrivateBrowsing: closePrivateBrowsing
             )
-            .preferredColorScheme(.dark)
         } else {
             MobileBrowserRootView(
                 browser: model.browser,
@@ -162,7 +165,6 @@ struct MobileBrowserWindowScene: View {
                 togglePrivateBrowsing: togglePrivateBrowsing,
                 closePrivateBrowsing: closePrivateBrowsing
             )
-            .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
             .environment(\.mobileOpenInPrivateBrowsing) { url in openInPrivateBrowsing(url) }
         }
     }
