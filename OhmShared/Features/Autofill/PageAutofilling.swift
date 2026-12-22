@@ -20,6 +20,12 @@ protocol PageAutofilling: AnyObject {
     /// The store whose passwords `request` may be offered now, or nil when
     /// none may.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore?
+    /// The store that may keep `candidate` now, or nil when none may.
+    func store(saving candidate: BrowserCredentialSaveCandidate) -> BrowserStore?
+    /// Asks the person whether to save, over the page. A page no window shows
+    /// asks nothing.
+    func askToSave(
+        _ question: SavePasswordQuestion, answer: @escaping @MainActor (SavePasswordQuestion.Answer) -> Void)
     /// Hides `secret`, which is about to fill the page, from the agents that
     /// may read it.
     func keepFromAgents(_ secret: String)

@@ -37,11 +37,8 @@ final class MobilePageAutofill: PageAutofilling {
     private(set) weak var page: MobileBrowserPage?
     /// Asks who the person is before a password leaves the vault.
     var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
-    /// Asks whether to save a password; tests answer in the person's place.
-    lazy var askToSave:
-        (MobileSavePasswordQuestion, @escaping @MainActor (MobileSavePasswordQuestion.Answer) -> Void) -> Void = {
-            [weak self] in self?.present($0, answer: $1)
-        }
+    /// Answers whether to save a password in the person's place, in tests.
+    var answersInPlace: ((SavePasswordQuestion, @escaping @MainActor (SavePasswordQuestion.Answer) -> Void) -> Void)?
     /// The logins or codes offered for the focused field, best first.
     private(set) var accounts: [AutofillAccount] = []
     /// Whether the focused field takes a new password, which Ohm offers to make.

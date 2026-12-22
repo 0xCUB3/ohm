@@ -167,9 +167,9 @@ final class MobilePageAutofillTests: XCTestCase {
     // MARK: - Actions - Saving
 
     func testASignInIsSavedOnceThePersonSaysSoAndThenAsksNothing() async throws {
-        var questions: [MobileSavePasswordQuestion] = []
-        var answer = MobileSavePasswordQuestion.Answer.notNow
-        page.autofill.askToSave = { question, reply in
+        var questions: [SavePasswordQuestion] = []
+        var answer = SavePasswordQuestion.Answer.notNow
+        page.autofill.answersInPlace = { question, reply in
             questions.append(question)
             reply(answer)
         }
@@ -201,7 +201,7 @@ final class MobilePageAutofillTests: XCTestCase {
     }
 
     func testAStrongPasswordIsSavedOnceUnderTheUsernameItsFormSends() async throws {
-        page.autofill.askToSave = { _, _ in XCTFail("A password Ohm made is saved already") }
+        page.autofill.answersInPlace = { _, _ in XCTFail("A password Ohm made is saved already") }
         try await focusField(Self.document.replacing("current-password", with: "new-password"), "#password")
         try await waitUntil("the suggestion") { self.page.autofill.suggestsPassword }
         XCTAssertTrue(page.autofill.accounts.isEmpty)
@@ -223,9 +223,9 @@ final class MobilePageAutofillTests: XCTestCase {
     }
 
     func testNothingIsSavedFromAnotherSitesFrameOrOnceTheSpaceLocks() async throws {
-        var reply: (@MainActor (MobileSavePasswordQuestion.Answer) -> Void)?
+        var reply: (@MainActor (SavePasswordQuestion.Answer) -> Void)?
         var asked = 0
-        page.autofill.askToSave = {
+        page.autofill.answersInPlace = {
             asked += 1
             reply = $1
         }

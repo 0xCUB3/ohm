@@ -1,0 +1,83 @@
+import Foundation
+
+/// What the person is asked after a page signed in with a password that is
+/// not saved, or not the one saved.
+@MainActor
+struct SavePasswordQuestion {
+    // MARK: - Types
+
+    enum Answer {
+        case save, notNow, never
+    }
+
+    // MARK: - Variables
+
+    let title: String
+    var message: String?
+    let saveTitle: String
+    /// Whether the person may ask never to be asked on the site again.
+    var offersNever = false
+
+    // MARK: - Initializers
+
+    /// The question `plan` asks about `candidate`, or nil when it is saved
+    /// already.
+    init?(_ plan: any BrowserCredentialSavePlan, for candidate: BrowserCredentialSaveCandidate) {
+        let site = candidate.origin.host
+        switch plan.promptPhase {
+        case .create:
+            title = String(localized: "Do you want to save your password for “\(site)”?")
+            message = String(
+                localized: "Your passwords can be securely stored in Ohm and filled automatically when you sign in.")
+            saveTitle = String(localized: "Save Password")
+            offersNever = true
+        case .update:
+            title = String(
+                localized: "Do you want to update the password saved for “\(candidate.username)” on “\(site)”?")
+            saveTitle = String(localized: "Update Password")
+        case .alreadyStored: return nil
+        }
+    }
+}
+
+// MARK: - Actions - Saving
+
+extension PageAutofilling {
+    /// Asks whether to save the password the page just signed in with, or to
+    /// update the one saved. A password that is saved already asks nothing,
+    /// and neither does one Ohm made.
+    func offerSaving(_ submitted: BrowserCredentialSaveCandidate) async {
+        guard let page else { return }
+        defer { if page.credentialSaveCandidate?.id == submitted.id { page.dismissCredentialSaveCandidate() } }
+        guard let browser = store(saving: submitted) else { return }
+        if await keepsStrongPassword(submitted, in: browser) { return }
+        var candidate = submitted
+        if candidate.needsAccount {
+            guard let account = try? await browser.accountHoldingCurrentPassword(of: candidate, in: page.spaceID)
+            else { return }
+            candidate = candidate.naming(account)
+        }
+        guard let plan = try? await browser.credentialSavePlan(for: candidate, in: page.spaceID),
+            let question = SavePasswordQuestion(plan, for: candidate), store(saving: candidate) === browser
+        else { return }
+        let asked = candidate
+        askToSave(question) { [weak self] answer in Task { await self?.finish(asked, with: answer, in: browser) } }
+    }
+
+    /// The rules are asked again before a password is kept, since the Space
+    /// may have locked meanwhile.
+    private func finish(
+        _ candidate: BrowserCredentialSaveCandidate, with answer: SavePasswordQuestion.Answer, in browser: BrowserStore
+    ) async {
+        guard answer != .notNow, let page else { return }
+        if answer == .never { return browser.neverSaveCredentials(for: candidate.origin, in: page.spaceID) }
+        guard store(saving: candidate) === browser else { return }
+        do {
+            // The person may take longer to answer than a submission lasts.
+            _ = try await browser.commitCredentialSave(candidate.reoffered(at: .now), in: page.spaceID)
+        } catch {
+            BrowserNoticeCenter.shared.post(
+                BrowserNotice(message: String(localized: "Couldn’t save the password."), systemImage: "key.fill"))
+        }
+    }
+}
